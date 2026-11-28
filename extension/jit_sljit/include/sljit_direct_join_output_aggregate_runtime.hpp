@@ -231,7 +231,8 @@ static bool SljitTryExecuteDirectJoinOutputAggregate(
 		SljitFlushDirectJoinOutputAggregate(runtime, ops, strategy_ptr);
 		return false;
 	}
-	auto batch_group_sources = descriptor.group_sources;
+	auto &batch_group_sources = strategy.batch_group_sources;
+	batch_group_sources = descriptor.group_sources;
 	SljitApplyInputVectorGroupBatchCastProofs(aggregate_input, batch_group_sources, aggregate_input.size());
 	SljitApplyRowPointerGroupBatchCastProofs(row_pointers, batch_group_sources, aggregate_input.size());
 	SljitRecordJoinProjectionAggregateDescriptorShape(runtime, aggregate_op.Kind(), descriptor, batch_group_sources,

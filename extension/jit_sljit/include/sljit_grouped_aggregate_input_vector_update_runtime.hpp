@@ -244,8 +244,8 @@ static bool SljitTryExecuteInputVectorGroupedAggregateUpdate(
 		if (failure_reason) {
 			*failure_reason = reason;
 		}
-		auto path = string("direct_input_vector_grouped_update_unsupported.") + reason;
-		RecordSljitRegionRuntimePath(runtime, op.Kind(), path.c_str(), payload_input.size());
+		RecordSljitRegionRuntimePath(runtime, op.Kind(), "direct_input_vector_grouped_update_unsupported.", reason,
+		                             payload_input.size());
 	};
 	auto &sink_info = op.AggregateUpdate().plan.sink_info;
 	auto &reduction_lanes = scratch.GroupedReductionLanes(op_idx, sink_info.contract,
@@ -299,11 +299,9 @@ static bool SljitTryExecuteInputVectorGroupedAggregateUpdate(
 			}
 			return true;
 		}
-		auto blocker = pending_preaggregated_groups->dense_single_lane_blocker.empty()
-		                   ? string("unknown")
-		                   : pending_preaggregated_groups->dense_single_lane_blocker;
-		auto path = string("pending_dense_single_lane_grouped_update_miss.") + blocker;
-		RecordSljitRegionRuntimePath(runtime, op.Kind(), path.c_str(), payload_input.size());
+		auto &blocker = pending_preaggregated_groups->dense_single_lane_blocker;
+		RecordSljitRegionRuntimePath(runtime, op.Kind(), "pending_dense_single_lane_grouped_update_miss.",
+		                             blocker.empty() ? string("unknown") : blocker, payload_input.size());
 	}
 	if (pending_preaggregated_groups && payload_source_layout == SljitAggregatePayloadSourceLayout::FUSED_COMBINED) {
 		auto pending_preaggregate_start = SljitRegionStageStart(runtime);

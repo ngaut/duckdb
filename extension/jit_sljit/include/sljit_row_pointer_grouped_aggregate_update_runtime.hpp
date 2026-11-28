@@ -252,8 +252,7 @@ static bool SljitTryPrepareRowPointerGroupedAggregateUpdate(
     const vector<ExecutionRowPointerGroupKeySource> &group_sources, const vector<idx_t> &payload_source_indices,
     SljitRowPointerGroupedUpdateContext &context) {
 	auto record_unsupported = [&](const char *reason) {
-		auto path = string("row_pointer_grouped_lookup_update_unsupported.") + reason;
-		RecordSljitRegionRuntimePath(runtime, op.Kind(), path.c_str());
+		RecordSljitRegionRuntimePath(runtime, op.Kind(), "row_pointer_grouped_lookup_update_unsupported.", reason, 1);
 	};
 	const auto count = input.size();
 	if (count == 0) {
@@ -316,8 +315,7 @@ static bool SljitTryExecuteNativeRowPointerGroupedAggregateUpdate(
     SljitAggregatePayloadSourceLayout payload_source_layout, bool defer_grouped_finish,
     bool source_key0_int64_to_int32_unchecked = false) {
 	auto record_unsupported = [&](const char *reason) {
-		auto path = string("row_pointer_grouped_lookup_update_unsupported.") + reason;
-		RecordSljitRegionRuntimePath(runtime, op.Kind(), path.c_str());
+		RecordSljitRegionRuntimePath(runtime, op.Kind(), "row_pointer_grouped_lookup_update_unsupported.", reason, 1);
 	};
 	SljitRowPointerGroupedUpdateContext context;
 	if (!SljitTryPrepareRowPointerGroupedAggregateUpdate(runtime, native_runtime, scratch, op_idx, op, payload_input,

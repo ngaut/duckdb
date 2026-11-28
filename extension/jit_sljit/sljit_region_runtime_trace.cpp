@@ -79,6 +79,14 @@ void RecordSljitRegionStageRuntime(ExecutionRegionRuntime &runtime, idx_t op_idx
 	runtime.RecordGeneratedStageRuntime(SljitRegionStageName(op_idx, kind, phase), SljitRegionElapsedMicros(start));
 }
 
+void RecordSljitRegionRuntimePath(ExecutionRegionRuntime &runtime, SljitNativeRegionOpKind kind, const char *prefix,
+                                  const string &suffix, idx_t count) {
+	if (!runtime.TraceRuntime()) {
+		return;
+	}
+	RecordSljitRegionRuntimePath(runtime, kind, (string(prefix) + suffix).c_str(), count);
+}
+
 void RecordSljitRegionRuntimePath(ExecutionRegionRuntime &runtime, SljitNativeRegionOpKind kind, const char *path,
                                   idx_t count) {
 	if (!runtime.TraceRuntime()) {

@@ -157,6 +157,8 @@ struct SljitDirectJoinOutputAggregateStrategy {
 	optional_ptr<const vector<Value>> source_max_values;
 	string last_failure;
 	SljitJoinProjectionAggregateDescriptor descriptor;
+	//! The descriptor's group sources with the current batch's cast proofs applied, reused across batches
+	vector<ExecutionRowPointerGroupKeySource> batch_group_sources;
 	SljitPendingInputVectorAggregateBatch pending_input_vector_batch;
 	shared_ptr<SljitPendingPreaggregatedPrimitiveGroupBatch> pending_preaggregated_groups;
 	optional_ptr<SljitRegionExecutionScratch> pending_preaggregated_scratch;

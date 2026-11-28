@@ -233,10 +233,8 @@ static bool TryExecuteGeneratedPrimitiveRunsIntoPending(
     ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitPendingPreaggregatedPrimitiveGroupBatch &pending,
     idx_t count, bool finish) {
 	auto reject = [&](const char *blocker) {
-		if (runtime.TraceRuntime()) {
-			auto path = string("generated_pending_primitive_group_runs_miss.") + blocker;
-			RecordSljitRegionRuntimePath(runtime, op.Kind(), path.c_str(), count);
-		}
+		RecordSljitRegionRuntimePath(runtime, op.Kind(), "generated_pending_primitive_group_runs_miss.", blocker,
+		                             count);
 		return false;
 	};
 	SljitNativePrimitiveRunInput native_input;
@@ -265,10 +263,8 @@ static bool TryExecuteGeneratedFusedAffinePrimitiveRunsIntoPending(
     ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitPendingPreaggregatedPrimitiveGroupBatch &pending,
     idx_t count, bool finish) {
 	auto reject = [&](const char *blocker) {
-		if (runtime.TraceRuntime()) {
-			auto path = string("generated_pending_fused_affine_primitive_group_runs_miss.") + blocker;
-			RecordSljitRegionRuntimePath(runtime, op.Kind(), path.c_str(), count);
-		}
+		RecordSljitRegionRuntimePath(runtime, op.Kind(), "generated_pending_fused_affine_primitive_group_runs_miss.",
+		                             blocker, count);
 		return false;
 	};
 	SljitPreaggregatedPrimitivePayloadSource payload_source;
@@ -755,10 +751,8 @@ static bool TryPreaggregateInputVectorFusedAffinePrimitiveGroupsIntoPendingTempl
     ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitPendingPreaggregatedPrimitiveGroupBatch &pending,
     bool finish) {
 	auto reject = [&](const char *blocker) {
-		if (runtime.TraceRuntime()) {
-			auto path = string("pending_fused_affine_primitive_group_runs_miss.") + blocker;
-			RecordSljitRegionRuntimePath(runtime, op.Kind(), path.c_str(), input.size());
-		}
+		RecordSljitRegionRuntimePath(runtime, op.Kind(), "pending_fused_affine_primitive_group_runs_miss.", blocker,
+		                             input.size());
 		return false;
 	};
 	SljitPreaggregatedInputVectorGroupKeySource group_source;
@@ -787,10 +781,7 @@ static bool TryPreaggregateInputVectorPrimitiveGroupsIntoPendingTemplated(
     bool finish) {
 	const auto count = input.size();
 	auto reject = [&](const char *blocker) {
-		if (runtime.TraceRuntime()) {
-			auto path = string("pending_primitive_group_runs_miss.") + blocker;
-			RecordSljitRegionRuntimePath(runtime, op.Kind(), path.c_str(), count);
-		}
+		RecordSljitRegionRuntimePath(runtime, op.Kind(), "pending_primitive_group_runs_miss.", blocker, count);
 		return false;
 	};
 	SljitPreaggregatedInputVectorGroupKeySource group_source;

@@ -19,12 +19,10 @@ SljitRecordJoinProjectionAggregateDescriptorShape(ExecutionRegionRuntime &runtim
                                                   const SljitJoinProjectionAggregateDescriptor &descriptor,
                                                   const vector<ExecutionRowPointerGroupKeySource> &group_sources,
                                                   idx_t count) {
-	const auto input_prefix = descriptor.projection_idx == DConstants::INVALID_INDEX
-	                              ? string("join_aggregate.input.")
-	                              : string("projection_aggregate.input.");
-	const auto group_prefix = descriptor.projection_idx == DConstants::INVALID_INDEX
-	                              ? string("join_aggregate.group.")
-	                              : string("projection_aggregate.group.");
+	const char *input_prefix = descriptor.projection_idx == DConstants::INVALID_INDEX ? "join_aggregate.input."
+	                                                                                  : "projection_aggregate.input.";
+	const char *group_prefix = descriptor.projection_idx == DConstants::INVALID_INDEX ? "join_aggregate.group."
+	                                                                                  : "projection_aggregate.group.";
 	for (auto &source : descriptor.input_sources) {
 		switch (source.kind) {
 		case SljitJoinProjectionAggregateInputKind::UNUSED:
@@ -34,42 +32,38 @@ SljitRecordJoinProjectionAggregateDescriptorShape(ExecutionRegionRuntime &runtim
 		case SljitJoinProjectionAggregateInputKind::HASH_JOIN_LHS_EXPRESSION:
 		case SljitJoinProjectionAggregateInputKind::HASH_JOIN_RHS_EXPRESSION:
 		case SljitJoinProjectionAggregateInputKind::HASH_JOIN_MIXED_EXPRESSION:
-			RecordSljitRegionRuntimePath(runtime, kind, (input_prefix + "projection_output").c_str(), count);
+			RecordSljitRegionRuntimePath(runtime, kind, input_prefix, "projection_output", count);
 			break;
 		case SljitJoinProjectionAggregateInputKind::HASH_JOIN_LHS_INPUT:
-			RecordSljitRegionRuntimePath(runtime, kind, (input_prefix + "hash_join_lhs_input").c_str(), count);
+			RecordSljitRegionRuntimePath(runtime, kind, input_prefix, "hash_join_lhs_input", count);
 			break;
 		default:
-			RecordSljitRegionRuntimePath(runtime, kind, (input_prefix + "unknown").c_str(), count);
+			RecordSljitRegionRuntimePath(runtime, kind, input_prefix, "unknown", count);
 			break;
 		}
 	}
 	for (auto &source : group_sources) {
 		if (source.source_kind == ExecutionRowPointerGroupKeySourceKind::INPUT_VECTOR) {
 			if (source.cast_kind == ExecutionRowPointerGroupKeyCastKind::NONE) {
-				RecordSljitRegionRuntimePath(runtime, kind, (group_prefix + "input_vector").c_str(), count);
+				RecordSljitRegionRuntimePath(runtime, kind, group_prefix, "input_vector", count);
 			} else if (source.cast_kind == ExecutionRowPointerGroupKeyCastKind::INT64_TO_INT32 &&
 			           source.hash_join_condition_idx == 0 && source.unchecked_integral_cast) {
-				RecordSljitRegionRuntimePath(runtime, kind, (group_prefix + "input_vector_cast_key0_unchecked").c_str(),
-				                             count);
+				RecordSljitRegionRuntimePath(runtime, kind, group_prefix, "input_vector_cast_key0_unchecked", count);
 			} else if (source.cast_kind == ExecutionRowPointerGroupKeyCastKind::INT64_TO_INT32 &&
 			           source.hash_join_condition_idx == 0) {
-				RecordSljitRegionRuntimePath(runtime, kind, (group_prefix + "input_vector_cast_key0_checked").c_str(),
-				                             count);
+				RecordSljitRegionRuntimePath(runtime, kind, group_prefix, "input_vector_cast_key0_checked", count);
 			} else if (source.unchecked_integral_cast) {
-				RecordSljitRegionRuntimePath(runtime, kind, (group_prefix + "input_vector_cast_unchecked").c_str(),
-				                             count);
+				RecordSljitRegionRuntimePath(runtime, kind, group_prefix, "input_vector_cast_unchecked", count);
 			} else {
-				RecordSljitRegionRuntimePath(runtime, kind, (group_prefix + "input_vector_cast").c_str(), count);
+				RecordSljitRegionRuntimePath(runtime, kind, group_prefix, "input_vector_cast", count);
 			}
 		} else if (source.source_kind == ExecutionRowPointerGroupKeySourceKind::ROW_POINTER_FIELD) {
 			if (source.cast_kind == ExecutionRowPointerGroupKeyCastKind::NONE) {
-				RecordSljitRegionRuntimePath(runtime, kind, (group_prefix + "row_pointer_field").c_str(), count);
+				RecordSljitRegionRuntimePath(runtime, kind, group_prefix, "row_pointer_field", count);
 			} else if (source.unchecked_integral_cast) {
-				RecordSljitRegionRuntimePath(runtime, kind, (group_prefix + "row_pointer_field_cast_unchecked").c_str(),
-				                             count);
+				RecordSljitRegionRuntimePath(runtime, kind, group_prefix, "row_pointer_field_cast_unchecked", count);
 			} else {
-				RecordSljitRegionRuntimePath(runtime, kind, (group_prefix + "row_pointer_field_cast").c_str(), count);
+				RecordSljitRegionRuntimePath(runtime, kind, group_prefix, "row_pointer_field_cast", count);
 			}
 		}
 	}
@@ -94,8 +88,8 @@ static void SljitRecordDirectJoinOutputAggregateProjectionUnsupported(
 	    post_join_projection.trace_projection_idx >= ops.size()) {
 		return;
 	}
-	auto path = string(SljitDirectJoinOutputAggregateUnsupportedPrefix(post_join_projection)) + reason;
-	RecordSljitRegionRuntimePath(runtime, ops[post_join_projection.trace_projection_idx].Kind(), path.c_str(), count);
+	RecordSljitRegionRuntimePath(runtime, ops[post_join_projection.trace_projection_idx].Kind(),
+	                             SljitDirectJoinOutputAggregateUnsupportedPrefix(post_join_projection), reason, count);
 }
 
 } // namespace duckdb
