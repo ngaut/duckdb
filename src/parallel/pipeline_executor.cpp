@@ -790,6 +790,11 @@ OperatorResultType PipelineExecutor::PushSourceChunk(DataChunk &input, Execution
 		return ExecutePushInternal(input, chunk_budget);
 	}
 	compiled_step_native_input = compiled_step->ContinuesNatively(input, execution_source_chunk_proof);
+	if (IsFinished()) {
+		// the rows the step held, flushed before it handed the pipeline over, finished it: the chunk is moot
+		compiled_step_native_input = nullptr;
+		return OperatorResultType::FINISHED;
+	}
 	if (compiled_step_native_input) {
 		// the step read the deferred columns before DuckDB's operators took the chunk
 		compiled_step_continued_natively = true;

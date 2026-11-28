@@ -1,0 +1,26 @@
+# name: test/sql/jit/test_jit_handover_flush_finishes_pipeline.test
+# description: A compiled step that hands its pipeline to DuckDB's operators first flushes the rows it held; when that
+# group: [jit]
+
+# flush finishes the pipeline (a semi join whose build side is empty), the chunk it was about to hand over is moot and
+# the pipeline asks its source for nothing more (it failed with "cannot fetch source contract data after a finished
+# sink")
+
+require tpch
+
+require jit_sljit
+
+statement ok
+CALL dbgen(sf=0.1)
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+query II
+SELECT count(*) AS n, sum(hash(f0, f1, f2, f3, f4, f5, f6, f7)) AS h FROM (SELECT coalesce(t1.c_nationkey, -1), nullif(t1.c_custkey % 7, 0), CASE WHEN t1.c_acctbal >= 604.42 THEN t1.c_acctbal END, t1.c_mktsegment, t1.c_nationkey, sum(t1.c_custkey), sum(t1.c_nationkey), sum(t1.c_acctbal) FILTER (WHERE t1.c_comment LIKE '%ly%') FROM customer t1 WHERE t1.c_phone LIKE 'SM%' AND CAST(t1.c_acctbal AS DOUBLE) < 6720.75 AND CAST(t1.c_acctbal AS DOUBLE) < -958.3 AND (t1.c_custkey, t1.c_nationkey) IN (SELECT t2.p_partkey, t2.p_partkey FROM part t2 WHERE NOT (t2.p_partkey > t2.p_size) AND t2.p_size BETWEEN 1 AND 35) GROUP BY coalesce(t1.c_nationkey, -1), nullif(t1.c_custkey % 7, 0), CASE WHEN t1.c_acctbal >= 604.42 THEN t1.c_acctbal END, t1.c_mktsegment, t1.c_nationkey HAVING count(*) > 2) AS q(f0, f1, f2, f3, f4, f5, f6, f7)
+----
+0	NULL
+
+endloop
