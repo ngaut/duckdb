@@ -30,11 +30,16 @@ public:
 		}
 		return stop ? SinkResultType::FINISHED : SinkResultType::NEED_MORE_INPUT;
 	}
-	void FlushChunks() override {
+	SinkResultType FlushChunks() override {
 		flush_count++;
+		return stop ? SinkResultType::FINISHED : SinkResultType::NEED_MORE_INPUT;
 	}
-	void FinishChunks() override {
+	SinkResultType FinishChunks() override {
 		finish_count++;
+		return stop ? SinkResultType::FINISHED : SinkResultType::NEED_MORE_INPUT;
+	}
+	optional_ptr<DataChunk> ContinuesNatively(DataChunk &input, ExecutionSourceChunkProof) override {
+		return native ? &input : nullptr;
 	}
 	vector<idx_t> counts;
 	vector<bool> proofs;
@@ -42,8 +47,46 @@ public:
 	idx_t flush_count = 0;
 	idx_t finish_count = 0;
 	bool stop = false;
+	bool native = false;
 };
+
+void FillCoalescerTestChunk(DataChunk &input, idx_t count) {
+	input.Initialize(Allocator::DefaultAllocator(), {LogicalType::BIGINT});
+	for (idx_t row = 0; row < count; row++) {
+		FlatVector::GetDataMutable<int64_t>(input.data[0])[row] = NumericCast<int64_t>(row);
+	}
+	input.SetChildCardinality(count);
+}
 } // namespace
+
+TEST_CASE("Core chunk coalescer calls a consumer that finished on its buffered rows no more", "[api][jit]") {
+	for (bool handover : {false, true}) {
+		auto consumer = make_uniq<RecordingChunkStep>();
+		auto &record = *consumer;
+		ExecutionCoalescingChunkStep step(Allocator::DefaultAllocator(), std::move(consumer),
+		                                  ExecutionChunkCoalescer::MIN_PASSTHROUGH_ROWS);
+		DataChunk buffered;
+		FillCoalescerTestChunk(buffered, 10);
+		REQUIRE(step.ExecuteChunk(buffered, ExecutionSourceChunkProof()) == SinkResultType::NEED_MORE_INPUT);
+		REQUIRE(record.counts.empty());
+		// the consumer's sink finishes on the buffered rows
+		record.stop = true;
+		if (handover) {
+			// rows buffered before a handover reach the consumer first: the finished pipeline takes no chunk
+			record.native = true;
+			DataChunk next;
+			FillCoalescerTestChunk(next, 10);
+			REQUIRE(!step.ContinuesNatively(next, ExecutionSourceChunkProof()));
+		} else {
+			REQUIRE(step.FinishChunks() == SinkResultType::FINISHED);
+		}
+		REQUIRE(record.counts == vector<idx_t> {10});
+		REQUIRE(record.flush_count == 0);
+		REQUIRE(record.finish_count == 0);
+		REQUIRE(step.FlushChunks() == SinkResultType::FINISHED);
+		REQUIRE(record.flush_count == 0);
+	}
+}
 
 TEST_CASE("Core chunk coalescer retains selected long strings and nulls after source destruction", "[api][jit]") {
 	auto consumer = make_uniq<RecordingChunkStep>();
@@ -137,21 +180,22 @@ TEST_CASE("Core chunk coalescer flushes partitions and stops consuming after a f
 	input.SetChildCardinality(1);
 	input.data[0].SetValue(0, Value::INTEGER(7));
 	REQUIRE(step.ExecuteChunk(input, ExecutionSourceChunkProof()) == SinkResultType::NEED_MORE_INPUT);
-	step.FlushChunks();
+	REQUIRE(step.FlushChunks() == SinkResultType::NEED_MORE_INPUT);
 	REQUIRE(record.counts == vector<idx_t> {1});
 	REQUIRE(record.flush_count == 1);
 	input.data[0].SetValue(0, Value::INTEGER(9));
 	REQUIRE(step.ExecuteChunk(input, ExecutionSourceChunkProof()) == SinkResultType::NEED_MORE_INPUT);
 	record.stop = true;
-	step.FlushChunks();
+	REQUIRE(step.FlushChunks() == SinkResultType::FINISHED);
 	REQUIRE(record.counts == vector<idx_t> {1, 1});
 	REQUIRE(record.rows[0][0].GetValue<int32_t>() == 7);
 	REQUIRE(record.rows[1][0].GetValue<int32_t>() == 9);
 	REQUIRE(record.flush_count == 1);
+	// the finished consumer is called no more
 	REQUIRE(step.ExecuteChunk(input, ExecutionSourceChunkProof()) == SinkResultType::FINISHED);
-	step.FinishChunks();
+	REQUIRE(step.FinishChunks() == SinkResultType::FINISHED);
 	REQUIRE(record.rows.size() == 2);
-	REQUIRE(record.finish_count == 1);
+	REQUIRE(record.finish_count == 0);
 }
 
 TEST_CASE("Core chunk coalescer proves for a buffered batch only what every chunk in it proved", "[api][jit]") {

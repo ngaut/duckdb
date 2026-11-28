@@ -26,8 +26,8 @@ public:
 	ExecutionCoalescingChunkStep(Allocator &allocator, unique_ptr<ExecutionRegionChunkStep> consumer,
 	                             idx_t min_passthrough_rows);
 	SinkResultType ExecuteChunk(DataChunk &input, ExecutionSourceChunkProof proof) override;
-	void FlushChunks() override;
-	void FinishChunks() override;
+	SinkResultType FlushChunks() override;
+	SinkResultType FinishChunks() override;
 	optional_ptr<DataChunk> ContinuesNatively(DataChunk &input, ExecutionSourceChunkProof proof) override;
 	bool TimesSourceChunks() const override;
 

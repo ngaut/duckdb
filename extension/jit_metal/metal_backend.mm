@@ -726,12 +726,12 @@ class MetalProjectionKernel : public ExecutionRegionKernel {
             return kernel.SinkProjectionBatch(runtime, scratch);
         }
 
-        void FlushChunks() override {
-            kernel.SinkProjectionBatch(runtime, scratch);
+        SinkResultType FlushChunks() override {
+            return kernel.SinkProjectionBatch(runtime, scratch);
         }
 
-        void FinishChunks() override {
-            kernel.SinkProjectionBatch(runtime, scratch);
+        SinkResultType FinishChunks() override {
+            return kernel.SinkProjectionBatch(runtime, scratch);
         }
 
       private:

@@ -72,13 +72,14 @@ public:
 		                            result);
 	}
 
-	void FlushChunks() override {
-		SljitChunkStepResult(executor.FlushChunks(), result);
+	SinkResultType FlushChunks() override {
+		return SljitChunkStepResult(executor.FlushChunks(), result);
 	}
 
-	void FinishChunks() override {
-		SljitChunkStepResult(executor.FlushChunks(), result);
+	SinkResultType FinishChunks() override {
+		auto flushed = SljitChunkStepResult(executor.FlushChunks(), result);
 		kernel.RecordExecutedFilterRows(runtime);
+		return flushed;
 	}
 
 private:

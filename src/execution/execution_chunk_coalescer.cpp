@@ -114,10 +114,9 @@ ExecutionCoalescingChunkStep::ExecutionCoalescingChunkStep(Allocator &allocator_
 optional_ptr<DataChunk> ExecutionCoalescingChunkStep::ContinuesNatively(DataChunk &input,
                                                                         ExecutionSourceChunkProof proof) {
 	auto native_input = consumer->ContinuesNatively(input, proof);
-	if (native_input && buffered.size()) {
-		// rows buffered from earlier chunks reach the consumer before DuckDB's operators take this one
-		FlushBuffered();
-		consumer->FlushChunks();
+	// rows buffered from earlier chunks reach the consumer before DuckDB's operators take this one
+	if (native_input && buffered.size() && FlushChunks() == SinkResultType::FINISHED) {
+		return nullptr;
 	}
 	return native_input;
 }
@@ -173,15 +172,18 @@ SinkResultType ExecutionCoalescingChunkStep::ExecuteChunk(DataChunk &input, Exec
 	return buffered.size() == STANDARD_VECTOR_SIZE ? FlushBuffered() : SinkResultType::NEED_MORE_INPUT;
 }
 
-void ExecutionCoalescingChunkStep::FlushChunks() {
+SinkResultType ExecutionCoalescingChunkStep::FlushChunks() {
 	if (FlushBuffered() != SinkResultType::FINISHED) {
-		consumer->FlushChunks();
+		finished = consumer->FlushChunks() == SinkResultType::FINISHED;
 	}
+	return finished ? SinkResultType::FINISHED : SinkResultType::NEED_MORE_INPUT;
 }
 
-void ExecutionCoalescingChunkStep::FinishChunks() {
-	FlushBuffered();
-	consumer->FinishChunks();
+SinkResultType ExecutionCoalescingChunkStep::FinishChunks() {
+	if (FlushBuffered() != SinkResultType::FINISHED) {
+		finished = consumer->FinishChunks() == SinkResultType::FINISHED;
+	}
+	return finished ? SinkResultType::FINISHED : SinkResultType::NEED_MORE_INPUT;
 }
 
 } // namespace duckdb

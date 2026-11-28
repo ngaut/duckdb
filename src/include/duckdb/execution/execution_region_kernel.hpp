@@ -79,16 +79,18 @@ public:
 	virtual ~ExecutionRegionChunkStep();
 
 	//! Runs one source chunk through the compiled operators. Output the sink blocks on queues in the executor, so the
-	//! chunk always runs to completion. Returns FINISHED once the sink needs no more input, else NEED_MORE_INPUT
+	//! chunk always runs to completion. Every call returns FINISHED once the pipeline needs no more input, else
+	//! NEED_MORE_INPUT; a step that returned FINISHED is called no more
 	virtual SinkResultType ExecuteChunk(DataChunk &input, ExecutionSourceChunkProof proof) = 0;
 	//! The next chunk moves a partitioned sink to another partition: every row the step holds sinks first, under the
 	//! partition it belongs to
-	virtual void FlushChunks() = 0;
+	virtual SinkResultType FlushChunks() = 0;
 	//! The source is exhausted: every row the step still holds reaches the sink
-	virtual void FinishChunks() = 0;
+	virtual SinkResultType FinishChunks() = 0;
 	//! The chunk DuckDB's own operator chain takes in place of a source chunk once the step hands the pipeline to
 	//! it, or null while the step runs the chunks itself. A step whose sink keeps its state apart from its own
-	//! batches may alternate chunk by chunk; it hands over only after flushing every row it held
+	//! batches may alternate chunk by chunk; it hands over only after flushing every row it held. A flush that
+	//! finishes the pipeline leaves it finished, and the chunk is not handed over
 	virtual optional_ptr<DataChunk> ContinuesNatively(DataChunk &input, ExecutionSourceChunkProof proof);
 	//! Whether the step times its chunks: the executor then times the source fetch of each chunk it hands the step
 	virtual bool TimesSourceChunks() const;

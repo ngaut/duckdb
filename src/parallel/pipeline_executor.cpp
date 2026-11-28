@@ -746,8 +746,8 @@ OperatorResultType PipelineExecutor::FlushCompiledStepBeforeAdvance(DataChunk &s
 	if (!compiled_step || !NextBatchAdvances(source_chunk, source_result)) {
 		return OperatorResultType::NEED_MORE_INPUT;
 	}
-	compiled_step->FlushChunks();
-	if (IsFinished()) {
+	if (compiled_step->FlushChunks() == SinkResultType::FINISHED) {
+		D_ASSERT(IsFinished());
 		return OperatorResultType::FINISHED;
 	}
 	return remaining_sink_chunk ? OperatorResultType::BLOCKED : OperatorResultType::NEED_MORE_INPUT;
@@ -769,8 +769,8 @@ PipelineExecuteResult PipelineExecutor::FlushCompiledStepBeforeExternalAdvance(i
 	if (external_batch_initialized && next_batch_index == partition_info.batch_index.GetIndex()) {
 		return PipelineExecuteResult::NOT_FINISHED;
 	}
-	compiled_step->FlushChunks();
-	if (IsFinished()) {
+	if (compiled_step->FlushChunks() == SinkResultType::FINISHED) {
+		D_ASSERT(IsFinished());
 		return PipelineExecuteResult::FINISHED;
 	}
 	if (remaining_sink_chunk) {
@@ -1018,7 +1018,9 @@ PipelineExecuteResult PipelineExecutor::FlushAndFinalize(ExecutionBudget &chunk_
 		// The step stands in for the operator chain: the rows it holds are what the operators would flush, and as
 		// theirs, they drop once the pipeline finished
 		compiled_step_finished = true;
-		compiled_step->FinishChunks();
+		if (compiled_step->FinishChunks() == SinkResultType::FINISHED) {
+			D_ASSERT(IsFinished());
+		}
 		if (remaining_sink_chunk) {
 			// The sink blocked on them: as after any blocked sink, the task waits for that one callback
 			return PipelineExecuteResult::INTERRUPTED;
