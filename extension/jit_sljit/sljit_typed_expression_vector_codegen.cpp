@@ -65,7 +65,7 @@ static void EmitSljitTypedExpressionTreeGuardedVectorLoop(struct sljit_compiler 
                                                           vector<SljitArithmeticOverflowSite> &overflows,
                                                           const SljitOperand &word, vector<sljit_jump *> &exits) {
 	sljit_emit_op1(compiler, SLJIT_MOV, word.operand, word.operand_w, SLJIT_IMM, 0);
-	auto loop = sljit_emit_label(compiler);
+	auto loop = EmitSljitLoopHeadLabel(compiler);
 	idx_t spill_index = 0;
 	EmitSljitTypedExpressionTreeFastGuardReg(compiler, root, spill_index, overflows,
 	                                         SljitTypedExpressionTreeFastIndexMode::FLAT, hoists);

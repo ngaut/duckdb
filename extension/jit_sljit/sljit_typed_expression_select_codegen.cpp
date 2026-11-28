@@ -333,7 +333,7 @@ static void EmitSljitCompareSelect(struct sljit_compiler *compiler, const SljitC
 	};
 
 	if (execute_selection) {
-		auto loop = sljit_emit_label(compiler);
+		auto loop = EmitSljitLoopHeadLabel(compiler);
 		auto done = sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_S1, 0, SLJIT_S2, 0);
 		sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_R4, 0, SLJIT_MEM2(registers.execute_sel, SLJIT_S1), 2);
 		emit_row(0);
@@ -351,7 +351,7 @@ static void EmitSljitCompareSelect(struct sljit_compiler *compiler, const SljitC
 		// Match the optimized native loop shape: independent scalar compares per iteration, one loop branch, and
 		// pointer bumps only at the group edge
 		static constexpr sljit_sw UNROLL = 8;
-		auto unrolled_loop = sljit_emit_label(compiler);
+		auto unrolled_loop = EmitSljitLoopHeadLabel(compiler);
 		sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, SLJIT_S1, 0, SLJIT_IMM, UNROLL);
 		auto scalar_tail = sljit_emit_cmp(compiler, SLJIT_GREATER, SLJIT_R0, 0, SLJIT_S2, 0);
 		for (sljit_sw lane = 0; lane < UNROLL; lane++) {
@@ -361,7 +361,7 @@ static void EmitSljitCompareSelect(struct sljit_compiler *compiler, const SljitC
 		sljit_set_label(sljit_emit_jump(compiler, SLJIT_JUMP), unrolled_loop);
 
 		sljit_set_label(scalar_tail, sljit_emit_label(compiler));
-		auto tail_loop = sljit_emit_label(compiler);
+		auto tail_loop = EmitSljitLoopHeadLabel(compiler);
 		auto done = sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_S1, 0, SLJIT_S2, 0);
 		emit_row(0);
 		advance_sources(1);

@@ -132,7 +132,7 @@ static sljit_jump *EmitSljitNativePredicateLoop(struct sljit_compiler *compiler,
 		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_PREDICATE_SELECTED_COUNT, 0, SLJIT_MEM1(SLJIT_SP),
 		               SLJIT_SELECT_TRUE_COUNT_OFFSET);
 	}
-	auto loop = sljit_emit_label(compiler);
+	auto loop = EmitSljitLoopHeadLabel(compiler);
 	auto rows_done = sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_S1, 0, SLJIT_S2, 0);
 	EmitLoadPredicateLogicalIndex(compiler, SLJIT_S3, row);
 

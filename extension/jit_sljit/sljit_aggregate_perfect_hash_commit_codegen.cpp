@@ -148,7 +148,7 @@ static void EmitSljitPerfectHashLocalReductionCommit(struct sljit_compiler *comp
                                                      const vector<SljitAggregatePayloadDescriptor> &payload_descriptors,
                                                      const ExecutionRegionAggregateContract &contract) {
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_IMM, 0);
-	auto loop = sljit_emit_label(compiler);
+	auto loop = EmitSljitLoopHeadLabel(compiler);
 	auto done = sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_S1, 0, SLJIT_IMM,
 	                           NumericCast<sljit_sw>(reduction_plan.group_count));
 	EmitSljitPerfectHashReductionStatePointer(compiler, reduction_plan, SLJIT_S1, SLJIT_S2);

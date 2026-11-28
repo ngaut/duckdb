@@ -583,13 +583,17 @@ TEST_CASE("JIT generated preaggregated state writer loops wide homogeneous lanes
 		    comparison_primitive_kinds, comparison_state_offsets, true, comparison_initialize, error);
 		REQUIRE(comparison_initialize_code);
 		REQUIRE(comparison_initialize);
-		REQUIRE(comparison_initialize_code->CodeSize() == initialize_code->CodeSize());
+		// the lanes run in one loop: the code differs by no more than the padding that aligns the loop's head
+		auto same_loop_size = [](idx_t left, idx_t right) {
+			return MaxValue(left, right) - MinValue(left, right) < 16;
+		};
+		REQUIRE(same_loop_size(comparison_initialize_code->CodeSize(), initialize_code->CodeSize()));
 		SljitNativePreaggregatedPrimitiveUpdateFunction comparison_update = nullptr;
 		auto comparison_update_code = BuildSljitNativePreaggregatedPrimitiveUpdate(
 		    comparison_primitive_kinds, comparison_state_offsets, false, comparison_update, error);
 		REQUIRE(comparison_update_code);
 		REQUIRE(comparison_update);
-		REQUIRE(comparison_update_code->CodeSize() == update_code->CodeSize());
+		REQUIRE(same_loop_size(comparison_update_code->CodeSize(), update_code->CodeSize()));
 	}
 }
 

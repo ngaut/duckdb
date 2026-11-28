@@ -146,8 +146,8 @@ GENERIC_WORKLOADS = (
             "WHERE event_date >= DATE '2024-04-01' AND event_date < DATE '2024-10-01' "
             "AND amount >= 200 AND status IN ('ACTIVE', 'PENDING')"
         ),
-        "floor": {1: 1.14, 4: 1.23},
-        "ceiling": {1: 271_100_000, 4: 276_200_000},
+        "floor": {1: 1.15, 4: 1.27},
+        "ceiling": {1: 270_900_000, 4: 276_200_000},
         "compiled": {1: True, 4: True},
     },
     {

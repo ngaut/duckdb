@@ -1416,7 +1416,7 @@ BuildSljitNativePreaggregatedPrimitiveUpdate(const vector<AggregatePrimitiveUpda
 		               offsetof(SljitNativePreaggregatedPrimitiveUpdateInput, lane_inputs));
 	}
 
-	auto row_loop = sljit_emit_label(compiler);
+	auto row_loop = EmitSljitLoopHeadLabel(compiler);
 	const auto logical_row_register = row_selected ? SLJIT_R6 : SLJIT_S1;
 	auto rows_done = sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, logical_row_register, 0, SLJIT_S2, 0);
 	if (row_selected) {

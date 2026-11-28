@@ -56,7 +56,7 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitRegularHashJoinProbe(const Sljit
 		sljit_set_label(no_resume_row_pointer, sljit_emit_label(compiler));
 	}
 
-	auto loop = sljit_emit_label(compiler);
+	auto loop = EmitSljitLoopHeadLabel(compiler);
 	auto done = sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_S1, 0, SLJIT_S2, 0);
 	if (mark_probe && !config.EmitsMarkSelection()) {
 		EmitStoreHashJoinMarkProbeFlag(compiler, 0);

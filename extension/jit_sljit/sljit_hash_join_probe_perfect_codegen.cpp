@@ -210,7 +210,7 @@ BuildSljitWidePerfectHashJoinProbe(struct sljit_compiler *compiler, bool unsigne
 	EmitLoadWidePerfectHashJoinInvariantBounds(compiler, registers.minimum_lower, registers.minimum_upper,
 	                                           registers.maximum_lower, unsigned_key);
 
-	auto loop = sljit_emit_label(compiler);
+	auto loop = EmitSljitLoopHeadLabel(compiler);
 	auto done = sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_S1, 0, SLJIT_S2, 0);
 	EmitLoadHoistedPerfectHashJoinSourceIndex(compiler, registers.source_selection, SLJIT_R2);
 	auto source_is_null =
@@ -310,7 +310,7 @@ static void EmitSljitPerfectHashJoinProbeLoop(struct sljit_compiler *compiler, S
                                               const SljitPerfectHashJoinProbeInvariants &invariants,
                                               const SljitPerfectHashJoinProbeLoopShape &shape,
                                               vector<struct sljit_jump *> &finished) {
-	auto loop = sljit_emit_label(compiler);
+	auto loop = EmitSljitLoopHeadLabel(compiler);
 	finished.push_back(sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_S1, 0, SLJIT_S2, 0));
 	vector<struct sljit_jump *> skips;
 	if (shape.source_selection) {

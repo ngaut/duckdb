@@ -807,7 +807,7 @@ struct SljitSimdLaneLoop {
 static SljitSimdLaneLoop EmitSljitSimdLaneLoopEntry(struct sljit_compiler *compiler, sljit_s32 lanes) {
 	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, SLJIT_S1, 0, SLJIT_IMM, lanes);
 	auto skip = sljit_emit_cmp(compiler, SLJIT_GREATER, SLJIT_R0, 0, SLJIT_S2, 0);
-	return {sljit_emit_label(compiler), skip};
+	return {EmitSljitLoopHeadLabel(compiler), skip};
 }
 
 // S1 already names the first row of the next group.
