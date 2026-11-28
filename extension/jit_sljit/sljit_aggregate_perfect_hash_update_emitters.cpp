@@ -14,47 +14,40 @@
 
 namespace duckdb {
 
-//! Leaves the expression value in R2. Returns whether the value can be NULL: R3 then holds its validity, and the
-//! caller branches on it once the registers the evaluation borrows (S4 holds the source selections) are restored.
-//! Evaluates the expression into R2 and returns whether the slot path left its validity in R3. On a fast loop a
-//! payload whose CASE results yield NULL for some rows takes one of null_exits on them (given null_exits)
-static bool EmitSljitPerfectHashExpressionTreeValue(const SljitPerfectHashFusedUpdateEmitContext &context,
+//! Evaluates the expression into R2: a row where it is NULL takes one of null_exits, with S4 still holding the source
+//! selections when the evaluation borrowed it. Over rows without NULLs (fast_path, all_valid) only a tree that yields
+//! NULL from valid sources (a CASE with a NULL branch) exits
+static void EmitSljitPerfectHashExpressionTreeValue(const SljitPerfectHashFusedUpdateEmitContext &context,
                                                     const ExecutionExpressionIR &expression, bool fast_path,
                                                     bool all_valid, bool no_source_selection,
                                                     const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists,
-                                                    vector<sljit_jump *> *null_exits = nullptr) {
+                                                    vector<sljit_jump *> &null_exits) {
 	auto compiler = context.compiler;
 	if (fast_path) {
 		idx_t spill_index = 0;
 		EmitSljitTypedExpressionTreeFastValueReg(compiler, expression, spill_index, context.overflows, data_hoists,
-		                                         null_exits);
-		return false;
+		                                         &null_exits);
+		return;
 	}
 	if (all_valid && no_source_selection) {
 		idx_t spill_index = 0;
 		EmitSljitTypedExpressionTreeLogicalFastValueReg(compiler, expression, spill_index, context.overflows,
-		                                                data_hoists, null_exits);
-		return false;
+		                                                data_hoists, &null_exits);
+		return;
 	}
 	if (all_valid) {
 		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_S4, 0, SLJIT_MEM1(SLJIT_S0),
 		               offsetof(SljitNativeVectorInput, source_sel_array));
 		idx_t spill_index = 0;
 		EmitSljitTypedExpressionTreeSelectedFastValueReg(compiler, expression, spill_index, context.overflows,
-		                                                 data_hoists, null_exits);
-		return false;
+		                                                 data_hoists, &null_exits);
+		return;
 	}
 	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_S4, 0, SLJIT_MEM1(SLJIT_S0),
 	               offsetof(SljitNativeVectorInput, source_sel_array));
-	idx_t slot_index = 0;
-	auto slot = EmitSljitTypedExpressionTreeValue(compiler, expression, slot_index, context.overflows);
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R3, 0, SLJIT_MEM1(SLJIT_SP), slot.valid_offset);
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_SP), slot.value_offset);
-	return true;
-}
-
-static sljit_jump *EmitSljitPerfectHashJumpIfExpressionNull(struct sljit_compiler *compiler, bool may_be_null) {
-	return may_be_null ? sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R3, 0, SLJIT_IMM, 0) : nullptr;
+	idx_t spill_index = 0;
+	EmitSljitTypedExpressionTreeNullableValueReg(compiler, expression, spill_index, context.overflows,
+	                                             SljitTypedExpressionTreeFastIndexMode::SELECTED, nullptr, null_exits);
 }
 
 vector<sljit_jump *>
@@ -65,12 +58,8 @@ EmitSljitPerfectHashPredicateSkipJumps(const SljitPerfectHashFusedUpdateEmitCont
 	if (!context.predicate) {
 		return result;
 	}
-	const auto predicate_may_be_null = EmitSljitPerfectHashExpressionTreeValue(
-	    context, *context.predicate, fast_path, all_valid, no_source_selection, predicate_data_hoists);
-	auto predicate_invalid = EmitSljitPerfectHashJumpIfExpressionNull(context.compiler, predicate_may_be_null);
-	if (predicate_invalid) {
-		result.push_back(predicate_invalid);
-	}
+	EmitSljitPerfectHashExpressionTreeValue(context, *context.predicate, fast_path, all_valid, no_source_selection,
+	                                        predicate_data_hoists, result);
 	result.push_back(sljit_emit_cmp(context.compiler, SLJIT_EQUAL, SLJIT_R2, 0, SLJIT_IMM, 0));
 	return result;
 }
@@ -166,11 +155,11 @@ void EmitSljitPerfectHashGroupLookup(const SljitPerfectHashFusedUpdateEmitContex
 	if (use_precomputed_string_offset) {
 		sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R4, 0, SLJIT_S3, 0, SLJIT_IMM, SLJIT_STRING_T_SHIFT);
 	}
-	// a group tree the fast emitters evaluate through null exits leaves the index unchanged on a NULL key
+	// a group tree whose evaluation exits on NULL leaves the index unchanged on a NULL key
 	const auto group_exits_null = [&](const SljitPerfectHashGroupPlan &group) {
-		return (options.expression_fast_path || options.expression_all_valid) &&
-		       group.expression_kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE &&
-		       !SljitTypedExpressionTreeFastPathSupported(*group.expression_tree);
+		return group.expression_kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE &&
+		       (!(options.expression_fast_path || options.expression_all_valid) ||
+		        !SljitTypedExpressionTreeFastPathSupported(*group.expression_tree));
 	};
 	if (options.check_group_validity || std::any_of(group_plans.begin(), group_plans.end(), group_exits_null)) {
 		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S4, 0, SLJIT_IMM, 0);
@@ -213,14 +202,12 @@ void EmitSljitPerfectHashGroupLookup(const SljitPerfectHashFusedUpdateEmitContex
 				sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), context.group_index_offset, SLJIT_S4, 0);
 				group_index_saved = true;
 			}
-			const auto group_may_be_null = EmitSljitPerfectHashExpressionTreeValue(
+			EmitSljitPerfectHashExpressionTreeValue(
 			    context, *group.expression_tree, options.expression_fast_path, options.expression_all_valid,
-			    options.expression_no_source_selection, options.expression_data_hoists,
-			    group_exits_null(group) ? &group_null_exits : nullptr);
+			    options.expression_no_source_selection, options.expression_data_hoists, group_null_exits);
 			if (group_index_initialized) {
 				sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S4, 0, SLJIT_MEM1(SLJIT_SP), context.group_index_offset);
 			}
-			group_is_null = EmitSljitPerfectHashJumpIfExpressionNull(compiler, group_may_be_null);
 		} else {
 			EmitLoadFusedAggregateGroupSourceIndex(compiler, group_idx, SLJIT_R1, group_index_mode,
 			                                       options.group_sel_array_base_reg);
@@ -448,12 +435,9 @@ void EmitSljitPerfectHashPayloadUpdates(const SljitPerfectHashFusedUpdateEmitCon
 				    EmitJumpIfFusedAggregateReferenceNull(compiler, payloads[payload_idx], selected, SLJIT_S3));
 			}
 		} else {
-			const auto payload_may_be_null = EmitSljitPerfectHashExpressionTreeValue(
-			    context, *payloads[payload_idx].expression_tree, options.fast_path, options.all_valid,
-			    options.no_source_selection, options.payload_data_hoists, &payload_invalid);
-			if (payload_may_be_null) {
-				payload_invalid.push_back(EmitSljitPerfectHashJumpIfExpressionNull(compiler, true));
-			}
+			EmitSljitPerfectHashExpressionTreeValue(context, *payloads[payload_idx].expression_tree, options.fast_path,
+			                                        options.all_valid, options.no_source_selection,
+			                                        options.payload_data_hoists, payload_invalid);
 		}
 		if (use_reduction) {
 			if (context.reduction_state_reg == SLJIT_S4) {

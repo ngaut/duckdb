@@ -110,7 +110,7 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeTypedExpressionTree(const 
 	// Rows whose sources are flat and valid run the fast loop; a row whose value is NULL (a NULL CASE result) clears
 	// its validity bit
 	const auto fast_loop_supported = fast_path.FastPathSupportedWithNullExits();
-	auto local_size = NumericCast<sljit_sw>(tree_plan.node_count * sizeof(sljit_sw) * 3);
+	auto local_size = SljitTypedExpressionTreeSpillSize(tree_plan.node_count);
 	// A boolean root over flat valid rows computes whole lane groups as packed masks
 	const auto simd_plan = fast_path.fast_path_supported && root.return_type.id() == LogicalTypeId::BOOLEAN
 	                           ? TryPlanSljitTypedExpressionTreeSimd(root)
@@ -229,23 +229,21 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeTypedExpressionTree(const 
 		sljit_set_label(use_generic_loop, sljit_emit_label(compiler));
 	}
 
+	// any batch: each source read through its own selection and validity
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_IMM, 0);
-	auto loop = sljit_emit_label(compiler);
-	auto done = sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_S1, 0, SLJIT_S2, 0);
-	EmitLoadSljitExpressionTreeLogicalIndex(compiler);
-	idx_t slot_index = 0;
-	auto root_slot = EmitSljitTypedExpressionTreeValue(compiler, root, slot_index, overflows);
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R3, 0, SLJIT_MEM1(SLJIT_SP), root_slot.valid_offset);
-	auto root_invalid = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R3, 0, SLJIT_IMM, 0);
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_SP), root_slot.value_offset);
-	EmitStoreSljitTypedExpressionTreeVectorResult(compiler, root, result_kind);
-	auto row_done = sljit_emit_jump(compiler, SLJIT_JUMP);
-	sljit_set_label(root_invalid, sljit_emit_label(compiler));
-	EmitSetResultRowInvalid(compiler);
-	sljit_set_label(row_done, sljit_emit_label(compiler));
-	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_S1, 0, SLJIT_S1, 0, SLJIT_IMM, 1);
-	auto repeat = sljit_emit_jump(compiler, SLJIT_JUMP);
-	sljit_set_label(repeat, loop);
+	auto generic_exits = EmitSljitRowLoop(compiler, [&]() {
+		EmitLoadSljitExpressionTreeLogicalIndex(compiler);
+		idx_t spill_index = 0;
+		vector<sljit_jump *> result_null;
+		EmitSljitTypedExpressionTreeNullableValueReg(compiler, root, spill_index, overflows,
+		                                             SljitTypedExpressionTreeFastIndexMode::SELECTED, nullptr,
+		                                             result_null);
+		EmitStoreSljitTypedExpressionTreeVectorResult(compiler, root, result_kind);
+		auto row_done = sljit_emit_jump(compiler, SLJIT_JUMP);
+		SetSljitJumpLabels(result_null, sljit_emit_label(compiler));
+		EmitSetResultRowInvalid(compiler);
+		sljit_set_label(row_done, sljit_emit_label(compiler));
+	});
 
 	auto helper_done = EmitSljitArithmeticOverflowStubs(compiler, overflows);
 
@@ -257,7 +255,7 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeTypedExpressionTree(const 
 	if (flat_nullable_done) {
 		sljit_set_label(flat_nullable_done, done_label);
 	}
-	sljit_set_label(done, done_label);
+	SetSljitJumpLabels(generic_exits, done_label);
 	for (auto jump : helper_done) {
 		sljit_set_label(jump, done_label);
 	}

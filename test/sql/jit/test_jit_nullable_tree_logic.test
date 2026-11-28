@@ -1,0 +1,327 @@
+# name: test/sql/jit/test_jit_nullable_tree_logic.test
+# description: Trees over rows with NULLs keep SQL's three-valued logic in every generated kernel (filters, projections, ungrouped, grouped and perfect-hash aggregates): NOT over a NULL boolean stays NULL, AND and OR stay NULL unless a child decides them, IS [NOT] NULL reads a NULL boolean, COALESCE passes a NULL argument to the next one and CASE takes the next branch on a NULL condition
+# group: [jit]
+
+require jit_sljit
+
+load {TEST_DIR}/jit_nullable_tree_logic.db
+
+statement ok
+CREATE TABLE t AS
+SELECT i AS id,
+       (i % 10)::INTEGER AS g,
+       CASE WHEN i % 5 = 0 THEN NULL ELSE (i % 11)::INTEGER END AS a,
+       CASE WHEN i % 7 = 0 THEN NULL ELSE (i % 13)::INTEGER END AS b,
+       CASE WHEN i % 3 = 0 THEN NULL ELSE (i % 4)::BIGINT END AS c
+FROM range(300000) t(i)
+
+statement ok
+CHECKPOINT
+
+restart
+
+query I
+SELECT count(*) FROM t WHERE NOT (a > 5 OR b < 3)
+----
+86314
+
+query I
+SELECT count(*) FROM t WHERE NOT (a > 5 AND b < 3)
+----
+242398
+
+query I
+SELECT count(*) FROM t WHERE (a > 5 OR b < 3) IS NULL
+----
+66832
+
+query I
+SELECT count(*) FROM t WHERE (a > 5 AND b < 3) IS NOT NULL
+----
+263974
+
+query I
+SELECT count(*) FROM t WHERE coalesce(a, b, c) > 4
+----
+162556
+
+query I
+SELECT count(*) FROM t WHERE CASE WHEN a > 5 THEN b ELSE c END > 2
+----
+103746
+
+query I
+SELECT count(*) FROM t WHERE NOT (a IS NULL AND b > 3)
+----
+255824
+
+query I
+SELECT count(*) FROM t WHERE NOT (NOT (a > 2) OR NOT (c < 2))
+----
+58182
+
+query I
+SELECT count(*) FROM t WHERE (a + b) * c > 20 OR c IS NULL
+----
+146741
+
+query I
+SELECT count(*) FROM t WHERE coalesce(a > 5, b < 4)
+----
+124914
+
+query I
+SELECT sum(id) FROM t WHERE NOT (a > 5 OR b < 3) AND c IS NOT NULL
+----
+8631164110
+
+query II
+SELECT sum(CASE WHEN NOT (a > 5 OR b < 3) THEN 1 ELSE 0 END), sum(CASE WHEN (a > 5 OR b < 3) IS NULL THEN 1 ELSE 0 END) FROM t
+----
+86314	66832
+
+query III
+SELECT sum(coalesce(a, b, c)), sum(coalesce(a, b) + c), count(coalesce(a, c)) FROM t
+----
+1517127	1297121	280000
+
+query II
+SELECT sum(CASE WHEN a > b THEN NULL ELSE c END), count(CASE WHEN a > b THEN NULL ELSE c END) FROM t
+----
+220879	147252
+
+query I
+SELECT sum(coalesce(a, b)) FROM t WHERE NOT (a > 5 AND c < 2)
+----
+721018
+
+query II
+SELECT sum(a + b) FILTER (WHERE NOT (a > 3 OR c = 1)), count(*) FILTER (WHERE (a < 2 OR b > 9) IS NULL) FROM t
+----
+280531	76184
+
+query IIII
+SELECT g, sum(coalesce(a, b, c)), count(CASE WHEN NOT (a > 5 OR b < 3) THEN 1 END), sum(CASE WHEN (a > 4 AND b > 4) IS NULL THEN c END) FROM t GROUP BY g ORDER BY g
+----
+0	157140	0	13408
+1	149996	10789	3116
+2	149988	10790	1560
+3	149991	10791	3119
+4	149994	10790	1558
+5	160000	0	26812
+6	150000	10790	1558
+7	150003	10787	3116
+8	150006	10788	1558
+9	150009	10789	3119
+
+query II
+SELECT g, sum(coalesce(a, b)) FROM t WHERE NOT (a > 5 OR b < 3) GROUP BY g ORDER BY g
+----
+1	26972
+2	26973
+3	26974
+4	26975
+6	26979
+7	26970
+8	26970
+9	26970
+
+query III
+SELECT g, count(*) FILTER (WHERE NOT (a > 2 AND c > 1)), sum(a * c) FILTER (WHERE (b < 6 OR c = 0) IS NOT NULL) FROM t GROUP BY g ORDER BY g
+----
+0	10000	NULL
+1	15454	171418
+2	15456	85694
+3	15454	171420
+4	15456	85704
+5	10000	NULL
+6	15455	85704
+7	15455	171431
+8	15453	85722
+9	15455	171419
+
+query III
+SELECT coalesce(a, b, c) % 5 AS k, count(*), sum(c) FROM t GROUP BY k ORDER BY k NULLS LAST
+----
+0	78749	77311
+1	56933	56937
+2	56937	58373
+3	52977	55835
+4	51546	51544
+NULL	2858	NULL
+
+query IIII
+SELECT sum(x), count(x), sum(y), count(y) FROM (SELECT coalesce(a, b) + 1 AS x, NOT (a > 5 OR b < 3) AS y0, CASE WHEN NOT (a > 5 OR b < 3) THEN 1 END AS y FROM t)
+----
+1799982	291428	86314	86314
+
+query II
+SELECT count(*), count(y) FROM (SELECT NOT (a > 5 OR b < 3) AS y FROM t) WHERE y
+----
+86314	86314
+
+query IIIII
+SELECT id, NOT (a > 5 OR b < 3), (a > 5 AND b < 3) IS NULL, coalesce(a, b, c), CASE WHEN a > b THEN NULL ELSE c END FROM t WHERE id < 40 ORDER BY id
+----
+0	NULL	true	NULL	NULL
+1	false	false	1	1
+2	false	false	2	2
+3	true	false	3	NULL
+4	true	false	4	0
+5	NULL	false	5	1
+6	false	false	6	NULL
+7	false	true	7	3
+8	false	false	8	0
+9	false	false	9	NULL
+10	NULL	false	10	2
+11	true	false	0	3
+12	true	false	1	NULL
+13	false	false	2	NULL
+14	NULL	false	3	2
+15	false	true	2	NULL
+16	true	false	5	NULL
+17	false	false	6	NULL
+18	false	false	7	NULL
+19	false	false	8	NULL
+20	NULL	false	7	0
+21	false	true	10	NULL
+22	true	false	0	2
+23	true	false	1	3
+24	true	false	2	NULL
+25	NULL	false	12	1
+26	false	false	4	NULL
+27	false	false	5	NULL
+28	false	true	6	0
+29	false	false	7	NULL
+30	NULL	false	4	NULL
+31	false	false	9	NULL
+32	false	false	10	NULL
+33	true	false	0	NULL
+34	true	false	1	2
+35	NULL	true	3	3
+36	true	false	3	NULL
+37	true	false	4	1
+38	true	false	5	2
+39	false	false	6	NULL
+
+query I
+SELECT count(*) FROM t WHERE NOT CASE WHEN a > 5 THEN b < 3 ELSE c = 1 END
+----
+167384
+
+query I
+SELECT count(*) FROM t WHERE NOT coalesce(a > 5, b < 4)
+----
+166514
+
+query I
+SELECT count(*) FROM t WHERE NOT coalesce(a > 5 OR b < 3, c = 1)
+----
+119731
+
+query I
+SELECT count(*) FROM t WHERE coalesce(a > 5 AND b < 9, c = 1 OR b > 10)
+----
+74695
+
+query II
+SELECT sum(CASE WHEN NOT coalesce(a > 5 OR b < 3, c = 1) THEN id END), sum(CASE WHEN coalesce(a > 5 AND b > 3, NOT (c = 1)) THEN id END) FROM t
+----
+17959894997	14192919307
+
+query I
+SELECT sum(CASE WHEN (CASE WHEN a > 2 THEN b > 4 END OR c = 0) IS NULL THEN id END) FROM t
+----
+21675871701
+
+query III
+SELECT g, count(*) FILTER (WHERE NOT CASE WHEN a > b THEN c = 1 END), sum(id) FILTER (WHERE coalesce(a < 3 OR b > 9, c > 1)) FROM t GROUP BY g ORDER BY g
+----
+0	0	2093462640
+1	3297	2030241947
+2	6592	2030091986
+3	3298	2030842661
+4	6594	2030392664
+5	0	2093612680
+6	6593	2030692462
+7	3296	2030842712
+8	6594	2030392198
+9	3296	2030242206
+
+query II
+SELECT g, sum(id) FROM t WHERE NOT coalesce(a > 4 AND c = 2, b < 5) GROUP BY g ORDER BY g
+----
+0	3082097810
+1	4113053892
+2	3295174560
+3	4113053913
+4	3295655100
+5	3791198775
+6	3295535040
+7	4113353997
+8	3295114984
+9	4112753580
+
+query IIII
+SELECT id, coalesce(a > 5 OR b < 3, c = 1), NOT CASE WHEN a > 5 THEN b < 3 ELSE c = 1 END, (CASE WHEN a > 2 THEN b > 4 END OR c = 0) FROM t WHERE id < 60 ORDER BY id
+----
+0	NULL	NULL	NULL
+1	true	false	NULL
+2	true	true	NULL
+3	false	NULL	NULL
+4	false	true	true
+5	true	false	NULL
+6	true	true	true
+7	true	NULL	NULL
+8	true	true	true
+9	true	true	true
+10	false	true	NULL
+11	false	true	NULL
+12	false	NULL	NULL
+13	true	false	NULL
+14	false	true	NULL
+15	true	NULL	NULL
+16	false	true	true
+17	true	true	false
+18	true	true	true
+19	true	true	true
+20	false	true	true
+21	true	NULL	NULL
+22	false	true	NULL
+23	false	true	NULL
+24	false	NULL	NULL
+25	true	false	NULL
+26	true	true	false
+27	true	NULL	NULL
+28	true	NULL	true
+29	true	true	false
+30	NULL	NULL	NULL
+31	true	true	true
+32	true	true	true
+33	false	NULL	NULL
+34	false	true	NULL
+35	false	true	NULL
+36	false	NULL	true
+37	false	false	true
+38	false	true	true
+39	true	false	NULL
+40	true	true	true
+41	true	false	false
+42	true	NULL	NULL
+43	true	true	false
+44	false	true	true
+45	NULL	NULL	NULL
+46	false	true	NULL
+47	false	true	true
+48	false	NULL	true
+49	true	false	NULL
+50	false	true	NULL
+51	true	true	true
+52	true	false	true
+53	true	false	false
+54	true	false	NULL
+55	false	true	NULL
+56	false	true	true
+57	false	NULL	NULL
+58	false	true	true
+59	false	true	true

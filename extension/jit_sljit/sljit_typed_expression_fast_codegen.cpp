@@ -457,7 +457,7 @@ EmitSljitTypedExpressionTreeFastValueRegInternal(struct sljit_compiler *compiler
 static vector<sljit_jump *> EmitSljitTypedExpressionTreeFastJumpsInternal(
     struct sljit_compiler *compiler, const ExecutionExpressionIR &node, bool when, idx_t &spill_index,
     vector<SljitArithmeticOverflowSite> &overflows, SljitTypedExpressionTreeFastIndexMode index_mode,
-    const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists, bool null_rows);
+    const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists);
 
 //! year() of a column's date into R2, through the scratch registers R0-R4; an infinite date leaves through a null
 //! exit. A compress around it subtracts its constant
@@ -513,13 +513,13 @@ static void EmitSljitTypedExpressionTreeFastNullExitValueReg(
 		const bool last = child_idx + 2 == node.children.size();
 		if (is_null(value)) {
 			// a true condition leaves for the null exit, a false one falls through to the next branch
-			auto condition_true = EmitSljitTypedExpressionTreeFastJumpsInternal(
-			    compiler, condition, true, spill_index, overflows, index_mode, data_hoists, false);
+			auto condition_true = EmitSljitTypedExpressionTreeFastJumpsInternal(compiler, condition, true, spill_index,
+			                                                                    overflows, index_mode, data_hoists);
 			null_exits.insert(null_exits.end(), condition_true.begin(), condition_true.end());
 			continue;
 		}
 		auto condition_false = EmitSljitTypedExpressionTreeFastJumpsInternal(compiler, condition, false, spill_index,
-		                                                                     overflows, index_mode, data_hoists, false);
+		                                                                     overflows, index_mode, data_hoists);
 		if (last && is_null(*node.else_node)) {
 			// a NULL ELSE: a false last condition leaves for the null exit directly
 			null_exits.insert(null_exits.end(), condition_false.begin(), condition_false.end());
@@ -640,7 +640,7 @@ EmitSljitTypedExpressionTreeFastLeafJumps(struct sljit_compiler *compiler, const
 static vector<sljit_jump *> EmitSljitTypedExpressionTreeFastJumpsInternal(
     struct sljit_compiler *compiler, const ExecutionExpressionIR &node, bool when, idx_t &spill_index,
     vector<SljitArithmeticOverflowSite> &overflows, SljitTypedExpressionTreeFastIndexMode index_mode,
-    const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists, bool null_rows) {
+    const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists) {
 	if (node.kind == ExecutionExpressionIRKind::CONJUNCTION && !node.children.empty()) {
 		// the outcome one child decides alone: true for OR, false for AND
 		const bool decisive = node.conjunction_op == ExecutionExpressionConjunctionOp::OR;
@@ -648,13 +648,12 @@ static vector<sljit_jump *> EmitSljitTypedExpressionTreeFastJumpsInternal(
 		const auto last = node.children.size() - 1;
 		for (idx_t child_idx = 0; child_idx < last; child_idx++) {
 			auto child = EmitSljitTypedExpressionTreeFastJumpsInternal(compiler, *node.children[child_idx], decisive,
-			                                                           spill_index, overflows, index_mode, data_hoists,
-			                                                           null_rows);
+			                                                           spill_index, overflows, index_mode, data_hoists);
 			decided.insert(decided.end(), child.begin(), child.end());
 		}
 		// every child before the last left the outcome open: the last child's outcome is the conjunction's
 		auto result = EmitSljitTypedExpressionTreeFastJumpsInternal(compiler, *node.children[last], when, spill_index,
-		                                                            overflows, index_mode, data_hoists, null_rows);
+		                                                            overflows, index_mode, data_hoists);
 		if (when == decisive) {
 			result.insert(result.end(), decided.begin(), decided.end());
 		} else {
@@ -662,43 +661,326 @@ static vector<sljit_jump *> EmitSljitTypedExpressionTreeFastJumpsInternal(
 		}
 		return result;
 	}
-	if (!null_rows) {
-		return EmitSljitTypedExpressionTreeFastLeafJumps(compiler, node, when, spill_index, overflows, index_mode,
-		                                                 data_hoists);
-	}
-	// a null-strict leaf with a NULL source is NULL, which the AND and OR above it decide as FALSE
+	return EmitSljitTypedExpressionTreeFastLeafJumps(compiler, node, when, spill_index, overflows, index_mode,
+	                                                 data_hoists);
+}
+
+//===--------------------------------------------------------------------===//
+// Rows whose sources may hold NULLs
+//===--------------------------------------------------------------------===//
+// A null-strict subtree is NULL exactly when one of its sources is: its sources' validity is tested before it runs,
+// while no value is live in a register (the test clobbers R0-R2), and it then runs as on rows without NULLs. The
+// nodes that read NULL (COALESCE, CASE, IS [NOT] NULL, AND, OR, NOT) route each outcome with jumps. A binary node whose
+// right operand is a leaf keeps its left value in a register while it reads the right one, so a strict leaf right
+// operand is tested before the left one runs; any other right operand runs with the left one spilled.
+
+//! The outcomes of a boolean at a row under three-valued logic
+struct SljitNullableBoolJumps {
+	vector<sljit_jump *> true_jumps;
+	vector<sljit_jump *> false_jumps;
+	vector<sljit_jump *> null_jumps;
+};
+
+static SljitNullableBoolJumps EmitSljitTypedExpressionTreeNullableBool(
+    struct sljit_compiler *compiler, const ExecutionExpressionIR &node, idx_t &spill_index,
+    vector<SljitArithmeticOverflowSite> &overflows, SljitTypedExpressionTreeFastIndexMode index_mode,
+    const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists, bool null_as_false, bool fallthrough);
+
+static void
+EmitSljitTypedExpressionTreeNullableSourceChecks(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
+                                                 SljitTypedExpressionTreeFastIndexMode index_mode,
+                                                 const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists,
+                                                 vector<sljit_jump *> &null_exits) {
 	vector<idx_t> sources;
 	CollectSljitTypedExpressionTreeReferences(node, sources);
-	auto emit_null_jumps = [&]() {
-		vector<sljit_jump *> null_jumps;
-		for (auto source_index : sources) {
-			null_jumps.push_back(
-			    EmitJumpIfSljitTypedExpressionTreeFastSourceNull(compiler, source_index, index_mode, data_hoists));
-		}
-		return null_jumps;
-	};
-	if (SljitTypedExpressionTreeEvaluatesAnyBits(node)) {
-		// a NULL row's leftover value decides FALSE rightly, so only a row the leaf accepts tests its sources
-		auto rejected = EmitSljitTypedExpressionTreeFastLeafJumps(compiler, node, false, spill_index, overflows,
-		                                                          index_mode, data_hoists);
-		auto null_jumps = emit_null_jumps();
-		rejected.insert(rejected.end(), null_jumps.begin(), null_jumps.end());
-		if (!when) {
-			return rejected;
-		}
-		vector<sljit_jump *> accepted {sljit_emit_jump(compiler, SLJIT_JUMP)};
-		SetSljitJumpLabels(rejected, sljit_emit_label(compiler));
-		return accepted;
+	for (auto source_index : sources) {
+		null_exits.push_back(
+		    EmitJumpIfSljitTypedExpressionTreeFastSourceNull(compiler, source_index, index_mode, data_hoists));
 	}
-	auto null_jumps = emit_null_jumps();
-	auto result = EmitSljitTypedExpressionTreeFastLeafJumps(compiler, node, when, spill_index, overflows, index_mode,
-	                                                        data_hoists);
-	if (when) {
-		SetSljitJumpLabels(null_jumps, sljit_emit_label(compiler));
-	} else {
-		result.insert(result.end(), null_jumps.begin(), null_jumps.end());
+}
+
+static bool SljitTypedExpressionTreeNullableIsStrict(const ExecutionExpressionIR &node) {
+	return node.kind != ExecutionExpressionIRKind::CONJUNCTION && SljitTypedExpressionTreeIsNullStrict(node);
+}
+
+static void EmitSljitTypedExpressionTreeNullableValueRegInternal(
+    struct sljit_compiler *compiler, const ExecutionExpressionIR &node, idx_t &spill_index,
+    vector<SljitArithmeticOverflowSite> &overflows, SljitTypedExpressionTreeFastIndexMode index_mode,
+    const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists, vector<sljit_jump *> &null_exits);
+
+//! A binary node's operands at a row with NULLs: either operand's NULL leaves through null_exits
+static SljitTypedExpressionTreeFastOperands EmitSljitTypedExpressionTreeNullableBinaryOperands(
+    struct sljit_compiler *compiler, const ExecutionExpressionIR &node, idx_t &spill_index,
+    vector<SljitArithmeticOverflowSite> &overflows, SljitTypedExpressionTreeFastIndexMode index_mode,
+    const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists, vector<sljit_jump *> &null_exits) {
+	auto &right = *node.right;
+	// a strict leaf right operand is read while the left value is live: its sources are tested first
+	const bool right_beside_left =
+	    SljitTypedExpressionTreeNullableIsStrict(right) &&
+	    (SljitTypedExpressionTreeFastIsLeafBinary(right) || SljitTypedExpressionTreeFastIsLeaf(right));
+	if (right_beside_left) {
+		EmitSljitTypedExpressionTreeNullableSourceChecks(compiler, right, index_mode, data_hoists, null_exits);
+	}
+	EmitSljitTypedExpressionTreeNullableValueRegInternal(compiler, *node.left, spill_index, overflows, index_mode,
+	                                                     data_hoists, null_exits);
+	if (right_beside_left && SljitTypedExpressionTreeFastIsLeafBinary(right)) {
+		EmitSljitTypedExpressionTreeFastLeafBinaryReg(compiler, right, SLJIT_R4, index_mode, overflows, data_hoists);
+		return {SLJIT_R2, SLJIT_R4};
+	}
+	if (right_beside_left) {
+		if (!SljitTypedExpressionTreeFastRightIsImmediate(node)) {
+			EmitSljitTypedExpressionTreeFastLeafReg(compiler, right, SLJIT_R4, index_mode, data_hoists);
+		}
+		return {SLJIT_R2, SLJIT_R4};
+	}
+	auto left_offset = NumericCast<sljit_sw>(spill_index++ * sizeof(sljit_sw));
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), left_offset, SLJIT_R2, 0);
+	EmitSljitTypedExpressionTreeNullableValueRegInternal(compiler, right, spill_index, overflows, index_mode,
+	                                                     data_hoists, null_exits);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R4, 0, SLJIT_MEM1(SLJIT_SP), left_offset);
+	return {SLJIT_R4, SLJIT_R2};
+}
+
+static void EmitSljitTypedExpressionTreeNullableValueRegInternal(
+    struct sljit_compiler *compiler, const ExecutionExpressionIR &node, idx_t &spill_index,
+    vector<SljitArithmeticOverflowSite> &overflows, SljitTypedExpressionTreeFastIndexMode index_mode,
+    const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists, vector<sljit_jump *> &null_exits) {
+	if (SljitTypedExpressionTreeNullableIsStrict(node)) {
+		EmitSljitTypedExpressionTreeNullableSourceChecks(compiler, node, index_mode, data_hoists, null_exits);
+		EmitSljitTypedExpressionTreeFastNullExitValueReg(compiler, node, spill_index, overflows, index_mode,
+		                                                 data_hoists, null_exits);
+		return;
+	}
+	switch (node.kind) {
+	case ExecutionExpressionIRKind::CONSTANT:
+		D_ASSERT(node.constant.IsNull());
+		null_exits.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
+		return;
+	case ExecutionExpressionIRKind::COALESCE: {
+		// a NULL argument passes the row to the next one; the last one's NULL is the result's
+		vector<sljit_jump *> done;
+		const auto last = node.children.size() - 1;
+		for (idx_t child_idx = 0; child_idx < last; child_idx++) {
+			vector<sljit_jump *> child_null;
+			EmitSljitTypedExpressionTreeNullableValueRegInternal(compiler, *node.children[child_idx], spill_index,
+			                                                     overflows, index_mode, data_hoists, child_null);
+			done.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
+			SetSljitJumpLabels(child_null, sljit_emit_label(compiler));
+		}
+		EmitSljitTypedExpressionTreeNullableValueRegInternal(compiler, *node.children[last], spill_index, overflows,
+		                                                     index_mode, data_hoists, null_exits);
+		SetSljitJumpLabels(done, sljit_emit_label(compiler));
+		return;
+	}
+	case ExecutionExpressionIRKind::CASE: {
+		// a condition that is NULL is not true: the row takes the next branch
+		vector<sljit_jump *> done;
+		for (idx_t child_idx = 0; child_idx < node.children.size(); child_idx += 2) {
+			auto condition = EmitSljitTypedExpressionTreeNullableBool(compiler, *node.children[child_idx], spill_index,
+			                                                          overflows, index_mode, data_hoists, true, true);
+			EmitSljitTypedExpressionTreeNullableValueRegInternal(compiler, *node.children[child_idx + 1], spill_index,
+			                                                     overflows, index_mode, data_hoists, null_exits);
+			done.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
+			SetSljitJumpLabels(condition.false_jumps, sljit_emit_label(compiler));
+		}
+		EmitSljitTypedExpressionTreeNullableValueRegInternal(compiler, *node.else_node, spill_index, overflows,
+		                                                     index_mode, data_hoists, null_exits);
+		SetSljitJumpLabels(done, sljit_emit_label(compiler));
+		return;
+	}
+	case ExecutionExpressionIRKind::CAST:
+		EmitSljitTypedExpressionTreeNullableValueRegInternal(compiler, *node.left, spill_index, overflows, index_mode,
+		                                                     data_hoists, null_exits);
+		if (SljitTypedExpressionTreeIsInt32Node(*node.left)) {
+			sljit_emit_op1(compiler, SLJIT_MOV_S32, SLJIT_R2, 0, SLJIT_R2, 0);
+		}
+		if (SljitTypedExpressionTreeIsDoubleNode(node)) {
+			EmitSljitTypedExpressionTreeConvertToDouble(compiler, *node.left, SLJIT_R2);
+		}
+		return;
+	case ExecutionExpressionIRKind::UNARY:
+		if (node.unary_op == ExecutionExpressionUnaryOp::NEGATE) {
+			EmitSljitTypedExpressionTreeNullableValueRegInternal(compiler, *node.left, spill_index, overflows,
+			                                                     index_mode, data_hoists, null_exits);
+			EmitSljitTypedExpressionTreeNegate(compiler, node, SLJIT_R2, overflows);
+			return;
+		}
+		break;
+	case ExecutionExpressionIRKind::BINARY:
+		if (!SljitTypedExpressionTreeComparisonSupported(node.binary_op)) {
+			auto operands = EmitSljitTypedExpressionTreeNullableBinaryOperands(compiler, node, spill_index, overflows,
+			                                                                   index_mode, data_hoists, null_exits);
+			EmitSljitTypedExpressionTreeFastBinaryOpReg(compiler, node, operands.left, operands.right, SLJIT_R2,
+			                                            overflows, data_hoists);
+			return;
+		}
+		break;
+	case ExecutionExpressionIRKind::INTRINSIC:
+		D_ASSERT(node.intrinsic == ExecutionExpressionIntrinsicKind::INTEGRAL_COMPRESS);
+		EmitSljitTypedExpressionTreeNullableValueRegInternal(compiler, *node.children[0], spill_index, overflows,
+		                                                     index_mode, data_hoists, null_exits);
+		sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_IMM,
+		               NumericCast<sljit_sw>(SljitTypedExpressionTreeConstantValue(*node.children[1])));
+		return;
+	default:
+		break;
+	}
+	// a boolean: its outcome as 1 or 0
+	auto outcome = EmitSljitTypedExpressionTreeNullableBool(compiler, node, spill_index, overflows, index_mode,
+	                                                        data_hoists, false, true);
+	null_exits.insert(null_exits.end(), outcome.null_jumps.begin(), outcome.null_jumps.end());
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM, 1);
+	auto done = sljit_emit_jump(compiler, SLJIT_JUMP);
+	SetSljitJumpLabels(outcome.false_jumps, sljit_emit_label(compiler));
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM, 0);
+	sljit_set_label(done, sljit_emit_label(compiler));
+}
+
+//! The jumps for each outcome of a boolean, where the outcome `fallthrough` names may also run on past the emitted code
+//! (its jumps are left for the caller). null_as_false: the consumer reads NULL as false (a filter, a CASE condition),
+//! which AND and OR pass to their children unchanged; NOT does not, so its child keeps NULL apart
+static SljitNullableBoolJumps EmitSljitTypedExpressionTreeNullableBoolOutcomes(
+    struct sljit_compiler *compiler, const ExecutionExpressionIR &node, idx_t &spill_index,
+    vector<SljitArithmeticOverflowSite> &overflows, SljitTypedExpressionTreeFastIndexMode index_mode,
+    const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists, bool null_as_false, bool fallthrough) {
+	SljitNullableBoolJumps result;
+	auto outcome_jumps = [&](bool outcome) -> vector<sljit_jump *> & {
+		return outcome ? result.true_jumps : result.false_jumps;
+	};
+	auto jump_unless_fallthrough = [&](bool outcome) {
+		if (outcome != fallthrough) {
+			outcome_jumps(outcome).push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
+		}
+	};
+	if (SljitTypedExpressionTreeNullableIsStrict(node)) {
+		if (null_as_false && SljitTypedExpressionTreeEvaluatesAnyBits(node)) {
+			// a NULL row's leftover value decides FALSE rightly, so only a row the node accepts tests its sources
+			result.false_jumps = EmitSljitTypedExpressionTreeFastJumpsInternal(compiler, node, false, spill_index,
+			                                                                   overflows, index_mode, data_hoists);
+			EmitSljitTypedExpressionTreeNullableSourceChecks(compiler, node, index_mode, data_hoists,
+			                                                 result.null_jumps);
+			jump_unless_fallthrough(true);
+			return result;
+		}
+		EmitSljitTypedExpressionTreeNullableSourceChecks(compiler, node, index_mode, data_hoists, result.null_jumps);
+		outcome_jumps(!fallthrough) = EmitSljitTypedExpressionTreeFastJumpsInternal(
+		    compiler, node, !fallthrough, spill_index, overflows, index_mode, data_hoists);
+		return result;
+	}
+	switch (node.kind) {
+	case ExecutionExpressionIRKind::CONSTANT:
+		D_ASSERT(node.constant.IsNull());
+		result.null_jumps.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
+		return result;
+	case ExecutionExpressionIRKind::CONJUNCTION: {
+		// a child's decisive outcome decides the conjunction: false for AND, true for OR. A NULL child leaves it NULL
+		// unless a later child decides it, so a consumer that keeps NULL apart notes it in a spill slot
+		const bool decisive = node.conjunction_op == ExecutionExpressionConjunctionOp::OR;
+		const bool tracks_null = !null_as_false;
+		sljit_sw saw_null_offset = 0;
+		if (tracks_null) {
+			saw_null_offset = NumericCast<sljit_sw>(spill_index++ * sizeof(sljit_sw));
+			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), saw_null_offset, SLJIT_IMM, 0);
+		}
+		const auto last = node.children.size() - 1;
+		for (idx_t child_idx = 0; child_idx <= last; child_idx++) {
+			// an undecided child falls through to the next one; the last decides alone unless a NULL was seen
+			const bool child_fallthrough = child_idx == last && !tracks_null ? fallthrough : !decisive;
+			auto child =
+			    EmitSljitTypedExpressionTreeNullableBool(compiler, *node.children[child_idx], spill_index, overflows,
+			                                             index_mode, data_hoists, null_as_false, child_fallthrough);
+			result.true_jumps.insert(result.true_jumps.end(), child.true_jumps.begin(), child.true_jumps.end());
+			result.false_jumps.insert(result.false_jumps.end(), child.false_jumps.begin(), child.false_jumps.end());
+			if (!child.null_jumps.empty()) {
+				D_ASSERT(tracks_null);
+				auto undecided = sljit_emit_jump(compiler, SLJIT_JUMP);
+				SetSljitJumpLabels(child.null_jumps, sljit_emit_label(compiler));
+				sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), saw_null_offset, SLJIT_IMM, 1);
+				sljit_set_label(undecided, sljit_emit_label(compiler));
+			}
+		}
+		if (tracks_null) {
+			result.null_jumps.push_back(
+			    sljit_emit_cmp(compiler, SLJIT_NOT_EQUAL, SLJIT_MEM1(SLJIT_SP), saw_null_offset, SLJIT_IMM, 0));
+			jump_unless_fallthrough(!decisive);
+		}
+		return result;
+	}
+	case ExecutionExpressionIRKind::UNARY:
+		if (node.unary_op == ExecutionExpressionUnaryOp::NOT) {
+			auto child = EmitSljitTypedExpressionTreeNullableBool(compiler, *node.left, spill_index, overflows,
+			                                                      index_mode, data_hoists, false, !fallthrough);
+			result.true_jumps = std::move(child.false_jumps);
+			result.false_jumps = std::move(child.true_jumps);
+			result.null_jumps = std::move(child.null_jumps);
+			return result;
+		}
+		if (node.unary_op == ExecutionExpressionUnaryOp::IS_NULL ||
+		    node.unary_op == ExecutionExpressionUnaryOp::IS_NOT_NULL) {
+			const bool is_null = node.unary_op == ExecutionExpressionUnaryOp::IS_NULL;
+			auto &on_null = outcome_jumps(is_null);
+			EmitSljitTypedExpressionTreeNullableValueRegInternal(compiler, *node.left, spill_index, overflows,
+			                                                     index_mode, data_hoists, on_null);
+			jump_unless_fallthrough(!is_null);
+			return result;
+		}
+		break;
+	case ExecutionExpressionIRKind::BINARY:
+		if (SljitTypedExpressionTreeComparisonSupported(node.binary_op)) {
+			auto operands = EmitSljitTypedExpressionTreeNullableBinaryOperands(
+			    compiler, node, spill_index, overflows, index_mode, data_hoists, result.null_jumps);
+			const auto condition =
+			    EmitSljitTypedExpressionTreeFastCompareFlags(compiler, node, operands.left, operands.right);
+			outcome_jumps(!fallthrough).push_back(sljit_emit_jump(compiler, fallthrough ? condition ^ 1 : condition));
+			return result;
+		}
+		break;
+	default:
+		break;
+	}
+	// a boolean value (a CASE, a COALESCE): its NULL leaves through the null jumps
+	EmitSljitTypedExpressionTreeNullableValueRegInternal(compiler, node, spill_index, overflows, index_mode,
+	                                                     data_hoists, result.null_jumps);
+	outcome_jumps(!fallthrough)
+	    .push_back(sljit_emit_cmp(compiler, fallthrough ? SLJIT_EQUAL : SLJIT_NOT_EQUAL, SLJIT_R2, 0, SLJIT_IMM, 0));
+	return result;
+}
+
+static SljitNullableBoolJumps EmitSljitTypedExpressionTreeNullableBool(
+    struct sljit_compiler *compiler, const ExecutionExpressionIR &node, idx_t &spill_index,
+    vector<SljitArithmeticOverflowSite> &overflows, SljitTypedExpressionTreeFastIndexMode index_mode,
+    const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists, bool null_as_false, bool fallthrough) {
+	auto result = EmitSljitTypedExpressionTreeNullableBoolOutcomes(compiler, node, spill_index, overflows, index_mode,
+	                                                               data_hoists, null_as_false, fallthrough);
+	if (null_as_false) {
+		result.false_jumps.insert(result.false_jumps.end(), result.null_jumps.begin(), result.null_jumps.end());
+		result.null_jumps.clear();
+	}
+	auto &continuing = fallthrough ? result.true_jumps : result.false_jumps;
+	if (!continuing.empty()) {
+		SetSljitJumpLabels(continuing, sljit_emit_label(compiler));
+		continuing.clear();
 	}
 	return result;
+}
+
+void EmitSljitTypedExpressionTreeNullableValueReg(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
+                                                  idx_t &spill_index, vector<SljitArithmeticOverflowSite> &overflows,
+                                                  SljitTypedExpressionTreeFastIndexMode index_mode,
+                                                  const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists,
+                                                  vector<sljit_jump *> &null_exits) {
+	EmitSljitTypedExpressionTreeNullableValueRegInternal(compiler, node, spill_index, overflows, index_mode,
+	                                                     data_hoists, null_exits);
+}
+
+vector<sljit_jump *>
+EmitSljitTypedExpressionTreeNullableJumps(struct sljit_compiler *compiler, const ExecutionExpressionIR &node, bool when,
+                                          idx_t &spill_index, vector<SljitArithmeticOverflowSite> &overflows,
+                                          SljitTypedExpressionTreeFastIndexMode index_mode,
+                                          const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists) {
+	auto outcome = EmitSljitTypedExpressionTreeNullableBool(compiler, node, spill_index, overflows, index_mode,
+	                                                        data_hoists, true, !when);
+	return std::move(when ? outcome.true_jumps : outcome.false_jumps);
 }
 
 vector<sljit_jump *>
@@ -707,16 +989,7 @@ EmitSljitTypedExpressionTreeFastJumps(struct sljit_compiler *compiler, const Exe
                                       SljitTypedExpressionTreeFastIndexMode index_mode,
                                       const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists) {
 	return EmitSljitTypedExpressionTreeFastJumpsInternal(compiler, node, when, spill_index, overflows, index_mode,
-	                                                     data_hoists, false);
-}
-
-vector<sljit_jump *> EmitSljitTypedExpressionTreeNullableFastJumps(
-    struct sljit_compiler *compiler, const ExecutionExpressionIR &node, bool when, idx_t &spill_index,
-    vector<SljitArithmeticOverflowSite> &overflows, SljitTypedExpressionTreeFastIndexMode index_mode,
-    const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists) {
-	D_ASSERT(SljitTypedExpressionTreeNullDecidesFalse(node));
-	return EmitSljitTypedExpressionTreeFastJumpsInternal(compiler, node, when, spill_index, overflows, index_mode,
-	                                                     data_hoists, true);
+	                                                     data_hoists);
 }
 
 vector<sljit_jump *>

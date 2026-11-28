@@ -84,7 +84,7 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeGroupedFusedTypedExpressio
 		return nullptr;
 	}
 
-	const auto state_ptr_offset = NumericCast<sljit_sw>(codegen_plan.tree_node_count * sizeof(sljit_sw) * 3);
+	const auto state_ptr_offset = SljitTypedExpressionTreeSpillSize(codegen_plan.tree_node_count);
 	const auto logical_index_offset = state_ptr_offset + NumericCast<sljit_sw>(sizeof(sljit_sw));
 	const auto shared_value_offset = logical_index_offset + NumericCast<sljit_sw>(sizeof(sljit_sw));
 	const auto local_size =
@@ -252,12 +252,10 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeGroupedFusedTypedExpressio
 				payload_skip_jumps.push_back(source_is_null);
 			}
 		} else {
-			idx_t payload_slot_index = 0;
-			auto payload_slot =
-			    EmitSljitTypedExpressionTreeValue(compiler, *payload.expression_tree, payload_slot_index, overflows);
-			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R3, 0, SLJIT_MEM1(SLJIT_SP), payload_slot.valid_offset);
-			payload_skip_jumps.push_back(sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R3, 0, SLJIT_IMM, 0));
-			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_SP), payload_slot.value_offset);
+			idx_t spill_index = 0;
+			EmitSljitTypedExpressionTreeNullableValueReg(compiler, *payload.expression_tree, spill_index, overflows,
+			                                             SljitTypedExpressionTreeFastIndexMode::SELECTED, nullptr,
+			                                             payload_skip_jumps);
 		}
 
 		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_S3, 0, SLJIT_MEM1(SLJIT_SP), state_ptr_offset);

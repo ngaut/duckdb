@@ -31,11 +31,6 @@ struct SljitArithmeticOverflowSite {
 	vector<sljit_jump *> jumps;
 };
 
-struct SljitTypedExpressionTreeSlot {
-	sljit_sw value_offset;
-	sljit_sw valid_offset;
-};
-
 //! An sljit operand pair: a register, a stack slot, or an immediate. A chunk-local value a kernel loop carries from
 //! row to row lives in a register, or a stack slot when the kernel has none free: a register never waits on the
 //! store-to-load round trip a stack slot adds to every row.
@@ -113,14 +108,11 @@ void EmitSljitLogicalSelectionHoist(struct sljit_compiler *compiler, sljit_sw sl
 //! SLJIT_S3 = the logical row of loop row SLJIT_S1, through the selection EmitSljitLogicalSelectionHoist stored
 void EmitLoadSljitHoistedLogicalIndex(struct sljit_compiler *compiler, sljit_sw slot_offset);
 enum class SljitTypedExpressionTreeFastIndexMode : uint8_t { FLAT, LOGICAL, SELECTED };
+//! The stack bytes from SP that evaluating trees of node_count nodes in all spills: a node spills at most one word
+inline sljit_sw SljitTypedExpressionTreeSpillSize(idx_t node_count) {
+	return NumericCast<sljit_sw>(node_count * sizeof(sljit_sw));
+}
 
-SljitTypedExpressionTreeSlot AllocateSljitTypedExpressionTreeSlot(idx_t &slot_index);
-void EmitStoreSljitTypedExpressionTreeSlot(struct sljit_compiler *compiler, const SljitTypedExpressionTreeSlot &slot,
-                                           sljit_s32 value_reg, sljit_s32 valid_reg);
-void EmitCopySljitTypedExpressionTreeSlot(struct sljit_compiler *compiler, const SljitTypedExpressionTreeSlot &source,
-                                          const SljitTypedExpressionTreeSlot &target);
-void EmitStoreSljitTypedExpressionTreeBool(struct sljit_compiler *compiler, const SljitTypedExpressionTreeSlot &slot,
-                                           bool value);
 int64_t SljitTypedExpressionTreeConstantValue(const ExecutionExpressionIR &node);
 //! The multiplier of the signed magic-number reduction of division by a constant divisor >= 2
 int64_t SljitSignedDivisionMultiplier(int64_t divisor);
@@ -155,8 +147,6 @@ void EmitSljitTypedExpressionTreeDoubleBinary(struct sljit_compiler *compiler, E
 void EmitSljitTypedExpressionTreeNegate(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
                                         sljit_s32 value_reg, vector<SljitArithmeticOverflowSite> &overflows);
 void SetSljitJumpLabels(const vector<sljit_jump *> &jumps, sljit_label *label);
-void EmitSljitTypedExpressionTreeInvalidResult(struct sljit_compiler *compiler,
-                                               const SljitTypedExpressionTreeSlot &slot);
 void EmitLoadSljitTypedExpressionTreeFastSourceIndex(struct sljit_compiler *compiler, idx_t source_index,
                                                      sljit_s32 target, SljitTypedExpressionTreeFastIndexMode index_mode,
                                                      const vector<SljitTypedExpressionTreeLoopHoist> *hoists);
@@ -164,9 +154,6 @@ void EmitLoadSljitTypedExpressionTreeFastSourceIndex(struct sljit_compiler *comp
 sljit_jump *EmitJumpIfSljitTypedExpressionTreeFastSourceNull(struct sljit_compiler *compiler, idx_t source_index,
                                                              SljitTypedExpressionTreeFastIndexMode index_mode,
                                                              const vector<SljitTypedExpressionTreeLoopHoist> *hoists);
-SljitTypedExpressionTreeSlot EmitSljitTypedExpressionTreeStringPrefix(struct sljit_compiler *compiler,
-                                                                      const ExecutionExpressionIR &node,
-                                                                      idx_t &slot_index);
 void EmitSljitTypedExpressionTreeFastStringPrefixReg(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
                                                      SljitTypedExpressionTreeFastIndexMode index_mode,
                                                      const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists);
@@ -178,9 +165,6 @@ vector<sljit_jump *> EmitSljitTypedExpressionTreeStringPrefixJumpIfTrue(struct s
                                                                         const ExecutionExpressionIR &node);
 vector<sljit_jump *> EmitSljitTypedExpressionTreeStringCompareJumpIfTrue(struct sljit_compiler *compiler,
                                                                          const ExecutionExpressionIR &node);
-SljitTypedExpressionTreeSlot EmitSljitTypedExpressionTreeStringCompare(struct sljit_compiler *compiler,
-                                                                       const ExecutionExpressionIR &node,
-                                                                       idx_t &slot_index);
 //! Loads a DOUBLE/FLOAT comparison's column value at the row (a FLOAT widened) into FR0
 void EmitLoadSljitTypedExpressionTreeFloatValue(struct sljit_compiler *compiler,
                                                 const SljitTypedExpressionTreeFloatCompare &compare, sljit_s32 data_reg,
@@ -190,22 +174,6 @@ void EmitLoadSljitTypedExpressionTreeFloatValue(struct sljit_compiler *compiler,
 sljit_jump *EmitSljitTypedExpressionTreeFloatCompareJump(struct sljit_compiler *compiler,
                                                          const SljitTypedExpressionTreeFloatCompare &compare, bool when,
                                                          const vector<SljitTypedExpressionTreeLoopHoist> *hoists);
-vector<sljit_jump *> EmitSljitTypedExpressionTreeJumpIfNotTrue(struct sljit_compiler *compiler,
-                                                               const ExecutionExpressionIR &node, idx_t &slot_index,
-                                                               vector<SljitArithmeticOverflowSite> &overflows,
-                                                               const vector<idx_t> *known_valid_sources = nullptr);
-SljitTypedExpressionTreeSlot
-EmitSljitTypedExpressionTreeConjunction(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
-                                        idx_t &slot_index, vector<SljitArithmeticOverflowSite> &overflows,
-                                        const vector<idx_t> *known_valid_sources = nullptr);
-SljitTypedExpressionTreeSlot EmitSljitTypedExpressionTreeCoalesce(struct sljit_compiler *compiler,
-                                                                  const ExecutionExpressionIR &node, idx_t &slot_index,
-                                                                  vector<SljitArithmeticOverflowSite> &overflows,
-                                                                  const vector<idx_t> *known_valid_sources = nullptr);
-SljitTypedExpressionTreeSlot EmitSljitTypedExpressionTreeCase(struct sljit_compiler *compiler,
-                                                              const ExecutionExpressionIR &node, idx_t &slot_index,
-                                                              vector<SljitArithmeticOverflowSite> &overflows,
-                                                              const vector<idx_t> *known_valid_sources = nullptr);
 
 //! DOUBLE adds each row to the state's running value in source order
 enum class SljitNativeAggregateSumStateKind : uint8_t { INT64, HUGEINT, DOUBLE };
@@ -336,10 +304,6 @@ void EmitLoadNativeDoubleOperand(struct sljit_compiler *compiler, SljitNativeDou
 sljit_s32 NativeIntegerLowerBoundFailureJump(SljitNativeIntegerKind kind, bool inclusive);
 sljit_s32 NativeIntegerUpperBoundFailureJump(SljitNativeIntegerKind kind, bool inclusive);
 
-SljitTypedExpressionTreeSlot EmitSljitTypedExpressionTreeValue(struct sljit_compiler *compiler,
-                                                               const ExecutionExpressionIR &node, idx_t &slot_index,
-                                                               vector<SljitArithmeticOverflowSite> &overflows,
-                                                               const vector<idx_t> *known_valid_sources = nullptr);
 //! Evaluates a fast-path node over a row without NULLs into R2. Given null_exits, the node may be one that
 //! SljitTypedExpressionTreeFastNullExitSupported admits: a row whose value is NULL takes one of the jumps added to it
 void EmitSljitTypedExpressionTreeFastValueReg(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
@@ -354,12 +318,21 @@ EmitSljitTypedExpressionTreeFastJumps(struct sljit_compiler *compiler, const Exe
                                       idx_t &spill_index, vector<SljitArithmeticOverflowSite> &overflows,
                                       SljitTypedExpressionTreeFastIndexMode index_mode,
                                       const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists);
-//! EmitSljitTypedExpressionTreeFastJumps over rows that may hold NULLs, for a predicate that decides NULL as FALSE
-//! (SljitTypedExpressionTreeNullDecidesFalse): each leaf first checks its sources and counts as FALSE on a NULL
-vector<sljit_jump *> EmitSljitTypedExpressionTreeNullableFastJumps(
-    struct sljit_compiler *compiler, const ExecutionExpressionIR &node, bool when, idx_t &spill_index,
-    vector<SljitArithmeticOverflowSite> &overflows, SljitTypedExpressionTreeFastIndexMode index_mode,
-    const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists);
+//! The tree's value into R2 at a row whose sources may hold NULLs, each source read at its row under index_mode: a row
+//! where the value is NULL takes a jump added to null_exits. Clobbers R0-R4 and the spill slots from spill_index
+void EmitSljitTypedExpressionTreeNullableValueReg(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
+                                                  idx_t &spill_index, vector<SljitArithmeticOverflowSite> &overflows,
+                                                  SljitTypedExpressionTreeFastIndexMode index_mode,
+                                                  const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists,
+                                                  vector<sljit_jump *> &null_exits);
+//! Jumps taken where the boolean tree's outcome is `when` at a row whose sources may hold NULLs, each source read at
+//! its row under index_mode, NULL counting as FALSE; the other outcome falls through. Clobbers R0-R4 and the spill
+//! slots from spill_index
+vector<sljit_jump *>
+EmitSljitTypedExpressionTreeNullableJumps(struct sljit_compiler *compiler, const ExecutionExpressionIR &node, bool when,
+                                          idx_t &spill_index, vector<SljitArithmeticOverflowSite> &overflows,
+                                          SljitTypedExpressionTreeFastIndexMode index_mode,
+                                          const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists);
 //! EmitSljitTypedExpressionTreeFastJumps over flat rows, taken when the predicate is true
 vector<sljit_jump *>
 EmitSljitTypedExpressionTreeFastJumpsIfTrue(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,

@@ -152,25 +152,6 @@ static void EmitSljitTypedExpressionTreeStringEqualFalseBranches(struct sljit_co
 	EmitSljitTypedExpressionTreeStringBytesFalseBranches(compiler, constant, false_jumps);
 }
 
-static void EmitSljitTypedExpressionTreeStringBoolResult(struct sljit_compiler *compiler,
-                                                         const SljitTypedExpressionTreeSlot &result_slot,
-                                                         vector<sljit_jump *> &null_jumps,
-                                                         vector<sljit_jump *> &match_false_jumps, bool match_value) {
-	vector<sljit_jump *> done_jumps;
-	EmitStoreSljitTypedExpressionTreeBool(compiler, result_slot, match_value);
-	done_jumps.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
-	auto mismatch_label = sljit_emit_label(compiler);
-	SetSljitJumpLabels(match_false_jumps, mismatch_label);
-	EmitStoreSljitTypedExpressionTreeBool(compiler, result_slot, !match_value);
-	done_jumps.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
-
-	auto null_label = sljit_emit_label(compiler);
-	SetSljitJumpLabels(null_jumps, null_label);
-	EmitSljitTypedExpressionTreeInvalidResult(compiler, result_slot);
-	auto done_label = sljit_emit_label(compiler);
-	SetSljitJumpLabels(done_jumps, done_label);
-}
-
 static void EmitSljitTypedExpressionTreeFastStringBoolReg(struct sljit_compiler *compiler,
                                                           vector<sljit_jump *> &match_false_jumps, bool match_value) {
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM, match_value ? 1 : 0);
@@ -179,24 +160,6 @@ static void EmitSljitTypedExpressionTreeFastStringBoolReg(struct sljit_compiler 
 	SetSljitJumpLabels(match_false_jumps, mismatch_label);
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM, match_value ? 0 : 1);
 	sljit_set_label(done_from_match, sljit_emit_label(compiler));
-}
-
-SljitTypedExpressionTreeSlot EmitSljitTypedExpressionTreeStringPrefix(struct sljit_compiler *compiler,
-                                                                      const ExecutionExpressionIR &node,
-                                                                      idx_t &slot_index) {
-	idx_t source_index;
-	string prefix;
-	if (!TryReadSljitTypedExpressionTreeStringPrefixConstant(node, source_index, prefix)) {
-		throw InternalException("Unsupported SLJIT typed expression-tree intrinsic");
-	}
-
-	auto result_slot = AllocateSljitTypedExpressionTreeSlot(slot_index);
-	vector<sljit_jump *> null_jumps;
-	vector<sljit_jump *> false_jumps;
-	EmitLoadSljitTypedExpressionTreeStringForPrefix(compiler, source_index, null_jumps);
-	EmitSljitTypedExpressionTreeStringPrefixFalseBranches(compiler, prefix, false_jumps);
-	EmitSljitTypedExpressionTreeStringBoolResult(compiler, result_slot, null_jumps, false_jumps, true);
-	return result_slot;
 }
 
 void EmitSljitTypedExpressionTreeFastStringPrefixReg(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
@@ -288,25 +251,6 @@ vector<sljit_jump *> EmitSljitTypedExpressionTreeStringCompareJumpIfTrue(struct 
 	SetSljitJumpLabels(null_jumps, not_true_label);
 	sljit_set_label(equal_not_true, not_true_label);
 	return equal_false_jumps;
-}
-
-SljitTypedExpressionTreeSlot EmitSljitTypedExpressionTreeStringCompare(struct sljit_compiler *compiler,
-                                                                       const ExecutionExpressionIR &node,
-                                                                       idx_t &slot_index) {
-	idx_t source_index;
-	string constant;
-	bool compare_equal;
-	if (!TryReadSljitTypedExpressionTreeStringCompareConstant(node, source_index, constant, compare_equal)) {
-		throw InternalException("Unsupported SLJIT typed expression-tree string comparison");
-	}
-
-	auto result_slot = AllocateSljitTypedExpressionTreeSlot(slot_index);
-	vector<sljit_jump *> null_jumps;
-	vector<sljit_jump *> equal_false_jumps;
-	EmitLoadSljitTypedExpressionTreeStringForPrefix(compiler, source_index, null_jumps);
-	EmitSljitTypedExpressionTreeStringEqualFalseBranches(compiler, constant, equal_false_jumps);
-	EmitSljitTypedExpressionTreeStringBoolResult(compiler, result_slot, null_jumps, equal_false_jumps, compare_equal);
-	return result_slot;
 }
 
 } // namespace duckdb

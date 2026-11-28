@@ -208,7 +208,7 @@ bool TryBuildSljitPerfectHashFusedUpdatePlan(
 		}
 	}
 
-	const auto tree_local_size = NumericCast<sljit_sw>(result.codegen_plan.tree_node_count * sizeof(sljit_sw) * 3);
+	const auto tree_local_size = SljitTypedExpressionTreeSpillSize(result.codegen_plan.tree_node_count);
 	result.state_pointer_offset = tree_local_size;
 	result.group_index_offset = result.state_pointer_offset + NumericCast<sljit_sw>(sizeof(uintptr_t));
 	result.binary_shared_value_offset = result.group_index_offset + NumericCast<sljit_sw>(sizeof(sljit_sw));

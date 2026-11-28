@@ -30,7 +30,7 @@ static unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeUngroupedSumTypedEx
 		return nullptr;
 	}
 
-	const auto tree_local_size = NumericCast<sljit_sw>(tree_plan.node_count * sizeof(sljit_sw) * 3);
+	const auto tree_local_size = SljitTypedExpressionTreeSpillSize(tree_plan.node_count);
 	const bool hugeint_state = state_kind == SljitNativeAggregateSumStateKind::HUGEINT;
 	const auto local_sum_offset = tree_local_size;
 	const auto local_sum_upper_offset = local_sum_offset + NumericCast<sljit_sw>(sizeof(sljit_sw));
@@ -96,16 +96,13 @@ static unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeUngroupedSumTypedEx
 	vector<sljit_jump *> done;
 	auto loop = EmitSljitRowLoopHead(compiler, done);
 	EmitLoadSljitExpressionTreeLogicalIndex(compiler);
-	idx_t slot_index = 0;
-	auto root_slot = EmitSljitTypedExpressionTreeValue(compiler, root, slot_index, overflows);
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R3, 0, SLJIT_MEM1(SLJIT_SP), root_slot.valid_offset);
-	auto root_invalid = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R3, 0, SLJIT_IMM, 0);
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_SP), root_slot.value_offset);
+	idx_t spill_index = 0;
+	vector<sljit_jump *> root_null;
+	EmitSljitTypedExpressionTreeNullableValueReg(compiler, root, spill_index, overflows,
+	                                             SljitTypedExpressionTreeFastIndexMode::SELECTED, nullptr, root_null);
 	EmitSljitAggregateAccumulateSumState(compiler, state_kind, local_sum_offset, local_sum_upper_offset,
 	                                     saw_value_offset, SLJIT_R2);
-	auto row_done = sljit_emit_jump(compiler, SLJIT_JUMP);
-	sljit_set_label(root_invalid, sljit_emit_label(compiler));
-	sljit_set_label(row_done, sljit_emit_label(compiler));
+	SetSljitJumpLabels(root_null, sljit_emit_label(compiler));
 	EmitSljitRowLoopLatch(compiler, loop, done);
 
 	auto helper_done = EmitSljitArithmeticOverflowStubs(compiler, overflows);

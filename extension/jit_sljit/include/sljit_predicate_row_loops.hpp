@@ -55,8 +55,8 @@ vector<sljit_jump *> EmitSljitFlatNullablePredicateLoop(struct sljit_compiler *c
 			SetSljitJumpLabels(raw_true, sljit_emit_label(compiler));
 		}
 		idx_t spill_index = 0;
-		rejected = EmitSljitTypedExpressionTreeNullableFastJumps(compiler, *predicate, false, spill_index, overflows,
-		                                                         SljitTypedExpressionTreeFastIndexMode::FLAT, hoists);
+		rejected = EmitSljitTypedExpressionTreeNullableJumps(compiler, *predicate, false, spill_index, overflows,
+		                                                     SljitTypedExpressionTreeFastIndexMode::FLAT, hoists);
 	}
 	emit_row();
 	SetSljitJumpLabels(rejected, sljit_emit_label(compiler));

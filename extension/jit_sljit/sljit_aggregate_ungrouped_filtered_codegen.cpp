@@ -109,7 +109,7 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 		return nullptr;
 	}
 
-	const auto tree_local_size = NumericCast<sljit_sw>(codegen_plan.tree_node_count * sizeof(sljit_sw) * 3);
+	const auto tree_local_size = SljitTypedExpressionTreeSpillSize(codegen_plan.tree_node_count);
 	vector<sljit_sw> local_count_offsets(payloads.size(), -1);
 	vector<sljit_sw> local_sum_offsets(payloads.size(), -1);
 	vector<sljit_sw> local_sum_upper_offsets(payloads.size(), -1);
@@ -599,50 +599,35 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 		}
 		register_flush_exits.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
 	};
-	// One row evaluated with SQL's three-valued logic, each value and its validity in a stack slot: a NULL predicate
-	// rejects the row and a NULL payload adds nothing
+	// One row evaluated with SQL's three-valued logic: a NULL predicate rejects the row and a NULL payload adds nothing
 	auto emit_generic_row = [&]() {
 		EmitLoadSljitExpressionTreeLogicalIndex(compiler);
-		vector<sljit_jump *> row_skip_jumps;
-		idx_t predicate_slot_index = 0;
-		auto predicate_slot = EmitSljitTypedExpressionTreeValue(compiler, predicate, predicate_slot_index, overflows);
-		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R3, 0, SLJIT_MEM1(SLJIT_SP), predicate_slot.valid_offset);
-		row_skip_jumps.push_back(sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R3, 0, SLJIT_IMM, 0));
-		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_SP), predicate_slot.value_offset);
-		row_skip_jumps.push_back(sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R2, 0, SLJIT_IMM, 0));
-
+		idx_t predicate_spill_index = 0;
+		auto kept =
+		    EmitSljitTypedExpressionTreeNullableJumps(compiler, predicate, true, predicate_spill_index, overflows,
+		                                              SljitTypedExpressionTreeFastIndexMode::SELECTED, nullptr);
+		auto rejected = sljit_emit_jump(compiler, SLJIT_JUMP);
+		SetSljitJumpLabels(kept, sljit_emit_label(compiler));
 		for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
 			auto kind = codegen_plan.payload_descriptors[payload_idx].primitive_kind;
 			if (kind == AggregatePrimitiveUpdateKind::COUNT_STAR) {
 				EmitSljitAggregateIncrementLocalCount(compiler, local_count_offsets[payload_idx]);
 				continue;
 			}
-			vector<sljit_jump *> payload_skip_jumps;
-			idx_t payload_slot_index = 0;
-			auto payload_slot = EmitSljitTypedExpressionTreeValue(compiler, *payloads[payload_idx].expression_tree,
-			                                                      payload_slot_index, overflows);
-			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R3, 0, SLJIT_MEM1(SLJIT_SP), payload_slot.valid_offset);
-			payload_skip_jumps.push_back(sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R3, 0, SLJIT_IMM, 0));
+			idx_t payload_spill_index = 0;
+			vector<sljit_jump *> payload_null;
+			EmitSljitTypedExpressionTreeNullableValueReg(
+			    compiler, *payloads[payload_idx].expression_tree, payload_spill_index, overflows,
+			    SljitTypedExpressionTreeFastIndexMode::SELECTED, nullptr, payload_null);
 			if (kind != AggregatePrimitiveUpdateKind::COUNT) {
-				sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_SP), payload_slot.value_offset);
 				EmitUngroupedAggregateAccumulate(compiler, kind, local_sum_offsets[payload_idx],
 				                                 local_sum_upper_offsets[payload_idx], saw_value_offsets[payload_idx],
 				                                 SLJIT_R2);
 			}
 			EmitSljitAggregateIncrementLocalCount(compiler, local_count_offsets[payload_idx]);
-			auto payload_done = sljit_emit_jump(compiler, SLJIT_JUMP);
-			auto payload_skip_label = sljit_emit_label(compiler);
-			for (auto payload_skip : payload_skip_jumps) {
-				sljit_set_label(payload_skip, payload_skip_label);
-			}
-			sljit_set_label(payload_done, sljit_emit_label(compiler));
+			SetSljitJumpLabels(payload_null, sljit_emit_label(compiler));
 		}
-		auto row_done = sljit_emit_jump(compiler, SLJIT_JUMP);
-		auto row_skip_label = sljit_emit_label(compiler);
-		for (auto row_skip : row_skip_jumps) {
-			sljit_set_label(row_skip, row_skip_label);
-		}
-		sljit_set_label(row_done, sljit_emit_label(compiler));
+		sljit_set_label(rejected, sljit_emit_label(compiler));
 	};
 
 	// the sources a row reads: the predicate's and the sums'
@@ -822,7 +807,7 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 			idx_t selected_predicate_spill_index = 0;
 			auto selected_predicate_false =
 			    null_rows
-			        ? EmitSljitTypedExpressionTreeNullableFastJumps(
+			        ? EmitSljitTypedExpressionTreeNullableJumps(
 			              compiler, predicate, false, selected_predicate_spill_index, overflows, index_mode, hoists)
 			        : EmitSljitTypedExpressionTreeFastJumps(compiler, predicate, false, selected_predicate_spill_index,
 			                                                overflows, index_mode, hoists);
