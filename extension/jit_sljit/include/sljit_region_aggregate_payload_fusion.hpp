@@ -38,7 +38,7 @@ static bool SljitPrimitiveAggregatePayloadSupported(SljitNativeRegionExpressionP
 		return payload.kind == SljitNativeRegionExpressionKind::REFERENCE ||
 		       ((!grouped_state || perfect_hash_state) &&
 		        payload.kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE && payload.expression_tree &&
-		        BuildSljitTypedExpressionTreePlan(*payload.expression_tree, false).supported);
+		        BuildSljitTypedExpressionTreePlan(*payload.expression_tree).supported);
 	}
 	if (descriptor.primitive_kind == AggregatePrimitiveUpdateKind::SUM_DOUBLE) {
 		switch (payload.kind) {
@@ -51,8 +51,8 @@ static bool SljitPrimitiveAggregatePayloadSupported(SljitNativeRegionExpressionP
 		case SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE:
 			// the kernels add a DOUBLE tree's rows to each state in source order
 			return (!grouped_state || perfect_hash_state) && payload.expression_tree &&
-			       SljitAggregateTypedPayloadPlanSupported(
-			           BuildSljitTypedExpressionTreePlan(*payload.expression_tree, false), descriptor);
+			       SljitAggregateTypedPayloadPlanSupported(BuildSljitTypedExpressionTreePlan(*payload.expression_tree),
+			                                               descriptor);
 		default:
 			return false;
 		}
@@ -146,7 +146,7 @@ static bool SljitGroupedStateAddressTypedPayloadsSupported(const ExecutionRegion
 		if (payload.kind != SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE || !payload.expression_tree) {
 			return false;
 		}
-		auto payload_plan = BuildSljitTypedExpressionTreePlan(*payload.expression_tree, false);
+		auto payload_plan = BuildSljitTypedExpressionTreePlan(*payload.expression_tree);
 		if (!SljitAggregateTypedPayloadPlanSupported(payload_plan, descriptor)) {
 			return false;
 		}

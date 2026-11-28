@@ -1,0 +1,108 @@
+//===----------------------------------------------------------------------===//
+//                         DuckDB
+//
+// sljit_row_shape_loops.hpp
+//
+//===----------------------------------------------------------------------===//
+
+#pragma once
+
+#include "sljit_codegen_internal.hpp"
+#include "sljit_typed_expression_plan.hpp"
+
+#include <functional>
+
+namespace duckdb {
+
+//! The batch shapes a kernel's rows run in, each with a loop of its own: how a row finds its sources' rows and whether
+//! a source may be NULL there. The runtime picks the first shape the batch fits
+enum class SljitRowShape : uint8_t {
+	//! loop row S1 is every source's row, and no source has a NULL
+	FLAT_VALID,
+	//! loop row S1 is every source's row, and a source may hold NULLs
+	FLAT_NULLABLE,
+	//! the logical row S3 is every source's row, and no source has a NULL
+	LOGICAL_VALID,
+	//! each source reads the logical row S3 through its own selection, and no source has a NULL
+	SELECTED_VALID,
+	//! each source reads the logical row S3 through its own selection, and a source may hold NULLs
+	SELECTED_NULLABLE,
+};
+
+//! How the rows of a flat batch with NULLs run
+enum class SljitFlatNullStrategy : uint8_t {
+	//! every row through the NULL-aware evaluator; a predicate whose NULLs decide FALSE tests its raw values first
+	NULL_AWARE,
+	//! one mask ANDs the validity of every source the rows read: a row without NULLs runs as in a valid batch, a row
+	//! with one runs NULL-aware. A batch longer than a vector runs as SELECTED_NULLABLE
+	COMBINED_MASK,
+};
+
+SljitTreeRowAccess SljitRowShapeAccess(SljitRowShape shape, const vector<SljitTypedExpressionTreeLoopHoist> *hoists);
+
+//! A kernel's rows across the batch shapes: a predicate (or none) decides each row, and emit_row runs for each row it
+//! keeps. Every shape evaluates the predicate and the row with the one evaluator; the kernel hooks in what is its own:
+//! a row's prologue, the loop entry and exits (accumulator registers), packed preludes, or a whole loop of its own
+struct SljitRowShapeLoops {
+	SljitRowShapeLoops(struct sljit_compiler *compiler, vector<SljitArithmeticOverflowSite> &overflows)
+	    : compiler(compiler), overflows(overflows) {
+	}
+
+	struct sljit_compiler *compiler;
+	vector<SljitArithmeticOverflowSite> &overflows;
+	optional_ptr<const ExecutionExpressionIR> predicate;
+	//! the hoisted data pointers, constants and selections every shape reads its sources through
+	const vector<SljitTypedExpressionTreeLoopHoist> *hoists = nullptr;
+	//! the FLAT_VALID loop's own hoists, when it keeps more in registers than the other loops can
+	const vector<SljitTypedExpressionTreeLoopHoist> *flat_valid_hoists = nullptr;
+	//! whether flat batches with NULLs get a loop of their own (else they run as SELECTED_NULLABLE)
+	bool flat_nullable_shape = true;
+	//! whether the runtime sets expression_tree_logical_all_valid for this kernel
+	bool logical_shape = false;
+	//! the stack slot the logical selection is hoisted to, or -1: each row reads it from the input
+	sljit_sw logical_selection_offset = -1;
+	SljitFlatNullStrategy flat_null_strategy = SljitFlatNullStrategy::NULL_AWARE;
+	//! COMBINED_MASK: every source a row reads, and the stack area the mask is built in
+	vector<idx_t> row_sources;
+	sljit_sw combined_validity_offset = -1;
+
+	//! a row the predicate keeps, read as the access says
+	std::function<void(SljitRowShape, const SljitTreeRowAccess &)> emit_row;
+	//! a row's first code, after its row index is loaded and before the predicate
+	std::function<void(SljitRowShape)> row_start;
+	//! before a shape's loop; after its loop, the loop's exits become what end_shape returns
+	std::function<void(SljitRowShape)> begin_shape;
+	std::function<vector<sljit_jump *>(SljitRowShape, vector<sljit_jump *>)> end_shape;
+	//! the packed loop a flat shape runs before its scalar loop, leaving S1 at the first row it did not take
+	std::function<void(SljitRowShape)> prelude;
+	//! the kernel's own loop for a shape: returns true with its exits, or false for the standard loop
+	std::function<bool(SljitRowShape, vector<sljit_jump *> &)> emit_shape;
+
+	//! Every shape's loop behind its batch test; returns the exits of all loops
+	vector<sljit_jump *> Emit();
+
+	//! The standard loop of a shape from the current S1, row_start overridden when given
+	vector<sljit_jump *> EmitShapeLoop(SljitRowShape shape, const std::function<void()> &row_start_override = nullptr);
+	//! The rows of a flat batch from S1: a row with a NULL in one of source_refs is rejected before the predicate,
+	//! which must reject it anyway; the others run as in a valid batch
+	vector<sljit_jump *> EmitSourcesCheckedLoop(const vector<idx_t> &source_refs);
+
+	const vector<SljitTypedExpressionTreeLoopHoist> *ShapeHoists(SljitRowShape shape) const {
+		return shape == SljitRowShape::FLAT_VALID && flat_valid_hoists ? flat_valid_hoists : hoists;
+	}
+	SljitTreeRowAccess Access(SljitRowShape shape) const {
+		return SljitRowShapeAccess(shape, ShapeHoists(shape));
+	}
+
+private:
+	//! the jumps taken where the predicate rejects the row (none without a predicate)
+	vector<sljit_jump *> EmitRejectJumps(const SljitTreeRowAccess &row);
+	void EmitRow(SljitRowShape shape, const SljitTreeRowAccess &row, const std::function<void()> &row_start_override);
+	vector<sljit_jump *> EmitFlatValidLoop(const std::function<void()> &row_start_override);
+	vector<sljit_jump *> EmitFlatNullAwareLoop(const std::function<void()> &row_start_override);
+	vector<sljit_jump *> EmitCombinedMaskLoop();
+	vector<sljit_jump *> EmitLogicalRowLoop(SljitRowShape shape, const std::function<void()> &row_start_override);
+	vector<sljit_jump *> EmitShape(SljitRowShape shape);
+};
+
+} // namespace duckdb

@@ -9,7 +9,7 @@
 #include "sljit_codegen_internal.hpp"
 #include "sljit_codegen_util.hpp"
 #include "sljit_kernel_frame.hpp"
-#include "sljit_predicate_row_loops.hpp"
+#include "sljit_row_shape_loops.hpp"
 #include "sljit_typed_expression_plan.hpp"
 #include "sljit_typed_expression_simd_codegen.hpp"
 
@@ -42,7 +42,7 @@ static bool BuildSljitFilteredFusedPrimitiveAggregatePayloadPlan(const SljitNati
 		if (!payload.expression_tree) {
 			return false;
 		}
-		payload_plan = BuildSljitTypedExpressionTreePlan(*payload.expression_tree, false);
+		payload_plan = BuildSljitTypedExpressionTreePlan(*payload.expression_tree);
 		return payload_plan.supported;
 	}
 	const bool integer_sum = (descriptor.primitive_kind == AggregatePrimitiveUpdateKind::SUM_INT64 ||
@@ -54,7 +54,7 @@ static bool BuildSljitFilteredFusedPrimitiveAggregatePayloadPlan(const SljitNati
 	if (!payload.expression_tree) {
 		return false;
 	}
-	payload_plan = BuildSljitTypedExpressionTreePlan(*payload.expression_tree, false);
+	payload_plan = BuildSljitTypedExpressionTreePlan(*payload.expression_tree);
 	return SljitAggregateTypedPayloadPlanSupported(payload_plan, descriptor);
 }
 
@@ -67,7 +67,7 @@ BuildSljitFilteredFusedPrimitiveAggregateCodegenPlan(const ExecutionExpressionIR
 		return false;
 	}
 	codegen_plan = SljitFilteredFusedPrimitiveAggregateCodegenPlan();
-	codegen_plan.predicate = BuildSljitTypedExpressionTreePlan(predicate, false);
+	codegen_plan.predicate = BuildSljitTypedExpressionTreePlan(predicate);
 	if (!codegen_plan.predicate.supported || !codegen_plan.predicate.result_is_bool) {
 		return false;
 	}
@@ -548,11 +548,9 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 		zero(layout.row_count);
 	};
 	// the loop's exits add its registers into the stack slots, then leave through the returned jump
-	vector<sljit_jump *> register_flush_exits;
-	auto end_register_accumulators = [&](const vector<sljit_jump *> &exits) {
+	auto end_register_accumulators = [&](vector<sljit_jump *> exits) -> vector<sljit_jump *> {
 		if (!accumulators) {
-			register_flush_exits.insert(register_flush_exits.end(), exits.begin(), exits.end());
-			return;
+			return exits;
 		}
 		auto &layout = *accumulators;
 		accumulators = nullptr;
@@ -597,39 +595,8 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), local_sum_upper_offsets[payload_idx], SLJIT_R1,
 			               0);
 		}
-		register_flush_exits.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
+		return {sljit_emit_jump(compiler, SLJIT_JUMP)};
 	};
-	// One row evaluated with SQL's three-valued logic: a NULL predicate rejects the row and a NULL payload adds nothing
-	auto emit_generic_row = [&]() {
-		EmitLoadSljitExpressionTreeLogicalIndex(compiler);
-		idx_t predicate_spill_index = 0;
-		auto kept =
-		    EmitSljitTypedExpressionTreeNullableJumps(compiler, predicate, true, predicate_spill_index, overflows,
-		                                              SljitTypedExpressionTreeFastIndexMode::SELECTED, nullptr);
-		auto rejected = sljit_emit_jump(compiler, SLJIT_JUMP);
-		SetSljitJumpLabels(kept, sljit_emit_label(compiler));
-		for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
-			auto kind = codegen_plan.payload_descriptors[payload_idx].primitive_kind;
-			if (kind == AggregatePrimitiveUpdateKind::COUNT_STAR) {
-				EmitSljitAggregateIncrementLocalCount(compiler, local_count_offsets[payload_idx]);
-				continue;
-			}
-			idx_t payload_spill_index = 0;
-			vector<sljit_jump *> payload_null;
-			EmitSljitTypedExpressionTreeNullableValueReg(
-			    compiler, *payloads[payload_idx].expression_tree, payload_spill_index, overflows,
-			    SljitTypedExpressionTreeFastIndexMode::SELECTED, nullptr, payload_null);
-			if (kind != AggregatePrimitiveUpdateKind::COUNT) {
-				EmitUngroupedAggregateAccumulate(compiler, kind, local_sum_offsets[payload_idx],
-				                                 local_sum_upper_offsets[payload_idx], saw_value_offsets[payload_idx],
-				                                 SLJIT_R2);
-			}
-			EmitSljitAggregateIncrementLocalCount(compiler, local_count_offsets[payload_idx]);
-			SetSljitJumpLabels(payload_null, sljit_emit_label(compiler));
-		}
-		sljit_set_label(rejected, sljit_emit_label(compiler));
-	};
-
 	// the sources a row reads: the predicate's and the sums'
 	vector<idx_t> row_source_refs;
 	CollectSljitTypedExpressionTreeReferences(predicate, row_source_refs);
@@ -638,8 +605,9 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 			CollectSljitTypedExpressionTreeReferences(*payloads[payload_idx].expression_tree, row_source_refs);
 		}
 	}
-	// A predicate that decides NULL as FALSE and sums of null-strict payloads run batches with NULLs on the fast loops:
-	// each leaf and each sum checks its own sources
+	// A predicate that decides NULL as FALSE and sums of null-strict payloads run every row of a batch with NULLs
+	// NULL-aware, each leaf and each sum testing its own sources; others run a flat row without NULLs as in a valid
+	// batch and only a row with one NULL-aware
 	bool null_checked = codegen_plan.fast_path_supported && SljitTypedExpressionTreeNullDecidesFalse(predicate);
 	for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
 		if (codegen_plan.payload_descriptors[payload_idx].primitive_kind != AggregatePrimitiveUpdateKind::COUNT_STAR) {
@@ -647,254 +615,93 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 		}
 	}
 	fast_null_rows = null_checked;
-	auto emit_payload_null_jumps = [&](idx_t payload_idx, SljitTypedExpressionTreeFastIndexMode index_mode) {
-		vector<idx_t> sources;
-		CollectSljitTypedExpressionTreeReferences(*payloads[payload_idx].expression_tree, sources);
-		vector<sljit_jump *> null_jumps;
-		for (auto source_index : sources) {
-			null_jumps.push_back(
-			    EmitJumpIfSljitTypedExpressionTreeFastSourceNull(compiler, source_index, index_mode, hoists));
-		}
-		return null_jumps;
+
+	SljitRowShapeLoops loops(compiler, overflows);
+	loops.predicate = &predicate;
+	loops.hoists = hoists;
+	loops.logical_shape = true;
+	loops.logical_selection_offset = logical_selection_offset;
+	loops.flat_null_strategy = null_checked ? SljitFlatNullStrategy::NULL_AWARE : SljitFlatNullStrategy::COMBINED_MASK;
+	loops.row_sources = row_source_refs;
+	loops.combined_validity_offset = combined_validity_offset;
+	// A loop over rows that may be NULL keeps its sums in the registers of the layout that lets a sum skip a row; a
+	// loop over valid rows (and the flat rows without NULLs of a combined mask) keeps them in the other layout
+	loops.begin_shape = [&](SljitRowShape shape) {
+		const bool null_rows = shape == SljitRowShape::SELECTED_NULLABLE ||
+		                       (shape == SljitRowShape::FLAT_NULLABLE && !simd_nullable_ok && null_checked);
+		begin_register_accumulators(null_rows);
 	};
-	if (codegen_plan.fast_path_supported) {
-		sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
-		               offsetof(SljitNativeVectorInput, expression_tree_flat_all_valid));
-		auto use_generic_loop = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
-		begin_register_accumulators(false);
-
-		// The scalar per-row payload updates, shared by the scalar fast loop and the
-		// hybrid packed-mask loop (which runs them once per matching lane).
-		auto emit_row_payload_updates = [&](bool null_rows) {
-			emit_row_accepted();
-			for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
-				auto kind = codegen_plan.payload_descriptors[payload_idx].primitive_kind;
-				if (kind == AggregatePrimitiveUpdateKind::COUNT_STAR) {
-					emit_count(payload_idx);
-					continue;
-				}
-				if (!null_rows && accumulators && accumulators->payloads[payload_idx].guarded) {
-					emit_guarded_accumulate(payload_idx, SljitTypedExpressionTreeFastIndexMode::FLAT);
-					continue;
-				}
-				vector<sljit_jump *> null_jumps;
-				if (null_rows) {
-					null_jumps = emit_payload_null_jumps(payload_idx, SljitTypedExpressionTreeFastIndexMode::FLAT);
-				}
-				idx_t payload_spill_index = 0;
-				EmitSljitTypedExpressionTreeFastValueReg(compiler, *payloads[payload_idx].expression_tree,
-				                                         payload_spill_index, overflows, hoists, &null_jumps);
-				emit_accumulate(payload_idx);
-				SetSljitJumpLabels(null_jumps, sljit_emit_label(compiler));
+	loops.end_shape = [&](SljitRowShape, vector<sljit_jump *> exits) {
+		return end_register_accumulators(std::move(exits));
+	};
+	// A kept row's payload updates. A row that may be NULL in a loop whose registers do not let a sum skip a row
+	// updates the stack slots
+	loops.emit_row = [&](SljitRowShape, const SljitTreeRowAccess &row) {
+		auto loop_accumulators = accumulators;
+		if (row.nullable && accumulators && accumulators.get() != &null_row_accumulators) {
+			accumulators = nullptr;
+		}
+		emit_row_accepted();
+		for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
+			auto kind = codegen_plan.payload_descriptors[payload_idx].primitive_kind;
+			if (kind == AggregatePrimitiveUpdateKind::COUNT_STAR) {
+				emit_count(payload_idx);
+				continue;
 			}
-		};
-		auto emit_payload_updates = [&]() {
-			emit_row_payload_updates(false);
-		};
-
+			if (!row.nullable && accumulators && accumulators->payloads[payload_idx].guarded) {
+				emit_guarded_accumulate(payload_idx, row.index_mode);
+				continue;
+			}
+			idx_t spill_index = 0;
+			vector<sljit_jump *> payload_null;
+			EmitSljitTypedExpressionTreeValueReg(compiler, *payloads[payload_idx].expression_tree, spill_index,
+			                                     overflows, row, payload_null);
+			emit_accumulate(payload_idx);
+			SetSljitJumpLabels(payload_null, sljit_emit_label(compiler));
+		}
+		accumulators = loop_accumulators;
+	};
+	// the payload updates of a lane the packed predicate mask keeps
+	auto emit_payload_updates = [&]() {
+		loops.emit_row(SljitRowShape::FLAT_VALID, loops.Access(SljitRowShape::FLAT_VALID));
+	};
+	auto emit_packed_loop = [&](const vector<idx_t> *validity_refs) {
 		if (simd_is_sum) {
-			// Sum full lane groups with packed SIMD (masked payload widened via SADALP);
-			// the scalar fast loop below finishes the < lanes remainder.
+			// sums full lane groups (the masked payload widened via SADALP)
 			EmitSljitTypedExpressionTreeSimdSumLoop(compiler, predicate, *payloads[sum_payload_idx].expression_tree,
 			                                        simd_plan, local_sum_offsets[sum_payload_idx], simd_count_offsets,
-			                                        saw_value_offsets[sum_payload_idx], simd_mask_offset, nullptr,
+			                                        saw_value_offsets[sum_payload_idx], simd_mask_offset, validity_refs,
 			                                        hoists);
 		} else if (simd_is_hybrid) {
-			// Packed predicate mask; the payload updates stay scalar per matching lane.
+			// the predicate mask packed, the payload updates scalar per kept lane
 			EmitSljitTypedExpressionTreeSimdHybridFilterLoop(compiler, predicate, simd_plan, simd_mask_offset,
-			                                                 emit_payload_updates, nullptr, hoists);
+			                                                 emit_payload_updates, validity_refs, hoists);
 		} else if (simd_plan.supported) {
-			// Count full lane groups with packed SIMD; S1 is left at the tail start
-			// and the scalar fast loop below finishes the < lanes remainder.
+			// counts full lane groups
 			EmitSljitTypedExpressionTreeSimdCountLoop(compiler, predicate, simd_plan, local_count_offsets[0],
-			                                          simd_mask_offset, nullptr, hoists);
+			                                          simd_mask_offset, validity_refs, hoists);
 		}
-		end_register_accumulators(
-		    EmitSljitFlatPredicateLoop(compiler, predicate, overflows, hoists, emit_payload_updates));
-
-		sljit_set_label(use_generic_loop, sljit_emit_label(compiler));
-
-		// Flat batches that MAY contain NULLs run the same packed loops with a
-		// lane-expanded validity mask ANDead into the predicate mask; the scalar
-		// tail pre-checks the referenced sources per row (a null row cannot pass
-		// an AND-only predicate, and a single payload's sources are covered too).
-		if (simd_nullable_ok) {
-			sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
-			               offsetof(SljitNativeVectorInput, expression_tree_flat_no_selection));
-			auto skip_nullable_simd = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
-			begin_register_accumulators(false);
-			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_IMM, 0);
-			if (simd_is_sum) {
-				EmitSljitTypedExpressionTreeSimdSumLoop(compiler, predicate, *payloads[sum_payload_idx].expression_tree,
-				                                        simd_plan, local_sum_offsets[sum_payload_idx],
-				                                        simd_count_offsets, saw_value_offsets[sum_payload_idx],
-				                                        simd_mask_offset, &simd_validity_refs, hoists);
-			} else if (simd_is_hybrid) {
-				EmitSljitTypedExpressionTreeSimdHybridFilterLoop(compiler, predicate, simd_plan, simd_mask_offset,
-				                                                 emit_payload_updates, &simd_validity_refs, hoists);
-			} else {
-				EmitSljitTypedExpressionTreeSimdCountLoop(compiler, predicate, simd_plan, local_count_offsets[0],
-				                                          simd_mask_offset, &simd_validity_refs, hoists);
-			}
-			// Scalar tail for the remaining < lanes rows: skip any row with a NULL
-			// referenced source, then run the shared predicate + payload blocks.
-			auto nullable_tail_done = EmitSljitSourcesCheckedPredicateLoop(compiler, predicate, simd_validity_refs,
-			                                                               overflows, hoists, emit_payload_updates);
-			end_register_accumulators({nullable_tail_done});
-			sljit_set_label(skip_nullable_simd, sljit_emit_label(compiler));
-		} else if (null_checked) {
-			sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
-			               offsetof(SljitNativeVectorInput, expression_tree_flat_no_selection));
-			auto skip_flat_nullable = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
-			begin_register_accumulators(true);
-			auto null_checked_exits = EmitSljitFlatNullablePredicateLoop(
-			    compiler, &predicate, overflows, hoists, []() {}, [&]() { emit_row_payload_updates(true); });
-			end_register_accumulators(null_checked_exits);
-			sljit_set_label(skip_flat_nullable, sljit_emit_label(compiler));
-		} else {
-			// A flat batch with NULLs runs a row whose sources are all valid on the fast path and only a row with a
-			// NULL on the generic path
-			sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
-			               offsetof(SljitNativeVectorInput, expression_tree_flat_no_selection));
-			vector<sljit_jump *> skip_hybrid;
-			skip_hybrid.push_back(sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0));
-			skip_hybrid.push_back(sljit_emit_cmp(compiler, SLJIT_GREATER, SLJIT_S2, 0, SLJIT_IMM,
-			                                     NumericCast<sljit_sw>(STANDARD_VECTOR_SIZE)));
-			// combined[word] = the AND of every source's validity word; a source without a mask is all valid
-			sljit_get_local_base(compiler, SLJIT_R3, 0, combined_validity_offset);
-			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R1, 0, SLJIT_IMM, 0);
-			auto combine_loop = sljit_emit_label(compiler);
-			sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R4, 0, SLJIT_S2, 0, SLJIT_IMM, ValidityMask::BITS_PER_VALUE - 1);
-			sljit_emit_op2(compiler, SLJIT_LSHR, SLJIT_R4, 0, SLJIT_R4, 0, SLJIT_IMM, 6);
-			auto combine_done = sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_R1, 0, SLJIT_R4, 0);
-			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM, -1);
-			for (auto source_index : row_source_refs) {
-				EmitLoadSljitNativeSourceValidity(compiler, source_index, SLJIT_R0);
-				auto source_all_valid = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
-				sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_MEM2(SLJIT_R0, SLJIT_R1), 3);
-				sljit_set_label(source_all_valid, sljit_emit_label(compiler));
-			}
-			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM2(SLJIT_R3, SLJIT_R1), 3, SLJIT_R2, 0);
-			sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_IMM, 1);
-			sljit_set_label(sljit_emit_jump(compiler, SLJIT_JUMP), combine_loop);
-			sljit_set_label(combine_done, sljit_emit_label(compiler));
-
-			// the fast rows add to the registers, a row with a NULL adds to the stack slots on the generic path
-			begin_register_accumulators(false);
-			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_IMM, 0);
-			end_register_accumulators(EmitSljitRowLoop(compiler, [&]() {
-				sljit_get_local_base(compiler, SLJIT_R3, 0, combined_validity_offset);
-				vector<sljit_jump *> source_null_jumps {
-				    EmitJumpIfSljitValidityBitClear(compiler, SLJIT_R3, SLJIT_S1, SLJIT_R0)};
-				idx_t hybrid_spill_index = 0;
-				auto hybrid_predicate_false =
-				    EmitSljitTypedExpressionTreeFastJumps(compiler, predicate, false, hybrid_spill_index, overflows,
-				                                          SljitTypedExpressionTreeFastIndexMode::FLAT, hoists);
-				emit_payload_updates();
-				auto hybrid_row_done = sljit_emit_jump(compiler, SLJIT_JUMP);
-				SetSljitJumpLabels(source_null_jumps, sljit_emit_label(compiler));
-				emit_generic_row();
-				auto hybrid_next = sljit_emit_label(compiler);
-				SetSljitJumpLabels(hybrid_predicate_false, hybrid_next);
-				sljit_set_label(hybrid_row_done, hybrid_next);
-			}));
-			SetSljitJumpLabels(skip_hybrid, sljit_emit_label(compiler));
+	};
+	loops.prelude = [&](SljitRowShape) {
+		emit_packed_loop(nullptr);
+	};
+	// A flat batch with NULLs runs the packed loops with a lane-expanded validity mask ANDed into the predicate mask,
+	// and the scalar rows after them skip a row with a NULL in a masked source
+	loops.emit_shape = [&](SljitRowShape shape, vector<sljit_jump *> &exits) {
+		if (shape != SljitRowShape::FLAT_NULLABLE || !simd_nullable_ok) {
+			return false;
 		}
-
-		// A row read through the batch's selection: at its logical row when no source has a selection of its own
-		// (logical), or through the selection hoisted for each source (selected)
-		auto emit_selected_fast_row = [&](SljitTypedExpressionTreeFastIndexMode index_mode, bool null_rows) {
-			idx_t selected_predicate_spill_index = 0;
-			auto selected_predicate_false =
-			    null_rows
-			        ? EmitSljitTypedExpressionTreeNullableJumps(
-			              compiler, predicate, false, selected_predicate_spill_index, overflows, index_mode, hoists)
-			        : EmitSljitTypedExpressionTreeFastJumps(compiler, predicate, false, selected_predicate_spill_index,
-			                                                overflows, index_mode, hoists);
-			emit_row_accepted();
-			for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
-				auto kind = codegen_plan.payload_descriptors[payload_idx].primitive_kind;
-				if (kind == AggregatePrimitiveUpdateKind::COUNT_STAR) {
-					emit_count(payload_idx);
-					continue;
-				}
-				if (!null_rows && accumulators && accumulators->payloads[payload_idx].guarded) {
-					emit_guarded_accumulate(payload_idx, index_mode);
-					continue;
-				}
-				vector<sljit_jump *> null_jumps;
-				if (null_rows) {
-					null_jumps = emit_payload_null_jumps(payload_idx, index_mode);
-				}
-				idx_t payload_spill_index = 0;
-				if (index_mode == SljitTypedExpressionTreeFastIndexMode::LOGICAL) {
-					EmitSljitTypedExpressionTreeLogicalFastValueReg(compiler, *payloads[payload_idx].expression_tree,
-					                                                payload_spill_index, overflows, hoists,
-					                                                &null_jumps);
-				} else {
-					EmitSljitTypedExpressionTreeSelectedFastValueReg(compiler, *payloads[payload_idx].expression_tree,
-					                                                 payload_spill_index, overflows, hoists,
-					                                                 &null_jumps);
-				}
-				emit_accumulate(payload_idx);
-				SetSljitJumpLabels(null_jumps, sljit_emit_label(compiler));
-			}
-			SetSljitJumpLabels(selected_predicate_false, sljit_emit_label(compiler));
-		};
-
-		EmitSljitLogicalSelectionHoist(compiler, logical_selection_offset);
-		sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
-		               offsetof(SljitNativeVectorInput, expression_tree_logical_all_valid));
-		auto not_logical = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
-		begin_register_accumulators(false);
 		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_IMM, 0);
-		end_register_accumulators(EmitSljitRowLoop(compiler, [&]() {
-			EmitLoadSljitHoistedLogicalIndex(compiler, logical_selection_offset);
-			emit_selected_fast_row(SljitTypedExpressionTreeFastIndexMode::LOGICAL, false);
-		}));
-
-		sljit_set_label(not_logical, sljit_emit_label(compiler));
-		sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
-		               offsetof(SljitNativeVectorInput, expression_tree_all_valid));
-		auto use_generic_selected_loop = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
-		begin_register_accumulators(false);
-		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_IMM, 0);
-		end_register_accumulators(EmitSljitRowLoop(compiler, [&]() {
-			EmitLoadSljitHoistedLogicalIndex(compiler, logical_selection_offset);
-			emit_selected_fast_row(SljitTypedExpressionTreeFastIndexMode::SELECTED, false);
-		}));
-
-		// A selected batch with NULLs runs a row whose sources are all valid on the selected fast path and only a
-		// row with a NULL on the generic path
-		sljit_set_label(use_generic_selected_loop, sljit_emit_label(compiler));
-		begin_register_accumulators(null_checked);
-		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_IMM, 0);
-		end_register_accumulators(EmitSljitRowLoop(compiler, [&]() {
-			EmitLoadSljitHoistedLogicalIndex(compiler, logical_selection_offset);
-			if (null_checked) {
-				emit_selected_fast_row(SljitTypedExpressionTreeFastIndexMode::SELECTED, true);
-				return;
-			}
-			vector<sljit_jump *> selected_null_jumps;
-			for (auto source_index : row_source_refs) {
-				selected_null_jumps.push_back(EmitJumpIfSljitTypedExpressionTreeFastSourceNull(
-				    compiler, source_index, SljitTypedExpressionTreeFastIndexMode::SELECTED, hoists));
-			}
-			emit_selected_fast_row(SljitTypedExpressionTreeFastIndexMode::SELECTED, false);
-			auto selected_hybrid_row_done = sljit_emit_jump(compiler, SLJIT_JUMP);
-			SetSljitJumpLabels(selected_null_jumps, sljit_emit_label(compiler));
-			emit_generic_row();
-			sljit_set_label(selected_hybrid_row_done, sljit_emit_label(compiler));
-		}));
-	}
-
-	auto generic_exits = EmitSljitRowLoop(compiler, emit_generic_row);
+		emit_packed_loop(&simd_validity_refs);
+		exits = loops.EmitSourcesCheckedLoop(simd_validity_refs);
+		return true;
+	};
+	auto loop_exits = loops.Emit();
 
 	auto helper_done = EmitSljitArithmeticOverflowStubs(compiler, overflows);
 
 	auto done_label = sljit_emit_label(compiler);
-	SetSljitJumpLabels(register_flush_exits, done_label);
-	SetSljitJumpLabels(generic_exits, done_label);
+	SetSljitJumpLabels(loop_exits, done_label);
 	for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
 		auto kind = codegen_plan.payload_descriptors[payload_idx].primitive_kind;
 		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_SP), local_count_offsets[payload_idx]);

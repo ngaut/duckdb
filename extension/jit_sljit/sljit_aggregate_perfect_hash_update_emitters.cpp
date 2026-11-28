@@ -23,31 +23,23 @@ static void EmitSljitPerfectHashExpressionTreeValue(const SljitPerfectHashFusedU
                                                     const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists,
                                                     vector<sljit_jump *> &null_exits) {
 	auto compiler = context.compiler;
-	if (fast_path) {
-		idx_t spill_index = 0;
-		EmitSljitTypedExpressionTreeFastValueReg(compiler, expression, spill_index, context.overflows, data_hoists,
-		                                         &null_exits);
-		return;
+	SljitTreeRowAccess row;
+	row.hoists = data_hoists;
+	row.nullable = !(fast_path || all_valid);
+	if (!fast_path) {
+		row.index_mode = all_valid && no_source_selection ? SljitTypedExpressionTreeFastIndexMode::LOGICAL
+		                                                  : SljitTypedExpressionTreeFastIndexMode::SELECTED;
 	}
-	if (all_valid && no_source_selection) {
-		idx_t spill_index = 0;
-		EmitSljitTypedExpressionTreeLogicalFastValueReg(compiler, expression, spill_index, context.overflows,
-		                                                data_hoists, &null_exits);
-		return;
-	}
-	if (all_valid) {
+	if (row.index_mode == SljitTypedExpressionTreeFastIndexMode::SELECTED) {
 		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_S4, 0, SLJIT_MEM1(SLJIT_S0),
 		               offsetof(SljitNativeVectorInput, source_sel_array));
-		idx_t spill_index = 0;
-		EmitSljitTypedExpressionTreeSelectedFastValueReg(compiler, expression, spill_index, context.overflows,
-		                                                 data_hoists, &null_exits);
-		return;
 	}
-	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_S4, 0, SLJIT_MEM1(SLJIT_S0),
-	               offsetof(SljitNativeVectorInput, source_sel_array));
+	if (row.nullable) {
+		// the generic loops read every source through its own selection
+		row.hoists = nullptr;
+	}
 	idx_t spill_index = 0;
-	EmitSljitTypedExpressionTreeNullableValueReg(compiler, expression, spill_index, context.overflows,
-	                                             SljitTypedExpressionTreeFastIndexMode::SELECTED, nullptr, null_exits);
+	EmitSljitTypedExpressionTreeValueReg(compiler, expression, spill_index, context.overflows, row, null_exits);
 }
 
 vector<sljit_jump *>

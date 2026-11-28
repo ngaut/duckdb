@@ -28,7 +28,7 @@ static bool BuildSljitFusedAggregatePayloadPlan(const SljitNativeRegionExpressio
 		if (payload.kind != SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE || !payload.expression_tree) {
 			return false;
 		}
-		payload_plan = BuildSljitTypedExpressionTreePlan(*payload.expression_tree, true);
+		payload_plan = BuildSljitTypedExpressionTreePlan(*payload.expression_tree);
 		return payload_plan.supported;
 	}
 	// A grouped DOUBLE sum adds each row to its group's state in source order, as DuckDB's does; a DOUBLE column's
@@ -43,7 +43,7 @@ static bool BuildSljitFusedAggregatePayloadPlan(const SljitNativeRegionExpressio
 		if (payload.kind != SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE || !payload.expression_tree) {
 			return false;
 		}
-		payload_plan = BuildSljitTypedExpressionTreePlan(*payload.expression_tree, true);
+		payload_plan = BuildSljitTypedExpressionTreePlan(*payload.expression_tree);
 		return SljitAggregateTypedPayloadPlanSupported(payload_plan, descriptor);
 	}
 	if (descriptor.primitive_kind != AggregatePrimitiveUpdateKind::SUM_INT64 &&
@@ -65,7 +65,7 @@ static bool BuildSljitFusedAggregatePayloadPlan(const SljitNativeRegionExpressio
 	if (payload.kind != SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE || !payload.expression_tree) {
 		return false;
 	}
-	payload_plan = BuildSljitTypedExpressionTreePlan(*payload.expression_tree, true);
+	payload_plan = BuildSljitTypedExpressionTreePlan(*payload.expression_tree);
 	return SljitAggregateTypedPayloadPlanSupported(payload_plan, descriptor);
 }
 
@@ -97,8 +97,8 @@ static bool TryBuildSljitConditionalSharedAggregatePlan(const vector<SljitNative
 		    !ExecutionExpressionIREquals(*conditional.children[1], shared)) {
 			continue;
 		}
-		auto predicate_plan = BuildSljitTypedExpressionTreePlan(*conditional.children[0], false);
-		auto value_plan = BuildSljitTypedExpressionTreePlan(shared, false);
+		auto predicate_plan = BuildSljitTypedExpressionTreePlan(*conditional.children[0]);
+		auto value_plan = BuildSljitTypedExpressionTreePlan(shared);
 		if (!predicate_plan.supported || !predicate_plan.result_is_bool || !value_plan.supported ||
 		    !value_plan.result_is_int64) {
 			return false;
@@ -128,7 +128,7 @@ static void TryBuildSljitSharedBinaryPayloadPlanForBase(const vector<SljitNative
                                                         const ExecutionExpressionIR &base,
                                                         SljitSharedBinaryPayloadPlan &result) {
 	// the shared lanes combine the base with integer operations
-	auto base_plan = BuildSljitTypedExpressionTreePlan(base, false);
+	auto base_plan = BuildSljitTypedExpressionTreePlan(base);
 	if (!base_plan.supported || !base_plan.fast_path.fast_path_supported || base_plan.result_is_double) {
 		return;
 	}
@@ -175,7 +175,7 @@ static void TryBuildSljitSharedBinaryPayloadPlanForBase(const vector<SljitNative
 		} else {
 			continue;
 		}
-		auto other_plan = BuildSljitTypedExpressionTreePlan(*lane.other_value, false);
+		auto other_plan = BuildSljitTypedExpressionTreePlan(*lane.other_value);
 		auto binary_kind = SljitTypedExpressionTreeIntegerKind(root);
 		if (!other_plan.supported || !other_plan.fast_path.fast_path_supported ||
 		    base_plan.result_kind != binary_kind || other_plan.result_kind != binary_kind) {
@@ -264,14 +264,14 @@ static void EmitSljitSharedPayloadExpression(struct sljit_compiler *compiler, co
                                              vector<SljitArithmeticOverflowSite> &overflows,
                                              const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists,
                                              bool restore_selected_source_array) {
-	idx_t spill_index = 0;
+	SljitTreeRowAccess row;
+	row.hoists = data_hoists;
 	switch (index_mode) {
 	case SljitAggregateExpressionIndexMode::FLAT:
-		EmitSljitTypedExpressionTreeFastValueReg(compiler, expression, spill_index, overflows, data_hoists);
-		return;
+		break;
 	case SljitAggregateExpressionIndexMode::LOGICAL:
-		EmitSljitTypedExpressionTreeLogicalFastValueReg(compiler, expression, spill_index, overflows, data_hoists);
-		return;
+		row.index_mode = SljitTypedExpressionTreeFastIndexMode::LOGICAL;
+		break;
 	case SljitAggregateExpressionIndexMode::SELECTED:
 		if (restore_selected_source_array) {
 			// Some aggregate layouts borrow S4 for state between shared lanes.
@@ -280,10 +280,14 @@ static void EmitSljitSharedPayloadExpression(struct sljit_compiler *compiler, co
 			sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_S4, 0, SLJIT_MEM1(SLJIT_S0),
 			               offsetof(SljitNativeVectorInput, source_sel_array));
 		}
-		EmitSljitTypedExpressionTreeSelectedFastValueReg(compiler, expression, spill_index, overflows, data_hoists);
-		return;
+		row.index_mode = SljitTypedExpressionTreeFastIndexMode::SELECTED;
+		break;
 	}
-	throw InternalException("Unsupported SLJIT shared aggregate expression index mode");
+	// a shared binary's operands are trees without NULLs
+	idx_t spill_index = 0;
+	vector<sljit_jump *> null_exits;
+	EmitSljitTypedExpressionTreeValueReg(compiler, expression, spill_index, overflows, row, null_exits);
+	D_ASSERT(null_exits.empty());
 }
 
 void EmitSljitSharedBinaryPayloadBase(struct sljit_compiler *compiler, const SljitSharedBinaryPayloadPlan &plan,

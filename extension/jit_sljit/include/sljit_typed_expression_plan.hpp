@@ -19,9 +19,6 @@ struct SljitTypedExpressionTreeFastPathPlan {
 	//! A CASE result is NULL: the fast emitters evaluate the tree only for a caller that takes the rows whose value is
 	//! NULL (see SljitTypedExpressionTreeFastNullExitSupported)
 	bool fast_path_needs_null_exits = false;
-	bool precheck_nulls_supported = false;
-	bool hybrid_nulls_supported = false;
-	vector<idx_t> source_refs;
 
 	//! The fast emitters evaluate the tree for a caller that takes the rows whose value is NULL
 	bool FastPathSupportedWithNullExits() const {
@@ -97,7 +94,6 @@ bool SljitExpressionIRCannotThrow(const ExecutionExpressionIR &node);
 //! CASE WHEN c THEN v END whose c and v the fast loops evaluate and whose v raises no error: a loop may evaluate v on
 //! every row and keep it where c holds, without a branch
 bool SljitTypedExpressionTreeIsFastGuardedValue(const ExecutionExpressionIR &node);
-bool SljitTypedExpressionTreeCanPrecheckNulls(const ExecutionExpressionIR &node);
 //! A NULL in any source the node reads makes it NULL
 bool SljitTypedExpressionTreeIsNullStrict(const ExecutionExpressionIR &node);
 //! Whether the expression can run on whatever bits its sources hold, such as the leftover value of a NULL row: it reads
@@ -113,12 +109,10 @@ idx_t CountSljitTypedExpressionTreeNodes(const ExecutionExpressionIR &node);
 bool SljitTypedExpressionTreeSourceKnownValid(const vector<idx_t> *known_valid_sources, idx_t source_index);
 void AddSljitTypedKnownValidSource(vector<idx_t> &known_valid_sources, idx_t source_index);
 void CollectSljitTypedExpressionTreeReferences(const ExecutionExpressionIR &node, vector<idx_t> &known_valid_sources);
-SljitTypedExpressionTreeFastPathPlan BuildSljitTypedExpressionTreeFastPathPlan(const ExecutionExpressionIR &root,
-                                                                               bool emit_flat_nullable_fast_path);
+SljitTypedExpressionTreeFastPathPlan BuildSljitTypedExpressionTreeFastPathPlan(const ExecutionExpressionIR &root);
 void CollectSljitTypedExpressionTreeTrueFacts(const ExecutionExpressionIR &node, vector<idx_t> &known_valid_sources);
 void CollectSljitTypedExpressionTreeNotTrueFacts(const ExecutionExpressionIR &node, vector<idx_t> &known_valid_sources);
 bool TryGetSljitTypedExpressionTreeResultKind(const ExecutionExpressionIR &root, SljitNativeIntegerKind &kind);
-SljitTypedExpressionTreePlan BuildSljitTypedExpressionTreePlan(const ExecutionExpressionIR &root,
-                                                               bool emit_flat_nullable_fast_path);
+SljitTypedExpressionTreePlan BuildSljitTypedExpressionTreePlan(const ExecutionExpressionIR &root);
 
 } // namespace duckdb

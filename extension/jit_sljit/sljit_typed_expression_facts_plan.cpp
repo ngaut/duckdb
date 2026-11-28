@@ -67,20 +67,11 @@ void CollectSljitTypedExpressionTreeReferences(const ExecutionExpressionIR &node
 	}
 }
 
-SljitTypedExpressionTreeFastPathPlan BuildSljitTypedExpressionTreeFastPathPlan(const ExecutionExpressionIR &root,
-                                                                               bool emit_flat_nullable_fast_path) {
+SljitTypedExpressionTreeFastPathPlan BuildSljitTypedExpressionTreeFastPathPlan(const ExecutionExpressionIR &root) {
 	SljitTypedExpressionTreeFastPathPlan result;
 	result.fast_path_supported = SljitTypedExpressionTreeFastPathSupported(root);
 	result.fast_path_needs_null_exits =
 	    !result.fast_path_supported && SljitTypedExpressionTreeFastNullExitSupported(root);
-	const auto nullable_fast_path_candidate = emit_flat_nullable_fast_path && result.fast_path_supported;
-	if (nullable_fast_path_candidate) {
-		CollectSljitTypedExpressionTreeReferences(root, result.source_refs);
-	}
-	result.precheck_nulls_supported =
-	    nullable_fast_path_candidate && SljitTypedExpressionTreeCanPrecheckNulls(root) && !result.source_refs.empty();
-	result.hybrid_nulls_supported =
-	    nullable_fast_path_candidate && !result.precheck_nulls_supported && !result.source_refs.empty();
 	return result;
 }
 

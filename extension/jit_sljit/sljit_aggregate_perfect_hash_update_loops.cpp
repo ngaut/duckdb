@@ -5,7 +5,7 @@
 #include "sljit_aggregate_perfect_hash_local_codegen.hpp"
 #include "sljit_codegen_internal.hpp"
 #include "sljit_codegen_util.hpp"
-#include "sljit_predicate_row_loops.hpp"
+#include "sljit_row_shape_loops.hpp"
 
 #include "sljitLir.h"
 
@@ -233,16 +233,19 @@ EmitSljitPerfectHashNullCheckedLoop(const SljitPerfectHashFusedUpdateEmitContext
 		sljit_emit_op1(compiler, SLJIT_MOV_P, registers.optional_invariant, 0, SLJIT_MEM1(SLJIT_S0),
 		               offsetof(SljitNativeVectorInput, source_validity_array));
 	}
-	return EmitSljitFlatNullablePredicateLoop(
-	    compiler, context.predicate, context.overflows, data_hoists,
-	    [&]() { EmitLoadFusedAggregateExecuteIndex(compiler, true); },
-	    [&]() {
-		    auto lookup = SljitPerfectHashDirectGroupLookupOptions(context, false);
-		    lookup.group_marking = SljitPerfectHashGroupMarking::PER_ROW;
-		    auto payload_update = SljitPerfectHashPayloadUpdateOptionsForLoop(true, false, false, data_hoists);
-		    payload_update.null_rows = true;
-		    EmitSljitPerfectHashRowUpdate(context, lookup, payload_update, false);
-	    });
+	SljitRowShapeLoops loops(compiler, context.overflows);
+	loops.predicate = context.predicate;
+	loops.hoists = data_hoists;
+	loops.emit_row = [&](SljitRowShape, const SljitTreeRowAccess &) {
+		auto lookup = SljitPerfectHashDirectGroupLookupOptions(context, false);
+		lookup.group_marking = SljitPerfectHashGroupMarking::PER_ROW;
+		auto payload_update = SljitPerfectHashPayloadUpdateOptionsForLoop(true, false, false, data_hoists);
+		payload_update.null_rows = true;
+		EmitSljitPerfectHashRowUpdate(context, lookup, payload_update, false);
+	};
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_IMM, 0);
+	return loops.EmitShapeLoop(SljitRowShape::FLAT_NULLABLE,
+	                           [&]() { EmitLoadFusedAggregateExecuteIndex(compiler, true); });
 }
 
 //! The dictionary loops run only when every group key caches dictionary contributions; other plans omit them

@@ -143,7 +143,11 @@ void EmitSetResultRowInvalid(struct sljit_compiler *compiler) {
 
 sljit_label *EmitSljitRowLoopHead(struct sljit_compiler *compiler, vector<sljit_jump *> &exits) {
 	exits.push_back(sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_S1, 0, SLJIT_S2, 0));
-	return sljit_emit_label(compiler);
+	return EmitSljitLoopHeadLabel(compiler);
+}
+
+sljit_label *EmitSljitLoopHeadLabel(struct sljit_compiler *compiler) {
+	return sljit_emit_aligned_label(compiler, SLJIT_LABEL_ALIGN_16, nullptr);
 }
 
 void EmitSljitRowLoopLatch(struct sljit_compiler *compiler, sljit_label *loop, vector<sljit_jump *> &exits) {

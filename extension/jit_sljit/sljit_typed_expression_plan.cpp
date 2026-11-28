@@ -542,27 +542,6 @@ bool SljitTypedExpressionTreeFastNullExitSupported(const ExecutionExpressionIR &
 	return SljitTypedExpressionTreeFastNullExitResult(*node.else_node) && SljitTypedExpressionTreeIsSupported(node);
 }
 
-bool SljitTypedExpressionTreeCanPrecheckNulls(const ExecutionExpressionIR &node) {
-	switch (node.kind) {
-	case ExecutionExpressionIRKind::REFERENCE:
-		return SljitTypedExpressionTreeIsInt64Node(node);
-	case ExecutionExpressionIRKind::CONSTANT:
-		return !node.constant.IsNull() && SljitTypedExpressionTreeIsInt64Node(node);
-	case ExecutionExpressionIRKind::CAST:
-		return SljitTypedExpressionTreeInt64CastSupported(node);
-	case ExecutionExpressionIRKind::BINARY:
-		return SljitTypedExpressionTreeIsInt64Node(node) && node.left && node.right &&
-		       SljitExpressionTreeBinaryOpSupported(node.binary_op) &&
-		       SljitTypedExpressionTreeCanPrecheckNulls(*node.left) &&
-		       SljitTypedExpressionTreeCanPrecheckNulls(*node.right);
-	case ExecutionExpressionIRKind::UNARY:
-		return node.unary_op == ExecutionExpressionUnaryOp::NEGATE && SljitTypedExpressionTreeIsInt64Node(node) &&
-		       node.left && SljitTypedExpressionTreeCanPrecheckNulls(*node.left);
-	default:
-		return false;
-	}
-}
-
 bool SljitTypedExpressionTreeIsNullStrict(const ExecutionExpressionIR &node) {
 	switch (node.kind) {
 	case ExecutionExpressionIRKind::CONSTANT:
@@ -662,8 +641,7 @@ bool SljitTypedExpressionTreeNullDecidesFalse(const ExecutionExpressionIR &predi
 	return !predicate.children.empty();
 }
 
-SljitTypedExpressionTreePlan BuildSljitTypedExpressionTreePlan(const ExecutionExpressionIR &root,
-                                                               bool emit_flat_nullable_fast_path) {
+SljitTypedExpressionTreePlan BuildSljitTypedExpressionTreePlan(const ExecutionExpressionIR &root) {
 	SljitTypedExpressionTreePlan result;
 	result.supported =
 	    SljitTypedExpressionTreeIsSupported(root) && TryGetSljitTypedExpressionTreeResultKind(root, result.result_kind);
@@ -675,7 +653,7 @@ SljitTypedExpressionTreePlan BuildSljitTypedExpressionTreePlan(const ExecutionEx
 	    SljitTypedExpressionTreeIsInt64Node(root) || SljitTypedExpressionTreeIsRegisterDecimalNode(root);
 	result.result_is_double = SljitTypedExpressionTreeIsDoubleNode(root);
 	result.node_count = CountSljitTypedExpressionTreeNodes(root);
-	result.fast_path = BuildSljitTypedExpressionTreeFastPathPlan(root, emit_flat_nullable_fast_path);
+	result.fast_path = BuildSljitTypedExpressionTreeFastPathPlan(root);
 	return result;
 }
 

@@ -176,7 +176,7 @@ bool TryBuildSljitPerfectHashFusedUpdatePlan(
 			error = "unsupported fused perfect-hash typed aggregate group shape";
 			return false;
 		}
-		auto tree_plan = BuildSljitTypedExpressionTreePlan(*group_plan.expression_tree, false);
+		auto tree_plan = BuildSljitTypedExpressionTreePlan(*group_plan.expression_tree);
 		if (!tree_plan.supported) {
 			error = "unsupported fused perfect-hash typed aggregate group shape";
 			return false;
@@ -187,7 +187,7 @@ bool TryBuildSljitPerfectHashFusedUpdatePlan(
 		    result.codegen_plan.fast_path_supported && tree_plan.fast_path.FastPathSupportedWithNullExits();
 	}
 	if (predicate) {
-		auto predicate_plan = BuildSljitTypedExpressionTreePlan(*predicate, false);
+		auto predicate_plan = BuildSljitTypedExpressionTreePlan(*predicate);
 		if (!predicate_plan.supported || !predicate_plan.result_is_bool) {
 			error = "unsupported filtered fused perfect-hash aggregate predicate shape";
 			return false;

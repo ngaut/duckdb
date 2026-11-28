@@ -124,7 +124,7 @@ static bool SljitPerfectHashGroupExpressionSupported(const SljitNativeRegionExpr
 		if (!TryGetSljitPerfectHashGroupIntegerKind(group.type, group_kind)) {
 			return false;
 		}
-		auto tree_plan = BuildSljitTypedExpressionTreePlan(*expr.expression_tree, false);
+		auto tree_plan = BuildSljitTypedExpressionTreePlan(*expr.expression_tree);
 		return tree_plan.supported && tree_plan.result_kind == group_kind;
 	}
 	default:

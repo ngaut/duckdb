@@ -108,6 +108,13 @@ void EmitSljitLogicalSelectionHoist(struct sljit_compiler *compiler, sljit_sw sl
 //! SLJIT_S3 = the logical row of loop row SLJIT_S1, through the selection EmitSljitLogicalSelectionHoist stored
 void EmitLoadSljitHoistedLogicalIndex(struct sljit_compiler *compiler, sljit_sw slot_offset);
 enum class SljitTypedExpressionTreeFastIndexMode : uint8_t { FLAT, LOGICAL, SELECTED };
+//! How a row reads a tree's sources: at which row (index_mode), through which hoisted pointers, and whether a source
+//! may be NULL there
+struct SljitTreeRowAccess {
+	SljitTypedExpressionTreeFastIndexMode index_mode = SljitTypedExpressionTreeFastIndexMode::FLAT;
+	const vector<SljitTypedExpressionTreeLoopHoist> *hoists = nullptr;
+	bool nullable = false;
+};
 //! The stack bytes from SP that evaluating trees of node_count nodes in all spills: a node spills at most one word
 inline sljit_sw SljitTypedExpressionTreeSpillSize(idx_t node_count) {
 	return NumericCast<sljit_sw>(node_count * sizeof(sljit_sw));
@@ -217,6 +224,9 @@ struct sljit_jump *EmitSljitNativeVectorLatch(struct sljit_compiler *compiler, s
 //! The head of a loop over the rows from S1 to the count: adds the exit taken when no row remains and returns the label
 //! the latch repeats
 struct sljit_label *EmitSljitRowLoopHead(struct sljit_compiler *compiler, vector<struct sljit_jump *> &exits);
+//! A loop's head label at a 16-byte boundary, so where the loop lands in the code does not decide how fast its rows
+//! fetch; the padding before it runs once, on the loop's entry
+struct sljit_label *EmitSljitLoopHeadLabel(struct sljit_compiler *compiler);
 //! The latch of a loop EmitSljitRowLoopHead began: steps the row and repeats from the head's label while rows remain,
 //! so each row takes one branch, and adds its exit
 void EmitSljitRowLoopLatch(struct sljit_compiler *compiler, struct sljit_label *loop,
@@ -304,40 +314,19 @@ void EmitLoadNativeDoubleOperand(struct sljit_compiler *compiler, SljitNativeDou
 sljit_s32 NativeIntegerLowerBoundFailureJump(SljitNativeIntegerKind kind, bool inclusive);
 sljit_s32 NativeIntegerUpperBoundFailureJump(SljitNativeIntegerKind kind, bool inclusive);
 
-//! Evaluates a fast-path node over a row without NULLs into R2. Given null_exits, the node may be one that
-//! SljitTypedExpressionTreeFastNullExitSupported admits: a row whose value is NULL takes one of the jumps added to it
-void EmitSljitTypedExpressionTreeFastValueReg(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
-                                              idx_t &spill_index, vector<SljitArithmeticOverflowSite> &overflows,
-                                              const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists = nullptr,
-                                              vector<sljit_jump *> *null_exits = nullptr);
-//! Emits a predicate over rows without NULLs as jumps taken when it evaluates to `when`; control falls through
-//! otherwise. A comparison jumps on its own flags and a conjunction short-circuits on the child that decides it, so no
-//! boolean is materialized; a flat-row remainder test checks divisibility
-vector<sljit_jump *>
-EmitSljitTypedExpressionTreeFastJumps(struct sljit_compiler *compiler, const ExecutionExpressionIR &node, bool when,
-                                      idx_t &spill_index, vector<SljitArithmeticOverflowSite> &overflows,
-                                      SljitTypedExpressionTreeFastIndexMode index_mode,
-                                      const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists);
-//! The tree's value into R2 at a row whose sources may hold NULLs, each source read at its row under index_mode: a row
-//! where the value is NULL takes a jump added to null_exits. Clobbers R0-R4 and the spill slots from spill_index
-void EmitSljitTypedExpressionTreeNullableValueReg(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
-                                                  idx_t &spill_index, vector<SljitArithmeticOverflowSite> &overflows,
-                                                  SljitTypedExpressionTreeFastIndexMode index_mode,
-                                                  const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists,
-                                                  vector<sljit_jump *> &null_exits);
-//! Jumps taken where the boolean tree's outcome is `when` at a row whose sources may hold NULLs, each source read at
-//! its row under index_mode, NULL counting as FALSE; the other outcome falls through. Clobbers R0-R4 and the spill
-//! slots from spill_index
-vector<sljit_jump *>
-EmitSljitTypedExpressionTreeNullableJumps(struct sljit_compiler *compiler, const ExecutionExpressionIR &node, bool when,
+//! The tree's value into R2 at a row read as `row` says: a row where the value is NULL (a NULL source, or a CASE
+//! branch or COALESCE that yields NULL) takes a jump added to null_exits. Over rows without NULLs a tree the fast
+//! emitters admit runs as they emit it. Clobbers R0-R4 and the spill slots from spill_index
+void EmitSljitTypedExpressionTreeValueReg(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
                                           idx_t &spill_index, vector<SljitArithmeticOverflowSite> &overflows,
-                                          SljitTypedExpressionTreeFastIndexMode index_mode,
-                                          const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists);
-//! EmitSljitTypedExpressionTreeFastJumps over flat rows, taken when the predicate is true
-vector<sljit_jump *>
-EmitSljitTypedExpressionTreeFastJumpsIfTrue(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
-                                            idx_t &spill_index, vector<SljitArithmeticOverflowSite> &overflows,
-                                            const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists = nullptr);
+                                          const SljitTreeRowAccess &row, vector<sljit_jump *> &null_exits);
+//! Jumps taken where the boolean tree's outcome is `when` at a row read as `row` says, NULL counting as FALSE; the
+//! other outcome falls through. A comparison jumps on its own flags and a conjunction short-circuits on the child that
+//! decides it, so no boolean is materialized. Clobbers R0-R4 and the spill slots from spill_index
+vector<sljit_jump *> EmitSljitTypedExpressionTreeJumps(struct sljit_compiler *compiler,
+                                                       const ExecutionExpressionIR &node, bool when, idx_t &spill_index,
+                                                       vector<SljitArithmeticOverflowSite> &overflows,
+                                                       const SljitTreeRowAccess &row);
 //! The guard c of a SljitTypedExpressionTreeIsFastGuardedValue node into R2 as 0 or 1
 void EmitSljitTypedExpressionTreeFastGuardReg(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
                                               idx_t &spill_index, vector<SljitArithmeticOverflowSite> &overflows,
@@ -348,13 +337,5 @@ void EmitSljitTypedExpressionTreeFastGuardedValueReg(struct sljit_compiler *comp
                                                      idx_t &spill_index, vector<SljitArithmeticOverflowSite> &overflows,
                                                      SljitTypedExpressionTreeFastIndexMode index_mode,
                                                      const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists);
-void EmitSljitTypedExpressionTreeSelectedFastValueReg(
-    struct sljit_compiler *compiler, const ExecutionExpressionIR &node, idx_t &spill_index,
-    vector<SljitArithmeticOverflowSite> &overflows,
-    const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists = nullptr, vector<sljit_jump *> *null_exits = nullptr);
-void EmitSljitTypedExpressionTreeLogicalFastValueReg(
-    struct sljit_compiler *compiler, const ExecutionExpressionIR &node, idx_t &spill_index,
-    vector<SljitArithmeticOverflowSite> &overflows,
-    const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists = nullptr, vector<sljit_jump *> *null_exits = nullptr);
 
 } // namespace duckdb

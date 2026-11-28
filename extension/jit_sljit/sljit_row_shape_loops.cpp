@@ -1,0 +1,252 @@
+#include "sljit_row_shape_loops.hpp"
+
+#include "sljit_codegen_util.hpp"
+
+#include "sljitLir.h"
+
+namespace duckdb {
+
+SljitTreeRowAccess SljitRowShapeAccess(SljitRowShape shape, const vector<SljitTypedExpressionTreeLoopHoist> *hoists) {
+	SljitTreeRowAccess row;
+	row.hoists = hoists;
+	switch (shape) {
+	case SljitRowShape::FLAT_VALID:
+		break;
+	case SljitRowShape::FLAT_NULLABLE:
+		row.nullable = true;
+		break;
+	case SljitRowShape::LOGICAL_VALID:
+		row.index_mode = SljitTypedExpressionTreeFastIndexMode::LOGICAL;
+		break;
+	case SljitRowShape::SELECTED_VALID:
+		row.index_mode = SljitTypedExpressionTreeFastIndexMode::SELECTED;
+		break;
+	case SljitRowShape::SELECTED_NULLABLE:
+		row.index_mode = SljitTypedExpressionTreeFastIndexMode::SELECTED;
+		row.nullable = true;
+		break;
+	}
+	return row;
+}
+
+vector<sljit_jump *> SljitRowShapeLoops::EmitRejectJumps(const SljitTreeRowAccess &row) {
+	if (!predicate) {
+		return {};
+	}
+	idx_t spill_index = 0;
+	return EmitSljitTypedExpressionTreeJumps(compiler, *predicate, false, spill_index, overflows, row);
+}
+
+void SljitRowShapeLoops::EmitRow(SljitRowShape shape, const SljitTreeRowAccess &row,
+                                 const std::function<void()> &row_start_override) {
+	if (row_start_override) {
+		row_start_override();
+	} else if (row_start) {
+		row_start(shape);
+	}
+	auto rejected = EmitRejectJumps(row);
+	emit_row(shape, row);
+	if (!rejected.empty()) {
+		SetSljitJumpLabels(rejected, sljit_emit_label(compiler));
+	}
+}
+
+//! A row the predicate rejects takes only the back-edge; a row it keeps jumps to the row and a back-edge of its own
+vector<sljit_jump *> SljitRowShapeLoops::EmitFlatValidLoop(const std::function<void()> &row_start_override) {
+	const auto row = Access(SljitRowShape::FLAT_VALID);
+	if (!predicate) {
+		return EmitSljitRowLoop(compiler, [&]() { EmitRow(SljitRowShape::FLAT_VALID, row, row_start_override); });
+	}
+	vector<sljit_jump *> exits {sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_S1, 0, SLJIT_S2, 0)};
+	auto loop = EmitSljitLoopHeadLabel(compiler);
+	if (row_start_override) {
+		row_start_override();
+	} else if (row_start) {
+		row_start(SljitRowShape::FLAT_VALID);
+	}
+	idx_t spill_index = 0;
+	auto kept = EmitSljitTypedExpressionTreeJumps(compiler, *predicate, true, spill_index, overflows, row);
+	exits.push_back(EmitSljitNativeVectorLatch(compiler, loop));
+	SetSljitJumpLabels(kept, sljit_emit_label(compiler));
+	emit_row(SljitRowShape::FLAT_VALID, row);
+	exits.push_back(EmitSljitNativeVectorLatch(compiler, loop));
+	return exits;
+}
+
+//! A predicate whose NULLs decide FALSE through AND and OR alone tests its raw values first: a row it rejects on the
+//! leftover values of its NULLs is rejected rightly and falls straight to the back-edge, and only a row it accepts is
+//! evaluated with its NULLs
+vector<sljit_jump *> SljitRowShapeLoops::EmitFlatNullAwareLoop(const std::function<void()> &row_start_override) {
+	const auto row = Access(SljitRowShape::FLAT_NULLABLE);
+	if (!predicate) {
+		return EmitSljitRowLoop(compiler, [&]() { EmitRow(SljitRowShape::FLAT_NULLABLE, row, row_start_override); });
+	}
+	vector<sljit_jump *> exits {sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_S1, 0, SLJIT_S2, 0)};
+	auto loop = EmitSljitLoopHeadLabel(compiler);
+	if (row_start_override) {
+		row_start_override();
+	} else if (row_start) {
+		row_start(SljitRowShape::FLAT_NULLABLE);
+	}
+	if (SljitTypedExpressionTreeNullDecidesFalse(*predicate) && SljitTypedExpressionTreeFastPathSupported(*predicate) &&
+	    SljitTypedExpressionTreeEvaluatesAnyBits(*predicate)) {
+		auto raw_row = row;
+		raw_row.nullable = false;
+		idx_t raw_spill_index = 0;
+		auto raw_true =
+		    EmitSljitTypedExpressionTreeJumps(compiler, *predicate, true, raw_spill_index, overflows, raw_row);
+		exits.push_back(EmitSljitNativeVectorLatch(compiler, loop));
+		SetSljitJumpLabels(raw_true, sljit_emit_label(compiler));
+	}
+	auto rejected = EmitRejectJumps(row);
+	emit_row(SljitRowShape::FLAT_NULLABLE, row);
+	SetSljitJumpLabels(rejected, sljit_emit_label(compiler));
+	exits.push_back(EmitSljitNativeVectorLatch(compiler, loop));
+	return exits;
+}
+
+vector<sljit_jump *> SljitRowShapeLoops::EmitCombinedMaskLoop() {
+	D_ASSERT(combined_validity_offset >= 0);
+	// combined[word] = the AND of every source's validity word; a source without a mask is all valid
+	sljit_get_local_base(compiler, SLJIT_R3, 0, combined_validity_offset);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R1, 0, SLJIT_IMM, 0);
+	auto combine_loop = sljit_emit_label(compiler);
+	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R4, 0, SLJIT_S2, 0, SLJIT_IMM, ValidityMask::BITS_PER_VALUE - 1);
+	sljit_emit_op2(compiler, SLJIT_LSHR, SLJIT_R4, 0, SLJIT_R4, 0, SLJIT_IMM, 6);
+	auto combine_done = sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_R1, 0, SLJIT_R4, 0);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM, -1);
+	for (auto source_index : row_sources) {
+		EmitLoadSljitNativeSourceValidity(compiler, source_index, SLJIT_R0);
+		auto source_all_valid = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
+		sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_MEM2(SLJIT_R0, SLJIT_R1), 3);
+		sljit_set_label(source_all_valid, sljit_emit_label(compiler));
+	}
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM2(SLJIT_R3, SLJIT_R1), 3, SLJIT_R2, 0);
+	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_IMM, 1);
+	sljit_set_label(sljit_emit_jump(compiler, SLJIT_JUMP), combine_loop);
+	sljit_set_label(combine_done, sljit_emit_label(compiler));
+
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_IMM, 0);
+	const auto valid_row = Access(SljitRowShape::FLAT_VALID);
+	const auto null_row = Access(SljitRowShape::FLAT_NULLABLE);
+	return EmitSljitRowLoop(compiler, [&]() {
+		if (row_start) {
+			row_start(SljitRowShape::FLAT_NULLABLE);
+		}
+		sljit_get_local_base(compiler, SLJIT_R3, 0, combined_validity_offset);
+		auto has_null = EmitJumpIfSljitValidityBitClear(compiler, SLJIT_R3, SLJIT_S1, SLJIT_R0);
+		auto rejected = EmitRejectJumps(valid_row);
+		emit_row(SljitRowShape::FLAT_VALID, valid_row);
+		rejected.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
+		sljit_set_label(has_null, sljit_emit_label(compiler));
+		auto null_rejected = EmitRejectJumps(null_row);
+		emit_row(SljitRowShape::FLAT_NULLABLE, null_row);
+		rejected.insert(rejected.end(), null_rejected.begin(), null_rejected.end());
+		SetSljitJumpLabels(rejected, sljit_emit_label(compiler));
+	});
+}
+
+vector<sljit_jump *> SljitRowShapeLoops::EmitLogicalRowLoop(SljitRowShape shape,
+                                                            const std::function<void()> &row_start_override) {
+	const auto row = Access(shape);
+	return EmitSljitRowLoop(compiler, [&]() {
+		if (logical_selection_offset >= 0) {
+			EmitLoadSljitHoistedLogicalIndex(compiler, logical_selection_offset);
+		} else {
+			EmitLoadSljitExpressionTreeLogicalIndex(compiler);
+		}
+		EmitRow(shape, row, row_start_override);
+	});
+}
+
+vector<sljit_jump *> SljitRowShapeLoops::EmitShapeLoop(SljitRowShape shape,
+                                                       const std::function<void()> &row_start_override) {
+	switch (shape) {
+	case SljitRowShape::FLAT_VALID:
+		return EmitFlatValidLoop(row_start_override);
+	case SljitRowShape::FLAT_NULLABLE:
+		return EmitFlatNullAwareLoop(row_start_override);
+	default:
+		return EmitLogicalRowLoop(shape, row_start_override);
+	}
+}
+
+vector<sljit_jump *> SljitRowShapeLoops::EmitSourcesCheckedLoop(const vector<idx_t> &source_refs) {
+	const auto row = Access(SljitRowShape::FLAT_VALID);
+	return EmitSljitRowLoop(compiler, [&]() {
+		if (row_start) {
+			row_start(SljitRowShape::FLAT_NULLABLE);
+		}
+		vector<sljit_jump *> rejected;
+		for (auto source_index : source_refs) {
+			rejected.push_back(EmitJumpIfSljitExpressionTreeFlatSourceNull(compiler, source_index));
+		}
+		auto predicate_false = EmitRejectJumps(row);
+		rejected.insert(rejected.end(), predicate_false.begin(), predicate_false.end());
+		emit_row(SljitRowShape::FLAT_VALID, row);
+		SetSljitJumpLabels(rejected, sljit_emit_label(compiler));
+	});
+}
+
+vector<sljit_jump *> SljitRowShapeLoops::EmitShape(SljitRowShape shape) {
+	if (begin_shape) {
+		begin_shape(shape);
+	}
+	vector<sljit_jump *> exits;
+	if (!emit_shape || !emit_shape(shape, exits)) {
+		if (shape == SljitRowShape::FLAT_VALID) {
+			if (prelude) {
+				prelude(shape);
+			}
+		} else {
+			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_IMM, 0);
+		}
+		exits = shape == SljitRowShape::FLAT_NULLABLE && flat_null_strategy == SljitFlatNullStrategy::COMBINED_MASK
+		            ? EmitCombinedMaskLoop()
+		            : EmitShapeLoop(shape);
+	}
+	return end_shape ? end_shape(shape, std::move(exits)) : exits;
+}
+
+static sljit_jump *EmitSljitSkipShapeUnless(struct sljit_compiler *compiler, sljit_sw flag_offset) {
+	sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0), flag_offset);
+	return sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
+}
+
+vector<sljit_jump *> SljitRowShapeLoops::Emit() {
+	vector<sljit_jump *> exits;
+	auto append = [&](vector<sljit_jump *> shape_exits) {
+		exits.insert(exits.end(), shape_exits.begin(), shape_exits.end());
+	};
+	auto skip = EmitSljitSkipShapeUnless(compiler, offsetof(SljitNativeVectorInput, expression_tree_flat_all_valid));
+	append(EmitShape(SljitRowShape::FLAT_VALID));
+	sljit_set_label(skip, sljit_emit_label(compiler));
+
+	if (flat_nullable_shape) {
+		vector<sljit_jump *> skips {
+		    EmitSljitSkipShapeUnless(compiler, offsetof(SljitNativeVectorInput, expression_tree_flat_no_selection))};
+		if (flat_null_strategy == SljitFlatNullStrategy::COMBINED_MASK) {
+			skips.push_back(sljit_emit_cmp(compiler, SLJIT_GREATER, SLJIT_S2, 0, SLJIT_IMM,
+			                               NumericCast<sljit_sw>(STANDARD_VECTOR_SIZE)));
+		}
+		append(EmitShape(SljitRowShape::FLAT_NULLABLE));
+		SetSljitJumpLabels(skips, sljit_emit_label(compiler));
+	}
+
+	if (logical_selection_offset >= 0) {
+		EmitSljitLogicalSelectionHoist(compiler, logical_selection_offset);
+	}
+	if (logical_shape) {
+		skip = EmitSljitSkipShapeUnless(compiler, offsetof(SljitNativeVectorInput, expression_tree_logical_all_valid));
+		append(EmitShape(SljitRowShape::LOGICAL_VALID));
+		sljit_set_label(skip, sljit_emit_label(compiler));
+	}
+	skip = EmitSljitSkipShapeUnless(compiler, offsetof(SljitNativeVectorInput, expression_tree_all_valid));
+	append(EmitShape(SljitRowShape::SELECTED_VALID));
+	sljit_set_label(skip, sljit_emit_label(compiler));
+
+	append(EmitShape(SljitRowShape::SELECTED_NULLABLE));
+	return exits;
+}
+
+} // namespace duckdb

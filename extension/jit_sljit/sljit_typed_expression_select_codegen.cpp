@@ -2,7 +2,7 @@
 
 #include "sljit_codegen_internal.hpp"
 #include "sljit_kernel_frame.hpp"
-#include "sljit_predicate_row_loops.hpp"
+#include "sljit_row_shape_loops.hpp"
 #include "sljit_typed_expression_plan.hpp"
 #include "sljit_typed_expression_simd_codegen.hpp"
 
@@ -389,7 +389,7 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeTypedExpressionTreeSelect(
                                                                                 SljitNativeVectorFunction &function,
                                                                                 string &error,
                                                                                 bool emit_flat_nullable_fast_path) {
-	const auto tree_plan = BuildSljitTypedExpressionTreePlan(root, emit_flat_nullable_fast_path);
+	const auto tree_plan = BuildSljitTypedExpressionTreePlan(root);
 	if (!tree_plan.supported || !tree_plan.result_is_bool) {
 		error = "SLJIT typed expression-tree select codegen only supports BOOLEAN typed expression-tree predicates";
 		return nullptr;
@@ -444,96 +444,57 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeTypedExpressionTreeSelect(
 	               SLJIT_IMM, 0);
 
 	vector<SljitArithmeticOverflowSite> overflows;
-	vector<sljit_jump *> fast_exits;
-	if (fast_path.fast_path_supported) {
-		sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
-		               offsetof(SljitNativeVectorInput, expression_tree_flat_all_valid));
-		auto use_slow_loop = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
-		if (flat_compare) {
-			EmitSljitCompareSelect(compiler, compare_plan, compare_registers, false);
-			fast_exits.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
-		} else if (simd_plan.supported) {
-			// Process full lane groups with packed SIMD; S1 is left at the tail
-			// start and the scalar fast loop below finishes the < lanes remainder.
+	SljitRowShapeLoops loops(compiler, overflows);
+	loops.predicate = &root;
+	loops.flat_nullable_shape = emit_flat_nullable_fast_path;
+	loops.logical_shape = true;
+	loops.prelude = [&](SljitRowShape) {
+		// full lane groups packed, S1 left at the first row of the scalar remainder
+		if (simd_plan.supported) {
 			EmitSljitTypedExpressionTreeSimdSelectLoop(compiler, root, simd_plan, simd_mask_offset);
 		}
-		if (!flat_compare) {
-			fast_exits = EmitSljitFlatPredicateLoop(compiler, root, overflows, nullptr, [&]() {
-				EmitStoreSljitTypedExpressionTreeTrueSelection(compiler, SLJIT_S1);
-			});
+	};
+	loops.emit_shape = [&](SljitRowShape shape, vector<sljit_jump *> &exits) {
+		switch (shape) {
+		case SljitRowShape::FLAT_VALID:
+			if (!flat_compare) {
+				return false;
+			}
+			EmitSljitCompareSelect(compiler, compare_plan, compare_registers, false);
+			exits.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
+			return true;
+		case SljitRowShape::FLAT_NULLABLE:
+			// the packed loop ANDs a lane-expanded validity mask in: an AND of comparisons rejects a row with a NULL
+			if (!simd_plan.supported || !simd_plan.nullable_capable) {
+				return false;
+			}
+			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_IMM, 0);
+			EmitSljitTypedExpressionTreeSimdSelectLoop(compiler, root, simd_plan, simd_mask_offset,
+			                                           &simd_plan.source_refs);
+			exits = loops.EmitSourcesCheckedLoop(simd_plan.source_refs);
+			return true;
+		case SljitRowShape::LOGICAL_VALID:
+			// the rows an execute selection names, over sources without NULLs or selections of their own
+			if (!compare) {
+				return false;
+			}
+			EmitSljitCompareSelect(compiler, compare_plan, compare_registers, true);
+			exits.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
+			return true;
+		default:
+			return false;
 		}
-		sljit_set_label(use_slow_loop, sljit_emit_label(compiler));
-	}
-	// Flat batches that MAY contain NULLs run the packed loop with a lane-expanded
-	// validity mask ANDead in (AND-only predicates: a row with a NULL referenced
-	// source cannot pass); the scalar tail pre-checks sources per row.
-	struct sljit_jump *nullable_simd_done = nullptr;
-	if (fast_path.fast_path_supported && simd_plan.supported && simd_plan.nullable_capable) {
-		sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
-		               offsetof(SljitNativeVectorInput, expression_tree_flat_no_selection));
-		auto skip_nullable_simd = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
-		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_IMM, 0);
-		EmitSljitTypedExpressionTreeSimdSelectLoop(compiler, root, simd_plan, simd_mask_offset, &simd_plan.source_refs);
-		nullable_simd_done =
-		    EmitSljitSourcesCheckedPredicateLoop(compiler, root, simd_plan.source_refs, overflows, nullptr, [&]() {
-			    EmitStoreSljitTypedExpressionTreeTrueSelection(compiler, SLJIT_S1);
-		    });
-		sljit_set_label(skip_nullable_simd, sljit_emit_label(compiler));
-	}
-	// Flat batches with NULLs, for a predicate that decides NULL as FALSE: each leaf checks its own sources
-	vector<sljit_jump *> flat_nullable_exits;
-	if (fast_path.fast_path_supported && emit_flat_nullable_fast_path && !nullable_simd_done &&
-	    SljitTypedExpressionTreeNullDecidesFalse(root)) {
-		sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
-		               offsetof(SljitNativeVectorInput, expression_tree_flat_no_selection));
-		auto use_generic_loop = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
-		flat_nullable_exits = EmitSljitFlatNullablePredicateLoop(
-		    compiler, &root, overflows, nullptr, []() {},
-		    [&]() { EmitStoreSljitTypedExpressionTreeTrueSelection(compiler, SLJIT_S1); });
-		sljit_set_label(use_generic_loop, sljit_emit_label(compiler));
-	}
-
-	struct sljit_jump *selected_done = nullptr;
-	if (compare) {
-		// rows an execute selection names, over columns without NULLs or selections of their own
-		sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
-		               offsetof(SljitNativeVectorInput, expression_tree_sources_flat_all_valid));
-		auto sources_not_flat = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
-		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
-		               offsetof(SljitNativeVectorInput, execute_sel));
-		auto no_execute_sel = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
-		EmitSljitCompareSelect(compiler, compare_plan, compare_registers, true);
-		selected_done = sljit_emit_jump(compiler, SLJIT_JUMP);
-		auto generic = sljit_emit_label(compiler);
-		sljit_set_label(sources_not_flat, generic);
-		sljit_set_label(no_execute_sel, generic);
-	}
-
-	// any batch: each source read through its own selection and validity, NULL read as false
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_IMM, 0);
-	auto generic_exits = EmitSljitRowLoop(compiler, [&]() {
-		EmitLoadSljitExpressionTreeLogicalIndex(compiler);
-		idx_t spill_index = 0;
-		auto kept = EmitSljitTypedExpressionTreeNullableJumps(compiler, root, true, spill_index, overflows,
-		                                                      SljitTypedExpressionTreeFastIndexMode::SELECTED, nullptr);
-		auto rejected = sljit_emit_jump(compiler, SLJIT_JUMP);
-		SetSljitJumpLabels(kept, sljit_emit_label(compiler));
-		EmitStoreSljitTypedExpressionTreeTrueSelection(compiler, SLJIT_S3);
-		sljit_set_label(rejected, sljit_emit_label(compiler));
-	});
+	};
+	loops.emit_row = [&](SljitRowShape shape, const SljitTreeRowAccess &) {
+		const bool flat = shape == SljitRowShape::FLAT_VALID || shape == SljitRowShape::FLAT_NULLABLE;
+		EmitStoreSljitTypedExpressionTreeTrueSelection(compiler, flat ? SLJIT_S1 : SLJIT_S3);
+	};
+	auto loop_exits = loops.Emit();
 
 	auto helper_done = EmitSljitArithmeticOverflowStubs(compiler, overflows);
 
 	auto done_label = sljit_emit_label(compiler);
-	SetSljitJumpLabels(fast_exits, done_label);
-	SetSljitJumpLabels(flat_nullable_exits, done_label);
-	if (nullable_simd_done) {
-		sljit_set_label(nullable_simd_done, done_label);
-	}
-	if (selected_done) {
-		sljit_set_label(selected_done, done_label);
-	}
-	SetSljitJumpLabels(generic_exits, done_label);
+	SetSljitJumpLabels(loop_exits, done_label);
 	for (auto jump : helper_done) {
 		sljit_set_label(jump, done_label);
 	}

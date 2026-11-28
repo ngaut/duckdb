@@ -5,6 +5,7 @@
 #include "sljit_aggregate_typed_payload_codegen.hpp"
 #include "sljit_codegen_internal.hpp"
 #include "sljit_codegen_util.hpp"
+#include "sljit_row_shape_loops.hpp"
 #include "sljit_typed_expression_plan.hpp"
 
 #include "sljitLir.h"
@@ -48,7 +49,7 @@ static bool BuildSljitGroupedFusedTypedAggregateCodegenPlan(const vector<SljitNa
 			payload_plan.fast_path.fast_path_supported = true;
 			continue;
 		}
-		payload_plan = BuildSljitTypedExpressionTreePlan(*payload.expression_tree, false);
+		payload_plan = BuildSljitTypedExpressionTreePlan(*payload.expression_tree);
 		if (!SljitAggregateTypedPayloadPlanSupported(payload_plan, descriptor)) {
 			return false;
 		}
@@ -95,193 +96,100 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeGroupedFusedTypedExpressio
 	EmitInitSljitNativeVectorLoop(compiler);
 	EmitInitSljitNativeVectorSourceArrays(compiler);
 
-	vector<sljit_jump *> fast_done;
-	vector<sljit_jump *> fast_direct_done;
-	struct sljit_jump *use_generic_loop = nullptr;
-	vector<sljit_jump *> selected_fast_done;
-	vector<sljit_jump *> selected_by_loop_fast_done;
-	if (codegen_plan.fast_path_supported) {
-		sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
-		               offsetof(SljitNativeVectorInput, expression_tree_flat_all_valid));
-		use_generic_loop = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
-
-		auto emit_flat_fast_payloads = [&]() {
-			if (codegen_plan.shared_binary.Enabled()) {
-				EmitSljitSharedBinaryPayloadBase(compiler, codegen_plan.shared_binary, 0, shared_value_offset,
-				                                 SljitAggregateExpressionIndexMode::FLAT, overflows);
-			}
-			for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
-				auto &descriptor = codegen_plan.payload_descriptors[payload_idx];
-				const auto state_offset = contract.grouped_state_offsets[descriptor.aggregate_index];
-				if (descriptor.primitive_kind == AggregatePrimitiveUpdateKind::COUNT_STAR) {
-					EmitSljitGroupedAggregateIncrementInt64Immediate(compiler, SLJIT_S4, state_offset,
-					                                                 descriptor.state_value_offset);
-					continue;
-				}
-
-				auto &payload = payloads[payload_idx];
-				if (codegen_plan.shared_binary.Enabled() && codegen_plan.shared_binary.lanes[payload_idx].matched) {
-					EmitSljitSharedBinaryPayloadLane(compiler, codegen_plan.shared_binary.lanes[payload_idx], 0,
-					                                 shared_value_offset, SljitAggregateExpressionIndexMode::FLAT,
-					                                 overflows);
-				} else if (payload.kind == SljitNativeRegionExpressionKind::REFERENCE) {
-					EmitLoadFusedAggregateReferenceValue(compiler, payload, false, false, SLJIT_S1);
-				} else {
-					idx_t payload_spill_index = 0;
-					EmitSljitTypedExpressionTreeFastValueReg(compiler, *payload.expression_tree, payload_spill_index,
-					                                         overflows);
-				}
-				EmitSljitGroupedAggregateAccumulateSumImmediate(compiler, descriptor.primitive_kind, SLJIT_S4,
-				                                                state_offset, descriptor.state_value_offset,
-				                                                descriptor.state_is_set_offset, SLJIT_R2);
-			}
-		};
-
-		vector<sljit_jump *> use_generic_address_fast_loop;
-		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
-		               offsetof(SljitNativeVectorInput, aggregate_state_address_sel));
-		use_generic_address_fast_loop.push_back(sljit_emit_cmp(compiler, SLJIT_NOT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0));
-
-		auto fast_direct_loop = EmitSljitRowLoopHead(compiler, fast_direct_done);
-		EmitLoadGroupedAggregateStateAddressByLoopIndex(compiler, SLJIT_S4);
-		emit_flat_fast_payloads();
-		EmitSljitRowLoopLatch(compiler, fast_direct_loop, fast_direct_done);
-
-		SetSljitJumpLabels(use_generic_address_fast_loop, sljit_emit_label(compiler));
-		auto fast_loop = EmitSljitRowLoopHead(compiler, fast_done);
-		EmitLoadGroupedAggregateStateAddress(compiler, SLJIT_S4, SLJIT_S1);
-		emit_flat_fast_payloads();
-		EmitSljitRowLoopLatch(compiler, fast_loop, fast_done);
-
-		sljit_set_label(use_generic_loop, sljit_emit_label(compiler));
-		sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
-		               offsetof(SljitNativeVectorInput, expression_tree_all_valid));
-		use_generic_loop = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
-		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_IMM, 0);
-
-		auto emit_selected_fast_payloads = [&]() {
-			if (codegen_plan.shared_binary.Enabled()) {
-				EmitSljitSharedBinaryPayloadBase(compiler, codegen_plan.shared_binary, 0, shared_value_offset,
-				                                 SljitAggregateExpressionIndexMode::SELECTED, overflows);
-			}
-			for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
-				auto &descriptor = codegen_plan.payload_descriptors[payload_idx];
-				const auto state_offset = contract.grouped_state_offsets[descriptor.aggregate_index];
-				if (descriptor.primitive_kind == AggregatePrimitiveUpdateKind::COUNT_STAR) {
-					sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_SP), state_ptr_offset);
-					EmitSljitGroupedAggregateIncrementInt64Immediate(compiler, SLJIT_R0, state_offset,
-					                                                 descriptor.state_value_offset);
-					sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S3, 0, SLJIT_MEM1(SLJIT_SP), logical_index_offset);
-					continue;
-				}
-
-				auto &payload = payloads[payload_idx];
-				if (codegen_plan.shared_binary.Enabled() && codegen_plan.shared_binary.lanes[payload_idx].matched) {
-					EmitSljitSharedBinaryPayloadLane(compiler, codegen_plan.shared_binary.lanes[payload_idx], 0,
-					                                 shared_value_offset, SljitAggregateExpressionIndexMode::SELECTED,
-					                                 overflows);
-				} else if (payload.kind == SljitNativeRegionExpressionKind::REFERENCE) {
-					EmitLoadFusedAggregateReferenceValue(compiler, payload, true, false, SLJIT_S3);
-				} else {
-					idx_t payload_spill_index = 0;
-					EmitSljitTypedExpressionTreeSelectedFastValueReg(compiler, *payload.expression_tree,
-					                                                 payload_spill_index, overflows);
-				}
-
-				sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_S3, 0, SLJIT_MEM1(SLJIT_SP), state_ptr_offset);
-				EmitSljitGroupedAggregateAccumulateSumImmediate(compiler, descriptor.primitive_kind, SLJIT_S3,
-				                                                state_offset, descriptor.state_value_offset,
-				                                                descriptor.state_is_set_offset, SLJIT_R2);
-				sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S3, 0, SLJIT_MEM1(SLJIT_SP), logical_index_offset);
-			}
-		};
-
-		vector<sljit_jump *> use_indexed_selected_fast_loop;
-		sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
-		               offsetof(SljitNativeVectorInput, aggregate_state_addresses_by_loop_index));
-		use_indexed_selected_fast_loop.push_back(sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0));
-		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
-		               offsetof(SljitNativeVectorInput, aggregate_state_address_sel));
-		use_indexed_selected_fast_loop.push_back(sljit_emit_cmp(compiler, SLJIT_NOT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0));
-
-		auto selected_by_loop_fast_loop = EmitSljitRowLoopHead(compiler, selected_by_loop_fast_done);
-		EmitLoadSljitExpressionTreeLogicalIndex(compiler);
-		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), logical_index_offset, SLJIT_S3, 0);
-		EmitLoadGroupedAggregateStateAddressByLoopIndex(compiler, SLJIT_R0);
-		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_MEM1(SLJIT_SP), state_ptr_offset, SLJIT_R0, 0);
-		emit_selected_fast_payloads();
-		EmitSljitRowLoopLatch(compiler, selected_by_loop_fast_loop, selected_by_loop_fast_done);
-
-		SetSljitJumpLabels(use_indexed_selected_fast_loop, sljit_emit_label(compiler));
-		auto selected_fast_loop = EmitSljitRowLoopHead(compiler, selected_fast_done);
-		EmitLoadSljitExpressionTreeLogicalIndex(compiler);
+	// A flat row's state pointer lives in S4. A selected row keeps its logical row and state pointer in stack slots:
+	// the update borrows S3 for the state pointer and restores the logical row after each payload
+	SljitRowShapeLoops loops(compiler, overflows);
+	loops.row_start = [&](SljitRowShape shape) {
+		if (shape == SljitRowShape::FLAT_VALID || shape == SljitRowShape::FLAT_NULLABLE) {
+			EmitLoadGroupedAggregateStateAddress(compiler, SLJIT_S4, SLJIT_S1);
+			return;
+		}
 		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), logical_index_offset, SLJIT_S3, 0);
 		EmitLoadGroupedAggregateStateAddress(compiler, SLJIT_R0, SLJIT_S3);
 		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_MEM1(SLJIT_SP), state_ptr_offset, SLJIT_R0, 0);
-		emit_selected_fast_payloads();
-		EmitSljitRowLoopLatch(compiler, selected_fast_loop, selected_fast_done);
-
-		sljit_set_label(use_generic_loop, sljit_emit_label(compiler));
-		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_IMM, 0);
-	}
-
-	vector<sljit_jump *> done;
-	auto loop = EmitSljitRowLoopHead(compiler, done);
-	EmitLoadSljitExpressionTreeLogicalIndex(compiler);
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), logical_index_offset, SLJIT_S3, 0);
-	EmitLoadGroupedAggregateStateAddress(compiler, SLJIT_R0, SLJIT_S3);
-	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_MEM1(SLJIT_SP), state_ptr_offset, SLJIT_R0, 0);
-
-	for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
-		auto &descriptor = codegen_plan.payload_descriptors[payload_idx];
-		const auto state_offset = contract.grouped_state_offsets[descriptor.aggregate_index];
-
-		if (descriptor.primitive_kind == AggregatePrimitiveUpdateKind::COUNT_STAR) {
-			sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_SP), state_ptr_offset);
-			EmitSljitGroupedAggregateIncrementInt64Immediate(compiler, SLJIT_R0, state_offset,
-			                                                 descriptor.state_value_offset);
-			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S3, 0, SLJIT_MEM1(SLJIT_SP), logical_index_offset);
-			continue;
+	};
+	loops.emit_row = [&](SljitRowShape, const SljitTreeRowAccess &row) {
+		const bool flat = row.index_mode == SljitTypedExpressionTreeFastIndexMode::FLAT;
+		const auto index_mode =
+		    flat ? SljitAggregateExpressionIndexMode::FLAT : SljitAggregateExpressionIndexMode::SELECTED;
+		const bool shared = codegen_plan.shared_binary.Enabled() && !row.nullable;
+		if (shared) {
+			EmitSljitSharedBinaryPayloadBase(compiler, codegen_plan.shared_binary, 0, shared_value_offset, index_mode,
+			                                 overflows);
 		}
-
-		auto &payload = payloads[payload_idx];
-		vector<sljit_jump *> payload_skip_jumps;
-		if (payload.kind == SljitNativeRegionExpressionKind::REFERENCE) {
-			auto source_is_null = EmitLoadFusedAggregateReferenceValue(compiler, payload, true, true, SLJIT_S3);
-			if (source_is_null) {
-				payload_skip_jumps.push_back(source_is_null);
+		for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
+			auto &descriptor = codegen_plan.payload_descriptors[payload_idx];
+			const auto state_offset = contract.grouped_state_offsets[descriptor.aggregate_index];
+			if (descriptor.primitive_kind == AggregatePrimitiveUpdateKind::COUNT_STAR) {
+				if (!flat) {
+					sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_SP), state_ptr_offset);
+				}
+				EmitSljitGroupedAggregateIncrementInt64Immediate(compiler, flat ? SLJIT_S4 : SLJIT_R0, state_offset,
+				                                                 descriptor.state_value_offset);
+				continue;
 			}
-		} else {
-			idx_t spill_index = 0;
-			EmitSljitTypedExpressionTreeNullableValueReg(compiler, *payload.expression_tree, spill_index, overflows,
-			                                             SljitTypedExpressionTreeFastIndexMode::SELECTED, nullptr,
-			                                             payload_skip_jumps);
-		}
-
-		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_S3, 0, SLJIT_MEM1(SLJIT_SP), state_ptr_offset);
-		EmitSljitGroupedAggregateAccumulateSumImmediate(compiler, descriptor.primitive_kind, SLJIT_S3, state_offset,
-		                                                descriptor.state_value_offset, descriptor.state_is_set_offset,
-		                                                SLJIT_R2);
-		if (!payload_skip_jumps.empty()) {
-			auto payload_done = sljit_emit_jump(compiler, SLJIT_JUMP);
-			auto payload_skip_label = sljit_emit_label(compiler);
-			for (auto payload_skip : payload_skip_jumps) {
-				sljit_set_label(payload_skip, payload_skip_label);
+			auto &payload = payloads[payload_idx];
+			vector<sljit_jump *> payload_null;
+			if (shared && codegen_plan.shared_binary.lanes[payload_idx].matched) {
+				EmitSljitSharedBinaryPayloadLane(compiler, codegen_plan.shared_binary.lanes[payload_idx], 0,
+				                                 shared_value_offset, index_mode, overflows);
+			} else if (payload.kind == SljitNativeRegionExpressionKind::REFERENCE) {
+				auto source_is_null = EmitLoadFusedAggregateReferenceValue(compiler, payload, !flat, row.nullable,
+				                                                           flat ? SLJIT_S1 : SLJIT_S3);
+				if (source_is_null) {
+					payload_null.push_back(source_is_null);
+				}
+			} else {
+				idx_t spill_index = 0;
+				EmitSljitTypedExpressionTreeValueReg(compiler, *payload.expression_tree, spill_index, overflows, row,
+				                                     payload_null);
 			}
-			sljit_set_label(payload_done, sljit_emit_label(compiler));
+			if (!flat) {
+				sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_S3, 0, SLJIT_MEM1(SLJIT_SP), state_ptr_offset);
+			}
+			EmitSljitGroupedAggregateAccumulateSumImmediate(
+			    compiler, descriptor.primitive_kind, flat ? SLJIT_S4 : SLJIT_S3, state_offset,
+			    descriptor.state_value_offset, descriptor.state_is_set_offset, SLJIT_R2);
+			SetSljitJumpLabels(payload_null, sljit_emit_label(compiler));
+			if (!flat) {
+				sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S3, 0, SLJIT_MEM1(SLJIT_SP), logical_index_offset);
+			}
 		}
-		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S3, 0, SLJIT_MEM1(SLJIT_SP), logical_index_offset);
-	}
-	EmitSljitRowLoopLatch(compiler, loop, done);
+	};
+	// rows whose state addresses the runtime lists by loop row skip the address selection
+	loops.emit_shape = [&](SljitRowShape shape, vector<sljit_jump *> &exits) {
+		if (shape != SljitRowShape::FLAT_VALID && shape != SljitRowShape::SELECTED_VALID) {
+			return false;
+		}
+		vector<sljit_jump *> use_address_selection;
+		if (shape == SljitRowShape::SELECTED_VALID) {
+			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_IMM, 0);
+			sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
+			               offsetof(SljitNativeVectorInput, aggregate_state_addresses_by_loop_index));
+			use_address_selection.push_back(sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0));
+		}
+		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
+		               offsetof(SljitNativeVectorInput, aggregate_state_address_sel));
+		use_address_selection.push_back(sljit_emit_cmp(compiler, SLJIT_NOT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0));
+		auto by_loop_index = loops.EmitShapeLoop(shape, [&]() {
+			if (shape == SljitRowShape::FLAT_VALID) {
+				EmitLoadGroupedAggregateStateAddressByLoopIndex(compiler, SLJIT_S4);
+				return;
+			}
+			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), logical_index_offset, SLJIT_S3, 0);
+			EmitLoadGroupedAggregateStateAddressByLoopIndex(compiler, SLJIT_R0);
+			sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_MEM1(SLJIT_SP), state_ptr_offset, SLJIT_R0, 0);
+		});
+		SetSljitJumpLabels(use_address_selection, sljit_emit_label(compiler));
+		exits = loops.EmitShapeLoop(shape);
+		exits.insert(exits.end(), by_loop_index.begin(), by_loop_index.end());
+		return true;
+	};
+	auto loop_exits = loops.Emit();
 
 	auto helper_done = EmitSljitArithmeticOverflowStubs(compiler, overflows);
 
-	auto done_label = sljit_emit_label(compiler);
-	SetSljitJumpLabels(fast_done, done_label);
-	SetSljitJumpLabels(fast_direct_done, done_label);
-	SetSljitJumpLabels(selected_fast_done, done_label);
-	SetSljitJumpLabels(selected_by_loop_fast_done, done_label);
-	SetSljitJumpLabels(done, done_label);
+	SetSljitJumpLabels(loop_exits, sljit_emit_label(compiler));
 	for (auto jump : helper_done) {
 		sljit_set_label(jump, sljit_emit_label(compiler));
 	}

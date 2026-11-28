@@ -2,6 +2,7 @@
 
 #include "sljit_aggregate_primitive_codegen.hpp"
 #include "sljit_codegen_internal.hpp"
+#include "sljit_row_shape_loops.hpp"
 #include "sljit_typed_expression_plan.hpp"
 
 #include "duckdb/common/exception.hpp"
@@ -17,7 +18,7 @@ static unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeUngroupedSumTypedEx
 	// Every integer result kind evaluates to a sign- or zero-extended machine word, which is what the sum state
 	// accumulates; the planner admits a tree whose kind matches the aggregate input, narrow kinds included. A DOUBLE
 	// tree evaluates to the DOUBLE's bits.
-	const auto tree_plan = BuildSljitTypedExpressionTreePlan(root, emit_flat_nullable_fast_path);
+	const auto tree_plan = BuildSljitTypedExpressionTreePlan(root);
 	const bool double_state = state_kind == SljitNativeAggregateSumStateKind::DOUBLE;
 	if (!tree_plan.supported || tree_plan.result_is_bool || tree_plan.result_is_double != double_state) {
 		error = "SLJIT aggregate typed expression-tree reducer requires a tree of the sum's type";
@@ -52,65 +53,22 @@ static unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeUngroupedSumTypedEx
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), saw_value_offset, SLJIT_IMM, 0);
 
 	vector<SljitArithmeticOverflowSite> overflows;
-	const auto &fast_path = tree_plan.fast_path;
-	vector<sljit_jump *> fast_done;
-	if (fast_path.fast_path_supported) {
-		sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
-		               offsetof(SljitNativeVectorInput, expression_tree_flat_all_valid));
-		auto use_slow_loop = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
-		auto fast_loop = EmitSljitRowLoopHead(compiler, fast_done);
-		idx_t fast_spill_index = 0;
-		EmitSljitTypedExpressionTreeFastValueReg(compiler, root, fast_spill_index, overflows);
+	SljitRowShapeLoops loops(compiler, overflows);
+	loops.flat_nullable_shape = emit_flat_nullable_fast_path;
+	// a row whose value is NULL adds nothing
+	loops.emit_row = [&](SljitRowShape, const SljitTreeRowAccess &row) {
+		idx_t spill_index = 0;
+		vector<sljit_jump *> null_exits;
+		EmitSljitTypedExpressionTreeValueReg(compiler, root, spill_index, overflows, row, null_exits);
 		EmitSljitAggregateAccumulateSumState(compiler, state_kind, local_sum_offset, local_sum_upper_offset,
 		                                     saw_value_offset, SLJIT_R2);
-		EmitSljitRowLoopLatch(compiler, fast_loop, fast_done);
-		sljit_set_label(use_slow_loop, sljit_emit_label(compiler));
-	}
-	vector<sljit_jump *> flat_nullable_done;
-	struct sljit_jump *use_generic_loop = nullptr;
-	if (fast_path.precheck_nulls_supported) {
-		sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
-		               offsetof(SljitNativeVectorInput, expression_tree_flat_no_selection));
-		use_generic_loop = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
-		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_IMM, 0);
-		auto flat_nullable_loop = EmitSljitRowLoopHead(compiler, flat_nullable_done);
-		vector<sljit_jump *> source_null_jumps;
-		for (auto source_index : fast_path.source_refs) {
-			source_null_jumps.push_back(EmitJumpIfSljitExpressionTreeFlatSourceNull(compiler, source_index));
-		}
-		idx_t flat_nullable_spill_index = 0;
-		EmitSljitTypedExpressionTreeFastValueReg(compiler, root, flat_nullable_spill_index, overflows);
-		EmitSljitAggregateAccumulateSumState(compiler, state_kind, local_sum_offset, local_sum_upper_offset,
-		                                     saw_value_offset, SLJIT_R2);
-		auto flat_nullable_next = sljit_emit_jump(compiler, SLJIT_JUMP);
-		auto flat_nullable_invalid = sljit_emit_label(compiler);
-		for (auto source_null_jump : source_null_jumps) {
-			sljit_set_label(source_null_jump, flat_nullable_invalid);
-		}
-		sljit_set_label(flat_nullable_next, sljit_emit_label(compiler));
-		EmitSljitRowLoopLatch(compiler, flat_nullable_loop, flat_nullable_done);
-		sljit_set_label(use_generic_loop, sljit_emit_label(compiler));
-	}
-
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_IMM, 0);
-	vector<sljit_jump *> done;
-	auto loop = EmitSljitRowLoopHead(compiler, done);
-	EmitLoadSljitExpressionTreeLogicalIndex(compiler);
-	idx_t spill_index = 0;
-	vector<sljit_jump *> root_null;
-	EmitSljitTypedExpressionTreeNullableValueReg(compiler, root, spill_index, overflows,
-	                                             SljitTypedExpressionTreeFastIndexMode::SELECTED, nullptr, root_null);
-	EmitSljitAggregateAccumulateSumState(compiler, state_kind, local_sum_offset, local_sum_upper_offset,
-	                                     saw_value_offset, SLJIT_R2);
-	SetSljitJumpLabels(root_null, sljit_emit_label(compiler));
-	EmitSljitRowLoopLatch(compiler, loop, done);
+		SetSljitJumpLabels(null_exits, sljit_emit_label(compiler));
+	};
+	auto loop_exits = loops.Emit();
 
 	auto helper_done = EmitSljitArithmeticOverflowStubs(compiler, overflows);
 
-	auto done_label = sljit_emit_label(compiler);
-	SetSljitJumpLabels(fast_done, done_label);
-	SetSljitJumpLabels(flat_nullable_done, done_label);
-	SetSljitJumpLabels(done, done_label);
+	SetSljitJumpLabels(loop_exits, sljit_emit_label(compiler));
 	EmitSljitAggregateCommitSumState(compiler, state_kind, local_sum_offset, local_sum_upper_offset, saw_value_offset);
 	for (auto jump : helper_done) {
 		sljit_set_label(jump, sljit_emit_label(compiler));

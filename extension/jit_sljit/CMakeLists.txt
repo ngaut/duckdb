@@ -130,6 +130,7 @@ set(JIT_SLJIT_EXTENSION_FILES
     sljit_typed_expression_fast_codegen.cpp
     sljit_typed_expression_string_codegen.cpp
     sljit_typed_expression_aggregate_codegen.cpp
+    sljit_row_shape_loops.cpp
     sljit_typed_expression_select_codegen.cpp
     sljit_typed_expression_simd_codegen.cpp
     sljit_typed_expression_type_plan.cpp
