@@ -117,8 +117,9 @@ static void SljitExecuteUngroupedCombinedSourceAggregateUpdate(
 		native_input.execute_sel = native_input.source_common_sel;
 		native_input.source_common_sel = nullptr;
 	}
+	native_input.expression_tree_logical_no_selection = !payload_sources.HasAnySelection();
 	native_input.expression_tree_logical_all_valid =
-	    !payload_sources.HasAnySelection() && native_input.expression_tree_all_valid;
+	    native_input.expression_tree_logical_no_selection && native_input.expression_tree_all_valid;
 	if (!string_compares.compares.empty()) {
 		auto &storage = adapter_scratch.string_match_storage;
 		auto &matches = adapter_scratch.string_matches;

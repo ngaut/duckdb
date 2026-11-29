@@ -18,6 +18,10 @@ SljitTreeRowAccess SljitRowShapeAccess(SljitRowShape shape, const vector<SljitTy
 	case SljitRowShape::LOGICAL_VALID:
 		row.index_mode = SljitTypedExpressionTreeFastIndexMode::LOGICAL;
 		break;
+	case SljitRowShape::LOGICAL_NULLABLE:
+		row.index_mode = SljitTypedExpressionTreeFastIndexMode::LOGICAL;
+		row.nullable = true;
+		break;
 	case SljitRowShape::SELECTED_VALID:
 		row.index_mode = SljitTypedExpressionTreeFastIndexMode::SELECTED;
 		break;
@@ -239,6 +243,10 @@ vector<sljit_jump *> SljitRowShapeLoops::Emit() {
 	if (logical_shape) {
 		skip = EmitSljitSkipShapeUnless(compiler, offsetof(SljitNativeVectorInput, expression_tree_logical_all_valid));
 		append(EmitShape(SljitRowShape::LOGICAL_VALID));
+		sljit_set_label(skip, sljit_emit_label(compiler));
+		skip =
+		    EmitSljitSkipShapeUnless(compiler, offsetof(SljitNativeVectorInput, expression_tree_logical_no_selection));
+		append(EmitShape(SljitRowShape::LOGICAL_NULLABLE));
 		sljit_set_label(skip, sljit_emit_label(compiler));
 	}
 	skip = EmitSljitSkipShapeUnless(compiler, offsetof(SljitNativeVectorInput, expression_tree_all_valid));

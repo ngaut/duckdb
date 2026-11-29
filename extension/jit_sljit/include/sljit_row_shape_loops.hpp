@@ -23,6 +23,8 @@ enum class SljitRowShape : uint8_t {
 	FLAT_NULLABLE,
 	//! the logical row S3 is every source's row, and no source has a NULL
 	LOGICAL_VALID,
+	//! the logical row S3 is every source's row, and a source may hold NULLs
+	LOGICAL_NULLABLE,
 	//! each source reads the logical row S3 through its own selection, and no source has a NULL
 	SELECTED_VALID,
 	//! each source reads the logical row S3 through its own selection, and a source may hold NULLs
@@ -57,7 +59,7 @@ struct SljitRowShapeLoops {
 	const vector<SljitTypedExpressionTreeLoopHoist> *flat_valid_hoists = nullptr;
 	//! whether flat batches with NULLs get a loop of their own (else they run as SELECTED_NULLABLE)
 	bool flat_nullable_shape = true;
-	//! whether the runtime sets expression_tree_logical_all_valid for this kernel
+	//! whether the runtime sets expression_tree_logical_all_valid and expression_tree_logical_no_selection
 	bool logical_shape = false;
 	//! the stack slot the logical selection is hoisted to, or -1: each row reads it from the input
 	sljit_sw logical_selection_offset = -1;

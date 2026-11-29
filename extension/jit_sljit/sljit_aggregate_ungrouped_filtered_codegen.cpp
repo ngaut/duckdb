@@ -648,7 +648,7 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 	// A loop over rows that may be NULL keeps its sums in the registers of the layout that lets a sum skip a row; a
 	// loop over valid rows (and the flat rows without NULLs of a combined mask) keeps them in the other layout
 	loops.begin_shape = [&](SljitRowShape shape) {
-		const bool null_rows = shape == SljitRowShape::SELECTED_NULLABLE ||
+		const bool null_rows = shape == SljitRowShape::SELECTED_NULLABLE || shape == SljitRowShape::LOGICAL_NULLABLE ||
 		                       (shape == SljitRowShape::FLAT_NULLABLE && !simd_nullable_ok && null_checked);
 		begin_register_accumulators(null_rows);
 	};

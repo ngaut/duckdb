@@ -442,6 +442,9 @@ struct SljitNativeVectorInput {
 	idx_t perfect_hash_total_groups = 0;
 	idx_t perfect_hash_tuple_size = 0;
 	bool has_error = false;
+	//! No source has a selection of its own: every one reads the logical row, which may be NULL. It sits in the
+	//! padding before error: a field that moves the hot fields above costs the generated loops cycles
+	bool expression_tree_logical_no_selection = false;
 	std::exception_ptr error;
 	//! Groups whose aggregate states the perfect-hash update marked set on the group's first touch
 	bool *perfect_hash_group_states_marked = nullptr;

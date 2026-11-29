@@ -335,7 +335,10 @@ vector<idx_t> CollectSljitTypedExpressionTreeStringCompareOnlySources(
 	return result;
 }
 
-//! The selection of a source without one: row i of a vector reads entry i
+//! The selection of a source without one: row i of a vector reads entry i. A selected row loop reads it at a logical
+//! row, which indexes the chunk: logical rows that index past a vector (a dictionary selection the ungrouped runtime
+//! hands over as the logical rows) come only with sources that have no selections, and those batches run the logical
+//! loops (SljitRowShape::LOGICAL_VALID, LOGICAL_NULLABLE), which read the logical row itself
 static const sel_t *SljitIdentitySelection() {
 	static const auto identity = []() {
 		std::array<sel_t, STANDARD_VECTOR_SIZE> result;
@@ -407,8 +410,9 @@ void EmitSljitTypedExpressionTreeConstantHoists(struct sljit_compiler *compiler,
 	for (auto &hoist : hoists) {
 		if (hoist.selection_source != DConstants::INVALID_INDEX) {
 			// as EmitLoadSljitExpressionTreeSourceIndex resolves it: the source's own selection, else the common one,
-			// else none (null), whose rows read the logical row itself
-			sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_IMM, 0);
+			// else the identity
+			sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_IMM,
+			               reinterpret_cast<sljit_sw>(SljitIdentitySelection()));
 			sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_S4, 0);
 			auto no_selection_array = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
 			sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0),
@@ -460,15 +464,8 @@ void EmitLoadSljitTypedExpressionTreeFastSourceIndex(struct sljit_compiler *comp
 	if (hoists) {
 		for (auto &hoist : *hoists) {
 			if (hoist.selection_source == source_index) {
-				// a logical row may index a dictionary larger than a vector, so a source without a selection reads it
-				// as it is rather than through an identity table
 				sljit_emit_op1(compiler, SLJIT_MOV_P, target, 0, hoist.location.operand, hoist.location.operand_w);
-				auto no_selection = sljit_emit_cmp(compiler, SLJIT_EQUAL, target, 0, SLJIT_IMM, 0);
 				sljit_emit_op1(compiler, SLJIT_MOV_U32, target, 0, SLJIT_MEM2(target, SLJIT_S3), 2);
-				auto selected = sljit_emit_jump(compiler, SLJIT_JUMP);
-				sljit_set_label(no_selection, sljit_emit_label(compiler));
-				sljit_emit_op1(compiler, SLJIT_MOV, target, 0, SLJIT_S3, 0);
-				sljit_set_label(selected, sljit_emit_label(compiler));
 				return;
 			}
 		}
