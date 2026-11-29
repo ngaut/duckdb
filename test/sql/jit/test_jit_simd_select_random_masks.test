@@ -1,0 +1,58 @@
+# name: test/sql/jit/test_jit_simd_select_random_masks.test
+# description: A packed filter compacts lane groups whose predicate masks vary at random into the native selection
+# group: [jit]
+
+# Masks that keep few, half or most lanes of each group at random, through a selection the rows after the filter read
+# and through a count of the kept rows, give the native results.
+
+require jit_sljit
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+CREATE TABLE random_masks AS
+SELECT i AS id, (hash(i) % 10000)::INTEGER AS k, DATE '1992-01-01' + (hash(i * 3) % 2500)::INTEGER AS dt,
+       ((hash(i * 7) % 1000000) / 100.0)::DECIMAL(15,2) AS d
+FROM range(300000) t(i)
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE OR REPLACE TABLE r_{policy} AS
+SELECT 'few' AS q, round(sum(d * (1 - d / 20000))) AS a, count(*) AS b FROM random_masks WHERE k < 300
+UNION ALL
+SELECT 'half', round(sum(d * (1 - d / 20000))), count(*) FROM random_masks WHERE k < 5000
+UNION ALL
+SELECT 'most', round(sum(d * (1 - d / 20000))), count(*) FROM random_masks WHERE k < 9700
+UNION ALL
+SELECT 'date_range', round(sum(d * (1 - d / 20000))), count(*) FROM random_masks
+WHERE dt BETWEEN DATE '1994-01-01' AND DATE '1995-01-01'
+UNION ALL
+SELECT 'count_only', 0, count(*) FROM random_masks WHERE k BETWEEN 2000 AND 6999
+UNION ALL
+SELECT 'ids', sum(id), count(*) FROM random_masks WHERE k >= 4321
+
+endloop
+
+query I
+SELECT count(*) FROM ((SELECT * FROM r_off EXCEPT ALL SELECT * FROM r_auto)
+                      UNION ALL (SELECT * FROM r_auto EXCEPT ALL SELECT * FROM r_off))
+----
+0
+
+endloop
