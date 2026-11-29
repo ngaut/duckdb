@@ -563,7 +563,9 @@ bool SljitTypedExpressionTreeIsNullStrict(const ExecutionExpressionIR &node) {
 		}
 		break;
 	case ExecutionExpressionIRKind::INTRINSIC:
-		if (node.intrinsic == ExecutionExpressionIntrinsicKind::ERROR) {
+		// year() of an infinite date is NULL, its source valid
+		if (node.intrinsic == ExecutionExpressionIntrinsicKind::ERROR ||
+		    node.intrinsic == ExecutionExpressionIntrinsicKind::DATE_YEAR) {
 			return false;
 		}
 		break;

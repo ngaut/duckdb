@@ -513,6 +513,8 @@ class QueryGenerator:
             return r.choice(
                 [
                     f"year({ref})",
+                    f"year({ref}) * 2 - {r.randint(3980, 3996)}",
+                    f"year({ref}) - month({ref})",
                     f"month({ref})",
                     f"{ref} + 7",
                     f"{ref} - 9000",

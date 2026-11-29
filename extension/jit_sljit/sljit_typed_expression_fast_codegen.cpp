@@ -726,6 +726,8 @@ static void EmitSljitTypedExpressionTreeNullableValueRegInternal(struct sljit_co
                                                                  const SljitTreeRowAccess &row,
                                                                  vector<sljit_jump *> &null_exits) {
 	if (SljitTypedExpressionTreeNullableIsStrict(node)) {
+		// a tree that is NULL only where a source is runs on the fast emitters
+		D_ASSERT(SljitTypedExpressionTreeFastPathSupported(node));
 		EmitSljitTypedExpressionTreeNullableSourceChecks(compiler, node, row, null_exits);
 		EmitSljitTypedExpressionTreeFastNullExitValueReg(compiler, node, spill_index, overflows, row.index_mode,
 		                                                 row.hoists, null_exits);
@@ -796,6 +798,13 @@ static void EmitSljitTypedExpressionTreeNullableValueRegInternal(struct sljit_co
 		}
 		break;
 	case ExecutionExpressionIRKind::INTRINSIC:
+		if (node.intrinsic == ExecutionExpressionIntrinsicKind::DATE_YEAR) {
+			// NULL at a NULL date and at an infinite one
+			EmitSljitTypedExpressionTreeNullableSourceChecks(compiler, node, row, null_exits);
+			EmitSljitTypedExpressionTreeFastNullExitValueReg(compiler, node, spill_index, overflows, row.index_mode,
+			                                                 row.hoists, null_exits);
+			return;
+		}
 		D_ASSERT(node.intrinsic == ExecutionExpressionIntrinsicKind::INTEGRAL_COMPRESS);
 		EmitSljitTypedExpressionTreeNullableValueRegInternal(compiler, *node.children[0], spill_index, overflows, row,
 		                                                     null_exits);
@@ -832,6 +841,7 @@ EmitSljitTypedExpressionTreeNullableBoolOutcomes(struct sljit_compiler *compiler
 		}
 	};
 	if (SljitTypedExpressionTreeNullableIsStrict(node)) {
+		D_ASSERT(SljitTypedExpressionTreeFastPathSupported(node));
 		if (null_as_false && SljitTypedExpressionTreeEvaluatesAnyBits(node)) {
 			// a NULL row's leftover value decides FALSE rightly, so only a row the node accepts tests its sources
 			result.false_jumps = EmitSljitTypedExpressionTreeFastJumpsInternal(compiler, node, false, spill_index,

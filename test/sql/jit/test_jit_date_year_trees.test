@@ -1,0 +1,219 @@
+# name: test/sql/jit/test_jit_date_year_trees.test
+# description: year() inside larger trees (arithmetic, comparisons, NOT, CASE, sums, counts, groups) over dates that are NULL or infinite: year() of an infinite date is NULL while its source is valid, so a tree holding it is never evaluated as NULL only where a source is
+# group: [jit]
+
+require jit_sljit
+
+load {TEST_DIR}/jit_date_year_trees.db
+
+statement ok
+CREATE TABLE t AS SELECT i AS id, CASE WHEN i % 10 = 0 THEN 'infinity'::DATE WHEN i % 13 = 0 THEN NULL ELSE DATE '2000-01-01' + (i % 3000)::INTEGER END AS d, i % 7 AS g FROM range(300000) t(i)
+
+statement ok
+CHECKPOINT
+
+restart
+
+statement ok
+SET threads=1
+
+query I
+SELECT count(*) FROM t WHERE year(d) = 2004
+----
+30463
+
+query I
+SELECT count(*) FROM t WHERE year(d) + g > 2006
+----
+127874
+
+query I
+SELECT count(*) FROM t WHERE g + year(d) > 2006
+----
+127874
+
+query I
+SELECT count(*) FROM t WHERE NOT (year(d) * 2 > 4010 AND g < 5)
+----
+215735
+
+query III
+SELECT sum(year(d) * 2), count(year(d)), count(year(d) + 1) FROM t
+----
+998727342	249231	249231
+
+query II
+SELECT sum(year(d) - g), count(year(d)) FROM t WHERE id % 3 = 0
+----
+166205425	83077
+
+query II
+SELECT sum(CASE WHEN year(d) > 2003 THEN id END), count(CASE WHEN year(d) IS NULL THEN 1 END) FROM t
+----
+19284306799	50769
+
+query III
+SELECT g, sum(year(d) + 1), count(year(d)) FROM t GROUP BY g ORDER BY g
+----
+0	71374436	35605
+1	71376430	35606
+2	71374412	35605
+3	71370408	35603
+4	71374412	35605
+5	71372400	35604
+6	71370404	35603
+
+query II
+SELECT year(d), count(*) FROM t GROUP BY 1 ORDER BY 1 NULLS LAST
+----
+2000	30369
+2001	30276
+2002	30368
+2003	30278
+2004	30463
+2005	30277
+2006	30368
+2007	30276
+2008	6556
+NULL	50769
+
+query I
+SELECT sum(x) FROM (SELECT year(d) * 10 + g AS x FROM t WHERE id % 7 <> 0)
+----
+4280996083
+
+query III
+SELECT id, year(d) + g, year(d) > 2004 FROM t WHERE id < 30 ORDER BY id
+----
+0	NULL	NULL
+1	2001	false
+2	2002	false
+3	2003	false
+4	2004	false
+5	2005	false
+6	2006	false
+7	2000	false
+8	2001	false
+9	2002	false
+10	NULL	NULL
+11	2004	false
+12	2005	false
+13	NULL	NULL
+14	2000	false
+15	2001	false
+16	2002	false
+17	2003	false
+18	2004	false
+19	2005	false
+20	NULL	NULL
+21	2000	false
+22	2001	false
+23	2002	false
+24	2003	false
+25	2004	false
+26	NULL	NULL
+27	2006	false
+28	2000	false
+29	2001	false
+
+statement ok
+SET threads=4
+
+query I
+SELECT count(*) FROM t WHERE year(d) = 2004
+----
+30463
+
+query I
+SELECT count(*) FROM t WHERE year(d) + g > 2006
+----
+127874
+
+query I
+SELECT count(*) FROM t WHERE g + year(d) > 2006
+----
+127874
+
+query I
+SELECT count(*) FROM t WHERE NOT (year(d) * 2 > 4010 AND g < 5)
+----
+215735
+
+query III
+SELECT sum(year(d) * 2), count(year(d)), count(year(d) + 1) FROM t
+----
+998727342	249231	249231
+
+query II
+SELECT sum(year(d) - g), count(year(d)) FROM t WHERE id % 3 = 0
+----
+166205425	83077
+
+query II
+SELECT sum(CASE WHEN year(d) > 2003 THEN id END), count(CASE WHEN year(d) IS NULL THEN 1 END) FROM t
+----
+19284306799	50769
+
+query III
+SELECT g, sum(year(d) + 1), count(year(d)) FROM t GROUP BY g ORDER BY g
+----
+0	71374436	35605
+1	71376430	35606
+2	71374412	35605
+3	71370408	35603
+4	71374412	35605
+5	71372400	35604
+6	71370404	35603
+
+query II
+SELECT year(d), count(*) FROM t GROUP BY 1 ORDER BY 1 NULLS LAST
+----
+2000	30369
+2001	30276
+2002	30368
+2003	30278
+2004	30463
+2005	30277
+2006	30368
+2007	30276
+2008	6556
+NULL	50769
+
+query I
+SELECT sum(x) FROM (SELECT year(d) * 10 + g AS x FROM t WHERE id % 7 <> 0)
+----
+4280996083
+
+query III
+SELECT id, year(d) + g, year(d) > 2004 FROM t WHERE id < 30 ORDER BY id
+----
+0	NULL	NULL
+1	2001	false
+2	2002	false
+3	2003	false
+4	2004	false
+5	2005	false
+6	2006	false
+7	2000	false
+8	2001	false
+9	2002	false
+10	NULL	NULL
+11	2004	false
+12	2005	false
+13	NULL	NULL
+14	2000	false
+15	2001	false
+16	2002	false
+17	2003	false
+18	2004	false
+19	2005	false
+20	NULL	NULL
+21	2000	false
+22	2001	false
+23	2002	false
+24	2003	false
+25	2004	false
+26	NULL	NULL
+27	2006	false
+28	2000	false
+29	2001	false
