@@ -23,9 +23,21 @@ struct SljitFilteredFusedPrimitiveAggregateCodegenPlan {
 	SljitTypedExpressionTreePlan predicate;
 	vector<SljitTypedExpressionTreePlan> payloads;
 	vector<SljitAggregatePayloadDescriptor> payload_descriptors;
+	//! a COUNT that reads only its sources' validity (SljitCountReadsValidityOnly)
+	vector<bool> counts_validity;
 	idx_t tree_node_count = 0;
 	bool fast_path_supported = false;
 };
+
+//! COUNT reads only whether its payload is NULL. A payload that is NULL exactly when one of its sources is and raises
+//! no error counts through its sources' validity, never evaluated: a column of any type counts so
+static bool SljitCountReadsValidityOnly(const ExecutionExpressionIR &tree) {
+	if (tree.kind == ExecutionExpressionIRKind::REFERENCE) {
+		return true;
+	}
+	return SljitTypedExpressionTreeIsSupported(tree) && SljitTypedExpressionTreeIsNullStrict(tree) &&
+	       SljitExpressionIRCannotThrow(tree);
+}
 
 static bool BuildSljitFilteredFusedPrimitiveAggregatePayloadPlan(const SljitNativeRegionExpressionPlan &payload,
                                                                  const ExecutionRegionAggregateInput &aggregate,
@@ -37,12 +49,17 @@ static bool BuildSljitFilteredFusedPrimitiveAggregatePayloadPlan(const SljitNati
 	if (descriptor.primitive_kind == AggregatePrimitiveUpdateKind::COUNT_STAR) {
 		return true;
 	}
-	// COUNT reads only whether its payload is NULL: the tree's value is evaluated and dropped
+	// COUNT reads only whether its payload is NULL: a payload that is not validity-only is evaluated and dropped
 	if (descriptor.primitive_kind == AggregatePrimitiveUpdateKind::COUNT) {
 		if (!payload.expression_tree) {
 			return false;
 		}
 		payload_plan = BuildSljitTypedExpressionTreePlan(*payload.expression_tree);
+		if (SljitCountReadsValidityOnly(*payload.expression_tree)) {
+			// no value is loaded: every loop takes it
+			payload_plan.supported = true;
+			payload_plan.fast_path.fast_path_supported = true;
+		}
 		return payload_plan.supported;
 	}
 	const bool integer_sum = (descriptor.primitive_kind == AggregatePrimitiveUpdateKind::SUM_INT64 ||
@@ -75,6 +92,7 @@ BuildSljitFilteredFusedPrimitiveAggregateCodegenPlan(const ExecutionExpressionIR
 	codegen_plan.fast_path_supported = codegen_plan.predicate.fast_path.fast_path_supported;
 	codegen_plan.payloads.resize(payloads.size());
 	codegen_plan.payload_descriptors.resize(payloads.size());
+	codegen_plan.counts_validity.resize(payloads.size(), false);
 	for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
 		if (!BuildSljitFilteredFusedPrimitiveAggregatePayloadPlan(payloads[payload_idx], aggregates[payload_idx],
 		                                                          codegen_plan.payloads[payload_idx],
@@ -84,6 +102,9 @@ BuildSljitFilteredFusedPrimitiveAggregateCodegenPlan(const ExecutionExpressionIR
 		if (codegen_plan.payload_descriptors[payload_idx].primitive_kind == AggregatePrimitiveUpdateKind::COUNT_STAR) {
 			continue;
 		}
+		codegen_plan.counts_validity[payload_idx] =
+		    codegen_plan.payload_descriptors[payload_idx].primitive_kind == AggregatePrimitiveUpdateKind::COUNT &&
+		    SljitCountReadsValidityOnly(*payloads[payload_idx].expression_tree);
 		// a payload whose CASE yields NULL for some rows takes the fast loops too, skipping its update on them
 		codegen_plan.tree_node_count += codegen_plan.payloads[payload_idx].node_count;
 		codegen_plan.fast_path_supported =
@@ -652,8 +673,21 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 				emit_guarded_accumulate(payload_idx, row.index_mode);
 				continue;
 			}
-			idx_t spill_index = 0;
 			vector<sljit_jump *> payload_null;
+			if (codegen_plan.counts_validity[payload_idx]) {
+				if (row.nullable) {
+					vector<idx_t> sources;
+					CollectSljitTypedExpressionTreeReferences(*payloads[payload_idx].expression_tree, sources);
+					for (auto source_index : sources) {
+						payload_null.push_back(EmitJumpIfSljitTypedExpressionTreeFastSourceNull(
+						    compiler, source_index, row.index_mode, row.hoists));
+					}
+				}
+				emit_count(payload_idx);
+				SetSljitJumpLabels(payload_null, sljit_emit_label(compiler));
+				continue;
+			}
+			idx_t spill_index = 0;
 			EmitSljitTypedExpressionTreeValueReg(compiler, *payloads[payload_idx].expression_tree, spill_index,
 			                                     overflows, row, payload_null);
 			emit_accumulate(payload_idx);

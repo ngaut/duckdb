@@ -1,0 +1,96 @@
+# name: test/sql/jit/test_jit_count_any_type.test
+# description: COUNT of a column of any type (strings, lists) or of a null-strict tree that raises no error runs in the fused ungrouped kernel beside sums: it counts its sources' valid rows without loading a value, filtered or not, over batches with NULLs
+# group: [jit]
+
+require jit_sljit
+
+load {TEST_DIR}/jit_count_any_type.db
+
+statement ok
+CREATE TABLE t AS SELECT i AS id, i % 10 AS g,
+  CASE WHEN i % 3 = 0 THEN NULL ELSE 'name' || (i % 1000)::VARCHAR END AS s,
+  CASE WHEN i % 5 = 0 THEN NULL ELSE (i % 7)::INTEGER END AS a,
+  CASE WHEN i % 7 = 0 THEN NULL ELSE [i % 3] END AS l,
+  CASE WHEN i % 11 = 0 THEN NULL ELSE (i * 1.5)::DOUBLE END AS d
+FROM range(500000) t(i)
+
+statement ok
+CHECKPOINT
+
+restart
+
+statement ok
+SET threads=1
+
+query II
+SELECT count(s), sum(id) FROM t
+----
+333333	124999750000
+
+query IIIII
+SELECT count(s), count(a), count(l), count(*), sum(a) FROM t
+----
+333333	400000	428571	500000	1199994
+
+query II
+SELECT count(s), sum(id) FROM t WHERE a > 3
+----
+114285	42856714283
+
+query III
+SELECT count(s), count(a + 1), sum(d) FROM t WHERE id % 13 <> 0
+----
+307692	369231	157342342635.0
+
+query II
+SELECT count(l), sum(a) FROM t WHERE s LIKE 'name1%'
+----
+31716	89005
+
+query II
+SELECT count(s), sum(id) FROM t WHERE id IN (SELECT id * 2 FROM t WHERE a = 3)
+----
+19047	7142714288
+
+query III
+SELECT count(s), count(a * 2), sum(a) FROM (SELECT * FROM t ORDER BY id LIMIT 300000 OFFSET 7)
+----
+200000	240000	719996
+
+statement ok
+SET threads=4
+
+query II
+SELECT count(s), sum(id) FROM t
+----
+333333	124999750000
+
+query IIIII
+SELECT count(s), count(a), count(l), count(*), sum(a) FROM t
+----
+333333	400000	428571	500000	1199994
+
+query II
+SELECT count(s), sum(id) FROM t WHERE a > 3
+----
+114285	42856714283
+
+query III
+SELECT count(s), count(a + 1), sum(d) FROM t WHERE id % 13 <> 0
+----
+307692	369231	157342342635.0
+
+query II
+SELECT count(l), sum(a) FROM t WHERE s LIKE 'name1%'
+----
+31716	89005
+
+query II
+SELECT count(s), sum(id) FROM t WHERE id IN (SELECT id * 2 FROM t WHERE a = 3)
+----
+19047	7142714288
+
+query III
+SELECT count(s), count(a * 2), sum(a) FROM (SELECT * FROM t ORDER BY id LIMIT 300000 OFFSET 7)
+----
+200000	240000	719996
