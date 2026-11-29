@@ -1,11 +1,12 @@
 # name: test/sql/jit/test_jit_guarded_filter_rows.test
-# description: A filtered ungrouped aggregate of counts and sums updates rows without NULLs by the predicate's outcome
+# description: A filtered aggregate of counts and sums updates rows without NULLs by the predicate's outcome
 # group: [jit]
 
-# Predicates that keep rows at random, few rows or almost all of them, batches whose sampled first rows keep all or none
-# of them, AND, OR and NOT outcomes folded without a branch, HUGEINT carries, counts of columns, DOUBLE sums over NaN,
-# infinity and -0.0 and IEEE arithmetic that overflows or divides by zero, and a conjunction whose later child throws
-# on the rows an earlier child rejects all give the native results.
+# Predicates that keep rows at random, few rows or almost all of them, in ungrouped and grouped aggregates (whose groups
+# no row passes stay absent), batches whose sampled first rows keep all or none of them, AND, OR and NOT outcomes
+# folded without a branch, HUGEINT carries, counts of columns, DOUBLE sums over NaN, infinity and -0.0 and IEEE
+# arithmetic that overflows or divides by zero, and a conjunction whose later child throws on the rows an earlier child
+# rejects all give the native results.
 
 require jit_sljit
 
@@ -66,7 +67,32 @@ SELECT 'sample_kept_none', sum(v), count(*), sum(d) FROM rows_at_random WHERE id
 UNION ALL
 SELECT 'empty', sum(v), count(*), 0 FROM rows_at_random WHERE k > 20000 AND g <> 3
 
+statement ok
+CREATE OR REPLACE TABLE g_{policy} AS
+SELECT 'few_groups' AS q, g::BIGINT AS grp, sum(v)::HUGEINT AS a, count(*) AS b FROM rows_at_random
+WHERE d > 5000 AND (g * 7) % 16 <> 5 GROUP BY g
+UNION ALL
+SELECT 'few_groups_sum', g, sum(d), 0 FROM rows_at_random WHERE d > 5000 AND (g * 3) % 16 <> 15 GROUP BY g
+UNION ALL
+SELECT 'wide', k % 3000, sum(v), count(*) FROM rows_at_random WHERE d > 5000 AND k % 3000 <> 7 GROUP BY k % 3000
+UNION ALL
+SELECT 'wide_count', k % 3000, 0, count(*) FROM rows_at_random WHERE d > 9990 GROUP BY k % 3000
+UNION ALL
+SELECT 'sample_kept_all', g, sum(v), count(*) FROM rows_at_random WHERE id % 2048 < 256 OR k < 5000 GROUP BY g
+
 endloop
+
+query I
+SELECT count(*) FROM ((SELECT * FROM g_off EXCEPT ALL SELECT * FROM g_auto)
+                      UNION ALL (SELECT * FROM g_auto EXCEPT ALL SELECT * FROM g_off))
+----
+0
+
+# a group none of whose rows pass is absent
+query I
+SELECT count(*) FROM g_auto WHERE (q = 'few_groups' AND grp = 3) OR (q = 'few_groups_sum' AND grp = 5) OR (q = 'wide' AND grp = 7)
+----
+0
 
 query I
 SELECT count(*) FROM ((SELECT * FROM r_off EXCEPT ALL SELECT * FROM r_auto)

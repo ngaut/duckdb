@@ -56,6 +56,15 @@ EmitSljitPerfectHashPredicateSkipJumps(const SljitPerfectHashFusedUpdateEmitCont
 	return result;
 }
 
+void EmitSljitPerfectHashFastPredicateValue(const SljitPerfectHashFusedUpdateEmitContext &context,
+                                            const vector<SljitTypedExpressionTreeLoopHoist> *predicate_data_hoists) {
+	D_ASSERT(context.predicate);
+	vector<sljit_jump *> predicate_null;
+	EmitSljitPerfectHashExpressionTreeValue(context, *context.predicate, true, true, false, predicate_data_hoists,
+	                                        predicate_null);
+	D_ASSERT(predicate_null.empty());
+}
+
 void EmitSljitPerfectHashPredicateSkipLabel(struct sljit_compiler *compiler,
                                             const vector<sljit_jump *> &predicate_skip_jumps) {
 	if (predicate_skip_jumps.empty()) {
@@ -367,6 +376,50 @@ void EmitSljitPerfectHashPayloadUpdates(const SljitPerfectHashFusedUpdateEmitCon
 			    compiler, context.state_pointer_reg, state_offset, descriptor.state_value_offset, SLJIT_R2);
 		}
 	};
+	// A row that runs whatever the predicate decides: a count adds the outcome p, a sum ORs p into its set flag and
+	// adds its value masked by -p (the stack slot)
+	auto emit_row_guarded_update = [&](idx_t payload_idx) {
+		auto &descriptor = descriptors[payload_idx];
+		const auto state_offset = contract.grouped_state_offsets[descriptor.aggregate_index];
+		const bool is_sum = descriptor.primitive_kind == AggregatePrimitiveUpdateKind::SUM_INT64;
+		const auto guard = context.row_guard_offset;
+		if (is_sum) {
+			vector<sljit_jump *> payload_invalid;
+			if (payloads[payload_idx].kind == SljitNativeRegionExpressionKind::REFERENCE) {
+				auto reference_invalid = EmitLoadFusedAggregateReferenceValue(
+				    compiler, payloads[payload_idx], false, false, SLJIT_S3, options.payload_data_hoists);
+				D_ASSERT(!reference_invalid);
+				(void)reference_invalid;
+			} else {
+				EmitSljitPerfectHashExpressionTreeValue(context, *payloads[payload_idx].expression_tree, true, true,
+				                                        false, options.payload_data_hoists, payload_invalid);
+			}
+			D_ASSERT(payload_invalid.empty());
+			sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_SP), guard);
+			emit_load_state_pointer();
+			D_ASSERT(!options.states_marked_on_first_touch);
+			EmitSljitGroupedAggregateAccumulateInt64ImmediateNoStateSet(
+			    compiler, context.state_pointer_reg, state_offset, descriptor.state_value_offset, SLJIT_R2);
+			const auto is_set_offset = NumericCast<sljit_sw>(state_offset + descriptor.state_is_set_offset);
+			sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R2, 0, SLJIT_IMM, 0, SLJIT_MEM1(SLJIT_SP), guard);
+			sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R3, 0, SLJIT_MEM1(context.state_pointer_reg), is_set_offset);
+			sljit_emit_op2(compiler, SLJIT_OR, SLJIT_R3, 0, SLJIT_R3, 0, SLJIT_R2, 0);
+			sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_MEM1(context.state_pointer_reg), is_set_offset, SLJIT_R3, 0);
+			return;
+		}
+		// a count: p = 0 - (-p)
+		sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R2, 0, SLJIT_IMM, 0, SLJIT_MEM1(SLJIT_SP), guard);
+		emit_load_state_pointer();
+		EmitSljitGroupedAggregateAccumulateInt64ImmediateNoStateSet(compiler, context.state_pointer_reg, state_offset,
+		                                                            descriptor.state_value_offset, SLJIT_R2);
+	};
+	if (options.row_guarded) {
+		D_ASSERT(context.row_guard_offset >= 0 && options.fast_path && options.all_valid && !use_reduction);
+		for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
+			emit_row_guarded_update(payload_idx);
+		}
+		return;
+	}
 	// Rows with NULLs: consecutive payloads that read the same sources skip their updates on one test of them
 	vector<idx_t> null_checked_sources;
 	vector<sljit_jump *> source_null_jumps;

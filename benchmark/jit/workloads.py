@@ -704,6 +704,11 @@ ENCODINGS_QUERIES = {
         "SELECT count(DISTINCT g) FROM __jit_encodings_facts WHERE rd > 5000",
         {1: True, 4: False},
     ),
+    # a grouped aggregate whose predicate keeps half the rows at random: updates its groups by the outcome
+    "random_filter_groups": (
+        "SELECT g, sum(rv), count(*) FROM __jit_encodings_facts WHERE rd > 5000 GROUP BY g",
+        {1: True, 4: True},
+    ),
     # a perfect hash aggregate over an expression key of 16 bits
     "expression_key_groups": (
         "SELECT id % 50000 AS gg, sum(id) FROM __jit_encodings_facts GROUP BY gg",
@@ -739,7 +744,7 @@ ENCODINGS_QUERIES = {
 
 # name -> (floor, ceiling) per thread count
 ENCODINGS_THRESHOLDS = {
-    "decimal_double_product": ({1: 2.30}, {1: 359_900_000}),
+    "decimal_double_product": ({1: 2.30}, {1: 320_700_000}),
     "decimal_grouped": ({1: 1.18}, {1: 812_000_000}),
     "date_range": ({1: 1.55, 4: 1.30}, {1: 113_100_000, 4: 115_700_000}),
     "date_year_groups": ({1: 1.53, 4: 1.50}, {1: 447_400_000, 4: 452_600_000}),
@@ -773,6 +778,7 @@ ENCODINGS_THRESHOLDS = {
     "aggregate_filter_sums": ({1: 1.06, 4: 1.08}, {1: 225_800_000, 4: 228_400_000}),
     "aggregate_filter_random_groups": ({1: 1.32, 4: 1.33}, {1: 457_400_000, 4: 460_900_000}),
     "aggregate_filter_random_sums": ({1: 0.93, 4: 0.93}, {1: 225_100_000, 4: 227_100_000}),
+    "random_filter_groups": ({1: 1.39, 4: 1.39}, {1: 484_900_000, 4: 488_800_000}),
     "random_filter_distinct": ({1: 1.15, 4: 0.89}, {1: 333_300_000, 4: 437_700_000}),
     "random_filter_sums": ({1: 1.21, 4: 1.17}, {1: 284_300_000, 4: 286_500_000}),
     "expression_key_groups": ({1: 1.57, 4: 1.52}, {1: 288_000_000, 4: 307_700_000}),
@@ -812,7 +818,7 @@ TPCH_THRESHOLDS = {
     "q12": ({1: 1.02, 8: 1.02}, {1: 4_448_900_000, 8: 4_500_800_000}),
     "q13": ({1: 3.65, 8: 2.02}, {1: 4_809_600_000, 8: 9_133_000_000}),
     "q14": ({1: 0.90, 8: 0.89}, {1: 2_812_100_000, 8: 2_878_800_000}),
-    "q15": ({1: 1.27, 8: 1.28}, {1: 1_927_900_000, 8: 2_002_400_000}),
+    "q15": ({1: 1.35, 8: 1.36}, {1: 1_927_900_000, 8: 2_002_400_000}),
     "q16": ({1: 0.98, 8: 0.94}, {1: 1_704_300_000, 8: 2_662_600_000}),
     "q17": ({1: 1.11, 8: 1.15}, {1: 2_946_600_000, 8: 2_940_600_000}),
     "q18": ({1: 2.49, 8: 2.39}, {1: 6_653_600_000, 8: 6_684_000_000}),

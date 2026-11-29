@@ -89,6 +89,7 @@ static unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativePerfectHashGroupedF
 	    reduction_state_reg,
 	    update_plan.valid_row_group_marking,
 	    update_plan.guard_offset,
+	    update_plan.row_guard_offset,
 	};
 	EmitSljitPerfectHashFusedUpdateLoops(emit_context, update_plan);
 	EmitSljitDensePerfectHashAggregateReductionCommit(compiler, dense_reduction_plan, codegen_plan.payload_descriptors,

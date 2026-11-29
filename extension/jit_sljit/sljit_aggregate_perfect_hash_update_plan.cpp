@@ -43,6 +43,41 @@ static bool SljitPerfectHashFastRowsGuardPayloads(const vector<SljitNativeRegion
 	return any_payload_skips;
 }
 
+//! SljitPerfectHashFusedUpdatePlan::row_guard_offset
+static bool SljitPerfectHashFastRowsGuardPredicate(const ExecutionExpressionIR *predicate,
+                                                   const vector<SljitNativeRegionExpressionPlan> &payloads,
+                                                   const SljitPerfectHashFusedUpdatePlan &plan) {
+	auto &codegen_plan = plan.codegen_plan;
+	if (!predicate || predicate->kind == ExecutionExpressionIRKind::CONSTANT ||
+	    !SljitTypedExpressionTreeFastPathSupported(*predicate) || !codegen_plan.fast_path_supported ||
+	    plan.guard_offset >= 0 || codegen_plan.shared_binary.Enabled()) {
+		return false;
+	}
+	if (plan.dense_reduction_plan.Ready() || plan.valid_row_group_marking != SljitPerfectHashGroupMarking::DEFERRED) {
+		return false;
+	}
+	for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
+		auto kind = codegen_plan.payload_descriptors[payload_idx].primitive_kind;
+		if (kind == AggregatePrimitiveUpdateKind::COUNT_STAR) {
+			continue;
+		}
+		if ((kind != AggregatePrimitiveUpdateKind::COUNT && kind != AggregatePrimitiveUpdateKind::SUM_INT64) ||
+		    !codegen_plan.payloads[payload_idx].fast_path.fast_path_supported) {
+			return false;
+		}
+		auto &payload = payloads[payload_idx];
+		if (payload.kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE &&
+		    (!payload.expression_tree || !SljitExpressionIRCannotThrow(*payload.expression_tree))) {
+			return false;
+		}
+		if (payload.kind != SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE &&
+		    payload.kind != SljitNativeRegionExpressionKind::REFERENCE) {
+			return false;
+		}
+	}
+	return true;
+}
+
 static bool
 SljitPerfectHashGroupExpressionsUseTypedTree(const vector<SljitNativeRegionExpressionPlan> &group_expressions) {
 	for (auto &group_expression : group_expressions) {
@@ -260,6 +295,10 @@ bool TryBuildSljitPerfectHashFusedUpdatePlan(
 		result.group_witness = SljitPerfectHashValidRowGroupWitness(result.codegen_plan, contract);
 		result.valid_row_group_marking = result.group_witness.deferred ? SljitPerfectHashGroupMarking::DEFERRED
 		                                                               : SljitPerfectHashGroupMarking::FIRST_TOUCH;
+	}
+	if (SljitPerfectHashFastRowsGuardPredicate(predicate, payloads, result)) {
+		result.row_guard_offset = result.local_size;
+		result.local_size += NumericCast<sljit_sw>(4 * sizeof(sljit_sw));
 	}
 	result.fast_source_data_hoists =
 	    result.codegen_plan.fast_path_supported

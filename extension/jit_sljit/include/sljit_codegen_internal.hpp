@@ -228,8 +228,10 @@ struct sljit_label *EmitSljitRowLoopHead(struct sljit_compiler *compiler, vector
 //! fetch; the padding before it runs once, on the loop's entry
 struct sljit_label *EmitSljitLoopHeadLabel(struct sljit_compiler *compiler);
 //! A predicate's rows take no branch on its outcome where the outcome varies: a batch counts what the predicate keeps
-//! of its first SLJIT_PREDICATE_SAMPLE_ROWS rows, and branches on the outcome only where it kept under an eighth of
-//! them or over seven eighths, which a branch predicts for free while it skips the rejected rows' work
+//! of its first SLJIT_PREDICATE_SAMPLE_ROWS rows, and branches on the outcome where it kept under a quarter of them or
+//! over three quarters, which a branch predicts well while it skips the rejected rows' work. A grouped row touches its
+//! group's state even when rejected, so a sample that wrongly skips the branch on a predicate keeping few rows costs a
+//! cache miss per rejected row
 static constexpr sljit_sw SLJIT_PREDICATE_SAMPLE_ROWS = 32;
 //! The jumps taken where the predicate kept `kept` of the `sampled` rows (a register other than R1 and R2) rarely or
 //! almost always, so its rows branch on it; through R1 and R2

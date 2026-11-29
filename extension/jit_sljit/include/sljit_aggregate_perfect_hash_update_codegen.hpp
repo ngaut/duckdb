@@ -40,6 +40,8 @@ struct SljitPerfectHashFusedUpdateEmitContext {
 	SljitPerfectHashGroupMarking valid_row_group_marking;
 	//! Stack slot of a guarded sum's mask, or -1 when the fast rows branch on the payloads that may skip them
 	sljit_sw guard_offset;
+	//! SljitPerfectHashFusedUpdatePlan::row_guard_offset
+	sljit_sw row_guard_offset;
 };
 
 struct SljitPerfectHashGroupLookupOptions {
@@ -72,6 +74,9 @@ struct SljitPerfectHashPayloadUpdateOptions {
 	bool null_rows = false;
 	//! The group lookup marks the states set on the group's first touch: the updates leave the flags alone
 	bool states_marked_on_first_touch = false;
+	//! The row runs whatever the predicate decides: every update is masked by the outcome's mask
+	//! (SljitPerfectHashFusedUpdatePlan::row_guard_offset)
+	bool row_guarded = false;
 	const vector<SljitTypedExpressionTreeLoopHoist> *payload_data_hoists = nullptr;
 };
 
@@ -96,6 +101,12 @@ struct SljitPerfectHashFusedUpdatePlan {
 	//! an error: the fast rows update them without a branch (a COUNT adds c, a sum adds v masked by -c, kept in this
 	//! stack slot, and ORs c into its set flag). -1 otherwise
 	sljit_sw guard_offset = -1;
+	//! The flat fast rows update by the predicate's outcome where a batch's sample chooses it
+	//! (SLJIT_PREDICATE_SAMPLE_ROWS): every payload is COUNT(*), or a COUNT or 64-bit sum that never skips a row of a
+	//! value that cannot throw, and a group's presence comes from its DEFERRED witness, which a rejected row leaves
+	//! zero. Four stack words: the outcome's mask -p, then the sample's kept rows, count and first row. -1: the rows
+	//! branch on the predicate
+	sljit_sw row_guard_offset = -1;
 	//! Flat batches whose payload sources hold NULLs run a fast loop: every payload and the predicate are null-strict
 	//! (a payload skips its update on a NULL source, the predicate decides NULL as FALSE) and every group is a column
 	bool null_checked_loop = false;
@@ -131,6 +142,9 @@ vector<sljit_jump *>
 EmitSljitPerfectHashPredicateSkipJumps(const SljitPerfectHashFusedUpdateEmitContext &context, bool fast_path,
                                        bool all_valid, bool no_source_selection,
                                        const vector<SljitTypedExpressionTreeLoopHoist> *predicate_data_hoists);
+//! The predicate's outcome, 0 or 1, into R2 at a flat valid row
+void EmitSljitPerfectHashFastPredicateValue(const SljitPerfectHashFusedUpdateEmitContext &context,
+                                            const vector<SljitTypedExpressionTreeLoopHoist> *predicate_data_hoists);
 void EmitSljitPerfectHashPredicateSkipLabel(struct sljit_compiler *compiler,
                                             const vector<sljit_jump *> &predicate_skip_jumps);
 void EmitLoadSljitCommonSelectedSourceIndex(struct sljit_compiler *compiler);
