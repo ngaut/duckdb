@@ -3176,7 +3176,7 @@ TEST_CASE("JIT CBO rejects a large low-work generated grouped update", "[api][ji
 	REQUIRE(profile.SelectedAcceleratedRunner());
 }
 
-TEST_CASE("JIT CBO requires enough batches to amortize stateful backend startup", "[api][jit]") {
+TEST_CASE("JIT CBO requires a source large enough to repay startup", "[api][jit]") {
 	PhysicalRunnerCostInput input;
 	input.estimated_cardinality = 31680;
 	input.source_contract_input_cardinality = 31680;
@@ -3185,28 +3185,39 @@ TEST_CASE("JIT CBO requires enough batches to amortize stateful backend startup"
 	input.generated_backend_stage_count = 1;
 	input.materialization_elision_count = 1;
 	input.full_pipeline = true;
-	input.native_protocol_class = PhysicalRunnerNativeProtocolClass::STATEFUL_SOURCE_SINK_PROTOCOL;
 	input.generated_work_class = PhysicalRunnerGeneratedWorkClass::COMPUTE;
 	input.has_accelerated_work = true;
 
 	PhysicalRunnerCostParameters parameters;
-	parameters.compiled_vectorized.available = true;
 	parameters.compiled_vectorized.available = true;
 	parameters.compiled_vectorized.generated_stage_benefit = 4096;
 	parameters.compiled_vectorized.materialization_elision_benefit = 4096;
 	parameters.compiled_vectorized.startup_base_cost = 10000;
 	parameters.compiled_vectorized.startup_margin_basis_points = 0;
 
+	// 16 source batches: the benefit the model credits exceeds the startup, the source cannot repay it
 	auto profile = DuckDBCostModel::SelectPhysicalRunner(input, parameters);
-	REQUIRE(profile.generated_backend_stage_work == 0);
-	REQUIRE(profile.materialization_elision_work == 0);
+	REQUIRE(profile.accelerated_runner_benefit > profile.required_benefit);
+	REQUIRE(profile.selection_reason == "rejected_small_source");
 	REQUIRE_FALSE(profile.SelectedAcceleratedRunner());
+
+	// a stateful source-sink protocol is held to the same source size
+	input.native_protocol_class = PhysicalRunnerNativeProtocolClass::STATEFUL_SOURCE_SINK_PROTOCOL;
+	profile = DuckDBCostModel::SelectPhysicalRunner(input, parameters);
+	REQUIRE(profile.selection_reason == "rejected_small_source");
 
 	input.estimated_cardinality = 316800;
 	input.source_contract_input_cardinality = 316800;
 	profile = DuckDBCostModel::SelectPhysicalRunner(input, parameters);
 	REQUIRE(profile.generated_backend_stage_work == 4096);
 	REQUIRE(profile.materialization_elision_work == 4096);
+	REQUIRE(profile.SelectedAcceleratedRunner());
+
+	// a free startup admits any source
+	input.estimated_cardinality = 31680;
+	input.source_contract_input_cardinality = 31680;
+	parameters.compiled_vectorized.startup_base_cost = 0;
+	profile = DuckDBCostModel::SelectPhysicalRunner(input, parameters);
 	REQUIRE(profile.SelectedAcceleratedRunner());
 }
 
@@ -4280,7 +4291,7 @@ TEST_CASE("JIT auto planner rejects tiny aggregate pipeline in pipeline CBO", "[
 		    REQUIRE(event.stage_timings.graph_build_time_us == 0);
 		    REQUIRE(event.stage_timings.candidate_cbo_time_us == 0);
 		    REQUIRE(event.stage_timings.ir_lowering_time_us == 0);
-		    REQUIRE(event.runner_cost.selection_reason == "rejected_insufficient_benefit");
+		    REQUIRE(event.runner_cost.selection_reason == "rejected_small_source");
 	    });
 
 	for (auto &event : manager.GetEvents()) {
@@ -4834,6 +4845,6 @@ TEST_CASE("JIT auto planner cost skips tiny filtered sums", "[api][jit]") {
 		    REQUIRE(event.stage_timings.graph_build_time_us == 0);
 		    REQUIRE(event.stage_timings.candidate_cbo_time_us == 0);
 		    REQUIRE(event.stage_timings.ir_lowering_time_us == 0);
-		    REQUIRE(event.runner_cost.selection_reason == "rejected_insufficient_benefit");
+		    REQUIRE(event.runner_cost.selection_reason == "rejected_small_source");
 	    });
 }

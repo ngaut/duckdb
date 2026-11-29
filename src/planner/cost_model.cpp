@@ -20,7 +20,9 @@ static constexpr idx_t LARGE_NATIVE_GROUPED_LOOKUP_INPUT_ROWS = 8 * 1024 * 1024;
 static constexpr idx_t MIN_NATIVE_GROUPED_LOOKUP_EXPRESSION_COST = 64;
 static constexpr idx_t MIN_GENERATED_GROUPED_UPDATE_EXPRESSION_COST = 40;
 static constexpr idx_t LARGE_UNKNOWN_OUTPUT_LOOKUP_SOURCE_ROWS = 4 * 1024 * 1024;
-static constexpr int64_t MIN_STATEFUL_BACKEND_COSTED_BATCHES = 32;
+//! Planning and compiling a region costs a few hundred microseconds, more than generated code saves on a source of
+//! fewer batches: filtered scans into grouped and ungrouped aggregates break even near 50-200K rows
+static constexpr int64_t MIN_COSTED_SOURCE_BATCHES = 32;
 
 static int64_t SaturatingCostCast(idx_t value) {
 	auto max_value = static_cast<idx_t>(std::numeric_limits<int64_t>::max());
@@ -168,11 +170,11 @@ static int64_t PhysicalRunnerBatches(int64_t rows) {
 	return AddCost(rows, STANDARD_VECTOR_SIZE - 1) / STANDARD_VECTOR_SIZE;
 }
 
-static bool PhysicalRunnerSmallStatefulBackendCandidate(const PhysicalRunnerCostInput &input) {
-	return input.native_protocol_class == PhysicalRunnerNativeProtocolClass::STATEFUL_SOURCE_SINK_PROTOCOL &&
-	       input.source_contract_input_cardinality > 0 &&
+//! A source too small to repay a startup cost; a free startup admits any size
+static bool PhysicalRunnerSourceCannotRepayStartup(const PhysicalRunnerCostInput &input, const RunnerCostAxis &axis) {
+	return axis.startup_base_cost > 0 && input.source_contract_input_cardinality > 0 &&
 	       PhysicalRunnerBatches(SaturatingCostCast(input.source_contract_input_cardinality)) <
-	           MIN_STATEFUL_BACKEND_COSTED_BATCHES;
+	           MIN_COSTED_SOURCE_BATCHES;
 }
 
 struct PhysicalRunnerShapeFacts {
@@ -259,9 +261,6 @@ static bool PhysicalRunnerMaterializationElisionBenefitCanPay(const PhysicalRunn
 	if (axis.materialization_elision_benefit == 0 || input.materialization_elision_count == 0) {
 		return false;
 	}
-	if (PhysicalRunnerSmallStatefulBackendCandidate(input)) {
-		return false;
-	}
 	if (input.source_contract_output_cardinality_unknown) {
 		return false;
 	}
@@ -288,9 +287,6 @@ static bool PhysicalRunnerSmallFinalizedDynamicJoinOnlyTail(const PhysicalRunner
 static bool PhysicalRunnerGeneratedBackendStageBenefitCanPay(const PhysicalRunnerCostInput &input,
                                                              const RunnerCostAxis &axis) {
 	if (input.generated_backend_stage_count == 0 || input.generated_stage_count == 0) {
-		return false;
-	}
-	if (PhysicalRunnerSmallStatefulBackendCandidate(input)) {
 		return false;
 	}
 	if (PhysicalRunnerSmallFinalizedDynamicNativeAggregateTail(input)) {
@@ -653,9 +649,9 @@ struct PhysicalRunnerSelectionAnalysis {
 static PhysicalRunnerSelectionAnalysis PhysicalRunnerAnalyzeSelection(const PhysicalRunnerCostInput &input,
                                                                       const PhysicalRunnerAdmission &admission,
                                                                       const PhysicalRunnerCostProfile &profile,
-                                                                      bool runner_available) {
+                                                                      const RunnerCostAxis &axis) {
 	PhysicalRunnerSelectionAnalysis result;
-	if (!runner_available) {
+	if (!axis.available) {
 		result.selection_reason = "rejected_runner_unavailable";
 		return result;
 	}
@@ -665,6 +661,10 @@ static PhysicalRunnerSelectionAnalysis PhysicalRunnerAnalyzeSelection(const Phys
 	}
 	result.selection_reason = PhysicalRunnerRejectedAcceleratedWorkReason(input, admission, profile);
 	if (!result.selection_reason.empty()) {
+		return result;
+	}
+	if (PhysicalRunnerSourceCannotRepayStartup(input, axis)) {
+		result.selection_reason = "rejected_small_source";
 		return result;
 	}
 	if (profile.accelerated_runner_benefit <= profile.required_benefit) {
@@ -705,7 +705,7 @@ PhysicalRunnerCostProfile DuckDBCostModel::SelectPhysicalRunner(const PhysicalRu
 		profile.required_benefit = AddCost(PhysicalRunnerRequiredBenefit(profile, axis), transfer_cost);
 		profile.net_benefit =
 		    SubtractCost(SubtractCost(profile.accelerated_runner_benefit, profile.startup_cost), transfer_cost);
-		axis_selections[axis_idx] = PhysicalRunnerAnalyzeSelection(input, admission, profile, axis.available);
+		axis_selections[axis_idx] = PhysicalRunnerAnalyzeSelection(input, admission, profile, axis);
 	}
 
 	// The preferred axis provides the profile the caller sees when no runner is selected;
