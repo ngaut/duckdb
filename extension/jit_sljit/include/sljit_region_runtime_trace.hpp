@@ -34,7 +34,7 @@ void RecordSljitRegionRuntimePath(ExecutionRegionRuntime &runtime, SljitNativeRe
                                   idx_t count = 1);
 //! The path prefix + suffix, joined only when the runtime traces
 void RecordSljitRegionRuntimePath(ExecutionRegionRuntime &runtime, SljitNativeRegionOpKind kind, const char *prefix,
-                                  const string &suffix, idx_t count);
+                                  const char *suffix, idx_t count);
 //! Explicit execution evidence. Call only after successful accelerated work, never for setup, a miss, or delegation.
 void RecordSljitRegionBackendWork(ExecutionRegionRuntime &runtime, idx_t count);
 void RecordSljitRegionGeneratedWork(ExecutionRegionRuntime &runtime, SljitNativeRegionOpKind kind, idx_t count);

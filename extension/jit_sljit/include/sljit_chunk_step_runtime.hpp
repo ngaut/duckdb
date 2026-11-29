@@ -55,7 +55,7 @@ public:
 		    input, proof.table_filters_hold, proof.source_nanos,
 		    [&](const SljitExecutableNativeContinuation &plan) { return executor.HandsOverToNative(input, plan); },
 		    [&]() { return executor.PendingHandover(); },
-		    [&]() { SljitChunkStepResult(executor.FlushChunks(), result); },
+		    [&]() { return SljitChunkStepResult(executor.FlushChunks(), result) == SinkResultType::FINISHED; },
 		    [&]() {
 			    if (proof.deferred_columns) {
 				    proof.deferred_columns->ReadAll(input);

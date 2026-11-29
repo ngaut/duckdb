@@ -36,7 +36,7 @@ bool SljitTryPrepareDirectJoinOutputAggregateDescriptor(
 		return true;
 	}
 	SljitRecordDirectJoinOutputAggregateProjectionUnsupported(runtime, ops, post_join_projection,
-	                                                          strategy.descriptor.Blocker(), row_count);
+	                                                          strategy.descriptor.Blocker().c_str(), row_count);
 	strategy.last_failure = strategy.descriptor.Blocker();
 	strategy.disabled = true;
 	return false;

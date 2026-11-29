@@ -447,7 +447,7 @@ private:
 		        optional_ptr<const vector<bool>>(&projected_direct_update->payload_source_not_null))) {
 			RecordSljitRegionRuntimePath(
 			    runtime, aggregate_op.Kind(), "projected_source_input_grouped_update_unsupported.",
-			    failure_reason.empty() ? string("unknown") : failure_reason, source_input.size());
+			    failure_reason.empty() ? "unknown" : failure_reason.c_str(), source_input.size());
 			projected_direct_failure_reason = failure_reason.empty() ? "unknown" : failure_reason;
 			return false;
 		}

@@ -224,8 +224,9 @@ public:
 	}
 
 	//! HANDS_OVER decides an unmeasured step on its first chunk; when it leaves the decision PENDING, PENDING_HANDOVER
-	//! reports the step's own decision before each later chunk. READ_INPUT reads every column of a chunk that
-	//! DuckDB's operators take, or that HANDS_OVER looks at
+	//! reports the step's own decision before each later chunk. FLUSH sinks the rows the step holds before DuckDB's
+	//! operators take a chunk, and returns whether that finished the pipeline: the chunk then is not handed over.
+	//! READ_INPUT reads every column of a chunk that DuckDB's operators take, or that HANDS_OVER looks at
 	template <class HANDS_OVER, class PENDING_HANDOVER, class FLUSH, class READ_INPUT>
 	optional_ptr<DataChunk> ContinuesNatively(DataChunk &input, bool source_filters_hold, int64_t source_nanos,
 	                                          HANDS_OVER &&hands_over, PENDING_HANDOVER &&pending_handover,
@@ -237,8 +238,8 @@ public:
 			if (handover == SljitNativeHandover::PENDING) {
 				if (asked) {
 					handover = pending_handover();
-					if (handover == SljitNativeHandover::NATIVE) {
-						flush();
+					if (handover == SljitNativeHandover::NATIVE && flush()) {
+						return nullptr;
 					}
 				} else {
 					asked = true;
@@ -259,10 +260,11 @@ public:
 			return &continuation->Prepare(runtime, input, source_filters_hold);
 		}
 		const bool native = TakesNativeMeasured(input.size(), source_filters_hold, source_nanos);
-		if (native && !previous_native) {
-			flush();
-		}
+		const bool hands_over_now = native && !previous_native;
 		previous_native = native;
+		if (hands_over_now && flush()) {
+			return nullptr;
+		}
 		if (!native) {
 			return nullptr;
 		}

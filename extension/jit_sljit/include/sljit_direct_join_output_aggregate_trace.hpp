@@ -83,7 +83,7 @@ SljitDirectJoinOutputAggregateUnsupportedPrefix(const SljitPostJoinProjectionStr
 
 static void SljitRecordDirectJoinOutputAggregateProjectionUnsupported(
     ExecutionRegionRuntime &runtime, const vector<SljitExecutableRegionOp> &ops,
-    const SljitPostJoinProjectionStrategy &post_join_projection, const string &reason, idx_t count) {
+    const SljitPostJoinProjectionStrategy &post_join_projection, const char *reason, idx_t count) {
 	if (post_join_projection.trace_projection_idx == DConstants::INVALID_INDEX ||
 	    post_join_projection.trace_projection_idx >= ops.size()) {
 		return;

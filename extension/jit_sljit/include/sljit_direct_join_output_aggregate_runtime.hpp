@@ -225,7 +225,7 @@ static bool SljitTryExecuteDirectJoinOutputAggregate(
 	                                                       optional_ptr<string>(&payload_source_failure))) {
 		const auto reason = payload_source_failure.empty() ? string("payload_sources")
 		                                                   : string("payload_sources_") + payload_source_failure;
-		SljitRecordDirectJoinOutputAggregateProjectionUnsupported(runtime, ops, post_join_projection, reason,
+		SljitRecordDirectJoinOutputAggregateProjectionUnsupported(runtime, ops, post_join_projection, reason.c_str(),
 		                                                          join_output.size());
 		strategy.last_failure = reason;
 		SljitFlushDirectJoinOutputAggregate(runtime, ops, strategy_ptr);
@@ -244,8 +244,8 @@ static bool SljitTryExecuteDirectJoinOutputAggregate(
 		return true;
 	}
 	if (!perfect_hash_failure.empty()) {
-		SljitRecordDirectJoinOutputAggregateProjectionUnsupported(runtime, ops, post_join_projection,
-		                                                          string("perfect_hash_update_") + perfect_hash_failure,
+		const auto reason = "perfect_hash_update_" + perfect_hash_failure;
+		SljitRecordDirectJoinOutputAggregateProjectionUnsupported(runtime, ops, post_join_projection, reason.c_str(),
 		                                                          join_output.size());
 	}
 

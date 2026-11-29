@@ -80,7 +80,7 @@ void RecordSljitRegionStageRuntime(ExecutionRegionRuntime &runtime, idx_t op_idx
 }
 
 void RecordSljitRegionRuntimePath(ExecutionRegionRuntime &runtime, SljitNativeRegionOpKind kind, const char *prefix,
-                                  const string &suffix, idx_t count) {
+                                  const char *suffix, idx_t count) {
 	if (!runtime.TraceRuntime()) {
 		return;
 	}

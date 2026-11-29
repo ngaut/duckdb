@@ -131,7 +131,8 @@ vector<sljit_jump *> SljitRowShapeLoops::EmitCombinedMaskLoop() {
 	sljit_set_label(combine_done, sljit_emit_label(compiler));
 
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_IMM, 0);
-	const auto valid_row = Access(SljitRowShape::FLAT_VALID);
+	// rows without NULLs run as in a valid batch, through the hoists this loop loaded (not the FLAT_VALID loop's own)
+	const auto valid_row = SljitRowShapeAccess(SljitRowShape::FLAT_VALID, hoists);
 	const auto null_row = Access(SljitRowShape::FLAT_NULLABLE);
 	return EmitSljitRowLoop(compiler, [&]() {
 		if (row_start) {
@@ -176,7 +177,7 @@ vector<sljit_jump *> SljitRowShapeLoops::EmitShapeLoop(SljitRowShape shape,
 }
 
 vector<sljit_jump *> SljitRowShapeLoops::EmitSourcesCheckedLoop(const vector<idx_t> &source_refs) {
-	const auto row = Access(SljitRowShape::FLAT_VALID);
+	const auto row = SljitRowShapeAccess(SljitRowShape::FLAT_VALID, hoists);
 	return EmitSljitRowLoop(compiler, [&]() {
 		if (row_start) {
 			row_start(SljitRowShape::FLAT_NULLABLE);

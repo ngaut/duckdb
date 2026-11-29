@@ -301,7 +301,7 @@ static bool SljitTryExecuteInputVectorGroupedAggregateUpdate(
 		}
 		auto &blocker = pending_preaggregated_groups->dense_single_lane_blocker;
 		RecordSljitRegionRuntimePath(runtime, op.Kind(), "pending_dense_single_lane_grouped_update_miss.",
-		                             blocker.empty() ? string("unknown") : blocker, payload_input.size());
+		                             blocker.empty() ? "unknown" : blocker.c_str(), payload_input.size());
 	}
 	if (pending_preaggregated_groups && payload_source_layout == SljitAggregatePayloadSourceLayout::FUSED_COMBINED) {
 		auto pending_preaggregate_start = SljitRegionStageStart(runtime);
