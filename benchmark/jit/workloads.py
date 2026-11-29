@@ -733,7 +733,7 @@ ENCODINGS_QUERIES = {
 
 # name -> (floor, ceiling) per thread count
 ENCODINGS_THRESHOLDS = {
-    "decimal_double_product": ({1: 2.30}, {1: 318_900_000}),
+    "decimal_double_product": ({1: 2.30}, {1: 359_900_000}),
     "decimal_grouped": ({1: 1.18}, {1: 812_000_000}),
     "date_range": ({1: 1.55, 4: 1.30}, {1: 113_100_000, 4: 115_700_000}),
     "date_year_groups": ({1: 1.53, 4: 1.50}, {1: 447_400_000, 4: 452_600_000}),

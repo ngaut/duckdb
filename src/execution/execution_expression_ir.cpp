@@ -702,16 +702,36 @@ static ExecutionExpressionSourceKind GetExecutionExpressionSource(const Executio
 	}
 }
 
+//! Floating-point +, -, * and / follow IEEE 754: an overflow is infinity and a division by zero infinity or NaN, never
+//! an error (their functions still report that they can throw)
+static bool ExecutionExpressionIsIEEEArithmetic(const ExecutionExpressionIR &node) {
+	if (!ExecutionExpressionIsFloatingType(node.return_type)) {
+		return false;
+	}
+	switch (node.binary_op) {
+	case ExecutionExpressionBinaryOp::ADD:
+	case ExecutionExpressionBinaryOp::SUBTRACT:
+	case ExecutionExpressionBinaryOp::MULTIPLY:
+	case ExecutionExpressionBinaryOp::DIVIDE:
+		return true;
+	default:
+		return false;
+	}
+}
+
 static ExecutionExpressionExceptionKind GetExecutionExpressionExceptionBehavior(const ExecutionExpressionIR &node) {
 	switch (node.kind) {
 	case ExecutionExpressionIRKind::CAST:
 		if (node.try_cast) {
 			return ExecutionExpressionExceptionKind::NULL_ON_CAST_ERROR;
 		}
-		return node.value_preserving_cast ? ExecutionExpressionExceptionKind::NONE
-		                                  : ExecutionExpressionExceptionKind::CAST;
+		// a cast that keeps every value, or one every value of its source converts by
+		return node.value_preserving_cast || !ExecutionCastCanThrow(node.left->return_type, node.return_type, false)
+		           ? ExecutionExpressionExceptionKind::NONE
+		           : ExecutionExpressionExceptionKind::CAST;
 	case ExecutionExpressionIRKind::BINARY:
-		if (ExecutionExpressionIsComparisonOp(node.binary_op) || !node.arithmetic_overflow_check) {
+		if (ExecutionExpressionIsComparisonOp(node.binary_op) || !node.arithmetic_overflow_check ||
+		    ExecutionExpressionIsIEEEArithmetic(node)) {
 			return ExecutionExpressionExceptionKind::NONE;
 		}
 		return ExecutionExpressionExceptionKind::ARITHMETIC;

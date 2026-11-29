@@ -163,40 +163,47 @@ static void BindExpressions(vector<SljitNativeRegionExpressionPlan> &expressions
 	}
 }
 
+static void BindOp(SljitNativeRegionOpPlan &op, vector<SljitCastErrorIdentity> &errors) {
+	switch (op.Kind()) {
+	case SljitNativeRegionOpKind::FILTER:
+		BindExpression(op.Filter(), errors);
+		break;
+	case SljitNativeRegionOpKind::PROJECTION:
+		BindExpressions(op.Projections(), errors);
+		break;
+	case SljitNativeRegionOpKind::HASH_JOIN_PROBE:
+		for (auto &key : op.HashJoinProbe().keys) {
+			BindSljitCastErrorSlots(key.source_cast, errors);
+		}
+		BindExpression(op.HashJoinProbe().residual_filter, errors);
+		BindHashJoinInfo(op.HashJoinProbe().operator_info, errors);
+		break;
+	case SljitNativeRegionOpKind::HASH_JOIN_BUILD:
+		BindSink(op.HashJoinBuild().sink_info, errors);
+		break;
+	case SljitNativeRegionOpKind::APPEND_SINK:
+		BindSink(op.AppendSink().sink_info, errors);
+		break;
+	case SljitNativeRegionOpKind::ORDER_SINK:
+		break;
+	case SljitNativeRegionOpKind::AGGREGATE_UPDATE:
+		BindSink(op.AggregateUpdate().sink_info, errors);
+		BindExpressions(op.AggregateUpdate().payloads, errors);
+		BindExpressions(op.AggregateUpdate().group_expressions, errors);
+		break;
+	}
+}
+
 void BindSljitRegionInstanceSlots(SljitNativeRegionPlan &region) {
 	auto &errors = region.cast_errors;
 	for (auto &filter : region.scan_filters) {
 		BindExpression(filter.filter, errors);
 	}
 	for (auto &op : region.ops) {
-		switch (op.Kind()) {
-		case SljitNativeRegionOpKind::FILTER:
-			BindExpression(op.Filter(), errors);
-			break;
-		case SljitNativeRegionOpKind::PROJECTION:
-			BindExpressions(op.Projections(), errors);
-			break;
-		case SljitNativeRegionOpKind::HASH_JOIN_PROBE:
-			for (auto &key : op.HashJoinProbe().keys) {
-				BindSljitCastErrorSlots(key.source_cast, errors);
-			}
-			BindExpression(op.HashJoinProbe().residual_filter, errors);
-			BindHashJoinInfo(op.HashJoinProbe().operator_info, errors);
-			break;
-		case SljitNativeRegionOpKind::HASH_JOIN_BUILD:
-			BindSink(op.HashJoinBuild().sink_info, errors);
-			break;
-		case SljitNativeRegionOpKind::APPEND_SINK:
-			BindSink(op.AppendSink().sink_info, errors);
-			break;
-		case SljitNativeRegionOpKind::ORDER_SINK:
-			break;
-		case SljitNativeRegionOpKind::AGGREGATE_UPDATE:
-			BindSink(op.AggregateUpdate().sink_info, errors);
-			BindExpressions(op.AggregateUpdate().payloads, errors);
-			BindExpressions(op.AggregateUpdate().group_expressions, errors);
-			break;
-		}
+		BindOp(op, errors);
+	}
+	for (auto &op : region.native_continuation_source_ops) {
+		BindOp(op, errors);
 	}
 }
 

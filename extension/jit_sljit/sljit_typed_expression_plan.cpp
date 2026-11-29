@@ -274,8 +274,7 @@ static bool SljitTypedExpressionTreeNarrowDecimal128CastLogic(const ExecutionExp
 //! A cast between integral types the planner proved keeps every value: the source's register already holds the value
 //! the target type stores, so the cast is a passthrough that cannot fail
 static bool SljitTypedExpressionTreeValuePreservingIntegralCastLogic(const ExecutionExpressionIR &node) {
-	return node.kind == ExecutionExpressionIRKind::CAST && !node.try_cast &&
-	       node.exception_behavior == ExecutionExpressionExceptionKind::NONE && node.left &&
+	return node.kind == ExecutionExpressionIRKind::CAST && !node.try_cast && node.value_preserving_cast && node.left &&
 	       SljitTypedExpressionTreeIsIntegralValueNode(node) &&
 	       SljitTypedExpressionTreeIsIntegralValueNode(*node.left) && SljitTypedExpressionTreeIsSupported(*node.left);
 }

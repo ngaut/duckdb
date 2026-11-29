@@ -4,8 +4,8 @@
 
 # Predicates that keep rows at random, few rows or almost all of them, batches whose sampled first rows keep all or none
 # of them, AND, OR and NOT outcomes folded without a branch, HUGEINT carries, counts of columns, DOUBLE sums over NaN,
-# infinity and -0.0, and a conjunction whose later child throws on the rows an earlier child rejects all give the
-# native results.
+# infinity and -0.0 and IEEE arithmetic that overflows or divides by zero, and a conjunction whose later child throws
+# on the rows an earlier child rejects all give the native results.
 
 require jit_sljit
 
@@ -110,6 +110,12 @@ UNION ALL
 SELECT 'nan', sum(special)::VARCHAR, count(*) FROM rows_at_random WHERE k <> 2
 UNION ALL
 SELECT 'inf', sum(special)::VARCHAR, count(*) FROM rows_at_random WHERE k <> 1
+UNION ALL
+SELECT 'ieee_overflow', sum(x * 1e305)::VARCHAR, count(*) FROM rows_at_random WHERE d > 5000
+UNION ALL
+SELECT 'ieee_division', sum(x / (k % 3))::VARCHAR, count(*) FROM rows_at_random WHERE d > 5000
+UNION ALL
+SELECT 'decimal_to_double', sum(d::DOUBLE * 3 - v)::VARCHAR, count(*) FROM rows_at_random WHERE d > 5000
 
 endloop
 
