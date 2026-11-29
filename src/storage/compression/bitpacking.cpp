@@ -835,6 +835,9 @@ public:
 
 	T decompression_buffer[BITPACKING_METADATA_GROUP_SIZE];
 	SelectionVector filter_sel;
+	//! Whether a lookup filter's last vector matched at least one row in 32: the next one emits a block's matching rows
+	//! without a branch per row, which then mispredicts on the blocks that mix matches and misses
+	bool lookup_emits_blocks = false;
 	//! Whether the range filter's last vector matched at a rate a branch on the match mispredicts at
 	bool filter_select_branchless = false;
 
@@ -1768,6 +1771,48 @@ static bool TryBitpackingSignedNumericRangeFilter(ColumnSegment &segment, Column
 //! Rows a lookup filter matches per block of decoded values; bit 0 of each block match word is the row's match
 static constexpr idx_t BITPACKING_LOOKUP_BLOCK = 8;
 
+//! The rows of a block a match mask selects: their offsets in the block, ascending and padded with zeros, and how many
+struct BitpackingBlockMatches {
+	array<uint8_t, BITPACKING_LOOKUP_BLOCK> offsets;
+	uint8_t count;
+};
+
+using BitpackingBlockMatchTable = array<BitpackingBlockMatches, 1U << BITPACKING_LOOKUP_BLOCK>;
+
+static const BitpackingBlockMatchTable &GetBitpackingBlockMatchTable() {
+	static const auto table = []() {
+		BitpackingBlockMatchTable result {};
+		for (idx_t mask = 0; mask < result.size(); mask++) {
+			uint8_t count = 0;
+			for (idx_t k = 0; k < BITPACKING_LOOKUP_BLOCK; k++) {
+				if (mask & (idx_t(1) << k)) {
+					result[mask].offsets[count++] = UnsafeNumericCast<uint8_t>(k);
+				}
+			}
+			result[mask].count = count;
+		}
+		return result;
+	}();
+	return table;
+}
+
+//! Appends the rows of a block whose match word has bit 0 set at rows[count]: one fixed-length store of the offsets
+//! the block's match mask selects, with no branch per row; the slots past the matches are overwritten later. Returns
+//! the new count
+static DUCKDB_FORCE_INLINE idx_t BitpackingEmitBlockMatches(const BitpackingBlockMatchTable &table,
+                                                            const uint64_t (&match)[BITPACKING_LOOKUP_BLOCK],
+                                                            sel_t first_row, sel_t *rows, idx_t count) {
+	uint32_t mask = 0;
+	for (idx_t k = 0; k < BITPACKING_LOOKUP_BLOCK; k++) {
+		mask |= static_cast<uint32_t>(match[k] & 1U) << k;
+	}
+	auto &selected = table[mask];
+	for (idx_t k = 0; k < BITPACKING_LOOKUP_BLOCK; k++) {
+		rows[count + k] = first_row + selected.offsets[k];
+	}
+	return count + selected.count;
+}
+
 template <class T, bool EXACT>
 struct BitpackingPrefixRangeMatcher {
 	explicit BitpackingPrefixRangeMatcher(const PrefixRangeLookupData &lookup_p) : lookup(lookup_p) {
@@ -1880,9 +1925,10 @@ static idx_t BitpackingLookupFilterConstantDeltaDense(const BitpackingGroup<T> &
 	return result_count;
 }
 
-template <class T, class MATCHER>
-static bool TryBitpackingLookupFilter(ColumnSegment &segment, ColumnScanState &state, idx_t vector_count,
-                                      Vector &result, SelectionVector &sel, idx_t &sel_count, MATCHER &matches) {
+//! EMIT_BLOCKS: whole blocks of decoded values emit their matching rows through the block match table
+template <class T, bool EMIT_BLOCKS, class MATCHER>
+static bool TryBitpackingLookupFilterAs(ColumnSegment &segment, ColumnScanState &state, idx_t vector_count,
+                                        Vector &result, SelectionVector &sel, idx_t &sel_count, MATCHER &matches) {
 	auto &scan_state = state.scan_state->Cast<BitpackingScanState<T>>();
 	auto result_data = FlatVector::GetDataMutable<T>(result);
 	result.SetVectorType(VectorType::FLAT_VECTOR);
@@ -1933,14 +1979,28 @@ static bool TryBitpackingLookupFilter(ColumnSegment &segment, ColumnScanState &s
 
 			idx_t i = 0;
 			const auto clustered = matches.KeysCluster(values, to_scan);
-			for (; i + BITPACKING_LOOKUP_BLOCK <= to_scan; i += BITPACKING_LOOKUP_BLOCK) {
-				uint64_t match[BITPACKING_LOOKUP_BLOCK];
-				matches.MatchBlock(values + i, match, clustered);
-				for (idx_t k = 0; k < BITPACKING_LOOKUP_BLOCK; k++) {
-					if (match[k] & 1U) {
-						const auto row_idx = scanned + i + k;
-						result_data[row_idx] = values[i + k];
-						result_rows[result_count++] = UnsafeNumericCast<sel_t>(row_idx);
+			if (EMIT_BLOCKS) {
+				// the result holds every decoded value: a block emits only row indices
+				if (values != result_data + scanned) {
+					memcpy(result_data + scanned, values, to_scan * sizeof(T));
+				}
+				auto &match_table = GetBitpackingBlockMatchTable();
+				for (; i + BITPACKING_LOOKUP_BLOCK <= to_scan; i += BITPACKING_LOOKUP_BLOCK) {
+					uint64_t match[BITPACKING_LOOKUP_BLOCK];
+					matches.MatchBlock(values + i, match, clustered);
+					result_count = BitpackingEmitBlockMatches(match_table, match, UnsafeNumericCast<sel_t>(scanned + i),
+					                                          result_rows, result_count);
+				}
+			} else {
+				for (; i + BITPACKING_LOOKUP_BLOCK <= to_scan; i += BITPACKING_LOOKUP_BLOCK) {
+					uint64_t match[BITPACKING_LOOKUP_BLOCK];
+					matches.MatchBlock(values + i, match, clustered);
+					for (idx_t k = 0; k < BITPACKING_LOOKUP_BLOCK; k++) {
+						if (match[k] & 1U) {
+							const auto row_idx = scanned + i + k;
+							result_data[row_idx] = values[i + k];
+							result_rows[result_count++] = UnsafeNumericCast<sel_t>(row_idx);
+						}
 					}
 				}
 			}
@@ -1956,6 +2016,7 @@ static bool TryBitpackingLookupFilter(ColumnSegment &segment, ColumnScanState &s
 			scanned += to_scan;
 		}
 		scan_state.FinishIfExhausted();
+		scan_state.lookup_emits_blocks = result_count * 32 >= vector_count;
 		sel.Initialize(result_sel);
 		sel_count = result_count;
 		FlatVector::SetSize(result, count_t(vector_count));
@@ -2029,6 +2090,19 @@ static bool TryBitpackingLookupFilter(ColumnSegment &segment, ColumnScanState &s
 	sel_count = result_count;
 	FlatVector::SetSize(result, count_t(vector_count));
 	return true;
+}
+
+//! A row a lookup takes branches on whether it matched. Where matches are rare the predictor learns that branch; where
+//! they are common enough that blocks mix matches and misses it mispredicts, so blocks emit their rows through a table
+//! of match offsets instead. The last vector's match rate decides which this one does; each is its own instantiation,
+//! so the branchy loop keeps the code it has alone
+template <class T, class MATCHER>
+static bool TryBitpackingLookupFilter(ColumnSegment &segment, ColumnScanState &state, idx_t vector_count,
+                                      Vector &result, SelectionVector &sel, idx_t &sel_count, MATCHER &matches) {
+	if (state.scan_state->Cast<BitpackingScanState<T>>().lookup_emits_blocks) {
+		return TryBitpackingLookupFilterAs<T, true>(segment, state, vector_count, result, sel, sel_count, matches);
+	}
+	return TryBitpackingLookupFilterAs<T, false>(segment, state, vector_count, result, sel, sel_count, matches);
 }
 
 template <class T>
