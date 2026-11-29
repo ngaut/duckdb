@@ -1,5 +1,5 @@
 # name: test/sql/jit/test_jit_dictionary_logical_rows.test
-# description: A join's build-side column reaches an ungrouped aggregate as a dictionary whose selection the kernel reads as its logical rows; those rows index the dictionary, which may be larger than a vector, so a row with NULLs reads a source without a selection at its logical row, never through a vector-sized identity table (that read past the table: wrong sums or a crash)
+# description: A join's build-side column reaches an ungrouped aggregate as a dictionary whose selection the kernel reads as its logical rows; those rows index the dictionary, which may be larger than a vector, so a row with NULLs reads a source without a selection at its logical row, never through a vector-sized identity table
 # group: [jit]
 
 require tpch

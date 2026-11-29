@@ -1,10 +1,6 @@
 # name: test/sql/jit/test_jit_handover_flush_finishes_pipeline.test
-# description: A compiled step that hands its pipeline to DuckDB's operators first flushes the rows it held; when that
+# description: A compiled step that hands its pipeline to DuckDB's operators first flushes the rows it held; when that flush finishes the pipeline (a semi join whose build side is empty), the chunk it was about to hand over is moot and the pipeline asks its source for nothing more
 # group: [jit]
-
-# flush finishes the pipeline (a semi join whose build side is empty), the chunk it was about to hand over is moot and
-# the pipeline asks its source for nothing more (it failed with "cannot fetch source contract data after a finished
-# sink")
 
 require tpch
 

@@ -1,5 +1,5 @@
 # name: test/sql/jit/test_jit_native_tail_after_probe_selection.test
-# description: A probe's selection view references build rows only generated steps read, and stays one through the filters after it: a recipe whose rows would reach DuckDB's operators as that view keeps them on DuckDB's operators instead (it failed with "native tail delegation received a hash join selection view")
+# description: A probe's selection view references build rows only generated steps read, and stays one through the filters after it: a recipe whose rows would reach DuckDB's operators as that view keeps them on DuckDB's operators instead
 # group: [jit]
 
 require tpch
