@@ -42,12 +42,15 @@ SljitFullPipelinePrimitiveSequence SljitFullPipelineRecipeSequenceBuilder::MakeS
 //! the view's layout must match the tail operator's declared input exactly. A
 //! mismatch that reaches runtime references the wrong columns — loud when the
 //! types differ, silent when they coincide — so the recipe is rejected here.
-//! Steps whose view this walk cannot derive yet (selection views, remaps, mark
-//! boundaries) skip validation: enforcement applies only where the layout is
-//! exactly provable, and unproven shapes keep their existing behavior.
+//! Steps whose view this walk cannot derive (selection views, remaps, mark
+//! boundaries) leave the layout unproven, and an unproven layout is accepted.
+//! A probe's selection view references build rows only generated steps read: it
+//! stays one through the filters after it, until a projection materializes it,
+//! and DuckDB's operators never take it
 bool SljitFullPipelineRecipeSequenceBuilder::NativeTailInputLayoutMatches(
     const SljitFullPipelinePrimitiveSequence &sequence, idx_t tail_start_idx) const {
 	const vector<LogicalType> *view_types = &source_output_types;
+	bool hash_join_selection_view = false;
 	for (idx_t step_idx = 1; step_idx < sequence.Count(); step_idx++) {
 		auto &step = sequence.Step(step_idx);
 		switch (step.kind) {
@@ -55,12 +58,11 @@ bool SljitFullPipelineRecipeSequenceBuilder::NativeTailInputLayoutMatches(
 			// Selection-only: the view's column layout is unchanged.
 			break;
 		case SljitFullPipelinePrimitiveKind::HASH_JOIN_PROBE_SELECTION:
-			// a probe's selection references build rows only generated steps read
-			if (step_idx + 1 == sequence.Count()) {
-				return false;
-			}
-			return true;
+			hash_join_selection_view = true;
+			view_types = nullptr;
+			break;
 		case SljitFullPipelinePrimitiveKind::PROJECTION_CHAIN: {
+			hash_join_selection_view = false;
 			auto &projection = step.projection_chain;
 			if (projection.HasBoundComposedProjection()) {
 				view_types = &projection.bound_composed_projection->output_types;
@@ -73,13 +75,18 @@ bool SljitFullPipelineRecipeSequenceBuilder::NativeTailInputLayoutMatches(
 			break;
 		}
 		default:
-			// View not derivable: skip validation for this recipe.
-			return true;
+			// View not derivable
+			hash_join_selection_view = false;
+			view_types = nullptr;
+			break;
 		}
+	}
+	if (hash_join_selection_view) {
+		return false;
 	}
 	// The tail op's declared input references are the single authority for what
 	// its execution dereferences; the derived view must satisfy them.
-	return ops[tail_start_idx].DeclaredInputConstraints().SatisfiedBy(*view_types);
+	return !view_types || ops[tail_start_idx].DeclaredInputConstraints().SatisfiedBy(*view_types);
 }
 
 bool SljitFullPipelineRecipeSequenceBuilder::TryMakeGeneratedOperatorStep(
