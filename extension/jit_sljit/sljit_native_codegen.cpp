@@ -150,6 +150,16 @@ sljit_label *EmitSljitLoopHeadLabel(struct sljit_compiler *compiler) {
 	return sljit_emit_aligned_label(compiler, SLJIT_LABEL_ALIGN_16, nullptr);
 }
 
+vector<sljit_jump *> EmitSljitPredicateSampleBranchJumps(struct sljit_compiler *compiler, sljit_s32 kept,
+                                                         sljit_sw kept_w, sljit_s32 sampled) {
+	D_ASSERT(sampled != SLJIT_R1 && sampled != SLJIT_R2);
+	sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R1, 0, kept, kept_w, SLJIT_IMM, 3);
+	sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R2, 0, sampled, 0, SLJIT_IMM, 3);
+	sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R2, 0, SLJIT_R2, 0, sampled, 0);
+	return {sljit_emit_cmp(compiler, SLJIT_LESS, SLJIT_R1, 0, sampled, 0),
+	        sljit_emit_cmp(compiler, SLJIT_GREATER, SLJIT_R1, 0, SLJIT_R2, 0)};
+}
+
 void EmitSljitRowLoopLatch(struct sljit_compiler *compiler, sljit_label *loop, vector<sljit_jump *> &exits) {
 	exits.push_back(EmitSljitNativeVectorLatch(compiler, loop));
 }

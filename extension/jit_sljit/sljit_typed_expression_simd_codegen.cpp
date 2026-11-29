@@ -976,6 +976,29 @@ static void EmitSljitAddLaneBit(struct sljit_compiler *compiler, sljit_s32 lane)
 	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_S3, 0, SLJIT_S3, 0, SLJIT_R0, 0);
 }
 
+//! The lanes of the group at S1 its mask bitset in R3 keeps, appended at the selection cursor S3 (or only counted
+//! without a selection) without a branch per lane, which mispredicts on masks that vary at random: every lane's row is
+//! stored at the cursor, which advances by the lane's bit, so the next lane overwrites a rejected one (the cursor never
+//! passes the group's rows, so the store stays inside the selection)
+static void EmitSljitCompactLanes(struct sljit_compiler *compiler, sljit_s32 lanes) {
+	auto no_true_sel = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_S4, 0, SLJIT_IMM, 0);
+	for (sljit_s32 lane = 0; lane < lanes; lane++) {
+		if (lane == 0) {
+			sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_MEM2(SLJIT_S4, SLJIT_S3), 2, SLJIT_S1, 0);
+		} else {
+			sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R1, 0, SLJIT_S1, 0, SLJIT_IMM, lane);
+			sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_MEM2(SLJIT_S4, SLJIT_S3), 2, SLJIT_R1, 0);
+		}
+		EmitSljitAddLaneBit(compiler, lane);
+	}
+	auto appended = sljit_emit_jump(compiler, SLJIT_JUMP);
+	sljit_set_label(no_true_sel, sljit_emit_label(compiler));
+	for (sljit_s32 lane = 0; lane < lanes; lane++) {
+		EmitSljitAddLaneBit(compiler, lane);
+	}
+	sljit_set_label(appended, sljit_emit_label(compiler));
+}
+
 // Materialize the deferred identity prefix [0, S1) when a packed filter sees
 // its first false lane. S3 == S1 means every preceding row passed. A completely
 // all-true selection stays implicit and is represented by selected_count.
@@ -1079,13 +1102,58 @@ void EmitSljitTypedExpressionTreeSimdSelectLoop(struct sljit_compiler *compiler,
 		ctx.source_data_reg[source_index] = SLJIT_S5;
 	}
 
-	// S1 is the flat row base (already 0 after the loop-init helper).
-	auto simd_loop = EmitSljitSimdLaneLoopEntry(compiler, plan.lanes);
+	auto emit_mask = [&]() {
+		auto mask = EmitSljitSimdMask(compiler, root, ctx);
+		if (validity_refs) {
+			EmitSljitSimdValidityAnd(compiler, ctx, *validity_refs, plan.lanes, mask.reg);
+		}
+		return mask;
+	};
+	// The mask's bitset into R3
+	auto emit_mask_bits = [&]() {
+		auto mask = emit_mask();
+		sljit_emit_simd_sign(compiler, ctx.simd_type | SLJIT_SIMD_STORE | SLJIT_32, SLJIT_VR(mask.reg), SLJIT_R3, 0);
+		FreeSimdValue(ctx, mask);
+	};
 
-	auto mask = EmitSljitSimdMask(compiler, root, ctx);
-	if (validity_refs) {
-		EmitSljitSimdValidityAnd(compiler, ctx, *validity_refs, plan.lanes, mask.reg);
+	// S1 is the flat row base (already 0 after the loop-init helper). The sample counts the lanes the predicate keeps
+	// in S3, with the count in S4 and the sample's end in S2 until it is done
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S3, 0, SLJIT_IMM, 0);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S4, 0, SLJIT_S2, 0);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_IMM, SLJIT_PREDICATE_SAMPLE_ROWS);
+	auto whole_batch = sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_R0, 0, SLJIT_S2, 0);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S2, 0, SLJIT_R0, 0);
+	sljit_set_label(whole_batch, sljit_emit_label(compiler));
+	auto sample_loop = EmitSljitSimdLaneLoopEntry(compiler, plan.lanes);
+	emit_mask_bits();
+	for (sljit_s32 lane = 0; lane < plan.lanes; lane++) {
+		EmitSljitAddLaneBit(compiler, lane);
 	}
+	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_S1, 0, SLJIT_S1, 0, SLJIT_IMM, plan.lanes);
+	EmitSljitSimdLaneLoopLatch(compiler, sample_loop, plan.lanes);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_S1, 0);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R3, 0, SLJIT_S3, 0);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_IMM, 0);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S2, 0, SLJIT_S4, 0);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S3, 0, SLJIT_MEM1(SLJIT_S0),
+	               offsetof(SljitNativeVectorInput, selected_count));
+	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_S4, 0, SLJIT_MEM1(SLJIT_S0),
+	               offsetof(SljitNativeVectorInput, true_sel));
+	auto classified = EmitSljitPredicateSampleBranchJumps(compiler, SLJIT_R3, 0, SLJIT_R0);
+
+	// A mask that varies: every group compacts its lanes without a branch (EmitSljitCompactLanes)
+	auto compact_loop = EmitSljitSimdLaneLoopEntry(compiler, plan.lanes);
+	emit_mask_bits();
+	EmitSljitCompactLanes(compiler, plan.lanes);
+	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_S1, 0, SLJIT_S1, 0, SLJIT_IMM, plan.lanes);
+	EmitSljitSimdLaneLoopLatch(compiler, compact_loop, plan.lanes);
+	auto compact_done = sljit_emit_jump(compiler, SLJIT_JUMP);
+
+	// A mask that is mostly uniform: whole groups take their lanes at once, and a selection all rows pass so far stays
+	// implicit
+	SetSljitJumpLabels(classified, sljit_emit_label(compiler));
+	auto simd_loop = EmitSljitSimdLaneLoopEntry(compiler, plan.lanes);
+	auto mask = emit_mask();
 	// Classify all-true/all-false masks cheaply. ARM64 uses a two-instruction
 	// horizontal lane sum; other backends use their native movemask. The full
 	// bitset is needed only by the mixed-lane path below.
@@ -1127,25 +1195,8 @@ void EmitSljitTypedExpressionTreeSimdSelectLoop(struct sljit_compiler *compiler,
 	if (GetSljitTargetCapabilities().IsArm64()) {
 		sljit_emit_simd_sign(compiler, ctx.simd_type | SLJIT_SIMD_STORE | SLJIT_32, SLJIT_VR(mask.reg), SLJIT_R3, 0);
 	}
-	// Without a branch per lane, which mispredicts on masks that vary at random: every lane's row is stored at the
-	// cursor, which advances by the lane's bit, so the next lane overwrites a rejected one (the cursor never passes the
-	// group's rows, so the store stays inside the selection)
-	auto no_mixed_true_sel = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_S4, 0, SLJIT_IMM, 0);
-	for (sljit_s32 lane = 0; lane < plan.lanes; lane++) {
-		if (lane == 0) {
-			sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_MEM2(SLJIT_S4, SLJIT_S3), 2, SLJIT_S1, 0);
-		} else {
-			sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R1, 0, SLJIT_S1, 0, SLJIT_IMM, lane);
-			sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_MEM2(SLJIT_S4, SLJIT_S3), 2, SLJIT_R1, 0);
-		}
-		EmitSljitAddLaneBit(compiler, lane);
-	}
+	EmitSljitCompactLanes(compiler, plan.lanes);
 	auto mixed_lanes_appended = sljit_emit_jump(compiler, SLJIT_JUMP);
-	sljit_set_label(no_mixed_true_sel, sljit_emit_label(compiler));
-	for (sljit_s32 lane = 0; lane < plan.lanes; lane++) {
-		EmitSljitAddLaneBit(compiler, lane);
-	}
-	auto mixed_lanes_counted = sljit_emit_jump(compiler, SLJIT_JUMP);
 
 	// The first empty group proves the deferred identity prefix now needs to be
 	// real. Later empty groups skip the backfill because S3 no longer equals S1.
@@ -1154,10 +1205,10 @@ void EmitSljitTypedExpressionTreeSimdSelectLoop(struct sljit_compiler *compiler,
 	auto append_done = sljit_emit_label(compiler);
 	sljit_set_label(lanes_appended, append_done);
 	sljit_set_label(mixed_lanes_appended, append_done);
-	sljit_set_label(mixed_lanes_counted, append_done);
 
 	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_S1, 0, SLJIT_S1, 0, SLJIT_IMM, plan.lanes);
 	EmitSljitSimdLaneLoopLatch(compiler, simd_loop, plan.lanes);
+	sljit_set_label(compact_done, sljit_emit_label(compiler));
 	// The scalar tail uses the eager append helper. If a partial group remains,
 	// materialize a still-deferred prefix before handing control back to it.
 	auto no_scalar_tail = sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_S1, 0, SLJIT_S2, 0);

@@ -542,7 +542,8 @@ ENCODINGS_SETUP_SQL = (
     "['AIR','MAIL','SHIP','RAIL','TRUCK','FOB','REG AIR'][(i % 7) + 1] AS mode, "
     "'cust#' || (i % 50000)::VARCHAR AS name, "
     "(i % 1000)::DOUBLE / 3 AS dbl, (i % 127)::TINYINT AS ti, (i % 30000)::SMALLINT AS si, "
-    "hash(i) % 65536 AS rk, hash(i * 3) % 64 AS ra, (hash(i * 7) % 1000)::INTEGER AS rv "
+    "hash(i) % 65536 AS rk, hash(i * 3) % 64 AS ra, (hash(i * 7) % 1000)::INTEGER AS rv, "
+    "((hash(i * 11) % 1000000) / 100.0)::DECIMAL(15,2) AS rd "
     "FROM range(8000000) tbl(i); "
     "CREATE OR REPLACE TABLE __jit_encodings_dim AS "
     "SELECT i AS k, 'dim' || i::VARCHAR AS label, CASE WHEN i % 5 = 0 THEN NULL ELSE i % 37 END AS nk, "
@@ -698,6 +699,11 @@ ENCODINGS_QUERIES = {
         "SELECT sum(price), count(*) FROM __jit_encodings_facts WHERE rv < 500 AND g <> 3",
         {1: True, 4: True},
     ),
+    # a packed filter whose lane masks vary at random: compacts every group without a branch
+    "random_filter_distinct": (
+        "SELECT count(DISTINCT g) FROM __jit_encodings_facts WHERE rd > 5000",
+        {1: True, 4: False},
+    ),
     # a perfect hash aggregate over an expression key of 16 bits
     "expression_key_groups": (
         "SELECT id % 50000 AS gg, sum(id) FROM __jit_encodings_facts GROUP BY gg",
@@ -767,6 +773,7 @@ ENCODINGS_THRESHOLDS = {
     "aggregate_filter_sums": ({1: 1.06, 4: 1.08}, {1: 225_800_000, 4: 228_400_000}),
     "aggregate_filter_random_groups": ({1: 1.32, 4: 1.33}, {1: 457_400_000, 4: 460_900_000}),
     "aggregate_filter_random_sums": ({1: 0.93, 4: 0.93}, {1: 225_100_000, 4: 227_100_000}),
+    "random_filter_distinct": ({1: 1.15, 4: 0.89}, {1: 333_300_000, 4: 437_700_000}),
     "random_filter_sums": ({1: 1.21, 4: 1.17}, {1: 284_300_000, 4: 286_500_000}),
     "expression_key_groups": ({1: 1.57, 4: 1.52}, {1: 288_000_000, 4: 307_700_000}),
     "expression_key_filter_counts": ({1: 1.70, 4: 1.64}, {1: 421_800_000, 4: 444_100_000}),

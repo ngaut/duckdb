@@ -227,6 +227,14 @@ struct sljit_label *EmitSljitRowLoopHead(struct sljit_compiler *compiler, vector
 //! A loop's head label at a 16-byte boundary, so where the loop lands in the code does not decide how fast its rows
 //! fetch; the padding before it runs once, on the loop's entry
 struct sljit_label *EmitSljitLoopHeadLabel(struct sljit_compiler *compiler);
+//! A predicate's rows take no branch on its outcome where the outcome varies: a batch counts what the predicate keeps
+//! of its first SLJIT_PREDICATE_SAMPLE_ROWS rows, and branches on the outcome only where it kept under an eighth of
+//! them or over seven eighths, which a branch predicts for free while it skips the rejected rows' work
+static constexpr sljit_sw SLJIT_PREDICATE_SAMPLE_ROWS = 32;
+//! The jumps taken where the predicate kept `kept` of the `sampled` rows (a register other than R1 and R2) rarely or
+//! almost always, so its rows branch on it; through R1 and R2
+vector<struct sljit_jump *> EmitSljitPredicateSampleBranchJumps(struct sljit_compiler *compiler, sljit_s32 kept,
+                                                                sljit_sw kept_w, sljit_s32 sampled);
 //! The latch of a loop EmitSljitRowLoopHead began: steps the row and repeats from the head's label while rows remain,
 //! so each row takes one branch, and adds its exit
 void EmitSljitRowLoopLatch(struct sljit_compiler *compiler, struct sljit_label *loop,

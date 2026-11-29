@@ -72,10 +72,8 @@ struct SljitRowShapeLoops {
 	std::function<void(SljitRowShape, const SljitTreeRowAccess &)> emit_row;
 	//! A row without NULLs that runs whatever the predicate decides, with the predicate's outcome in R2 as 0 or 1, or
 	//! none: the row branches on the predicate. A kernel whose row updates cost less than a mispredicted branch sets
-	//! it, with guard_probe_offset; its predicate must take the fast path. The loops of the shapes without NULLs count
-	//! what the predicate keeps of a batch's first rows, then run its rows guarded only when it kept neither few nor
-	//! almost all of them: a branch mispredicts on outcomes that vary, and predicts the others for free while it skips
-	//! their updates
+	//! it, with guard_probe_offset; its predicate must take the fast path. The loops of the shapes without NULLs run a
+	//! batch's rows guarded or branching as its sample decides (SLJIT_PREDICATE_SAMPLE_ROWS)
 	std::function<void(SljitRowShape, const SljitTreeRowAccess &)> emit_guarded_row;
 	//! the three stack words the guarded loops sample a batch's first rows in
 	sljit_sw guard_probe_offset = -1;

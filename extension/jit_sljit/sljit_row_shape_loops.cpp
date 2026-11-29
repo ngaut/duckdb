@@ -190,17 +190,15 @@ vector<sljit_jump *> SljitRowShapeLoops::EmitLogicalRowLoop(SljitRowShape shape,
 
 vector<sljit_jump *> SljitRowShapeLoops::EmitSampledGuardLoop(SljitRowShape shape,
                                                               const std::function<void()> &row_start_override) {
-	//! the rows a batch samples, of the STANDARD_VECTOR_SIZE it usually has
-	static constexpr sljit_sw SAMPLE_ROWS = 32;
 	D_ASSERT(guard_probe_offset >= 0);
 	const auto kept_offset = guard_probe_offset;
 	const auto count_offset = guard_probe_offset + NumericCast<sljit_sw>(sizeof(sljit_sw));
 	const auto start_offset = guard_probe_offset + NumericCast<sljit_sw>(2 * sizeof(sljit_sw));
-	// the sample's rows end the loop: the count is min(count, S1 + SAMPLE_ROWS) until it is done
+	// the sample's rows end the loop: the count is min(count, S1 + SLJIT_PREDICATE_SAMPLE_ROWS) until it is done
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), kept_offset, SLJIT_IMM, 0);
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), count_offset, SLJIT_S2, 0);
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), start_offset, SLJIT_S1, 0);
-	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, SLJIT_S1, 0, SLJIT_IMM, SAMPLE_ROWS);
+	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, SLJIT_S1, 0, SLJIT_IMM, SLJIT_PREDICATE_SAMPLE_ROWS);
 	auto whole_batch = sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_R0, 0, SLJIT_S2, 0);
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S2, 0, SLJIT_R0, 0);
 	sljit_set_label(whole_batch, sljit_emit_label(compiler));
@@ -208,16 +206,11 @@ vector<sljit_jump *> SljitRowShapeLoops::EmitSampledGuardLoop(SljitRowShape shap
 	auto sample_done = EmitShapeRowLoop(shape, row_start_override);
 	sampling = false;
 	SetSljitJumpLabels(sample_done, sljit_emit_label(compiler));
-	// the batch runs from its first row again, guarded or branching on the predicate where it kept under an eighth of
-	// the sampled rows or over seven eighths
+	// the batch runs from its first row again, guarded or branching on the predicate
 	sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R0, 0, SLJIT_S1, 0, SLJIT_MEM1(SLJIT_SP), start_offset);
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_MEM1(SLJIT_SP), start_offset);
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S2, 0, SLJIT_MEM1(SLJIT_SP), count_offset);
-	sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_SP), kept_offset, SLJIT_IMM, 3);
-	sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R2, 0, SLJIT_R0, 0, SLJIT_IMM, 3);
-	sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_R0, 0);
-	vector<sljit_jump *> branching {sljit_emit_cmp(compiler, SLJIT_LESS, SLJIT_R1, 0, SLJIT_R0, 0),
-	                                sljit_emit_cmp(compiler, SLJIT_GREATER, SLJIT_R1, 0, SLJIT_R2, 0)};
+	auto branching = EmitSljitPredicateSampleBranchJumps(compiler, SLJIT_MEM1(SLJIT_SP), kept_offset, SLJIT_R0);
 	guarding = true;
 	auto exits = EmitShapeRowLoop(shape, row_start_override);
 	SetSljitJumpLabels(branching, sljit_emit_label(compiler));
