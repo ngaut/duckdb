@@ -70,6 +70,15 @@ struct SljitRowShapeLoops {
 
 	//! a row the predicate keeps, read as the access says
 	std::function<void(SljitRowShape, const SljitTreeRowAccess &)> emit_row;
+	//! A row without NULLs that runs whatever the predicate decides, with the predicate's outcome in R2 as 0 or 1, or
+	//! none: the row branches on the predicate. A kernel whose row updates cost less than a mispredicted branch sets
+	//! it, with guard_probe_offset; its predicate must take the fast path. The loops of the shapes without NULLs count
+	//! what the predicate keeps of a batch's first rows, then run its rows guarded only when it kept neither few nor
+	//! almost all of them: a branch mispredicts on outcomes that vary, and predicts the others for free while it skips
+	//! their updates
+	std::function<void(SljitRowShape, const SljitTreeRowAccess &)> emit_guarded_row;
+	//! the three stack words the guarded loops sample a batch's first rows in
+	sljit_sw guard_probe_offset = -1;
 	//! a row's first code, after its row index is loaded and before the predicate
 	std::function<void(SljitRowShape)> row_start;
 	//! before a shape's loop; after its loop, the loop's exits become what end_shape returns
@@ -77,6 +86,9 @@ struct SljitRowShapeLoops {
 	std::function<vector<sljit_jump *>(SljitRowShape, vector<sljit_jump *>)> end_shape;
 	//! the packed loop a flat shape runs before its scalar loop, leaving S1 at the first row it did not take
 	std::function<void(SljitRowShape)> prelude;
+	//! whether the prelude branches for each lane its predicate keeps: with emit_guarded_row it runs where the sample
+	//! chose branching
+	bool prelude_branches = false;
 	//! the kernel's own loop for a shape: returns true with its exits, or false for the standard loop
 	std::function<bool(SljitRowShape, vector<sljit_jump *> &)> emit_shape;
 
@@ -99,12 +111,25 @@ struct SljitRowShapeLoops {
 private:
 	//! the jumps taken where the predicate rejects the row (none without a predicate)
 	vector<sljit_jump *> EmitRejectJumps(const SljitTreeRowAccess &row);
+	bool GuardsRow(const SljitTreeRowAccess &row) const;
+	bool SamplesGuard(SljitRowShape shape) const;
+	bool SamplesPrelude(SljitRowShape shape) const;
+	//! the loop of a shape without NULLs with emit_guarded_row: the predicate's outcomes over its first rows, then its
+	//! rows guarded or branching on the predicate
+	vector<sljit_jump *> EmitSampledGuardLoop(SljitRowShape shape, const std::function<void()> &row_start_override);
+	vector<sljit_jump *> EmitShapeRowLoop(SljitRowShape shape, const std::function<void()> &row_start_override);
+	//! the row's predicate and updates; returns the jumps taken where the predicate rejects it
+	vector<sljit_jump *> EmitPredicatedRow(SljitRowShape shape, const SljitTreeRowAccess &row);
 	void EmitRow(SljitRowShape shape, const SljitTreeRowAccess &row, const std::function<void()> &row_start_override);
 	vector<sljit_jump *> EmitFlatValidLoop(const std::function<void()> &row_start_override);
 	vector<sljit_jump *> EmitFlatNullAwareLoop(const std::function<void()> &row_start_override);
 	vector<sljit_jump *> EmitCombinedMaskLoop();
 	vector<sljit_jump *> EmitLogicalRowLoop(SljitRowShape shape, const std::function<void()> &row_start_override);
 	vector<sljit_jump *> EmitShape(SljitRowShape shape);
+
+	//! whether the rows without NULLs being emitted run guarded, or only count the predicate's outcomes
+	bool guarding = false;
+	bool sampling = false;
 };
 
 } // namespace duckdb

@@ -1,0 +1,120 @@
+# name: test/sql/jit/test_jit_guarded_filter_rows.test
+# description: A filtered ungrouped aggregate of counts and sums updates rows without NULLs by the predicate's outcome
+# group: [jit]
+
+# Predicates that keep rows at random, few rows or almost all of them, batches whose sampled first rows keep all or none
+# of them, AND, OR and NOT outcomes folded without a branch, HUGEINT carries, counts of columns, DOUBLE sums over NaN,
+# infinity and -0.0, and a conjunction whose later child throws on the rows an earlier child rejects all give the
+# native results.
+
+require jit_sljit
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+CREATE TABLE rows_at_random AS
+SELECT i AS id,
+       (hash(i) % 10000)::INTEGER AS k,
+       ((hash(i * 3) % 1000000) / 100.0)::DECIMAL(15,2) AS d,
+       ((hash(i * 7) % 2000000)::BIGINT - 1000000) AS v,
+       ((hash(i * 11) % 1000) * 4611686018427387)::BIGINT AS big,
+       (i % 16)::INTEGER AS g,
+       CASE WHEN hash(i) % 10000 + i % 16 < 9000 THEN 4611686018427387904 ELSE 1 END::BIGINT AS trap,
+       (hash(i * 17) % 1000000) / 7.0 - 70000.0 AS x,
+       CASE WHEN hash(i) % 10000 = 1 THEN 'NaN'::DOUBLE WHEN hash(i) % 10000 = 2 THEN 'inf'::DOUBLE
+            ELSE -0.0::DOUBLE END AS special
+FROM range(300000) t(i)
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE OR REPLACE TABLE r_{policy} AS
+SELECT 'half' AS q, sum(d)::HUGEINT AS a, count(*)::HUGEINT AS b, sum(v)::HUGEINT AS c FROM rows_at_random WHERE d > 5000
+UNION ALL
+SELECT 'few', sum(d), count(*), sum(v) FROM rows_at_random WHERE d > 9990
+UNION ALL
+SELECT 'most', sum(d), count(*), sum(v) FROM rows_at_random WHERE d > 10
+UNION ALL
+SELECT 'and', sum(v), count(k), sum(d) FROM rows_at_random WHERE d > 5000 AND g <> 3
+UNION ALL
+SELECT 'or', sum(v), count(*), sum(k) FROM rows_at_random WHERE k < 3000 OR v > 500000 OR g = 7
+UNION ALL
+SELECT 'not', sum(v), count(*), 0 FROM rows_at_random WHERE NOT (k < 5000 AND v > 0)
+UNION ALL
+SELECT 'hugeint_carry', sum(big), count(*), 0 FROM rows_at_random WHERE k % 3 = 1
+UNION ALL
+SELECT 'later_child_throws', sum(v), count(*), 0 FROM rows_at_random WHERE k + g >= 9000 AND trap * g >= 0
+UNION ALL
+SELECT 'sample_kept_all', sum(v), count(*), sum(d) FROM rows_at_random WHERE id % 2048 < 256 OR k < 5000
+UNION ALL
+SELECT 'sample_kept_none', sum(v), count(*), sum(d) FROM rows_at_random WHERE id % 2048 >= 256 AND k < 5000
+UNION ALL
+SELECT 'empty', sum(v), count(*), 0 FROM rows_at_random WHERE k > 20000 AND g <> 3
+
+endloop
+
+query I
+SELECT count(*) FROM ((SELECT * FROM r_off EXCEPT ALL SELECT * FROM r_auto)
+                      UNION ALL (SELECT * FROM r_auto EXCEPT ALL SELECT * FROM r_off))
+----
+0
+
+# no row passes: the sum stays NULL and the count zero
+query II
+SELECT a IS NULL, b FROM r_auto WHERE q = 'empty'
+----
+true	0
+
+endloop
+
+# a child that throws on a row the earlier children keep raises its error
+statement error
+SELECT sum(v) FROM rows_at_random WHERE g >= 0 AND trap * g >= 0
+----
+Out of Range Error
+
+# DOUBLE sums add their rows in source order: on one thread, the native results bit for bit
+statement ok
+SET threads=1
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE OR REPLACE TABLE d_{policy} AS
+SELECT 'double_half' AS q, sum(x)::VARCHAR AS a, count(*) AS b FROM rows_at_random WHERE d > 5000
+UNION ALL
+SELECT 'double_guarded', sum(CASE WHEN d > 5000 THEN x END)::VARCHAR, count(*) FROM rows_at_random WHERE g <> 3
+UNION ALL
+SELECT 'negative_zero', sum(special)::VARCHAR, count(*) FROM rows_at_random WHERE k > 2
+UNION ALL
+SELECT 'negative_zero_guarded', sum(CASE WHEN k > 2 THEN special END)::VARCHAR, count(*) FROM rows_at_random
+UNION ALL
+SELECT 'nan', sum(special)::VARCHAR, count(*) FROM rows_at_random WHERE k <> 2
+UNION ALL
+SELECT 'inf', sum(special)::VARCHAR, count(*) FROM rows_at_random WHERE k <> 1
+
+endloop
+
+query I
+SELECT count(*) FROM ((SELECT * FROM d_off EXCEPT ALL SELECT * FROM d_auto)
+                      UNION ALL (SELECT * FROM d_auto EXCEPT ALL SELECT * FROM d_off))
+----
+0

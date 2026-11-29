@@ -265,14 +265,8 @@ static void EmitSljitTypedExpressionTreeFastUnaryReg(struct sljit_compiler *comp
 	case ExecutionExpressionUnaryOp::NOT:
 		EmitSljitTypedExpressionTreeFastValueRegInternal(compiler, *node.left, spill_index, overflows, index_mode,
 		                                                 data_hoists);
-		{
-			auto child_false = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R2, 0, SLJIT_IMM, 0);
-			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM, 0);
-			auto done = sljit_emit_jump(compiler, SLJIT_JUMP);
-			sljit_set_label(child_false, sljit_emit_label(compiler));
-			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM, 1);
-			sljit_set_label(done, sljit_emit_label(compiler));
-		}
+		// a boolean's value is 0 or 1
+		sljit_emit_op2(compiler, SLJIT_XOR, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_IMM, 1);
 		return;
 	case ExecutionExpressionUnaryOp::NEGATE:
 		EmitSljitTypedExpressionTreeFastValueRegInternal(compiler, *node.left, spill_index, overflows, index_mode,
@@ -305,25 +299,43 @@ EmitSljitTypedExpressionTreeFastConjunctionReg(struct sljit_compiler *compiler, 
                                                idx_t &spill_index, vector<SljitArithmeticOverflowSite> &overflows,
                                                SljitTypedExpressionTreeFastIndexMode index_mode,
                                                const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists) {
+	const bool is_and = node.conjunction_op == ExecutionExpressionConjunctionOp::AND;
+	// Children after the first that cannot throw are evaluated whatever the ones before decided and fold in without a
+	// branch, which mispredicts on outcomes that vary at random; one that may throw runs only where it decides
+	bool folds = true;
+	for (idx_t child_idx = 1; child_idx < node.children.size(); child_idx++) {
+		folds = folds && SljitExpressionIRCannotThrow(*node.children[child_idx]);
+	}
+	if (folds) {
+		const auto outcome_offset = NumericCast<sljit_sw>(spill_index++ * sizeof(sljit_sw));
+		EmitSljitTypedExpressionTreeFastValueRegInternal(compiler, *node.children[0], spill_index, overflows,
+		                                                 index_mode, data_hoists);
+		for (idx_t child_idx = 1; child_idx < node.children.size(); child_idx++) {
+			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), outcome_offset, SLJIT_R2, 0);
+			EmitSljitTypedExpressionTreeFastValueRegInternal(compiler, *node.children[child_idx], spill_index,
+			                                                 overflows, index_mode, data_hoists);
+			sljit_emit_op2(compiler, is_and ? SLJIT_AND : SLJIT_OR, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_SP),
+			               outcome_offset);
+		}
+		return;
+	}
 	vector<sljit_jump *> decisive_jumps;
 	for (auto &child : node.children) {
 		EmitSljitTypedExpressionTreeFastValueRegInternal(compiler, *child, spill_index, overflows, index_mode,
 		                                                 data_hoists);
-		if (node.conjunction_op == ExecutionExpressionConjunctionOp::AND) {
+		if (is_and) {
 			decisive_jumps.push_back(sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R2, 0, SLJIT_IMM, 0));
 		} else {
 			decisive_jumps.push_back(sljit_emit_cmp(compiler, SLJIT_NOT_EQUAL, SLJIT_R2, 0, SLJIT_IMM, 0));
 		}
 	}
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM,
-	               node.conjunction_op == ExecutionExpressionConjunctionOp::AND ? 1 : 0);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM, is_and ? 1 : 0);
 	auto done_from_default = sljit_emit_jump(compiler, SLJIT_JUMP);
 	auto decisive_label = sljit_emit_label(compiler);
 	for (auto jump : decisive_jumps) {
 		sljit_set_label(jump, decisive_label);
 	}
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM,
-	               node.conjunction_op == ExecutionExpressionConjunctionOp::AND ? 0 : 1);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM, is_and ? 0 : 1);
 	sljit_set_label(done_from_default, sljit_emit_label(compiler));
 }
 

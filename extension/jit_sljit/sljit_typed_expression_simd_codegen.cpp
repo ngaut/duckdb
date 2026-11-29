@@ -1282,7 +1282,7 @@ void EmitSljitTypedExpressionTreeSimdCountLoop(struct sljit_compiler *compiler, 
 		sljit_emit_simd_replicate(compiler, ctx.simd_type, SLJIT_VR(acc), SLJIT_R0, 0);
 	}
 
-	// S1 is the flat row base (0 on entry).
+	// S1 is the flat row base, lane-aligned on entry.
 	EmitSljitSimdPairedLaneLoop(compiler, plan.lanes, [&](idx_t set) {
 		auto mask = EmitSljitSimdMask(compiler, root, ctx);
 		if (validity_refs) {
@@ -1331,7 +1331,7 @@ void EmitSljitTypedExpressionTreeSimdHybridFilterLoop(
 	// all-true and all-false groups bypass ARM64's more expensive full movemask.
 	const auto mask_reduce_reg = GetSljitTargetCapabilities().IsArm64() ? ctx.next_temp++ : 0;
 
-	// S1 is the flat row base (0 on entry).
+	// S1 is the flat row base, lane-aligned on entry.
 	auto simd_loop = EmitSljitSimdLaneLoopEntry(compiler, plan.lanes);
 
 	// Keep packed conjunction evaluation branchless. Classifying intermediate

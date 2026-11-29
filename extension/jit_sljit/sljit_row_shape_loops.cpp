@@ -41,6 +41,32 @@ vector<sljit_jump *> SljitRowShapeLoops::EmitRejectJumps(const SljitTreeRowAcces
 	return EmitSljitTypedExpressionTreeJumps(compiler, *predicate, false, spill_index, overflows, row);
 }
 
+bool SljitRowShapeLoops::GuardsRow(const SljitTreeRowAccess &row) const {
+	return guarding && !row.nullable;
+}
+
+vector<sljit_jump *> SljitRowShapeLoops::EmitPredicatedRow(SljitRowShape shape, const SljitTreeRowAccess &row) {
+	if (sampling) {
+		// short-circuited: a sample of rows the predicate's first terms reject costs little more than those terms
+		auto rejected = EmitRejectJumps(row);
+		sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_MEM1(SLJIT_SP), guard_probe_offset, SLJIT_MEM1(SLJIT_SP),
+		               guard_probe_offset, SLJIT_IMM, 1);
+		return rejected;
+	}
+	if (!GuardsRow(row)) {
+		auto rejected = EmitRejectJumps(row);
+		emit_row(shape, row);
+		return rejected;
+	}
+	D_ASSERT(SljitTypedExpressionTreeFastPathSupported(*predicate));
+	idx_t spill_index = 0;
+	vector<sljit_jump *> null_exits;
+	EmitSljitTypedExpressionTreeValueReg(compiler, *predicate, spill_index, overflows, row, null_exits);
+	D_ASSERT(null_exits.empty());
+	emit_guarded_row(shape, row);
+	return {};
+}
+
 void SljitRowShapeLoops::EmitRow(SljitRowShape shape, const SljitTreeRowAccess &row,
                                  const std::function<void()> &row_start_override) {
 	if (row_start_override) {
@@ -48,8 +74,7 @@ void SljitRowShapeLoops::EmitRow(SljitRowShape shape, const SljitTreeRowAccess &
 	} else if (row_start) {
 		row_start(shape);
 	}
-	auto rejected = EmitRejectJumps(row);
-	emit_row(shape, row);
+	auto rejected = EmitPredicatedRow(shape, row);
 	if (!rejected.empty()) {
 		SetSljitJumpLabels(rejected, sljit_emit_label(compiler));
 	}
@@ -58,7 +83,7 @@ void SljitRowShapeLoops::EmitRow(SljitRowShape shape, const SljitTreeRowAccess &
 //! A row the predicate rejects takes only the back-edge; a row it keeps jumps to the row and a back-edge of its own
 vector<sljit_jump *> SljitRowShapeLoops::EmitFlatValidLoop(const std::function<void()> &row_start_override) {
 	const auto row = Access(SljitRowShape::FLAT_VALID);
-	if (!predicate) {
+	if (!predicate || sampling || GuardsRow(row)) {
 		return EmitSljitRowLoop(compiler, [&]() { EmitRow(SljitRowShape::FLAT_VALID, row, row_start_override); });
 	}
 	vector<sljit_jump *> exits {sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_S1, 0, SLJIT_S2, 0)};
@@ -140,8 +165,7 @@ vector<sljit_jump *> SljitRowShapeLoops::EmitCombinedMaskLoop() {
 		}
 		sljit_get_local_base(compiler, SLJIT_R3, 0, combined_validity_offset);
 		auto has_null = EmitJumpIfSljitValidityBitClear(compiler, SLJIT_R3, SLJIT_S1, SLJIT_R0);
-		auto rejected = EmitRejectJumps(valid_row);
-		emit_row(SljitRowShape::FLAT_VALID, valid_row);
+		auto rejected = EmitPredicatedRow(SljitRowShape::FLAT_VALID, valid_row);
 		rejected.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
 		sljit_set_label(has_null, sljit_emit_label(compiler));
 		auto null_rejected = EmitRejectJumps(null_row);
@@ -164,8 +188,66 @@ vector<sljit_jump *> SljitRowShapeLoops::EmitLogicalRowLoop(SljitRowShape shape,
 	});
 }
 
+vector<sljit_jump *> SljitRowShapeLoops::EmitSampledGuardLoop(SljitRowShape shape,
+                                                              const std::function<void()> &row_start_override) {
+	//! the rows a batch samples, of the STANDARD_VECTOR_SIZE it usually has
+	static constexpr sljit_sw SAMPLE_ROWS = 32;
+	D_ASSERT(guard_probe_offset >= 0);
+	const auto kept_offset = guard_probe_offset;
+	const auto count_offset = guard_probe_offset + NumericCast<sljit_sw>(sizeof(sljit_sw));
+	const auto start_offset = guard_probe_offset + NumericCast<sljit_sw>(2 * sizeof(sljit_sw));
+	// the sample's rows end the loop: the count is min(count, S1 + SAMPLE_ROWS) until it is done
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), kept_offset, SLJIT_IMM, 0);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), count_offset, SLJIT_S2, 0);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), start_offset, SLJIT_S1, 0);
+	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, SLJIT_S1, 0, SLJIT_IMM, SAMPLE_ROWS);
+	auto whole_batch = sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_R0, 0, SLJIT_S2, 0);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S2, 0, SLJIT_R0, 0);
+	sljit_set_label(whole_batch, sljit_emit_label(compiler));
+	sampling = true;
+	auto sample_done = EmitShapeRowLoop(shape, row_start_override);
+	sampling = false;
+	SetSljitJumpLabels(sample_done, sljit_emit_label(compiler));
+	// the batch runs from its first row again, guarded or branching on the predicate where it kept under an eighth of
+	// the sampled rows or over seven eighths
+	sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R0, 0, SLJIT_S1, 0, SLJIT_MEM1(SLJIT_SP), start_offset);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_MEM1(SLJIT_SP), start_offset);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S2, 0, SLJIT_MEM1(SLJIT_SP), count_offset);
+	sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_SP), kept_offset, SLJIT_IMM, 3);
+	sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R2, 0, SLJIT_R0, 0, SLJIT_IMM, 3);
+	sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_R0, 0);
+	vector<sljit_jump *> branching {sljit_emit_cmp(compiler, SLJIT_LESS, SLJIT_R1, 0, SLJIT_R0, 0),
+	                                sljit_emit_cmp(compiler, SLJIT_GREATER, SLJIT_R1, 0, SLJIT_R2, 0)};
+	guarding = true;
+	auto exits = EmitShapeRowLoop(shape, row_start_override);
+	SetSljitJumpLabels(branching, sljit_emit_label(compiler));
+	guarding = false;
+	if (SamplesPrelude(shape)) {
+		prelude(shape);
+	}
+	auto branching_exits = EmitShapeRowLoop(shape, row_start_override);
+	exits.insert(exits.end(), branching_exits.begin(), branching_exits.end());
+	return exits;
+}
+
+bool SljitRowShapeLoops::SamplesGuard(SljitRowShape shape) const {
+	return predicate && emit_guarded_row && !Access(shape).nullable;
+}
+
+bool SljitRowShapeLoops::SamplesPrelude(SljitRowShape shape) const {
+	return shape == SljitRowShape::FLAT_VALID && prelude && prelude_branches && SamplesGuard(shape);
+}
+
 vector<sljit_jump *> SljitRowShapeLoops::EmitShapeLoop(SljitRowShape shape,
                                                        const std::function<void()> &row_start_override) {
+	if (SamplesGuard(shape)) {
+		return EmitSampledGuardLoop(shape, row_start_override);
+	}
+	return EmitShapeRowLoop(shape, row_start_override);
+}
+
+vector<sljit_jump *> SljitRowShapeLoops::EmitShapeRowLoop(SljitRowShape shape,
+                                                          const std::function<void()> &row_start_override) {
 	switch (shape) {
 	case SljitRowShape::FLAT_VALID:
 		return EmitFlatValidLoop(row_start_override);
@@ -186,9 +268,8 @@ vector<sljit_jump *> SljitRowShapeLoops::EmitSourcesCheckedLoop(const vector<idx
 		for (auto source_index : source_refs) {
 			rejected.push_back(EmitJumpIfSljitExpressionTreeFlatSourceNull(compiler, source_index));
 		}
-		auto predicate_false = EmitRejectJumps(row);
+		auto predicate_false = EmitPredicatedRow(SljitRowShape::FLAT_VALID, row);
 		rejected.insert(rejected.end(), predicate_false.begin(), predicate_false.end());
-		emit_row(SljitRowShape::FLAT_VALID, row);
 		SetSljitJumpLabels(rejected, sljit_emit_label(compiler));
 	});
 }
@@ -200,7 +281,7 @@ vector<sljit_jump *> SljitRowShapeLoops::EmitShape(SljitRowShape shape) {
 	vector<sljit_jump *> exits;
 	if (!emit_shape || !emit_shape(shape, exits)) {
 		if (shape == SljitRowShape::FLAT_VALID) {
-			if (prelude) {
+			if (prelude && !SamplesPrelude(shape)) {
 				prelude(shape);
 			}
 		} else {
