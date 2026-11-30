@@ -6,6 +6,7 @@
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/types/hash.hpp"
+#include "duckdb/common/types/hugeint.hpp"
 #include "duckdb/common/operator/subtract.hpp"
 #include "duckdb/common/vector.hpp"
 #include "duckdb/function/compression/compression.hpp"
@@ -20,6 +21,7 @@
 #include "duckdb/storage/compression/bitpacking.hpp"
 #include "duckdb/storage/compression/compression_segment_reader.hpp"
 #include "duckdb/storage/compression/standard_compression_state.hpp"
+#include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/table/column_data_checkpointer.hpp"
 #include "duckdb/storage/table/column_segment.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
@@ -1235,14 +1237,6 @@ static T_U BitpackingPackedValue(const_data_ptr_t algorithm_group_ptr, bitpackin
 	return static_cast<T_U>((low | high) & (NumericLimits<uint64_t>::Maximum() >> (64U - width)));
 }
 
-template <class T, class T_U = typename MakeUnsigned<T>::type>
-static T BitpackingValueFromBits(uint64_t bits) {
-	const auto unsigned_value = static_cast<T_U>(bits);
-	T result;
-	memcpy(&result, &unsigned_value, sizeof(T));
-	return result;
-}
-
 //! Decodes `count` values of the current FOR/DELTA_FOR metadata group starting at the group's current offset, applying
 //! the frame of reference and delta decoding. Whole aligned algorithm groups decode directly into `direct_target` when
 //! one is given, any other range into the scan state's decompression buffer. Returns the first decoded value; the group
@@ -1810,7 +1804,10 @@ struct BitpackingPrefixRangeMatcher {
 	}
 
 	//! A CONSTANT_DELTA run with delta 1 is a dense key range: emit the matching rows by visiting the set buckets of
-	//! the overlapping bitmap range instead of probing every row.
+	//! the overlapping bitmap range instead of probing every row. The run is placed by the offsets of its values from
+	//! the smallest key, which rise by one per row: a run that starts below the smallest key wraps from past the span
+	//! to offset 0 where it reaches it. So the key bounds never have to be values of the column type, whose keys may be
+	//! read through casts.
 	bool TrySelectConstantDeltaDense(const BitpackingGroup<T> &group, T *result_data, SelectionVector &result_sel,
 	                                 idx_t &result_count, idx_t scanned, idx_t to_scan) const {
 		if constexpr (sizeof(T) > sizeof(uint64_t)) {
@@ -1821,33 +1818,33 @@ struct BitpackingPrefixRangeMatcher {
 			}
 			using T_U = typename MakeUnsigned<T>::type;
 			const auto first_value = BitpackingConstantDeltaValue<T>(group, group.offset);
-			const auto last_value = BitpackingConstantDeltaValue<T>(group, group.offset + to_scan - 1);
-			const auto filter_min = BitpackingValueFromBits<T>(lookup.min);
-			const auto filter_max = BitpackingValueFromBits<T>(lookup.min + lookup.span);
-			if (last_value < filter_min || first_value > filter_max) {
-				return true;
+			const uint64_t first_y = WidenIntegralBits(first_value) - lookup.min;
+			idx_t first_row = 0;
+			if (first_y > lookup.span) {
+				// the rows below the smallest key; a run above the largest key never reaches offset 0
+				const uint64_t rows_below = uint64_t(0) - first_y;
+				if (rows_below >= to_scan) {
+					return true;
+				}
+				first_row = UnsafeNumericCast<idx_t>(rows_below);
 			}
-
-			const auto overlap_first = MaxValue<T>(first_value, filter_min);
-			const auto overlap_last = MinValue<T>(last_value, filter_max);
-			const auto overlap_first_y = static_cast<T_U>(overlap_first) - static_cast<T_U>(filter_min);
-			const auto overlap_last_y = static_cast<T_U>(overlap_last) - static_cast<T_U>(filter_min);
-			const auto first_bucket = UnsafeNumericCast<idx_t>(overlap_first_y >> lookup.shift);
-			const auto last_bucket = UnsafeNumericCast<idx_t>(overlap_last_y >> lookup.shift);
+			const uint64_t lower_y = first_y + first_row;
+			const uint64_t upper_y = lower_y + MinValue<uint64_t>(to_scan - first_row - 1, lookup.span - lower_y);
+			const auto first_bucket = UnsafeNumericCast<idx_t>(lower_y >> lookup.shift);
+			const auto last_bucket = UnsafeNumericCast<idx_t>(upper_y >> lookup.shift);
+			const uint64_t bucket_width = uint64_t(1) << lookup.shift;
 			BitpackingVisitSetBits(lookup.bitmap, first_bucket, last_bucket, [&](idx_t bucket) {
-				const auto bucket_first_y = static_cast<T_U>(bucket) << lookup.shift;
-				const auto bucket_last_y = static_cast<T_U>(MinValue<uint64_t>(
-				    lookup.span, static_cast<uint64_t>(bucket_first_y) + ((uint64_t(1) << lookup.shift) - 1)));
-				const auto selected_first_y = MaxValue<T_U>(bucket_first_y, overlap_first_y);
-				const auto selected_last_y = MinValue<T_U>(bucket_last_y, overlap_last_y);
-				const auto selected_first_bits = static_cast<T_U>(lookup.min) + selected_first_y;
-				const auto selected_count = UnsafeNumericCast<idx_t>(selected_last_y - selected_first_y + 1);
-				const auto first_row =
-				    scanned + UnsafeNumericCast<idx_t>(selected_first_bits - static_cast<T_U>(first_value));
+				const uint64_t bucket_first_y = uint64_t(bucket) << lookup.shift;
+				const uint64_t bucket_last_y =
+				    bucket_first_y + MinValue<uint64_t>(bucket_width - 1, upper_y - bucket_first_y);
+				const uint64_t selected_first_y = MaxValue<uint64_t>(bucket_first_y, lower_y);
+				const auto selected_first_row = UnsafeNumericCast<idx_t>(selected_first_y - first_y);
+				const auto selected_count = UnsafeNumericCast<idx_t>(bucket_last_y - selected_first_y + 1);
 				for (idx_t selected_idx = 0; selected_idx < selected_count; selected_idx++) {
-					const auto row_idx = first_row + selected_idx;
-					result_data[row_idx] = static_cast<T>(selected_first_bits + selected_idx);
-					result_sel.set_index(result_count++, row_idx);
+					const auto run_row = selected_first_row + selected_idx;
+					result_data[scanned + run_row] =
+					    static_cast<T>(static_cast<T_U>(first_value) + static_cast<T_U>(run_row));
+					result_sel.set_index(result_count++, scanned + run_row);
 				}
 			});
 			return true;
@@ -2007,6 +2004,19 @@ static bool TryBitpackingLookupFilterAs(ColumnSegment &segment, ColumnScanState 
 		FlatVector::SetSize(result, count_t(vector_count));
 		return true;
 	}
+	if (BitpackingSelectionIsDense(scan_state, vector_count, sel, sel_count)) {
+		// like a selected read, a dense selection decodes the whole range once instead of skipping between its rows
+		BitpackingScanPartial<T>(segment, state, vector_count, result, 0);
+		for (idx_t i = 0; i < sel_count; i++) {
+			const auto row_idx = sel.get_index(i);
+			result_rows[result_count] = UnsafeNumericCast<sel_t>(row_idx);
+			result_count += matches(result_data[row_idx]);
+		}
+		sel.Initialize(result_sel);
+		sel_count = result_count;
+		FlatVector::SetSize(result, count_t(vector_count));
+		return true;
+	}
 
 	idx_t selected_idx = 0;
 	idx_t scanned = 0;
@@ -2104,6 +2114,14 @@ static void FinishBitpackingInternalFilterPlan(ExpressionFilterState &filter_sta
 	ColumnSegment::ApplyInternalFilterResidual(filter_state, sel, result, vector_count, sel_count);
 }
 
+//! Whether the segment statistics bound every value of the segment to [lower, upper]
+template <class T>
+static bool BitpackingSegmentWithin(const ColumnSegment &segment, const hugeint_t &lower, const hugeint_t &upper) {
+	auto &stats = segment.GetStats();
+	return NumericStats::HasMinMax(stats) && Hugeint::Convert(NumericStats::GetMin<T>(stats)) >= lower &&
+	       Hugeint::Convert(NumericStats::GetMax<T>(stats)) <= upper;
+}
+
 //! Fuses the prefix-range membership filter (exact when its bitmap has one bucket per key) into the decode loop.
 template <class T>
 static bool TryBitpackingIntegralPrefixRangeFilter(ColumnSegment &segment, ColumnScanState &state, idx_t vector_count,
@@ -2126,10 +2144,21 @@ static bool TryBitpackingIntegralPrefixRangeFilter(ColumnSegment &segment, Colum
 	auto &operation = operations[prefix_operation];
 	D_ASSERT(operation.prefix_range_data);
 	auto &prefix_data = *operation.prefix_range_data;
-	// the plan only admits prefix ranges that drop NULLs
-	D_ASSERT(prefix_data.filters_null_values);
-	if (!prefix_data.filter || !prefix_data.filter->IsInitialized() || prefix_data.key_type != result.GetType()) {
+	if (!prefix_data.filter || !prefix_data.filter->IsInitialized()) {
 		return false;
+	}
+	if (operation.prefix_range_key_casts) {
+		// The decode loop looks up every value as its key: every value of the segment has to keep its key through the
+		// casts. It sees no validity, so a filter that lets NULL keys pass needs a segment without NULLs (one that
+		// drops them leaves them to the validity filter, like a direct prefix range)
+		const auto &stats = segment.GetStats();
+		if ((!prefix_data.filters_null_values && stats.CanHaveNull()) ||
+		    !BitpackingSegmentWithin<T>(segment, operation.prefix_range_key_lower, operation.prefix_range_key_upper)) {
+			return false;
+		}
+	} else {
+		// the plan only admits direct prefix ranges that drop NULLs
+		D_ASSERT(prefix_data.filters_null_values && prefix_data.key_type == result.GetType());
 	}
 	if (!SelectionVectorIsOrdered(sel, sel_count)) {
 		return false;

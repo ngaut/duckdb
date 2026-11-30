@@ -92,6 +92,12 @@ struct FastInternalFilterOperation {
 	int64_t range_lower = 0;
 	int64_t range_upper = 0;
 	optional_ptr<const PrefixRangeFunctionData> prefix_range_data;
+	//! Whether the prefix range reads its key through integral casts of the column: column values within
+	//! [prefix_range_key_lower, prefix_range_key_upper] keep their value through every cast, the others become NULL
+	//! keys
+	bool prefix_range_key_casts = false;
+	hugeint_t prefix_range_key_lower;
+	hugeint_t prefix_range_key_upper;
 	optional_ptr<const BloomFilterFunctionData> bloom_filter_data;
 	unique_ptr<FilterSelectivityState> selectivity;
 };

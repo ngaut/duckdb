@@ -1,0 +1,275 @@
+# name: test/sql/storage/compression/bitpacking/bitpacking_join_filter_key_casts.test
+# description: Join filters over integral casts of bitpacked probe keys, after other probe filters
+# group: [bitpacking]
+
+# A join on a cast of the probe key (a narrowed join key, a widening to the build key type) pushes a prefix-range filter
+# over that cast into the probe scan. Where the segment statistics show that every key survives the casts, the scan
+# looks up the decoded keys themselves; elsewhere it checks each key against the range the casts keep. Keys an earlier
+# probe filter selected are looked up by decoding the whole range (most or spread rows) or the selected runs (few).
+# Every join returns what it returns without join filter pushdown, and a failing cast still raises its error.
+
+load {TEST_DIR}/bitpacking_join_filter_key_casts.db
+
+# kw: one vector in the middle of the second row group holds keys beyond INTEGER whose low 32 bits are build keys;
+# nk: NULLs in the last row group only; zk: the second row group is NULL; ku, ks: sequential runs, one starting below
+# the smallest build key
+statement ok
+CREATE VIEW source AS
+SELECT i AS id, (hash(i) % 200000)::BIGINT AS k,
+       CASE WHEN i BETWEEN 184320 AND 184399 THEN 4294967296 ELSE 0 END + (hash(i) % 200000)::BIGINT AS kw,
+       CASE WHEN i >= 245760 AND i % 97 = 0 THEN NULL ELSE (hash(i) % 200000)::BIGINT END AS nk,
+       CASE WHEN i // 122880 = 1 THEN NULL ELSE (hash(i) % 200000)::BIGINT END AS zk,
+       i::UBIGINT AS ku, (i - 1000)::BIGINT AS ks, (hash(i) % 30000)::SMALLINT AS k16
+FROM range(300001) r(i)
+
+statement ok
+CREATE TABLE build AS
+SELECT ((i * 37) % 200000)::INTEGER AS ki, CASE WHEN i % 50 = 0 THEN NULL ELSE ((i * 37) % 200000)::INTEGER END AS nki,
+       CASE WHEN i % 2 = 0 THEN (i * 7)::BIGINT ELSE 100000 + i::BIGINT END AS bk
+FROM range(4000) r(i)
+UNION ALL
+SELECT (-i)::INTEGER, (-i)::INTEGER, -i FROM range(1, 6) r(i)
+
+statement ok
+CREATE TABLE build_bigint AS SELECT ki::BIGINT AS kb FROM build
+
+foreach mode for delta_for constant_delta
+
+statement ok
+SET force_compression = 'bitpacking'
+
+statement ok
+SET force_bitpacking_mode='{mode}'
+
+statement ok
+CREATE OR REPLACE TABLE probe AS SELECT * FROM source
+
+statement ok
+CHECKPOINT
+
+restart
+
+statement ok
+CREATE OR REPLACE VIEW joins AS
+SELECT 'narrow' AS q, count(*) AS n, sum(hash(p.id)) AS h FROM probe p JOIN build b ON CAST(p.k AS INTEGER) = b.ki
+UNION ALL
+SELECT 'narrow_semi', count(*), sum(hash(p.id)) FROM probe p SEMI JOIN build b ON CAST(p.k AS INTEGER) = b.ki
+UNION ALL
+SELECT 'narrow_try', count(*), sum(hash(p.id)) FROM probe p JOIN build b ON TRY_CAST(p.kw AS INTEGER) = b.ki
+UNION ALL
+SELECT 'narrow_nulls', count(*), sum(hash(p.id)) FROM probe p JOIN build b ON CAST(p.nk AS INTEGER) = b.ki
+UNION ALL
+SELECT 'narrow_null_safe', count(*), sum(hash(p.id)) FROM probe p JOIN build b
+    ON CAST(p.nk AS INTEGER) IS NOT DISTINCT FROM b.nki
+UNION ALL
+SELECT 'null_safe_null_group', count(*), sum(hash(p.id)) FROM probe p JOIN build b
+    ON CAST(p.zk AS INTEGER) IS NOT DISTINCT FROM b.nki
+UNION ALL
+SELECT 'unsigned_run', count(*), sum(hash(p.id)) FROM probe p JOIN build b ON CAST(p.ku AS INTEGER) = b.ki
+UNION ALL
+SELECT 'signed_run', count(*), sum(hash(p.id)) FROM probe p JOIN build b ON CAST(p.ks AS INTEGER) = b.ki
+UNION ALL
+SELECT 'widen', count(*), sum(hash(p.id)) FROM probe p JOIN build b ON p.k16 = b.bk
+UNION ALL
+SELECT 'narrow_most', count(*), sum(hash(p.id)) FROM probe p JOIN build b ON CAST(p.k AS INTEGER) = b.ki
+    WHERE p.id % 4 <> 3
+UNION ALL
+SELECT 'direct_most', count(*), sum(hash(p.id)) FROM probe p JOIN build_bigint b ON p.k = b.kb WHERE p.id % 4 <> 3
+UNION ALL
+SELECT 'narrow_spread', count(*), sum(hash(p.id)) FROM probe p JOIN build b ON CAST(p.k AS INTEGER) = b.ki
+    WHERE p.id % 10 = 3
+UNION ALL
+SELECT 'direct_spread', count(*), sum(hash(p.id)) FROM probe p JOIN build_bigint b ON p.k = b.kb WHERE p.id % 10 = 3
+UNION ALL
+SELECT 'narrow_sparse', count(*), sum(hash(p.id)) FROM probe p JOIN build b ON CAST(p.k AS INTEGER) = b.ki
+    WHERE p.id % 50 = 3
+UNION ALL
+SELECT 'direct_sparse', count(*), sum(hash(p.id)) FROM probe p JOIN build_bigint b ON p.k = b.kb WHERE p.id % 50 = 3
+
+statement ok
+SET disabled_optimizers='join_filter_pushdown';
+
+statement ok
+CREATE OR REPLACE TABLE expected AS SELECT * FROM joins
+
+statement ok
+RESET disabled_optimizers;
+
+# every join matches rows, NULL keys of the NULL-safe join included
+query I
+SELECT count(*) FROM expected WHERE n > 0
+----
+15
+
+query I
+SELECT n > (SELECT n FROM expected WHERE q = 'narrow_nulls') FROM expected WHERE q = 'narrow_null_safe'
+----
+true
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM probe p JOIN build b ON CAST(p.k AS INTEGER) = b.ki
+----
+analyzed_plan	<REGEX>:(?s).*IN.*PRF.*
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM probe p JOIN build b ON p.k16 = b.bk
+----
+analyzed_plan	<REGEX>:(?s).*IN.*PRF.*
+
+# The build keys are distinct and their bitmap is exact, so the probe scan emits exactly the joined rows: a filter
+# that passes extra rows is invisible in the join result but not in the scan output
+statement ok
+SET jit_policy='off'
+
+statement ok
+SET enable_profiling='json'
+
+statement ok
+SET profiling_output='{TEST_DIR}/bitpacking_join_filter_key_casts.json'
+
+statement ok
+SELECT count(*) FROM probe p JOIN build b ON CAST(p.k AS INTEGER) = b.ki
+
+statement ok
+PRAGMA disable_profiling
+
+query I
+SELECT regexp_extract(content, '"Table": "[^"]*\.probe"[^}]*\},\s*"intermediate_rows": (\d+)', 1)::BIGINT
+    = (SELECT n FROM expected WHERE q = 'narrow')
+FROM read_text('{TEST_DIR}/bitpacking_join_filter_key_casts.json')
+----
+true
+
+statement ok
+SET enable_profiling='json'
+
+statement ok
+SET profiling_output='{TEST_DIR}/bitpacking_join_filter_key_casts.json'
+
+statement ok
+SELECT count(*) FROM probe p JOIN build b ON TRY_CAST(p.kw AS INTEGER) = b.ki
+
+statement ok
+PRAGMA disable_profiling
+
+query I
+SELECT regexp_extract(content, '"Table": "[^"]*\.probe"[^}]*\},\s*"intermediate_rows": (\d+)', 1)::BIGINT
+    = (SELECT n FROM expected WHERE q = 'narrow_try')
+FROM read_text('{TEST_DIR}/bitpacking_join_filter_key_casts.json')
+----
+true
+
+statement ok
+SET enable_profiling='json'
+
+statement ok
+SET profiling_output='{TEST_DIR}/bitpacking_join_filter_key_casts.json'
+
+statement ok
+SELECT count(*) FROM probe p JOIN build b ON CAST(p.ku AS INTEGER) = b.ki
+
+statement ok
+PRAGMA disable_profiling
+
+query I
+SELECT regexp_extract(content, '"Table": "[^"]*\.probe"[^}]*\},\s*"intermediate_rows": (\d+)', 1)::BIGINT
+    = (SELECT n FROM expected WHERE q = 'unsigned_run')
+FROM read_text('{TEST_DIR}/bitpacking_join_filter_key_casts.json')
+----
+true
+
+statement ok
+SET enable_profiling='json'
+
+statement ok
+SET profiling_output='{TEST_DIR}/bitpacking_join_filter_key_casts.json'
+
+statement ok
+SELECT count(*) FROM probe p JOIN build b ON CAST(p.ks AS INTEGER) = b.ki
+
+statement ok
+PRAGMA disable_profiling
+
+query I
+SELECT regexp_extract(content, '"Table": "[^"]*\.probe"[^}]*\},\s*"intermediate_rows": (\d+)', 1)::BIGINT
+    = (SELECT n FROM expected WHERE q = 'signed_run')
+FROM read_text('{TEST_DIR}/bitpacking_join_filter_key_casts.json')
+----
+true
+
+statement ok
+SET enable_profiling='json'
+
+statement ok
+SET profiling_output='{TEST_DIR}/bitpacking_join_filter_key_casts.json'
+
+statement ok
+SELECT count(*) FROM probe p JOIN build b ON p.k16 = b.bk
+
+statement ok
+PRAGMA disable_profiling
+
+query I
+SELECT regexp_extract(content, '"Table": "[^"]*\.probe"[^}]*\},\s*"intermediate_rows": (\d+)', 1)::BIGINT
+    = (SELECT n FROM expected WHERE q = 'widen')
+FROM read_text('{TEST_DIR}/bitpacking_join_filter_key_casts.json')
+----
+true
+
+statement ok
+SET enable_profiling='json'
+
+statement ok
+SET profiling_output='{TEST_DIR}/bitpacking_join_filter_key_casts.json'
+
+statement ok
+SELECT count(*) FROM probe p JOIN build b ON CAST(p.k AS INTEGER) = b.ki WHERE p.id % 10 = 3
+
+statement ok
+PRAGMA disable_profiling
+
+query I
+SELECT regexp_extract(content, '"Table": "[^"]*\.probe"[^}]*\},\s*"intermediate_rows": (\d+)', 1)::BIGINT
+    = (SELECT n FROM expected WHERE q = 'narrow_spread')
+FROM read_text('{TEST_DIR}/bitpacking_join_filter_key_casts.json')
+----
+true
+
+statement ok
+SET enable_profiling='json'
+
+statement ok
+SET profiling_output='{TEST_DIR}/bitpacking_join_filter_key_casts.json'
+
+statement ok
+SELECT count(*) FROM probe p JOIN build b ON CAST(p.k AS INTEGER) = b.ki WHERE p.id % 50 = 3
+
+statement ok
+PRAGMA disable_profiling
+
+query I
+SELECT regexp_extract(content, '"Table": "[^"]*\.probe"[^}]*\},\s*"intermediate_rows": (\d+)', 1)::BIGINT
+    = (SELECT n FROM expected WHERE q = 'narrow_sparse')
+FROM read_text('{TEST_DIR}/bitpacking_join_filter_key_casts.json')
+----
+true
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+query I
+SELECT count(*) FROM (SELECT * FROM joins EXCEPT SELECT * FROM expected)
+----
+0
+
+# the probe keys beyond INTEGER pass the filter and reach the join's cast
+statement error
+SELECT count(*) FROM probe p JOIN build b ON CAST(p.kw AS INTEGER) = b.ki
+----
+Conversion Error
+
+endloop
+
+endloop

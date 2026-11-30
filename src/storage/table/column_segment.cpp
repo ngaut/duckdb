@@ -1,12 +1,14 @@
 #include "duckdb/storage/table/column_segment.hpp"
 
 #include "duckdb/common/limits.hpp"
+#include "duckdb/common/types/hugeint.hpp"
 #include "duckdb/common/types/hash.hpp"
 #include "duckdb/common/types/null_value.hpp"
 #include "duckdb/common/types/vector.hpp"
 #include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
+#include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -576,21 +578,102 @@ static bool InternalFilterInputMatchesTarget(const BoundFunctionExpression &func
 	       input.GetReturnType() == target_type;
 }
 
-static optional_ptr<const PrefixRangeFunctionData> TryGetPrefixRangeFunctionData(const Expression &expr,
-                                                                                 const LogicalType &target_type) {
+template <class T>
+static bool GetIntegralKeyRange(hugeint_t &lower, hugeint_t &upper) {
+	lower = Hugeint::Convert(NumericLimits<T>::Minimum());
+	upper = Hugeint::Convert(NumericLimits<T>::Maximum());
+	return true;
+}
+
+//! The values of an integral key type of at most 64 bits
+static bool TryGetIntegralKeyRange(const LogicalType &type, hugeint_t &lower, hugeint_t &upper) {
+	if (type.HasAlias()) {
+		return false;
+	}
+	switch (type.id()) {
+	case LogicalTypeId::TINYINT:
+		return GetIntegralKeyRange<int8_t>(lower, upper);
+	case LogicalTypeId::SMALLINT:
+		return GetIntegralKeyRange<int16_t>(lower, upper);
+	case LogicalTypeId::INTEGER:
+		return GetIntegralKeyRange<int32_t>(lower, upper);
+	case LogicalTypeId::BIGINT:
+		return GetIntegralKeyRange<int64_t>(lower, upper);
+	case LogicalTypeId::UTINYINT:
+		return GetIntegralKeyRange<uint8_t>(lower, upper);
+	case LogicalTypeId::USMALLINT:
+		return GetIntegralKeyRange<uint16_t>(lower, upper);
+	case LogicalTypeId::UINTEGER:
+		return GetIntegralKeyRange<uint32_t>(lower, upper);
+	case LogicalTypeId::UBIGINT:
+		return GetIntegralKeyRange<uint64_t>(lower, upper);
+	default:
+		return false;
+	}
+}
+
+//! A runtime filter across join key types reads its key through integral casts of the column (a narrowed join key).
+//! Each built-in integral cast keeps the value of the values its type holds; a try cast turns the others into NULL.
+//! Returns whether input is such a chain over the column, with [lower, upper] the column values that reach the key.
+//! A cast that can throw must raise its errors, so it stays on the expression-executor path.
+static bool TryGetIntegralKeyCastRange(Context &context, const Expression &input, const LogicalType &target_type,
+                                       hugeint_t &lower, hugeint_t &upper) {
+	const auto &type = input.GetReturnType();
+	hugeint_t type_lower;
+	hugeint_t type_upper;
+	if (!TryGetIntegralKeyRange(type, type_lower, type_upper)) {
+		return false;
+	}
+	if (input.GetExpressionClass() == ExpressionClass::BOUND_REF) {
+		lower = type_lower;
+		upper = type_upper;
+		return type == target_type;
+	}
+	if (!BoundCastExpression::IsCast(input)) {
+		return false;
+	}
+	auto &cast = input.Cast<BoundFunctionExpression>();
+	auto &source = BoundCastExpression::Child(cast);
+	if (BoundCastExpression::CastCanThrow(source.GetReturnType(), type, BoundCastExpression::IsTryCast(cast)) ||
+	    CastFunctionSet::Get(context).CanOverrideDefaultCast(source.GetReturnType(), type) ||
+	    !TryGetIntegralKeyCastRange(context, source, target_type, lower, upper)) {
+		return false;
+	}
+	lower = MaxValue(lower, type_lower);
+	upper = MinValue(upper, type_upper);
+	return true;
+}
+
+//! A prefix range the storage evaluates: over the column itself (the native lookup drops NULL keys, so the filter must
+//! drop them too), or over integral casts of the column
+static bool TryBuildPrefixRangeOperation(Context &context, const Expression &expr, const LogicalType &target_type,
+                                         FastInternalFilterOperation &operation) {
 	if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
-		return nullptr;
+		return false;
 	}
 	auto &function_expr = expr.Cast<BoundFunctionExpression>();
-	if (function_expr.Function().GetName() != PrefixRangeScalarFun::NAME || !function_expr.BindInfo()) {
-		return nullptr;
+	if (function_expr.Function().GetName() != PrefixRangeScalarFun::NAME || !function_expr.BindInfo() ||
+	    function_expr.GetChildren().size() != 1) {
+		return false;
 	}
 	auto &data = function_expr.BindInfo()->Cast<PrefixRangeFunctionData>();
-	// The native lookup drops NULL keys, so a filter that lets NULLs pass stays on the expression-executor path.
-	if (!data.filters_null_values) {
-		return nullptr;
+	FastInternalFilterOperation result {FastInternalFilterOperationType::PREFIX_RANGE};
+	result.prefix_range_data = &data;
+	if (InternalFilterInputMatchesTarget(function_expr, data.key_type, target_type)) {
+		if (!data.filters_null_values) {
+			return false;
+		}
+	} else {
+		auto &input = *function_expr.GetChildren()[0];
+		result.prefix_range_key_casts = true;
+		if (input.GetReturnType() != data.key_type ||
+		    !TryGetIntegralKeyCastRange(context, input, target_type, result.prefix_range_key_lower,
+		                                result.prefix_range_key_upper)) {
+			return false;
+		}
 	}
-	return InternalFilterInputMatchesTarget(function_expr, data.key_type, target_type) ? &data : nullptr;
+	operation = std::move(result);
+	return true;
 }
 
 static optional_ptr<const BloomFilterFunctionData> TryGetBloomFilterFunctionData(const Expression &expr,
@@ -678,6 +761,70 @@ static void ApplyFastPrefixRangeFilter(ExpressionFilterState &state, SelectionVe
 	approved_tuple_count = result_count;
 }
 
+//! A column value within the key range has the widened bits of the key the casts produce; outside it, the key is NULL
+template <class T>
+static void ApplyFastPrefixRangeKeyCastsTyped(ExpressionFilterState &state, SelectionVector &sel,
+                                              const UnifiedVectorFormat &vdata,
+                                              const FastInternalFilterOperation &operation,
+                                              const PrefixRangeLookupData &lookup, idx_t &approved_tuple_count) {
+	const auto input_data = UnifiedVectorFormat::GetData<T>(vdata);
+	// the key range lies within the column type, which is where the cast chain starts
+	const auto lower = Hugeint::Cast<T>(operation.prefix_range_key_lower);
+	const auto upper = Hugeint::Cast<T>(operation.prefix_range_key_upper);
+	const bool null_keys_pass = !operation.prefix_range_data->filters_null_values;
+	auto &result_sel = GetFastFilterSelection(state, approved_tuple_count);
+	idx_t result_count = 0;
+	for (idx_t i = 0; i < approved_tuple_count; i++) {
+		const auto row_idx = sel.get_index(i);
+		const auto input_idx = vdata.sel->get_index(row_idx);
+		const auto value = input_data[input_idx];
+		const bool key_is_null = !vdata.validity.RowIsValid(input_idx) || value < lower || value > upper;
+		result_sel.set_index(result_count, row_idx);
+		result_count += key_is_null ? null_keys_pass : lookup.Contains<false>(value);
+	}
+	sel.Initialize(result_sel);
+	approved_tuple_count = result_count;
+}
+
+static void ApplyFastPrefixRangeKeyCasts(ExpressionFilterState &state, SelectionVector &sel,
+                                         const UnifiedVectorFormat &vdata, const FastInternalFilterOperation &operation,
+                                         const LogicalType &target_type, idx_t &approved_tuple_count) {
+	auto &data = *operation.prefix_range_data;
+	PrefixRangeLookupData lookup;
+	if (!data.filter || !data.filter->GetSignedLookupData(lookup)) {
+		// not published yet: the filter passes every row
+		return;
+	}
+	switch (target_type.InternalType()) {
+	case PhysicalType::INT8:
+		ApplyFastPrefixRangeKeyCastsTyped<int8_t>(state, sel, vdata, operation, lookup, approved_tuple_count);
+		return;
+	case PhysicalType::INT16:
+		ApplyFastPrefixRangeKeyCastsTyped<int16_t>(state, sel, vdata, operation, lookup, approved_tuple_count);
+		return;
+	case PhysicalType::INT32:
+		ApplyFastPrefixRangeKeyCastsTyped<int32_t>(state, sel, vdata, operation, lookup, approved_tuple_count);
+		return;
+	case PhysicalType::INT64:
+		ApplyFastPrefixRangeKeyCastsTyped<int64_t>(state, sel, vdata, operation, lookup, approved_tuple_count);
+		return;
+	case PhysicalType::UINT8:
+		ApplyFastPrefixRangeKeyCastsTyped<uint8_t>(state, sel, vdata, operation, lookup, approved_tuple_count);
+		return;
+	case PhysicalType::UINT16:
+		ApplyFastPrefixRangeKeyCastsTyped<uint16_t>(state, sel, vdata, operation, lookup, approved_tuple_count);
+		return;
+	case PhysicalType::UINT32:
+		ApplyFastPrefixRangeKeyCastsTyped<uint32_t>(state, sel, vdata, operation, lookup, approved_tuple_count);
+		return;
+	case PhysicalType::UINT64:
+		ApplyFastPrefixRangeKeyCastsTyped<uint64_t>(state, sel, vdata, operation, lookup, approved_tuple_count);
+		return;
+	default:
+		throw InternalException("Prefix range key casts over a non-integral column");
+	}
+}
+
 template <class T>
 static void ApplyFastBloomFilterTyped(ExpressionFilterState &state, SelectionVector &sel,
                                       const UnifiedVectorFormat &vdata, const BloomFilterFunctionData &data,
@@ -756,16 +903,17 @@ static void ApplyFastBloomFilter(ExpressionFilterState &state, SelectionVector &
 	}
 }
 
-static bool TryBuildFastInternalFilterOperation(const Expression &expr, const LogicalType &target_type,
-                                                FastInternalFilterOperation &operation, bool &exact) {
+static bool TryBuildFastInternalFilterOperation(Context &context, const Expression &expr,
+                                                const LogicalType &target_type, FastInternalFilterOperation &operation,
+                                                bool &exact) {
 	if (auto optional_data = TryGetSelectivityOptionalData(expr)) {
 		if (!optional_data->child_filter_expr) {
 			return false;
 		}
 		// the wrapper owns the selectivity policy of the single operation it wraps
 		FastInternalFilterOperation child_operation {FastInternalFilterOperationType::SIGNED_NUMERIC_RANGE};
-		if (!TryBuildFastInternalFilterOperation(*optional_data->child_filter_expr, target_type, child_operation,
-		                                         exact) ||
+		if (!TryBuildFastInternalFilterOperation(context, *optional_data->child_filter_expr, target_type,
+		                                         child_operation, exact) ||
 		    child_operation.selectivity) {
 			return false;
 		}
@@ -786,9 +934,7 @@ static bool TryBuildFastInternalFilterOperation(const Expression &expr, const Lo
 		exact = false;
 		return true;
 	}
-	if (auto prefix_data = TryGetPrefixRangeFunctionData(expr, target_type)) {
-		operation = FastInternalFilterOperation {FastInternalFilterOperationType::PREFIX_RANGE};
-		operation.prefix_range_data = prefix_data;
+	if (TryBuildPrefixRangeOperation(context, expr, target_type, operation)) {
 		exact = false;
 		return true;
 	}
@@ -801,13 +947,14 @@ static bool TryBuildFastInternalFilterOperation(const Expression &expr, const Lo
 	return false;
 }
 
-static void ExtractFastInternalFilterOperations(const Expression &expr, const LogicalType &target_type,
+static void ExtractFastInternalFilterOperations(Context &context, const Expression &expr,
+                                                const LogicalType &target_type,
                                                 vector<FastInternalFilterOperation> &exact_operations,
                                                 vector<FastInternalFilterOperation> &residual_operations,
                                                 vector<unique_ptr<Expression>> &residual_expressions) {
 	FastInternalFilterOperation operation {FastInternalFilterOperationType::SIGNED_NUMERIC_RANGE};
 	bool exact = false;
-	if (TryBuildFastInternalFilterOperation(expr, target_type, operation, exact)) {
+	if (TryBuildFastInternalFilterOperation(context, expr, target_type, operation, exact)) {
 		(exact ? exact_operations : residual_operations).push_back(std::move(operation));
 		return;
 	}
@@ -815,7 +962,7 @@ static void ExtractFastInternalFilterOperations(const Expression &expr, const Lo
 	    expr.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
 		auto &conjunction = expr.Cast<BoundConjunctionExpression>();
 		for (auto &child : conjunction.GetChildren()) {
-			ExtractFastInternalFilterOperations(*child, target_type, exact_operations, residual_operations,
+			ExtractFastInternalFilterOperations(context, *child, target_type, exact_operations, residual_operations,
 			                                    residual_expressions);
 		}
 		return;
@@ -863,7 +1010,8 @@ bool ColumnSegment::PrepareInternalFilterPlan(ExpressionFilterState &state, cons
 	vector<FastInternalFilterOperation> exact_operations;
 	vector<FastInternalFilterOperation> residual_operations;
 	vector<unique_ptr<Expression>> residual_expressions;
-	ExtractFastInternalFilterOperations(expr, target_type, exact_operations, residual_operations, residual_expressions);
+	ExtractFastInternalFilterOperations(state.GetContext(), expr, target_type, exact_operations, residual_operations,
+	                                    residual_expressions);
 	state.fast_internal_filter_supported = !exact_operations.empty() || !residual_operations.empty();
 	if (!state.fast_internal_filter_supported) {
 		return false;
@@ -909,7 +1057,13 @@ void ColumnSegment::ApplyInternalFilterPlan(ExpressionFilterState &state, Select
 			break;
 		case FastInternalFilterOperationType::PREFIX_RANGE:
 			D_ASSERT(operation.prefix_range_data);
-			ApplyFastPrefixRangeFilter(state, sel, input_vector, *operation.prefix_range_data, approved_tuple_count);
+			if (operation.prefix_range_key_casts) {
+				ApplyFastPrefixRangeKeyCasts(state, sel, vdata, operation, input_vector.GetType(),
+				                             approved_tuple_count);
+			} else {
+				ApplyFastPrefixRangeFilter(state, sel, input_vector, *operation.prefix_range_data,
+				                           approved_tuple_count);
+			}
 			break;
 		case FastInternalFilterOperationType::BLOOM_FILTER:
 			D_ASSERT(operation.bloom_filter_data);
