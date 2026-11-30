@@ -1324,22 +1324,17 @@ static void BitpackingVisitSetBits(const WORD *bitmap, idx_t first_bit, idx_t la
 	visit_word(bitmap[last_word] & upper_mask, last_word);
 }
 
+//! One pass without exits, which vectorizes: selections are almost always ordered
 static bool SelectionVectorIsOrdered(const SelectionVector &sel, idx_t sel_count) {
 	if (!sel.IsSet()) {
 		return true;
 	}
-	if (sel_count < 2) {
-		return true;
-	}
-	auto previous_idx = sel.get_index(0);
+	const auto indexes = sel.data();
+	uint32_t descending = 0;
 	for (idx_t i = 1; i < sel_count; i++) {
-		auto current_idx = sel.get_index(i);
-		if (current_idx < previous_idx) {
-			return false;
-		}
-		previous_idx = current_idx;
+		descending |= indexes[i] < indexes[i - 1];
 	}
-	return true;
+	return !descending;
 }
 
 template <class T>
