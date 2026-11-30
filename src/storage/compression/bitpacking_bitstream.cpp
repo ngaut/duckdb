@@ -9,79 +9,125 @@ namespace {
 
 static constexpr idx_t BITSTREAM_LOAD_SIZE = BitstreamUnpacker::LOAD_SIZE;
 static constexpr idx_t BITSTREAM_BLOCK_VALUES = 8;
-static constexpr uint32_t BITSTREAM_WIDTHS = BitstreamUnpacker::LANE_BITS + 1;
 
-//! Eight values fill width bytes, so a block of eight values repeats two quads of four lanes over the bitstream. A
-//! quad loads a vector of bytes at its offset into the block; lane l takes the four bytes starting at the byte that
-//! holds the first bit of its value and shifts right by that bit's position in the byte.
-struct BitstreamQuad {
+//! Whether a lane of lane_bits holds every value of the width: values start at multiples of the width's lowest set bit
+//! (at most 8) within their first byte, and the latest start plus the width must fit the lane
+constexpr bool BitstreamFitsLane(uint32_t width, uint32_t lane_bits) {
+	return width > 0 && width <= lane_bits && width + 8 - MinValue<uint32_t>(width & (~width + 1), 8) <= lane_bits;
+}
+
+//! The bits of the lanes a width unpacks in: the narrowest lane that holds its values, 0 when none does
+constexpr uint32_t BitstreamLaneBits(uint32_t width) {
+	return BitstreamFitsLane(width, 32) ? 32 : BitstreamFitsLane(width, 64) ? 64 : 0;
+}
+
+template <class LANE>
+constexpr bool BitstreamLaneWidth(uint32_t width) {
+	return BitstreamLaneBits(width) == sizeof(LANE) * 8;
+}
+
+struct BitstreamLaneTable {
+	uint8_t lane_bits[65] = {};
+};
+
+constexpr BitstreamLaneTable MakeBitstreamLaneTable() {
+	BitstreamLaneTable table;
+	for (uint32_t width = 0; width <= 64; width++) {
+		table.lane_bits[width] = static_cast<uint8_t>(BitstreamLaneBits(width));
+	}
+	return table;
+}
+
+constexpr BitstreamLaneTable BITSTREAM_LANES = MakeBitstreamLaneTable();
+
+//! Eight values fill width bytes, so a block of eight values repeats one pattern of vectors over the bitstream: two
+//! vectors of four 32-bit lanes, or four vectors of two 64-bit lanes. A vector loads a vector of bytes at its offset
+//! into the block; lane l takes the bytes starting at the byte that holds the first bit of its value and shifts right
+//! by that bit's position in the byte.
+template <class LANE>
+struct BitstreamVector {
+	static constexpr idx_t LANES = BITSTREAM_LOAD_SIZE / sizeof(LANE);
 	uint8_t index[BITSTREAM_LOAD_SIZE] = {};
-	int32_t shift[4] = {};
+	typename MakeSigned<LANE>::type shift[LANES] = {};
 	uint32_t offset = 0;
 };
 
-//! How a quad of one of the last blocks loads: at its own offset while a vector of bytes remains from there, else the
+//! How a vector of one of the last blocks loads: at its own offset while a vector of bytes remains from there, else the
 //! last vector of bytes, with its gather indexes moved by the distance. A gathered byte past the packed bytes only
 //! holds bits above the lane's value, and the table lookup yields zero for it.
-struct BitstreamTailQuad {
+struct BitstreamTailVector {
 	uint8_t index[BITSTREAM_LOAD_SIZE] = {};
 	//! The distance from the load to the end of the packed bytes
 	uint32_t from_end = 0;
 };
 
+template <class LANE>
 struct BitstreamWidth {
-	BitstreamQuad quad[2];
-	//! The last blocks whose second quad cannot load at its own offset, and their first entry in the tail table
+	static constexpr idx_t VECTORS = BITSTREAM_BLOCK_VALUES / BitstreamVector<LANE>::LANES;
+	BitstreamVector<LANE> vector[VECTORS];
+	//! The last blocks whose last vector cannot load at its own offset, and their first entry in the tail table
 	uint32_t tail_blocks = 0;
 	uint32_t tail_start = 0;
 };
 
-//! The last blocks need a tail quad when quad 1 of the block k blocks before the end reads past it: k * width <
-//! offset + load size
+//! The last blocks need tail vectors when the last vector of the block k blocks before the end reads past it:
+//! k * width < offset + load size
+template <class LANE>
 constexpr uint32_t BitstreamTailBlocks(uint32_t width) {
-	return static_cast<uint32_t>((width * 4 / 8 + BITSTREAM_LOAD_SIZE - 1) / width);
+	constexpr uint32_t last_vector_value = BITSTREAM_BLOCK_VALUES - BitstreamVector<LANE>::LANES;
+	return static_cast<uint32_t>((width * last_vector_value / 8 + BITSTREAM_LOAD_SIZE - 1) / width);
 }
 
-constexpr uint32_t BitstreamTailQuads() {
-	uint32_t quads = 0;
-	for (uint32_t width = 1; width < BITSTREAM_WIDTHS; width++) {
-		quads += 2 * BitstreamTailBlocks(width);
+template <class LANE>
+constexpr uint32_t BitstreamTailVectors() {
+	uint32_t vectors = 0;
+	for (uint32_t width = 1; width <= sizeof(LANE) * 8; width++) {
+		if (BitstreamLaneWidth<LANE>(width)) {
+			vectors += BitstreamWidth<LANE>::VECTORS * BitstreamTailBlocks<LANE>(width);
+		}
 	}
-	return quads;
+	return vectors;
 }
 
+template <class LANE>
 struct BitstreamTables {
-	BitstreamWidth width[BITSTREAM_WIDTHS];
-	BitstreamTailQuad tail[BitstreamTailQuads()];
+	BitstreamWidth<LANE> width[sizeof(LANE) * 8 + 1];
+	BitstreamTailVector tail[BitstreamTailVectors<LANE>()];
 };
 
-constexpr BitstreamTables MakeBitstreamTables() {
-	BitstreamTables tables;
+template <class LANE>
+constexpr BitstreamTables<LANE> MakeBitstreamTables() {
+	constexpr idx_t LANES = BitstreamVector<LANE>::LANES;
+	constexpr idx_t VECTORS = BitstreamWidth<LANE>::VECTORS;
+	BitstreamTables<LANE> tables;
 	uint32_t tail = 0;
-	for (uint32_t width = 1; width < BITSTREAM_WIDTHS; width++) {
+	for (uint32_t width = 1; width <= sizeof(LANE) * 8; width++) {
+		if (!BitstreamLaneWidth<LANE>(width)) {
+			continue;
+		}
 		auto &entry = tables.width[width];
-		for (uint32_t q = 0; q < 2; q++) {
-			auto &quad = entry.quad[q];
-			quad.offset = (q * 4 * width) / 8;
-			for (uint32_t lane = 0; lane < 4; lane++) {
-				const uint32_t bit = (q * 4 + lane) * width;
-				for (uint32_t byte = 0; byte < 4; byte++) {
-					quad.index[lane * 4 + byte] = static_cast<uint8_t>(bit / 8 - quad.offset + byte);
+		for (uint32_t v = 0; v < VECTORS; v++) {
+			auto &vector = entry.vector[v];
+			vector.offset = static_cast<uint32_t>(v * LANES * width / 8);
+			for (uint32_t lane = 0; lane < LANES; lane++) {
+				const uint32_t bit = static_cast<uint32_t>((v * LANES + lane) * width);
+				for (uint32_t byte = 0; byte < sizeof(LANE); byte++) {
+					vector.index[lane * sizeof(LANE) + byte] = static_cast<uint8_t>(bit / 8 - vector.offset + byte);
 				}
-				quad.shift[lane] = -static_cast<int32_t>(bit % 8);
+				vector.shift[lane] = -static_cast<typename MakeSigned<LANE>::type>(bit % 8);
 			}
 		}
-		entry.tail_blocks = BitstreamTailBlocks(width);
+		entry.tail_blocks = BitstreamTailBlocks<LANE>(width);
 		entry.tail_start = tail;
 		// the entries of the block k blocks before the end, k = 1 first
 		for (uint32_t k = 1; k <= entry.tail_blocks; k++) {
-			for (uint32_t q = 0; q < 2; q++) {
-				auto &tail_quad = tables.tail[tail++];
-				const uint32_t start_from_end = k * width - entry.quad[q].offset;
-				tail_quad.from_end = start_from_end >= BITSTREAM_LOAD_SIZE ? start_from_end : BITSTREAM_LOAD_SIZE;
+			for (uint32_t v = 0; v < VECTORS; v++) {
+				auto &tail_vector = tables.tail[tail++];
+				const uint32_t start_from_end = k * width - entry.vector[v].offset;
+				tail_vector.from_end = start_from_end >= BITSTREAM_LOAD_SIZE ? start_from_end : BITSTREAM_LOAD_SIZE;
 				for (uint32_t i = 0; i < BITSTREAM_LOAD_SIZE; i++) {
-					tail_quad.index[i] =
-					    static_cast<uint8_t>(entry.quad[q].index[i] + tail_quad.from_end - start_from_end);
+					tail_vector.index[i] =
+					    static_cast<uint8_t>(entry.vector[v].index[i] + tail_vector.from_end - start_from_end);
 				}
 			}
 		}
@@ -89,65 +135,166 @@ constexpr BitstreamTables MakeBitstreamTables() {
 	return tables;
 }
 
-constexpr BitstreamTables BITSTREAM_TABLES = MakeBitstreamTables();
+template <class LANE>
+constexpr BitstreamTables<LANE> BITSTREAM_TABLES = MakeBitstreamTables<LANE>();
 
-inline uint32x4_t BitstreamUnpackQuad(const_data_ptr_t src, uint8x16_t index, int32x4_t shift, uint32x4_t mask) {
-	const auto bytes = vqtbl1q_u8(vld1q_u8(src), index);
-	return vandq_u32(vshlq_u32(vreinterpretq_u32_u8(bytes), shift), mask);
-}
+template <class LANE>
+struct BitstreamLane;
 
-inline void BitstreamStoreQuad(data_ptr_t dst, uint32x4_t values, uint32x4_t frame) {
-	vst1q_u8(dst, vreinterpretq_u8_u32(vaddq_u32(values, frame)));
-}
+template <>
+struct BitstreamLane<uint32_t> {
+	using vector_t = uint32x4_t;
+	using shift_t = int32x4_t;
+	static shift_t LoadShift(const int32_t *shift) {
+		return vld1q_s32(shift);
+	}
+	static vector_t Mask(bitpacking_width_t width) {
+		return vdupq_n_u32(NumericLimits<uint32_t>::Maximum() >> (32 - width));
+	}
+	static vector_t Extract(uint8x16_t bytes, shift_t shift, vector_t mask) {
+		return vandq_u32(vshlq_u32(vreinterpretq_u32_u8(bytes), shift), mask);
+	}
+};
 
-inline void BitstreamStoreQuad(data_ptr_t dst, uint32x4_t values, uint64x2_t frame) {
-	vst1q_u8(dst, vreinterpretq_u8_u64(vaddq_u64(vmovl_u32(vget_low_u32(values)), frame)));
-	vst1q_u8(dst + 2 * sizeof(uint64_t), vreinterpretq_u8_u64(vaddq_u64(vmovl_high_u32(values), frame)));
-}
+template <>
+struct BitstreamLane<uint64_t> {
+	using vector_t = uint64x2_t;
+	using shift_t = int64x2_t;
+	static shift_t LoadShift(const int64_t *shift) {
+		return vld1q_s64(shift);
+	}
+	static vector_t Mask(bitpacking_width_t width) {
+		return vdupq_n_u64(NumericLimits<uint64_t>::Maximum() >> (64 - width));
+	}
+	static vector_t Extract(uint8x16_t bytes, shift_t shift, vector_t mask) {
+		return vandq_u64(vshlq_u64(vreinterpretq_u64_u8(bytes), shift), mask);
+	}
+};
 
-template <class T, class FRAME>
-void UnpackBitstream(data_ptr_t dst, const_data_ptr_t src, idx_t groups, bitpacking_width_t width, FRAME frame) {
-	D_ASSERT(BitstreamUnpacker::Supports(width, groups));
-	const auto &entry = BITSTREAM_TABLES.width[width];
-	const uint8x16_t index[2] = {vld1q_u8(entry.quad[0].index), vld1q_u8(entry.quad[1].index)};
-	const int32x4_t shift[2] = {vld1q_s32(entry.quad[0].shift), vld1q_s32(entry.quad[1].shift)};
-	const idx_t offset[2] = {entry.quad[0].offset, entry.quad[1].offset};
-	const auto mask = vdupq_n_u32(NumericLimits<uint32_t>::Maximum() >> (BitstreamUnpacker::LANE_BITS - width));
+//! Adds the frame to the values of a vector of lanes and stores them as T
+template <class LANE, class T>
+struct BitstreamOutput;
+
+template <>
+struct BitstreamOutput<uint32_t, uint32_t> {
+	using frame_t = uint32x4_t;
+	static frame_t Frame(uint32_t frame) {
+		return vdupq_n_u32(frame);
+	}
+	static void Store(data_ptr_t dst, uint32x4_t values, frame_t frame) {
+		vst1q_u8(dst, vreinterpretq_u8_u32(vaddq_u32(values, frame)));
+	}
+};
+
+template <>
+struct BitstreamOutput<uint32_t, uint64_t> {
+	using frame_t = uint64x2_t;
+	static frame_t Frame(uint64_t frame) {
+		return vdupq_n_u64(frame);
+	}
+	static void Store(data_ptr_t dst, uint32x4_t values, frame_t frame) {
+		vst1q_u8(dst, vreinterpretq_u8_u64(vaddq_u64(vmovl_u32(vget_low_u32(values)), frame)));
+		vst1q_u8(dst + 2 * sizeof(uint64_t), vreinterpretq_u8_u64(vaddq_u64(vmovl_high_u32(values), frame)));
+	}
+};
+
+template <>
+struct BitstreamOutput<uint64_t, uint32_t> {
+	using frame_t = uint32x2_t;
+	static frame_t Frame(uint32_t frame) {
+		return vdup_n_u32(frame);
+	}
+	static void Store(data_ptr_t dst, uint64x2_t values, frame_t frame) {
+		vst1_u8(dst, vreinterpret_u8_u32(vadd_u32(vmovn_u64(values), frame)));
+	}
+};
+
+template <>
+struct BitstreamOutput<uint64_t, uint64_t> {
+	using frame_t = uint64x2_t;
+	static frame_t Frame(uint64_t frame) {
+		return vdupq_n_u64(frame);
+	}
+	static void Store(data_ptr_t dst, uint64x2_t values, frame_t frame) {
+		vst1q_u8(dst, vreinterpretq_u8_u64(vaddq_u64(values, frame)));
+	}
+};
+
+//! Unpacks the groups of one lane width; each is its own function, so a call saves only the registers its loops use
+template <class LANE, class T>
+__attribute__((noinline)) void UnpackBitstream(data_ptr_t dst, const_data_ptr_t src, idx_t groups,
+                                               bitpacking_width_t width, T frame_value) {
+	using LANE_OPS = BitstreamLane<LANE>;
+	using OUTPUT = BitstreamOutput<LANE, T>;
+	constexpr idx_t LANES = BitstreamVector<LANE>::LANES;
+	constexpr idx_t VECTORS = BitstreamWidth<LANE>::VECTORS;
+	D_ASSERT(BitstreamLaneWidth<LANE>(width) && width <= sizeof(T) * 8);
+	const auto &tables = BITSTREAM_TABLES<LANE>;
+	const auto &entry = tables.width[width];
+	uint8x16_t index[VECTORS];
+	typename LANE_OPS::shift_t shift[VECTORS];
+	idx_t offset[VECTORS];
+	for (idx_t v = 0; v < VECTORS; v++) {
+		index[v] = vld1q_u8(entry.vector[v].index);
+		shift[v] = LANE_OPS::LoadShift(entry.vector[v].shift);
+		offset[v] = entry.vector[v].offset;
+	}
+	const auto mask = LANE_OPS::Mask(width);
+	const auto frame = OUTPUT::Frame(frame_value);
 	const idx_t blocks = groups * BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE / BITSTREAM_BLOCK_VALUES;
+	const idx_t packed_bytes = blocks * width;
 	const idx_t tail_blocks = MinValue<idx_t>(entry.tail_blocks, blocks);
 
-	idx_t b = 0;
-	for (; b < blocks - tail_blocks; b++) {
-		const auto block_src = src + b * width;
-		const auto block_dst = dst + b * BITSTREAM_BLOCK_VALUES * sizeof(T);
-		BitstreamStoreQuad(block_dst, BitstreamUnpackQuad(block_src + offset[0], index[0], shift[0], mask), frame);
-		BitstreamStoreQuad(block_dst + 4 * sizeof(T),
-		                   BitstreamUnpackQuad(block_src + offset[1], index[1], shift[1], mask), frame);
-	}
-	const auto end = src + blocks * width;
-	const auto tail = BITSTREAM_TABLES.tail + entry.tail_start;
-	for (; b < blocks; b++) {
-		const auto block_tail = tail + 2 * (blocks - b - 1);
-		const auto block_dst = dst + b * BITSTREAM_BLOCK_VALUES * sizeof(T);
-		for (idx_t q = 0; q < 2; q++) {
-			const auto &tail_quad = block_tail[q];
-			BitstreamStoreQuad(block_dst + q * 4 * sizeof(T),
-			                   BitstreamUnpackQuad(end - tail_quad.from_end, vld1q_u8(tail_quad.index), shift[q], mask),
-			                   frame);
+	auto block_src = src;
+	auto block_dst = dst;
+	for (idx_t remaining = blocks - tail_blocks; remaining > 0; remaining--) {
+		for (idx_t v = 0; v < VECTORS; v++) {
+			const auto bytes = vqtbl1q_u8(vld1q_u8(block_src + offset[v]), index[v]);
+			OUTPUT::Store(block_dst + v * LANES * sizeof(T), LANE_OPS::Extract(bytes, shift[v], mask), frame);
 		}
+		block_src += width;
+		block_dst += BITSTREAM_BLOCK_VALUES * sizeof(T);
+	}
+	// the tail entries of the block k blocks before the end start at k - 1 vectors of entries
+	const auto end = src + packed_bytes;
+	const auto tail = tables.tail + entry.tail_start;
+	for (auto block_tail = tail + VECTORS * tail_blocks; block_tail > tail;) {
+		block_tail -= VECTORS;
+		for (idx_t v = 0; v < VECTORS; v++) {
+			const auto &tail_vector = block_tail[v];
+			const auto bytes = vqtbl1q_u8(vld1q_u8(end - tail_vector.from_end), vld1q_u8(tail_vector.index));
+			OUTPUT::Store(block_dst + v * LANES * sizeof(T), LANE_OPS::Extract(bytes, shift[v], mask), frame);
+		}
+		block_dst += BITSTREAM_BLOCK_VALUES * sizeof(T);
+	}
+}
+
+template <class T>
+bool UnpackBitstreamLanes(data_ptr_t dst, const_data_ptr_t src, idx_t groups, bitpacking_width_t width, T frame) {
+	D_ASSERT(width <= sizeof(T) * 8 &&
+	         groups * BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE * width / 8 >= BITSTREAM_LOAD_SIZE);
+	switch (BITSTREAM_LANES.lane_bits[width]) {
+	case 32:
+		UnpackBitstream<uint32_t, T>(dst, src, groups, width, frame);
+		return true;
+	case 64:
+		UnpackBitstream<uint64_t, T>(dst, src, groups, width, frame);
+		return true;
+	default:
+		return false;
 	}
 }
 
 } // namespace
 
-void BitstreamUnpacker::Unpack(data_ptr_t dst, const_data_ptr_t src, idx_t groups, bitpacking_width_t width,
+bool BitstreamUnpacker::Unpack(data_ptr_t dst, const_data_ptr_t src, idx_t groups, bitpacking_width_t width,
                                uint32_t frame) {
-	UnpackBitstream<uint32_t>(dst, src, groups, width, vdupq_n_u32(frame));
+	return UnpackBitstreamLanes(dst, src, groups, width, frame);
 }
 
-void BitstreamUnpacker::Unpack(data_ptr_t dst, const_data_ptr_t src, idx_t groups, bitpacking_width_t width,
+bool BitstreamUnpacker::Unpack(data_ptr_t dst, const_data_ptr_t src, idx_t groups, bitpacking_width_t width,
                                uint64_t frame) {
-	UnpackBitstream<uint64_t>(dst, src, groups, width, vdupq_n_u64(frame));
+	return UnpackBitstreamLanes(dst, src, groups, width, frame);
 }
 
 } // namespace duckdb

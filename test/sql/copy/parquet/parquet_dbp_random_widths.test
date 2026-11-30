@@ -1,0 +1,37 @@
+# name: test/sql/copy/parquet/parquet_dbp_random_widths.test
+# description: DELTA_BINARY_PACKED miniblocks of every bit width read back exactly
+# group: [parquet]
+
+require parquet
+
+# The writer encodes blocks of 2048 deltas after the first value, with one minimum delta per block, and gives each
+# miniblock the width of its deltas minus that minimum. Every block draws random values of the next width, so its
+# miniblocks take every width the writer emits: 0, 2 to 56 and 64 for b, 0 and 2 to 32 for n.
+statement ok
+CREATE VIEW source AS
+SELECT i AS id,
+       CASE WHEN k % 64 = 63
+            THEN (hash(i) // 2)::BIGINT - (hash(i + 1) // 2)::BIGINT
+            ELSE (hash(i) % (1::UBIGINT << (k % 64)))::BIGINT - (1::BIGINT << 40) END AS b,
+       ((hash(i * 7) % (1::UBIGINT << (k % 32)))::BIGINT - 1000000000)::INTEGER AS n
+FROM (SELECT i, (greatest(i, 1) - 1) // 2048 AS k FROM range(131073) r(i))
+
+statement ok
+COPY (SELECT * FROM source) TO '{TEST_DIR}/dbp_random_widths.parquet' (FORMAT parquet, PARQUET_VERSION v2)
+
+query II
+SELECT path_in_schema, encodings FROM parquet_metadata('{TEST_DIR}/dbp_random_widths.parquet') GROUP BY ALL ORDER BY ALL
+----
+b	DELTA_BINARY_PACKED
+id	DELTA_BINARY_PACKED
+n	DELTA_BINARY_PACKED
+
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/dbp_random_widths.parquet')
+----
+131073
+
+query I
+SELECT count(*) FROM (SELECT * FROM read_parquet('{TEST_DIR}/dbp_random_widths.parquet') EXCEPT SELECT * FROM source)
+----
+0

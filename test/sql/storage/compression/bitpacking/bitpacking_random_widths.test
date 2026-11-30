@@ -3,9 +3,9 @@
 # group: [bitpacking]
 
 # Every 2048 rows draw random values of the next width, so each type packs groups of every width it holds, with
-# negative and positive frames of reference. Full scans, scans that start inside groups, selected reads of sparse and
-# dense selections with the skips between them, filters on the packed columns, and row fetches all return the values
-# the rows were made from, on the native scan and the JIT.
+# negative and positive frames of reference; fb and fu span their whole types. Full scans, scans that start inside
+# groups, selected reads of sparse and dense selections with the skips between them, filters on the packed columns, and
+# row fetches all return the values the rows were made from, on the native scan and the JIT.
 
 load {TEST_DIR}/bitpacking_random_widths.db
 
@@ -17,7 +17,9 @@ SELECT i AS id,
        (hash(i) % (1::UBIGINT << (1 + (i // 2048) % 32)))::UINTEGER AS un,
        ((hash(i) % (1::UBIGINT << (1 + (i // 2048) % 62)))::BIGINT - (1::BIGINT << 40)) AS b,
        (hash(i) % (1::UBIGINT << (1 + (i // 2048) % 64 % 63))) AS ub,
-       -(hash(i) % (1::UBIGINT << (1 + (i // 2048) % 62)))::HUGEINT AS h
+       -(hash(i) % (1::UBIGINT << (1 + (i // 2048) % 62)))::HUGEINT AS h,
+       (hash(i) // 2)::BIGINT - (hash(i + 1) // 2)::BIGINT AS fb,
+       hash(i * 3) AS fu
 FROM range(130001) r(i)
 
 foreach mode for delta_for
@@ -45,9 +47,9 @@ SET jit_policy='{policy}'
 
 query I
 SELECT count(*) FROM (
-    SELECT sum(hash(s)), sum(hash(n)), sum(hash(un)), sum(hash(b)), sum(hash(ub)), sum(hash(h)), sum(n), sum(b) FROM packed
+    SELECT sum(hash(s)), sum(hash(n)), sum(hash(un)), sum(hash(b)), sum(hash(ub)), sum(hash(h)), sum(hash(fb)), sum(hash(fu)), sum(n), sum(b) FROM packed
     EXCEPT
-    SELECT sum(hash(s)), sum(hash(n)), sum(hash(un)), sum(hash(b)), sum(hash(ub)), sum(hash(h)), sum(n), sum(b) FROM source)
+    SELECT sum(hash(s)), sum(hash(n)), sum(hash(un)), sum(hash(b)), sum(hash(ub)), sum(hash(h)), sum(hash(fb)), sum(hash(fu)), sum(n), sum(b) FROM source)
 ----
 0
 
@@ -55,24 +57,24 @@ foreach selection id%7=3 id%64<40 id%1000=999 id%2048>2000 id//777=5 id>=70001
 
 query I
 SELECT count(*) FROM (
-    SELECT count(*), sum(hash(s)), sum(hash(n)), sum(hash(un)), sum(hash(b)), sum(hash(ub)), sum(hash(h)) FROM packed
+    SELECT count(*), sum(hash(s)), sum(hash(n)), sum(hash(un)), sum(hash(b)), sum(hash(ub)), sum(hash(h)), sum(hash(fb)), sum(hash(fu)) FROM packed
     WHERE {selection}
     EXCEPT
-    SELECT count(*), sum(hash(s)), sum(hash(n)), sum(hash(un)), sum(hash(b)), sum(hash(ub)), sum(hash(h)) FROM source
+    SELECT count(*), sum(hash(s)), sum(hash(n)), sum(hash(un)), sum(hash(b)), sum(hash(ub)), sum(hash(h)), sum(hash(fb)), sum(hash(fu)) FROM source
     WHERE {selection})
 ----
 0
 
 endloop
 
-foreach filter n>500000 n<-4999000 un<1000 b>0 b<-1099510000000 ub>1000000000000 s=150
+foreach filter n>500000 n<-4999000 un<1000 b>0 b<-1099510000000 ub>1000000000000 s=150 fb>0 fu<1000000000000000000
 
 query I
 SELECT count(*) FROM (
-    SELECT count(*), sum(hash(id)), sum(hash(s)), sum(hash(n)), sum(hash(un)), sum(hash(b)), sum(hash(ub)) FROM packed
+    SELECT count(*), sum(hash(id)), sum(hash(s)), sum(hash(n)), sum(hash(un)), sum(hash(b)), sum(hash(ub)), sum(hash(fb)), sum(hash(fu)) FROM packed
     WHERE {filter}
     EXCEPT
-    SELECT count(*), sum(hash(id)), sum(hash(s)), sum(hash(n)), sum(hash(un)), sum(hash(b)), sum(hash(ub)) FROM source
+    SELECT count(*), sum(hash(id)), sum(hash(s)), sum(hash(n)), sum(hash(un)), sum(hash(b)), sum(hash(ub)), sum(hash(fb)), sum(hash(fu)) FROM source
     WHERE {filter})
 ----
 0
