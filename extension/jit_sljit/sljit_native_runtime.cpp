@@ -123,6 +123,29 @@ static bool NormalizedSljitSourceAllValid(const UnifiedVectorFormat &format, con
 	if (!sel) {
 		return format.validity.CheckAllValid(count);
 	}
+	// Runs of rows without exits take the largest selected row and the selected rows of the first validity entry. A
+	// selection within that entry, as over a small dictionary that may hold a NULL entry no row uses, is all valid
+	// when its rows are; a wider one is when its range holds no NULL. A run that selects a NULL row of the entry
+	// answers at once
+	const auto first_entry = format.validity.GetValidityEntry(0);
+	sel_t largest_index = 0;
+	validity_t selected = 0;
+	for (idx_t run_start = 0; run_start < count; run_start += ValidityMask::BITS_PER_VALUE) {
+		const auto run_end = MinValue<idx_t>(count, run_start + ValidityMask::BITS_PER_VALUE);
+		for (idx_t row_idx = run_start; row_idx < run_end; row_idx++) {
+			largest_index = MaxValue(largest_index, sel[row_idx]);
+			selected |= validity_t(1) << (sel[row_idx] % ValidityMask::BITS_PER_VALUE);
+		}
+		if (largest_index < ValidityMask::BITS_PER_VALUE && (selected & ~first_entry) != 0) {
+			return false;
+		}
+	}
+	if (largest_index < ValidityMask::BITS_PER_VALUE) {
+		return true;
+	}
+	if (format.validity.CheckAllValid(idx_t(largest_index) + 1)) {
+		return true;
+	}
 	for (idx_t row_idx = 0; row_idx < count; row_idx++) {
 		if (!format.validity.RowIsValid(sel[row_idx])) {
 			return false;
