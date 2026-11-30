@@ -329,8 +329,18 @@ static PhysicalRunnerCostInput BuildExecutionRegionCandidateCostInput(const Exec
 	return input;
 }
 
+//! Before backend analysis the decision is an upper bound, which the selected lowering's costing settles: every
+//! generated source filter the candidate plans is credited its expression work, as a lowering that keeps it generated
+//! credits it (GetExecutionRegionSelectedSourceFilterCost)
 PhysicalRunnerCostInput BuildExecutionRegionCandidateCostInput(const ExecutionRegionCandidate &candidate) {
-	return BuildExecutionRegionCandidateCostInput(candidate, candidate.traits);
+	auto input = BuildExecutionRegionCandidateCostInput(candidate, candidate.traits);
+	for (auto &stage : candidate.stage_plan.stages) {
+		if (stage.kind == ExecutionRegionStageKind::SOURCE_FILTER &&
+		    stage.execution == ExecutionRegionStageExecutionKind::GENERATED_IR && stage.executable_work) {
+			input.expression_cost += stage.expression_cost;
+		}
+	}
+	return input;
 }
 
 //! The candidate's traits under the selected lowering: an aggregate update the backend binds no primitive payloads for

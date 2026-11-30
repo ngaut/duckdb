@@ -702,7 +702,7 @@ ENCODINGS_QUERIES = {
     # a packed filter whose lane masks vary at random: compacts every group without a branch
     "random_filter_distinct": (
         "SELECT count(DISTINCT g) FROM __jit_encodings_facts WHERE rd > 5000",
-        {1: True, 4: False},
+        {1: True, 4: True},
     ),
     # a grouped aggregate whose predicate keeps half the rows at random: updates its groups by the outcome
     "random_filter_groups": (
@@ -732,7 +732,7 @@ ENCODINGS_QUERIES = {
     ),
     "nullable_key_join": (
         "SELECT count(*) FROM __jit_encodings_facts f JOIN __jit_encodings_dim d ON f.g = d.nk",
-        {1: False, 4: False},
+        {1: True, 4: True},
     ),
     "random_key_groups": (
         "SELECT rk, sum(id) FROM __jit_encodings_facts GROUP BY rk",
@@ -786,7 +786,7 @@ ENCODINGS_THRESHOLDS = {
     "aggregate_filter_random_sums": ({1: 0.93, 4: 0.93}, {1: 225_100_000, 4: 227_100_000}),
     "validity_only_filter_sums": ({1: 1.23, 4: 1.07}, {1: 371_500_000, 4: 376_200_000}),
     "random_filter_groups": ({1: 1.39, 4: 1.39}, {1: 484_900_000, 4: 488_800_000}),
-    "random_filter_distinct": ({1: 1.15, 4: 0.89}, {1: 333_300_000, 4: 437_700_000}),
+    "random_filter_distinct": ({1: 1.15, 4: 1.12}, {1: 333_300_000, 4: 337_100_000}),
     "random_filter_sums": ({1: 1.21, 4: 1.17}, {1: 284_300_000, 4: 286_500_000}),
     "expression_key_groups": ({1: 1.57, 4: 1.52}, {1: 288_000_000, 4: 307_700_000}),
     "expression_key_filter_counts": ({1: 1.70, 4: 1.64}, {1: 421_800_000, 4: 444_100_000}),
