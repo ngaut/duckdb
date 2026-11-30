@@ -1,0 +1,71 @@
+# name: test/sql/storage/compression/bitpacking/bitpacking_join_filter_lookup.test
+# description: Join filters probe bitpacked keys exactly
+# group: [bitpacking]
+
+# The probe keys are random (frame of reference) or sorted (deltas), across several row groups and a last vector that
+# ends inside an algorithm group. The join pushes the build keys into the probe scan as a prefix-range filter, which the
+# scan answers while it decodes the keys.
+
+load {TEST_DIR}/bitpacking_join_filter_lookup.db
+
+statement ok
+CREATE VIEW source AS
+SELECT i AS id, (hash(i) % 100000)::BIGINT AS k, (i // 3)::BIGINT AS s, (hash(i * 5) % 1000000)::INTEGER AS v
+FROM range(300001) r(i)
+
+foreach mode for delta_for
+
+statement ok
+SET force_compression = 'bitpacking'
+
+statement ok
+SET force_bitpacking_mode='{mode}'
+
+statement ok
+CREATE OR REPLACE TABLE probe AS SELECT * FROM source
+
+statement ok
+CREATE OR REPLACE TABLE build_k AS SELECT DISTINCT k FROM source WHERE k % 97 = 5
+
+statement ok
+CREATE OR REPLACE TABLE build_s AS SELECT DISTINCT s FROM source WHERE s % 101 = 7
+
+statement ok
+CHECKPOINT
+
+restart
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM probe JOIN build_k USING (k)
+----
+analyzed_plan	<REGEX>:(?s).*IN.*PRF.*
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM probe JOIN build_s USING (s)
+----
+analyzed_plan	<REGEX>:(?s).*IN.*PRF.*
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+query I
+SELECT count(*) FROM (
+    SELECT count(*), sum(hash(id)), sum(hash(v)) FROM probe JOIN build_k USING (k)
+    EXCEPT
+    SELECT count(*), sum(hash(id)), sum(hash(v)) FROM source WHERE k % 97 = 5)
+----
+0
+
+query I
+SELECT count(*) FROM (
+    SELECT count(*), sum(hash(id)), sum(hash(v)) FROM probe JOIN build_s USING (s)
+    EXCEPT
+    SELECT count(*), sum(hash(id)), sum(hash(v)) FROM source WHERE s % 101 = 7)
+----
+0
+
+endloop
+
+endloop

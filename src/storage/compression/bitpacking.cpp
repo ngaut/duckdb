@@ -1245,26 +1245,24 @@ static T BitpackingValueFromBits(uint64_t bits) {
 	return result;
 }
 
-//! Decodes `count` values of the current FOR/DELTA_FOR algorithm group starting at the group's current offset, applying
-//! the frame of reference and delta decoding. A full, aligned algorithm group is decoded directly into `direct_target`
-//! when one is given, any other range into the scan state's decompression buffer. Returns the first decoded value; the
-//! group offset is not advanced.
+//! Decodes `count` values of the current FOR/DELTA_FOR metadata group starting at the group's current offset, applying
+//! the frame of reference and delta decoding. Whole aligned algorithm groups decode directly into `direct_target` when
+//! one is given, any other range into the scan state's decompression buffer. Returns the first decoded value; the group
+//! offset is not advanced.
 template <class T, class T_S = typename MakeSigned<T>::type>
 static T *BitpackingDecodeValues(BitpackingScanState<T> &scan_state, BitpackingGroup<T> &group, idx_t count,
                                  T *direct_target = nullptr) {
+	static constexpr idx_t GROUP_SIZE = BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
 	D_ASSERT(group.metadata.mode == BitpackingMode::FOR || group.metadata.mode == BitpackingMode::DELTA_FOR);
-	D_ASSERT(count > 0);
-	const auto offset_in_compression_group = group.offset % BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
-	D_ASSERT(offset_in_compression_group + count <= BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE);
+	D_ASSERT(count > 0 && count <= group.Remaining());
+	const auto offset_in_compression_group = group.offset % GROUP_SIZE;
 	T *values;
-	if (direct_target && count == BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE &&
-	    offset_in_compression_group == 0) {
-		group.UnpackAlgorithmGroups(
-		    unsafe_array_ptr<T>(direct_target, BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE));
+	if (direct_target && offset_in_compression_group == 0 && count % GROUP_SIZE == 0) {
+		group.UnpackAlgorithmGroups(unsafe_array_ptr<T>(direct_target, count));
 		values = direct_target;
 	} else {
-		group.UnpackAlgorithmGroups(unsafe_array_ptr<T>(scan_state.decompression_buffer,
-		                                                BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE));
+		group.UnpackAlgorithmGroups(unsafe_array_ptr<T>(
+		    scan_state.decompression_buffer, AlignValue<idx_t, GROUP_SIZE>(offset_in_compression_group + count)));
 		values = scan_state.decompression_buffer + offset_in_compression_group;
 	}
 	if (group.metadata.mode == BitpackingMode::DELTA_FOR) {
@@ -1951,46 +1949,63 @@ static bool TryBitpackingLookupFilterAs(ColumnSegment &segment, ColumnScanState 
 			}
 
 			D_ASSERT(group.metadata.mode == BitpackingMode::FOR || group.metadata.mode == BitpackingMode::DELTA_FOR);
-			const auto to_scan = BitpackingDecodeUnitRemaining<T>(group, vector_count - scanned);
-			const auto values = BitpackingDecodeValues<T>(scan_state, group, to_scan, result_data + scanned);
-
-			idx_t i = 0;
-			const auto clustered = matches.KeysCluster(values, to_scan);
-			if (EMIT_BLOCKS) {
+			// one decode for the whole algorithm groups left in the metadata group and the vector, so they decode in
+			// place; a partial group at either end decodes on its own. The keys of each algorithm group cluster or not
+			// on their own
+			const auto offset_in_compression_group =
+			    group.offset % BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
+			auto span = MinValue<idx_t>(vector_count - scanned, group.Remaining());
+			if (offset_in_compression_group != 0) {
+				span = MinValue<idx_t>(span, BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE -
+				                                 offset_in_compression_group);
+			} else if (span >= BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE) {
+				span -= span % BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
+			}
+			const auto values = BitpackingDecodeValues<T>(scan_state, group, span, result_data + scanned);
+			if (EMIT_BLOCKS && values != result_data + scanned) {
 				// the result holds every decoded value: a block emits only row indices
-				if (values != result_data + scanned) {
-					memcpy(result_data + scanned, values, to_scan * sizeof(T));
-				}
-				auto &match_table = GetBitpackingBlockMatchTable();
-				for (; i + BITPACKING_LOOKUP_BLOCK <= to_scan; i += BITPACKING_LOOKUP_BLOCK) {
-					uint64_t match[BITPACKING_LOOKUP_BLOCK];
-					matches.MatchBlock(values + i, match, clustered);
-					result_count = BitpackingEmitBlockMatches(match_table, match, UnsafeNumericCast<sel_t>(scanned + i),
-					                                          result_rows, result_count);
-				}
-			} else {
-				for (; i + BITPACKING_LOOKUP_BLOCK <= to_scan; i += BITPACKING_LOOKUP_BLOCK) {
-					uint64_t match[BITPACKING_LOOKUP_BLOCK];
-					matches.MatchBlock(values + i, match, clustered);
-					for (idx_t k = 0; k < BITPACKING_LOOKUP_BLOCK; k++) {
-						if (match[k] & 1U) {
-							const auto row_idx = scanned + i + k;
-							result_data[row_idx] = values[i + k];
-							result_rows[result_count++] = UnsafeNumericCast<sel_t>(row_idx);
+				memcpy(result_data + scanned, values, span * sizeof(T));
+			}
+			idx_t unit_end = BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE - offset_in_compression_group;
+			for (idx_t unit_start = 0; unit_start < span;
+			     unit_start = unit_end, unit_end += BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE) {
+				const auto unit_values = values + unit_start;
+				const auto unit_count = MinValue<idx_t>(unit_end, span) - unit_start;
+				const auto unit_row = scanned + unit_start;
+				idx_t i = 0;
+				const auto clustered = matches.KeysCluster(unit_values, unit_count);
+				if (EMIT_BLOCKS) {
+					auto &match_table = GetBitpackingBlockMatchTable();
+					for (; i + BITPACKING_LOOKUP_BLOCK <= unit_count; i += BITPACKING_LOOKUP_BLOCK) {
+						uint64_t match[BITPACKING_LOOKUP_BLOCK];
+						matches.MatchBlock(unit_values + i, match, clustered);
+						result_count = BitpackingEmitBlockMatches(
+						    match_table, match, UnsafeNumericCast<sel_t>(unit_row + i), result_rows, result_count);
+					}
+				} else {
+					for (; i + BITPACKING_LOOKUP_BLOCK <= unit_count; i += BITPACKING_LOOKUP_BLOCK) {
+						uint64_t match[BITPACKING_LOOKUP_BLOCK];
+						matches.MatchBlock(unit_values + i, match, clustered);
+						for (idx_t k = 0; k < BITPACKING_LOOKUP_BLOCK; k++) {
+							if (match[k] & 1U) {
+								const auto row_idx = unit_row + i + k;
+								result_data[row_idx] = unit_values[i + k];
+								result_rows[result_count++] = UnsafeNumericCast<sel_t>(row_idx);
+							}
 						}
 					}
 				}
-			}
-			for (; i < to_scan; i++) {
-				const auto row_idx = scanned + i;
-				const auto value = values[i];
-				if (matches(value)) {
-					result_data[row_idx] = value;
-					result_rows[result_count++] = UnsafeNumericCast<sel_t>(row_idx);
+				for (; i < unit_count; i++) {
+					const auto row_idx = unit_row + i;
+					const auto value = unit_values[i];
+					if (matches(value)) {
+						result_data[row_idx] = value;
+						result_rows[result_count++] = UnsafeNumericCast<sel_t>(row_idx);
+					}
 				}
 			}
-			group.Advance(to_scan);
-			scanned += to_scan;
+			group.Advance(span);
+			scanned += span;
 		}
 		scan_state.FinishIfExhausted();
 		scan_state.lookup_emits_blocks = result_count * 32 >= vector_count;
