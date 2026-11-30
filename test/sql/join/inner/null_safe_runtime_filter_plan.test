@@ -27,24 +27,25 @@ SELECT count(*) FROM p JOIN b ON p.a IS NOT DISTINCT FROM b.b;
 statement ok
 SET dynamic_or_filter_threshold=0;
 
+# build keys too far apart for a prefix-range filter, which a join with two equality conditions could otherwise take
 statement ok
-INSERT INTO b VALUES (44,0);
+INSERT INTO b VALUES (50000000000,0);
 
 query II
 EXPLAIN ANALYZE SELECT count(*) FROM p JOIN b ON p.a IS NOT DISTINCT FROM b.b AND p.g=b.g;
 ----
-analyzed_plan	<REGEX>:(?s).*Dynamic Filters:.*a IS NULL.*a >= 42.*a IS NULL.*a <= 44.*
+analyzed_plan	<REGEX>:(?s).*Dynamic Filters:.*a IS NULL.*a >= 42.*a IS NULL.*a <= 50000000000.*
 
 query I
 SELECT count(*) FROM p JOIN b ON p.a IS NOT DISTINCT FROM b.b AND p.g=b.g;
 ----
-3
+2
 
 statement ok
 SET dynamic_or_filter_threshold=50;
 
 statement ok
-UPDATE b SET b=44444 WHERE b=44;
+UPDATE b SET b=44444 WHERE b=50000000000;
 
 query II
 EXPLAIN ANALYZE SELECT count(*) FROM p JOIN b ON p.a IS NOT DISTINCT FROM b.b AND p.g=b.g;

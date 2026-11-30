@@ -634,7 +634,9 @@ private:
 	//! Whether finalize should build the bloom filter from the materialized build side
 	bool should_build_bloom_filter = false;
 
+	//! The prefix-range filter over the build keys of one equality condition, and that condition
 	unique_ptr<PrefixRangeFilter> prefix_range_filter;
+	idx_t prefix_range_condition = 0;
 	bool should_build_prefix_range_filter = false;
 	shared_ptr<ExecutionRuntimeFilterIdentity> runtime_filter_identity;
 
@@ -748,8 +750,10 @@ public:
 		return bloom_filter && bloom_filter->IsSealed() && bloom_filter->IsUseful();
 	}
 
-	void SetPrefixRangeFilter(unique_ptr<PrefixRangeFilter> filter) {
+	void SetPrefixRangeFilter(unique_ptr<PrefixRangeFilter> filter, idx_t condition_idx) {
+		D_ASSERT(condition_idx < equality_predicates.size());
 		prefix_range_filter = std::move(filter);
+		prefix_range_condition = condition_idx;
 	}
 
 	void SetBuildPrefixRangeFilter() {
@@ -758,6 +762,10 @@ public:
 
 	optional_ptr<PrefixRangeFilter> GetPrefixRangeFilter() {
 		return prefix_range_filter;
+	}
+
+	idx_t GetPrefixRangeCondition() const {
+		return prefix_range_condition;
 	}
 
 	const shared_ptr<ExecutionRuntimeFilterIdentity> &GetRuntimeFilterIdentity() const {

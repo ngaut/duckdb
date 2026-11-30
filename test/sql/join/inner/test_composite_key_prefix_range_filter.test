@@ -1,0 +1,87 @@
+# name: test/sql/join/inner/test_composite_key_prefix_range_filter.test
+# description: Joins on several equality keys push a prefix-range filter over the build keys of one of them
+# group: [inner]
+
+# A probe row whose key of any equality condition misses that condition's build keys cannot match, so the join filters
+# the probe scan by the build keys of the condition that spans the widest range. Every join returns what it returns
+# without join filter pushdown, on the native operators and the JIT.
+
+statement ok
+SET threads=1;
+
+statement ok
+CREATE TABLE probe AS
+SELECT i AS id, (hash(i) % 200000)::BIGINT AS pk, (hash(i * 3) % 100)::BIGINT AS sk, (hash(i * 7) % 1000)::INTEGER AS v,
+       CASE WHEN i % 97 = 0 THEN NULL ELSE (hash(i) % 200000)::BIGINT END AS npk
+FROM range(500000) r(i);
+
+statement ok
+CREATE TABLE build AS
+SELECT (i * 37)::BIGINT AS pk, (i % 100)::BIGINT AS sk, (i % 1000)::INTEGER AS lo
+FROM range(4000) r(i);
+
+statement ok
+CREATE TABLE build_nulls AS
+SELECT CASE WHEN i % 50 = 0 THEN NULL ELSE (i * 37)::BIGINT END AS npk, (i % 100)::BIGINT AS sk
+FROM range(4000) r(i);
+
+statement ok
+CREATE VIEW joins AS
+SELECT 'inner' AS q, count(*) AS n, sum(hash(p.id)) AS h FROM probe p JOIN build b ON p.pk = b.pk AND p.sk = b.sk
+UNION ALL
+SELECT 'inner_second', count(*), sum(hash(p.id)) FROM probe p JOIN build b ON p.sk = b.sk AND p.pk = b.pk
+UNION ALL
+SELECT 'residual', count(*), sum(hash(p.id)) FROM probe p JOIN build b ON p.pk = b.pk AND p.sk = b.sk AND p.v >= b.lo
+UNION ALL
+SELECT 'null_safe', count(*), sum(hash(p.id)) FROM probe p JOIN build_nulls b
+    ON p.npk IS NOT DISTINCT FROM b.npk AND p.sk = b.sk
+UNION ALL
+SELECT 'null_safe_nulls', count(*), sum(hash(p.id)) FROM probe p JOIN build_nulls b
+    ON p.npk IS NOT DISTINCT FROM b.npk AND p.sk = b.sk WHERE p.npk IS NULL
+UNION ALL
+SELECT 'semi', count(*), sum(hash(p.id)) FROM probe p SEMI JOIN build b ON p.pk = b.pk AND p.sk = b.sk
+UNION ALL
+SELECT 'right', count(*), sum(hash(p.id)) + sum(hash(b.pk)) FROM probe p RIGHT JOIN build b ON p.pk = b.pk AND p.sk = b.sk
+
+statement ok
+SET disabled_optimizers='join_filter_pushdown';
+
+statement ok
+CREATE TABLE expected AS SELECT * FROM joins
+
+statement ok
+RESET disabled_optimizers;
+
+# the joins match rows, NULL keys included
+query I
+SELECT count(*) FROM expected WHERE n > 0 AND q <> 'right'
+----
+6
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM probe p JOIN build b ON p.pk = b.pk AND p.sk = b.sk;
+----
+analyzed_plan	<REGEX>:(?s).*Dynamic Filters:.*pk IN PRF.*
+
+# the wide key is the second condition: the filter holds the build keys of the second key column
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM probe p JOIN build b ON p.sk = b.sk AND p.pk = b.pk;
+----
+analyzed_plan	<REGEX>:(?s).*Dynamic Filters:.*pk IN PRF.*
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM probe p JOIN build_nulls b ON p.npk IS NOT DISTINCT FROM b.npk AND p.sk = b.sk;
+----
+analyzed_plan	<REGEX>:(?s).*Dynamic Filters:.*npk IN PRF.*
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}';
+
+query I
+SELECT count(*) FROM (SELECT * FROM joins EXCEPT SELECT * FROM expected)
+----
+0
+
+endloop

@@ -2273,34 +2273,33 @@ bool JoinFilterPushdownInfo::CanUseInFilter(const ClientContext &context, option
 	       (cmp == ExpressionType::COMPARE_EQUAL || cmp == ExpressionType::COMPARE_NOT_DISTINCT_FROM);
 }
 
+static bool IsEqualityComparison(ExpressionType cmp) {
+	return cmp == ExpressionType::COMPARE_EQUAL || cmp == ExpressionType::COMPARE_NOT_DISTINCT_FROM;
+}
+
 bool JoinFilterPushdownInfo::CanUseBloomFilter(const JoinFilterPushdownFilter &info, const ClientContext &context,
                                                const PhysicalComparisonJoin &op, const ExpressionType &cmp,
                                                optional_ptr<JoinHashTable> ht) const {
-	if (!ht) {
+	if (!ht || !IsEqualityComparison(cmp)) {
 		return false;
 	}
-
-	// bf is only supported for equality conditions
-	if (cmp != ExpressionType::COMPARE_EQUAL && cmp != ExpressionType::COMPARE_NOT_DISTINCT_FROM) {
-		return false;
-	}
-
-	// and only if there is exactly one equality condition
-	// as the Filter API only allows single-column filters so far
+	// the bloom filter hashes all equality keys together, and a table filter tests one column
 	idx_t equality_column_count = 0;
 	for (auto &cond : ht->conditions) {
-		const auto cond_cmp = cond.GetComparisonType();
-		if (cond_cmp == ExpressionType::COMPARE_EQUAL || cond_cmp == ExpressionType::COMPARE_NOT_DISTINCT_FROM) {
-			equality_column_count++;
-		}
+		equality_column_count += IsEqualityComparison(cond.GetComparisonType());
 	}
 	if (equality_column_count != 1) {
 		return false;
 	}
+	return BuildSidePaysForMembershipFilter(info, op, *ht);
+}
 
-	auto build_count = ht->Count();
+bool JoinFilterPushdownInfo::BuildSidePaysForMembershipFilter(const JoinFilterPushdownFilter &info,
+                                                              const PhysicalComparisonJoin &op,
+                                                              JoinHashTable &ht) const {
+	auto build_count = ht.Count();
 	if (build_count == 0) {
-		build_count = ht->GetSinkCollection().Count();
+		build_count = ht.GetSinkCollection().Count();
 	}
 	auto probe_cardinality = op.children[0].get().estimated_cardinality;
 	if (build_side_has_filter) {
@@ -2311,7 +2310,7 @@ bool JoinFilterPushdownInfo::CanUseBloomFilter(const JoinFilterPushdownFilter &i
 		return false;
 	}
 
-	// if we have a build side without a filter, only build the bloom filter if the ratio/size is small enough
+	// a build side without a filter only pays for a filter when the ratio/size is small enough
 	if (!build_side_has_filter && build_to_probe_ratio > NON_FILTERING_RATIO_THRESHOLD &&
 	    build_count > NON_FILTERING_BUILD_SIDE_THRESHOLD) {
 		return false;
@@ -2320,14 +2319,47 @@ bool JoinFilterPushdownInfo::CanUseBloomFilter(const JoinFilterPushdownFilter &i
 	return true;
 }
 
+//! A row whose key of any equality condition misses the build keys of that condition cannot match, so the prefix-range
+//! filter may hold the keys of any one equality condition, also of a join with several
 bool JoinFilterPushdownInfo::CanUsePrefixRangeFilter(const JoinFilterPushdownFilter &info, const ClientContext &context,
                                                      const PhysicalComparisonJoin &op, optional_ptr<JoinHashTable> ht,
-                                                     const ExpressionType &cmp) const {
-	if (!CanUseBloomFilter(info, context, op, cmp, ht)) {
+                                                     const ExpressionType &cmp, idx_t condition_idx) const {
+	if (!ht || !IsEqualityComparison(cmp) || !BuildSidePaysForMembershipFilter(info, op, *ht)) {
 		return false;
 	}
-	const auto &key_type = ht->conditions[0].GetLHS().GetReturnType();
-	return PrefixRangeFilter::SupportedType(key_type);
+	return PrefixRangeFilter::SupportedType(ht->conditions[condition_idx].GetLHS().GetReturnType());
+}
+
+//! A hash table has one prefix-range filter. Of several equality conditions, the one whose build keys span the widest
+//! range admits the smallest share of the probe keys, as every condition has as many build keys at most as the build
+//! side has rows. A filter the hash table already holds keeps its condition.
+optional_idx JoinFilterPushdownInfo::ChoosePrefixRangeCondition(const PhysicalComparisonJoin &op,
+                                                                DataChunk &final_min_max, JoinHashTable &ht) const {
+	if (ht.GetPrefixRangeFilter()) {
+		return ht.GetPrefixRangeCondition();
+	}
+	optional_idx chosen;
+	uhugeint_t widest_span = 0;
+	for (auto &info : probe_info) {
+		for (auto &column : info.columns) {
+			const auto filter_idx = column.join_filter_idx;
+			const auto condition_idx = join_condition[filter_idx];
+			if (!IsEqualityComparison(op.conditions[condition_idx].GetComparisonType())) {
+				continue;
+			}
+			const auto min_val = final_min_max.data[filter_idx * 2].GetValue(0);
+			const auto max_val = final_min_max.data[filter_idx * 2 + 1].GetValue(0);
+			uhugeint_t span;
+			if (min_val.IsNull() || max_val.IsNull() || !PrefixRangeFilter::TryComputeSpan(min_val, max_val, span)) {
+				continue;
+			}
+			if (!chosen.IsValid() || span > widest_span) {
+				chosen = condition_idx;
+				widest_span = span;
+			}
+		}
+	}
+	return chosen;
 }
 
 static unique_ptr<ExpressionFilter> CreateSelectivityOptionalExpressionFilter(unique_ptr<Expression> child_expr,
@@ -2364,7 +2396,8 @@ void JoinFilterPushdownInfo::DeferRuntimeFilter(DeferredRuntimeFilterType type, 
                                                 const JoinFilterPushdownFilter &info,
                                                 const JoinFilterPushdownColumn &column, ProjectionIndex filter_col_idx,
                                                 JoinFilterGlobalState &gstate) const {
-	gstate.deferred_runtime_filters.push_back({type, &op, info.dynamic_filters, column, filter_col_idx});
+	gstate.deferred_runtime_filters.push_back(
+	    {type, &op, info.dynamic_filters, column, filter_col_idx, join_condition[column.join_filter_idx]});
 }
 
 bool JoinFilterPushdownInfo::TryRegisterPrefixRangeFilter(const JoinFilterPushdownFilter &info, ClientContext &context,
@@ -2373,13 +2406,15 @@ bool JoinFilterPushdownInfo::TryRegisterPrefixRangeFilter(const JoinFilterPushdo
                                                           ProjectionIndex filter_col_idx, const Value &min_val,
                                                           const Value &max_val, idx_t max_bits,
                                                           JoinFilterGlobalState &gstate) const {
+	const auto condition_idx = join_condition[column.join_filter_idx];
 	if (!ht.GetPrefixRangeFilter()) {
-		const auto key_type = ht.conditions[0].GetLHS().GetReturnType();
+		const auto key_type = ht.conditions[condition_idx].GetLHS().GetReturnType();
 		auto prefix_filter = PrefixRangeFilter::CreatePrefixRangeFilter(key_type);
 		prefix_filter->Initialize(context, ht.Count(), min_val, max_val, max_bits);
-		ht.SetPrefixRangeFilter(std::move(prefix_filter));
+		ht.SetPrefixRangeFilter(std::move(prefix_filter), condition_idx);
 		ht.SetBuildPrefixRangeFilter();
 	}
+	D_ASSERT(ht.GetPrefixRangeCondition() == condition_idx);
 
 	DeferRuntimeFilter(DeferredRuntimeFilterType::PREFIX_RANGE, op, info, column, filter_col_idx, gstate);
 	return true;
@@ -2443,11 +2478,12 @@ static const char *GetRuntimeFilterReconstructionModeName(JoinFilterPushdownMode
 
 static unique_ptr<Expression> CreateRuntimeFilterExpression(ClientContext &context, JoinHashTable &ht,
                                                             const DeferredRuntimeFilterPushdown &deferred) {
-	const auto key_name = ht.conditions[0].GetRHS().ToString();
-	const auto key_type = ht.conditions[0].GetLHS().GetReturnType();
+	const auto &condition = ht.conditions[deferred.condition_idx];
+	const auto key_name = condition.GetRHS().ToString();
+	const auto key_type = condition.GetLHS().GetReturnType();
 	auto filter_input_type = RuntimeFilterCastUtil::GetRuntimeFilterInputType(deferred.column, key_type);
 	auto input = CreateRuntimeFilterInputExpression(context, deferred.column, key_type);
-	const auto filters_null_values = !input.preserves_cast_errors && !ht.NullValuesAreEqual(0);
+	const auto filters_null_values = !input.preserves_cast_errors && !ht.NullValuesAreEqual(deferred.condition_idx);
 	vector<unique_ptr<Expression>> children;
 	children.push_back(std::move(input.expression));
 
@@ -2715,13 +2751,17 @@ unique_ptr<DataChunk> JoinFilterPushdownInfo::FinalizeFilters(ClientContext &con
 		return final_min_max; // There are no table sources in which we can push down filters
 	}
 
+	const auto prefix_range_condition =
+	    ht && allow_prefix_range_filters ? ChoosePrefixRangeCondition(op, *final_min_max, *ht) : optional_idx();
+
 	// create a filter for each column that reached a table scan
 	for (auto &info : probe_info) {
 		for (auto &pushdown_column : info.columns) {
 			auto filter_idx = pushdown_column.join_filter_idx;
 			D_ASSERT(filter_idx != DConstants::INVALID_INDEX);
 			D_ASSERT(filter_idx < join_condition.size());
-			const auto cmp = op.conditions[join_condition[filter_idx]].GetComparisonType();
+			const auto condition_idx = join_condition[filter_idx];
+			const auto cmp = op.conditions[condition_idx].GetComparisonType();
 			auto &filter_col_idx = pushdown_column.probe_column_index.column_index;
 			auto min_idx = filter_idx * 2;
 			auto max_idx = min_idx + 1;
@@ -2756,7 +2796,8 @@ unique_ptr<DataChunk> JoinFilterPushdownInfo::FinalizeFilters(ClientContext &con
 			    RuntimeFilterCastUtil::GetRuntimeFilterInputType(pushdown_column, condition_type);
 			bool can_emit_runtime_filters = pushdown_column.mode == JoinFilterPushdownMode::RECONSTRUCT_EXPRESSION;
 			if (can_emit_runtime_filters && ht) {
-				can_emit_runtime_filters = runtime_filter_input_type == ht->conditions[0].GetLHS().GetReturnType();
+				can_emit_runtime_filters =
+				    runtime_filter_input_type == ht->conditions[condition_idx].GetLHS().GetReturnType();
 			}
 
 			if (Value::NotDistinctFrom(min_val, max_val)) {
@@ -2782,8 +2823,10 @@ unique_ptr<DataChunk> JoinFilterPushdownInfo::FinalizeFilters(ClientContext &con
 				uhugeint_t span;
 				const auto can_compute_span =
 				    PrefixRangeFilter::TryComputeSpan(min_val_before_cast, max_val_before_cast, span);
-				const auto can_emit_prf = allow_prefix_range_filters && can_emit_runtime_filters && gstate &&
-				                          CanUsePrefixRangeFilter(info, context, op, ht, cmp) && can_compute_span;
+				const auto can_emit_prf =
+				    allow_prefix_range_filters && can_emit_runtime_filters && gstate &&
+				    prefix_range_condition.IsValid() && prefix_range_condition.GetIndex() == condition_idx &&
+				    CanUsePrefixRangeFilter(info, context, op, ht, cmp, condition_idx) && can_compute_span;
 
 				bool pushed_in_filter = false;
 				if (CanUseInFilter(context, ht, cmp)) {

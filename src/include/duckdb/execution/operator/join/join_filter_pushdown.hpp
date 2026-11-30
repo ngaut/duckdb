@@ -10,6 +10,7 @@
 
 #include "duckdb/common/constants.hpp"
 #include "duckdb/common/enums/join_type.hpp"
+#include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/projection_index.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/optimizer/runtime_filter_cast.hpp"
@@ -55,6 +56,8 @@ struct DeferredRuntimeFilterPushdown {
 	shared_ptr<DynamicTableFilterSet> dynamic_filters;
 	JoinFilterPushdownColumn column;
 	ProjectionIndex filter_col_idx;
+	//! The join condition whose build keys the filter holds
+	idx_t condition_idx = 0;
 };
 
 struct JoinFilterGlobalState {
@@ -134,12 +137,18 @@ private:
 	                                  idx_t max_bits, JoinFilterGlobalState &gstate) const;
 
 	bool CanUseInFilter(const ClientContext &context, optional_ptr<JoinHashTable> ht, const ExpressionType &cmp) const;
+	//! Whether the build side is small enough against the probe side for a membership filter to pay for itself
+	bool BuildSidePaysForMembershipFilter(const JoinFilterPushdownFilter &info, const PhysicalComparisonJoin &op,
+	                                      JoinHashTable &ht) const;
 	bool CanUseBloomFilter(const JoinFilterPushdownFilter &info, const ClientContext &context,
 	                       const PhysicalComparisonJoin &op, const ExpressionType &cmp,
 	                       optional_ptr<JoinHashTable> ht = nullptr) const;
 	bool CanUsePrefixRangeFilter(const JoinFilterPushdownFilter &info, const ClientContext &context,
 	                             const PhysicalComparisonJoin &op, optional_ptr<JoinHashTable> ht,
-	                             const ExpressionType &cmp) const;
+	                             const ExpressionType &cmp, idx_t condition_idx) const;
+	//! The equality condition whose build keys the hash table's prefix-range filter holds
+	optional_idx ChoosePrefixRangeCondition(const PhysicalComparisonJoin &op, DataChunk &final_min_max,
+	                                        JoinHashTable &ht) const;
 };
 
 } // namespace duckdb

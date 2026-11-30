@@ -601,9 +601,11 @@ bool JoinHashTable::GetExecutionHashJoinTableLayout(ExecutionHashJoinTableLayout
 		}
 	}
 	PrefixRangeLookupData prefix_lookup;
-	// the prefix-range filter is always keyed on the first join condition's type
-	if (prefix_range_filter && TypeIsInteger(condition_types[0].InternalType()) &&
+	// an exact prefix-range filter is the membership filter of the join keys when it holds the keys of the only
+	// equality condition; of a join with several, it is only necessary for a match
+	if (prefix_range_filter && equality_predicates.size() == 1 && TypeIsInteger(condition_types[0].InternalType()) &&
 	    prefix_range_filter->GetSignedLookupData(prefix_lookup) && prefix_lookup.shift == 0) {
+		D_ASSERT(prefix_range_condition == 0);
 		layout.exact_membership_filter_build_keys_unique = prefix_range_filter->DistinctCountUpperBound() == Count();
 		layout.exact_membership_filter = prefix_lookup;
 		layout.runtime_filter_identity = runtime_filter_identity;
@@ -1425,9 +1427,10 @@ void JoinHashTable::InsertPrefixRange(idx_t chunk_begin, idx_t chunk_end, Prefix
 void JoinHashTable::InsertPrefixRangeChunk(TupleDataChunkState &chunk_state, idx_t count,
                                            PrefixRangeFilter::BuildState &state, bool parallel) {
 	D_ASSERT(prefix_range_filter);
-	Vector build_keys(layout_ptr->GetTypes()[0], count);
+	// the build keys lead the row layout in condition order
+	Vector build_keys(layout_ptr->GetTypes()[prefix_range_condition], count);
 	auto &sel = *FlatVector::IncrementalSelectionVector();
-	data_collection->Gather(chunk_state.row_locations, sel, count, 0, build_keys, sel, nullptr);
+	data_collection->Gather(chunk_state.row_locations, sel, count, prefix_range_condition, build_keys, sel, nullptr);
 	FlatVector::SetSize(build_keys, count_t(count));
 	if (parallel) {
 		prefix_range_filter->InsertKeysParallel(build_keys, state);
