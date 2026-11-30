@@ -31,6 +31,9 @@ struct SljitExecutableRegionExpression {
 	SljitNativeRegionExpressionPlan plan;
 	vector<idx_t> input_source_indices;
 	vector<bool> input_source_not_null;
+	//! the input sources a typed tree reads only through IS [NOT] NULL: their NULLs leave a batch on the loops for rows
+	//! without NULLs (CollectSljitTypedExpressionTreeValidityOnlySources)
+	vector<bool> input_source_validity_only;
 	SljitCompiledFunction<SljitNativeVectorFunction> vector;
 	SljitCompiledFunction<SljitNativeVectorFunction> flat;
 	SljitCompiledFunction<SljitNativeVectorFunction> select;

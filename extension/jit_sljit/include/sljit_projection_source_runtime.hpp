@@ -444,6 +444,7 @@ static void SljitBuildBorrowedProjectionExpression(const SljitExecutableRegionEx
 	target.plan = source.plan.Copy(true, false);
 	target.input_source_indices = source.input_source_indices;
 	target.input_source_not_null = source.input_source_not_null;
+	target.input_source_validity_only = source.input_source_validity_only;
 	target.vector = source.vector;
 	target.flat = source.flat;
 	target.select = source.select;

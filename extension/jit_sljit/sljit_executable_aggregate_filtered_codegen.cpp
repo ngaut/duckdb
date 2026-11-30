@@ -50,6 +50,46 @@ static bool NormalizeSljitFilteredAggregatePayloadExpression(SljitExecutableRegi
 	return true;
 }
 
+//! SljitCombinedSourceFacts::validity_only_sources of a kernel whose predicate, payloads and typed group expressions
+//! read the combined sources. A COUNT(*) payload reads none; a payload that is no typed tree reads its source's values;
+//! a group expression that is no typed tree reads the group sources, numbered apart
+static vector<bool> SljitCollectValidityOnlySources(const ExecutionExpressionIR *predicate,
+                                                    const vector<SljitNativeRegionExpressionPlan> &payloads,
+                                                    const vector<ExecutionRegionAggregateInput> &aggregates,
+                                                    const vector<SljitNativeRegionExpressionPlan> &group_expressions,
+                                                    idx_t source_count) {
+	D_ASSERT(payloads.size() == aggregates.size());
+	vector<reference<const ExecutionExpressionIR>> expressions;
+	vector<idx_t> value_sources;
+	if (predicate) {
+		expressions.push_back(*predicate);
+	}
+	for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
+		auto &payload = payloads[payload_idx];
+		if (aggregates[payload_idx].primitive_update_kind == AggregatePrimitiveUpdateKind::COUNT_STAR) {
+			continue;
+		}
+		if (payload.kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE && payload.expression_tree) {
+			expressions.push_back(*payload.expression_tree);
+		} else {
+			value_sources.push_back(payload.source_index);
+		}
+	}
+	for (auto &group_expression : group_expressions) {
+		if (group_expression.kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE &&
+		    group_expression.expression_tree) {
+			expressions.push_back(*group_expression.expression_tree);
+		}
+	}
+	auto result = CollectSljitTypedExpressionTreeValidityOnlySources(expressions, source_count);
+	for (auto source_index : value_sources) {
+		if (source_index < source_count) {
+			result[source_index] = false;
+		}
+	}
+	return result;
+}
+
 static bool NormalizeSljitFilteredPerfectHashAggregatePayloadExpression(SljitExecutableRegionExpression &payload,
                                                                         vector<idx_t> &local_sources) {
 	if (payload.plan.kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE && payload.plan.expression_tree) {
@@ -153,7 +193,8 @@ static bool SljitTryBuildUngroupedFilteredAggregateKernel(const SljitExecutableR
 			kernel.source_facts.compare_only_sources[source_index] = true;
 		}
 		kernel.source_facts.validity_only_sources =
-		    CollectSljitTypedExpressionTreeValidityOnlySources(expressions, combined_sources.size());
+		    SljitCollectValidityOnlySources(kernel.filter.plan.expression_tree.get(), codegen_payloads,
+		                                    aggregate_update.plan.sink_info.aggregates, {}, combined_sources.size());
 	}
 	SljitNativeAggregateUpdateFunction function = nullptr;
 	string filtered_error;
@@ -265,6 +306,10 @@ bool SljitTryBuildFilteredAggregateUpdate(SljitExecutableRegionOp &filter_op, Sl
 				group_expression.expression_tree_source_indices = combined_sources;
 			}
 		}
+
+		filtered_update.source_facts.validity_only_sources = SljitCollectValidityOnlySources(
+		    filtered_update.filter.plan.expression_tree.get(), codegen_payloads,
+		    aggregate_update.plan.sink_info.aggregates, codegen_group_expressions, combined_sources.size());
 
 		SljitNativeAggregateUpdateFunction function = nullptr;
 		SljitPerfectHashGroupWitness group_witness;

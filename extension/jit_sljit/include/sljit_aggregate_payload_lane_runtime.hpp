@@ -139,11 +139,15 @@ static void SljitPrepareFusedAggregatePayloadSources(DataChunk &input, const vec
                                                      const SelectionVector *execute_sel, idx_t count,
                                                      SljitSourceVectorScratch &payload_sources,
                                                      const char *out_of_range_message,
-                                                     const vector<bool> *source_not_null = nullptr) {
+                                                     const vector<bool> *source_not_null = nullptr,
+                                                     const SljitCombinedSourceFacts *source_facts = nullptr) {
 	for (idx_t source_idx = 0; source_idx < source_indices.size(); source_idx++) {
 		const auto known_not_null = source_not_null && SljitInputSourceKnownNotNull(*source_not_null, source_idx);
 		payload_sources.PrepareTypedExpressionSource(input, source_indices[source_idx], source_idx, execute_sel, count,
 		                                             out_of_range_message, known_not_null);
+	}
+	if (source_facts) {
+		payload_sources.SetValidityOnly(source_facts->validity_only_sources);
 	}
 }
 

@@ -3,8 +3,9 @@
 # group: [jit]
 
 # IS NULL and IS NOT NULL of a column the aggregate reads nowhere else, over NULLs at random, in runs, in every row or in
-# none, combined with other predicates, after a scan filter that selects rows, and beside a column that is also read for
-# its values all give the native results.
+# none, combined with other predicates, after a scan filter that selects rows, in ungrouped and grouped aggregates (whose
+# compressed group keys read sources numbered apart), and beside a column that is also read for its values all give the
+# native results.
 
 require jit_sljit
 
@@ -59,8 +60,31 @@ UNION ALL
 SELECT 'selected', count(*), sum(v) FROM nulls WHERE g = 3 AND sparse_nulls IS NOT NULL AND k < 7000
 UNION ALL
 SELECT 'also_values', count(*), sum(sparse_nulls) FROM nulls WHERE sparse_nulls IS NOT NULL AND k < 5000
+UNION ALL
+SELECT 'values_beside', count(sparse_nulls), sum(sparse_nulls) FROM nulls WHERE dense_nulls IS NULL AND k < 5000
+
+statement ok
+CREATE OR REPLACE TABLE g_{policy} AS
+SELECT 'grouped_not_null' AS q, g::BIGINT AS grp, count(*) AS a, sum(v)::HUGEINT AS b FROM nulls
+WHERE sparse_nulls IS NOT NULL AND k < 5000 GROUP BY g
+UNION ALL
+SELECT 'grouped_is_null', k % 3000, count(*), sum(v) FROM nulls WHERE dense_nulls IS NULL AND k < 5000 GROUP BY k % 3000
+UNION ALL
+SELECT 'grouped_values', g, count(*), sum(sparse_nulls) FROM nulls WHERE sparse_nulls IS NOT NULL AND k < 5000
+GROUP BY g
+UNION ALL
+SELECT 'grouped_key_tested', g, count(*), sum(v) FROM nulls WHERE run_nulls IS NOT NULL AND (k + g) % 2 = 0 GROUP BY g
+UNION ALL
+SELECT 'grouped_values_beside', g, count(sparse_nulls), sum(sparse_nulls) FROM nulls
+WHERE dense_nulls IS NULL AND k < 5000 GROUP BY g
 
 endloop
+
+query I
+SELECT count(*) FROM ((SELECT * FROM g_off EXCEPT ALL SELECT * FROM g_auto)
+                      UNION ALL (SELECT * FROM g_auto EXCEPT ALL SELECT * FROM g_off))
+----
+0
 
 query I
 SELECT count(*) FROM ((SELECT * FROM r_off EXCEPT ALL SELECT * FROM r_auto)

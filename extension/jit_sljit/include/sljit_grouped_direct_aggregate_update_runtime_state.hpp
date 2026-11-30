@@ -313,7 +313,8 @@ private:
 			    aggregate_op.AggregateUpdate().payload_descriptors,
 			    aggregate_op.AggregateUpdate().filtered_update.payload_source_layout,
 			    aggregate_op.AggregateUpdate().filtered_update.input_source_indices,
-			    aggregate_op.AggregateUpdate().filtered_update.input_source_not_null, *bound.payload_lanes,
+			    aggregate_op.AggregateUpdate().filtered_update.input_source_not_null,
+			    aggregate_op.AggregateUpdate().filtered_update.source_facts, *bound.payload_lanes,
 			    *bound.reduction_lanes, bound.grouped_state->perfect_hash_layout, input_chunk, nullptr,
 			    input_chunk.size(), *bound.payload_scratch);
 			RecordSljitRegionStageRuntime(runtime, primitive.aggregate_idx, aggregate_op.Kind(),

@@ -165,6 +165,7 @@ struct SljitExpressionAdapterScratch {
 			sources.PrepareTypedExpressionSource(input, input_index, source_idx, execute_sel, count,
 			                                     "SLJIT expression-tree source is out of range", known_not_null);
 		}
+		sources.SetValidityOnly(expr.input_source_validity_only);
 		source_can_have_null = sources.SourceCanHaveNull();
 		native_input.source_data_array = sources.DataArray();
 		native_input.source_sel_array = sources.SelectionArray();

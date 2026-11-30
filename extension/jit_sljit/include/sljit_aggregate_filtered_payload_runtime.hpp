@@ -106,9 +106,8 @@ static void SljitExecuteUngroupedCombinedSourceAggregateUpdate(
 	}
 	auto &payload_sources = adapter_scratch.payload_sources;
 	SljitPrepareFusedAggregatePayloadSources(input, source_indices, execute_sel, count, payload_sources,
-	                                         "SLJIT ungrouped aggregate kernel source is out of range",
-	                                         &compared_valid);
-	payload_sources.SetValidityOnly(source_facts.validity_only_sources);
+	                                         "SLJIT ungrouped aggregate kernel source is out of range", &compared_valid,
+	                                         &source_facts);
 
 	SljitNativeVectorInput native_input;
 	native_input.execute_sel = execute_sel ? execute_sel->data() : nullptr;

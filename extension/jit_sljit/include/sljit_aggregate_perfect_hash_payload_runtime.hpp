@@ -68,7 +68,7 @@ static void SljitExecuteFusedPerfectHashGroupedPrimitiveAggregatePayloadUpdate(
     const ExecutionRegionAggregateContract &contract,
     const vector<SljitAggregatePayloadDescriptor> &payload_descriptors,
     SljitAggregatePayloadSourceLayout payload_source_layout, const vector<idx_t> &combined_payload_sources,
-    const vector<bool> &combined_payload_source_not_null,
+    const vector<bool> &combined_payload_source_not_null, const SljitCombinedSourceFacts &combined_payload_source_facts,
     const vector<const ExecutionPrimitiveAggregateUpdateLane *> &lanes,
     const vector<SljitGroupedReductionLaneBinding> &reduction_lanes,
     const ExecutionPerfectAggregateStateAddressLayout &layout, DataChunk &input, const SelectionVector *execute_sel,
@@ -163,7 +163,7 @@ static void SljitExecuteFusedPerfectHashGroupedPrimitiveAggregatePayloadUpdate(
 	if (uses_combined_payload_sources) {
 		SljitPrepareFusedAggregatePayloadSources(input, combined_payload_sources, execute_sel, count, payload_sources,
 		                                         "SLJIT fused perfect-hash aggregate source is out of range",
-		                                         &combined_payload_source_not_null);
+		                                         &combined_payload_source_not_null, &combined_payload_source_facts);
 	}
 	for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
 		auto &descriptor = payload_descriptors[payload_idx];

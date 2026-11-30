@@ -6,6 +6,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "sljit_codegen_internal.hpp"
 #include "sljit_executable_expression_codegen.hpp"
 #include "sljit_native_plan.hpp"
 
@@ -210,6 +211,7 @@ static void PrepareExecutableRegionExpressionInputs(SljitExecutableRegionExpress
 	auto &semantic = expr.plan;
 	expr.input_source_indices.clear();
 	expr.input_source_not_null.clear();
+	expr.input_source_validity_only.clear();
 	switch (semantic.kind) {
 	case SljitNativeRegionExpressionKind::PREDICATE:
 		if (semantic.predicate) {
@@ -229,6 +231,10 @@ static void PrepareExecutableRegionExpressionInputs(SljitExecutableRegionExpress
 	case SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE:
 		expr.input_source_indices = semantic.expression_tree_source_indices;
 		PopulateSljitExecutableInputSourceFacts(expr.input_source_indices, expr.input_source_not_null, input_not_null);
+		if (semantic.expression_tree) {
+			expr.input_source_validity_only = CollectSljitTypedExpressionTreeValidityOnlySources(
+			    {*semantic.expression_tree}, expr.input_source_indices.size());
+		}
 		return;
 	default:
 		return;
