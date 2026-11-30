@@ -158,6 +158,16 @@ void EmitLoadSljitTypedExpressionTreeFastSourceIndex(struct sljit_compiler *comp
                                                      sljit_s32 target, SljitTypedExpressionTreeFastIndexMode index_mode,
                                                      const vector<SljitTypedExpressionTreeLoopHoist> *hoists);
 //! Jumps when the source's row, read as index_mode reads it, is NULL. Clobbers R0-R2.
+//! The source's validity bit at the row into R2: 1 where it holds a value, through R0 and R1
+void EmitSljitTypedExpressionTreeFastSourceValidBit(struct sljit_compiler *compiler, idx_t source_index,
+                                                    SljitTypedExpressionTreeFastIndexMode index_mode,
+                                                    const vector<SljitTypedExpressionTreeLoopHoist> *hoists);
+//! Per source, whether the expressions read it only as the operand of IS [NOT] NULL: its rows' validity, never their
+//! values. Such a source's NULLs need not send a row to a loop for rows with NULLs: IS [NOT] NULL reads its validity
+//! bit on every row
+vector<bool>
+CollectSljitTypedExpressionTreeValidityOnlySources(const vector<reference<const ExecutionExpressionIR>> &expressions,
+                                                   idx_t source_count);
 sljit_jump *EmitJumpIfSljitTypedExpressionTreeFastSourceNull(struct sljit_compiler *compiler, idx_t source_index,
                                                              SljitTypedExpressionTreeFastIndexMode index_mode,
                                                              const vector<SljitTypedExpressionTreeLoopHoist> *hoists);

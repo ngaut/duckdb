@@ -151,7 +151,7 @@ static void SljitExecuteFusedPrimitiveAggregatePayloadUpdate(
     vector<SljitExecutableRegionExpression> &payloads, SljitNativeAggregateUpdateFunction function,
     const vector<SljitAggregatePayloadDescriptor> &payload_descriptors,
     SljitAggregatePayloadSourceLayout payload_source_layout, const vector<idx_t> &combined_sources,
-    const vector<bool> &combined_source_not_null, const SljitStringCompareSources &combined_string_compares,
+    const vector<bool> &combined_source_not_null, const SljitCombinedSourceFacts &combined_source_facts,
     const vector<const ExecutionPrimitiveAggregateUpdateLane *> &lanes, DataChunk &input,
     const SelectionVector *execute_sel, idx_t count, SljitAggregatePayloadAdapterScratch &adapter_scratch) {
 	if (!function) {
@@ -162,7 +162,7 @@ static void SljitExecuteFusedPrimitiveAggregatePayloadUpdate(
 	}
 	if (payload_source_layout == SljitAggregatePayloadSourceLayout::FUSED_COMBINED) {
 		SljitExecuteUngroupedCombinedSourceAggregateUpdate(function, payloads, payload_descriptors, combined_sources,
-		                                                   combined_source_not_null, combined_string_compares, lanes,
+		                                                   combined_source_not_null, combined_source_facts, lanes,
 		                                                   input, execute_sel, count, adapter_scratch);
 		return;
 	}

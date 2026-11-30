@@ -162,6 +162,14 @@ void SljitSourceVectorScratch::Resize(idx_t source_count) {
 	data.assign(source_count, nullptr);
 	selections.assign(source_count, nullptr);
 	validity.assign(source_count, nullptr);
+	validity_only.assign(source_count, false);
+}
+
+void SljitSourceVectorScratch::SetValidityOnly(const vector<bool> &sources) {
+	D_ASSERT(sources.empty() || sources.size() == validity_only.size());
+	for (idx_t source_idx = 0; source_idx < sources.size(); source_idx++) {
+		validity_only[source_idx] = sources[source_idx];
+	}
 }
 
 idx_t SljitSourceVectorScratch::Count() const {
@@ -382,8 +390,8 @@ bool SljitSourceVectorScratch::HasAnySelection() const {
 }
 
 bool SljitSourceVectorScratch::AllValid() const {
-	for (auto source_validity : validity) {
-		if (source_validity) {
+	for (idx_t source_idx = 0; source_idx < validity.size(); source_idx++) {
+		if (validity[source_idx] && !validity_only[source_idx]) {
 			return false;
 		}
 	}

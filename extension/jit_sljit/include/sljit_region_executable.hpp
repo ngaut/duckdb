@@ -179,8 +179,9 @@ struct SljitStringCompareMatches {
 	bool compare_equal = true;
 };
 
-//! The string comparisons an ungrouped kernel over combined input sources computes once per dictionary entry
-struct SljitStringCompareSources {
+//! What an ungrouped kernel over combined input sources knows of how it reads each source: the string comparisons it
+//! computes once per dictionary entry, and the sources it reads only for their validity
+struct SljitCombinedSourceFacts {
 	//! numbered as the compiled kernel numbers SljitNativeVectorInput::string_matches
 	vector<SljitStringCompareMatches> compares;
 	//! the input sources the kernel reads only through compares whose NULL result decides as FALSE would: a batch with
@@ -189,6 +190,10 @@ struct SljitStringCompareSources {
 	//! The kernel runs rows with NULLs on its fast loops, which check each source a leaf reads: a compare_only source's
 	//! match results decide its NULL rows, so it keeps no validity
 	bool fast_null_rows = false;
+	//! the input sources the kernel reads only through IS [NOT] NULL, which reads their validity bits on every row:
+	//! their NULLs leave a batch on the loops for rows without NULLs
+	//! (CollectSljitTypedExpressionTreeValidityOnlySources)
+	vector<bool> validity_only_sources;
 };
 
 struct SljitExecutableFilteredAggregateUpdate {
@@ -196,7 +201,7 @@ struct SljitExecutableFilteredAggregateUpdate {
 	vector<SljitExecutableRegionExpression> payloads;
 	vector<idx_t> input_source_indices;
 	vector<bool> input_source_not_null;
-	SljitStringCompareSources string_compares;
+	SljitCombinedSourceFacts source_facts;
 	SljitCompiledFunction<SljitNativeAggregateUpdateFunction> compiled;
 	//! A perfect-hash kernel that leaves the groups it touches unmarked
 	SljitPerfectHashGroupWitness group_witness;
@@ -383,7 +388,7 @@ struct SljitExecutableAggregateUpdate {
 	vector<idx_t> combined_payload_source_indices;
 	vector<bool> combined_payload_source_not_null;
 	//! an ungrouped update's combined-source kernel: the string comparisons it reads per dictionary entry
-	SljitStringCompareSources combined_payload_string_compares;
+	SljitCombinedSourceFacts combined_payload_source_facts;
 	vector<bool> group_source_not_null;
 	vector<SljitExecutableIntegralGroupKeyRange> integral_group_key_ranges;
 	SljitExecutableFilteredAggregateUpdate filtered_update;

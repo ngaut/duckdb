@@ -144,20 +144,22 @@ static bool SljitTryBuildUngroupedFilteredAggregateKernel(const SljitExecutableR
 			SljitStringCompareMatches matches;
 			TryReadSljitTypedExpressionTreeStringCompareConstant(compare.get(), matches.source, matches.constant,
 			                                                     matches.compare_equal);
-			kernel.string_compares.compares.push_back(std::move(matches));
+			kernel.source_facts.compares.push_back(std::move(matches));
 		}
-		kernel.string_compares.compare_only_sources.assign(combined_sources.size(), false);
+		kernel.source_facts.compare_only_sources.assign(combined_sources.size(), false);
 		vector<reference<const ExecutionExpressionIR>> payload_expressions(expressions.begin() + 1, expressions.end());
 		for (auto source_index : CollectSljitTypedExpressionTreeStringCompareOnlySources(
 		         *kernel.filter.plan.expression_tree, payload_expressions)) {
-			kernel.string_compares.compare_only_sources[source_index] = true;
+			kernel.source_facts.compare_only_sources[source_index] = true;
 		}
+		kernel.source_facts.validity_only_sources =
+		    CollectSljitTypedExpressionTreeValidityOnlySources(expressions, combined_sources.size());
 	}
 	SljitNativeAggregateUpdateFunction function = nullptr;
 	string filtered_error;
 	auto code = BuildSljitNativeFilteredUngroupedFusedPrimitiveAggregateUpdate(
 	    *kernel.filter.plan.expression_tree, codegen_payloads, aggregate_update.plan.sink_info.aggregates, function,
-	    kernel.string_compares.fast_null_rows, filtered_error);
+	    kernel.source_facts.fast_null_rows, filtered_error);
 	auto compiled = SljitCompiledFunction<SljitNativeAggregateUpdateFunction>::TryCreate(std::move(code), function);
 	if (compiled.IsExecutable()) {
 		kernel.compiled = std::move(compiled);
@@ -326,7 +328,7 @@ bool SljitTryBuildUngroupedAggregateKernel(SljitExecutableAggregateUpdate &aggre
 	aggregate_update.payload_source_layout = SljitAggregatePayloadSourceLayout::FUSED_COMBINED;
 	aggregate_update.combined_payload_source_indices = std::move(kernel.input_source_indices);
 	aggregate_update.combined_payload_source_not_null = std::move(kernel.input_source_not_null);
-	aggregate_update.combined_payload_string_compares = std::move(kernel.string_compares);
+	aggregate_update.combined_payload_source_facts = std::move(kernel.source_facts);
 	return true;
 }
 

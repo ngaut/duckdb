@@ -485,6 +485,64 @@ sljit_jump *EmitJumpIfSljitTypedExpressionTreeFastSourceNull(struct sljit_compil
 	return source_is_null;
 }
 
+void EmitSljitTypedExpressionTreeFastSourceValidBit(struct sljit_compiler *compiler, idx_t source_index,
+                                                    SljitTypedExpressionTreeFastIndexMode index_mode,
+                                                    const vector<SljitTypedExpressionTreeLoopHoist> *hoists) {
+	// the index first: resolving a selection without a hoist clobbers R0. The validity array comes from the input, as a
+	// fast loop may hold a source data pointer in the layout's optional invariant register
+	EmitLoadSljitTypedExpressionTreeFastSourceIndex(compiler, source_index, SLJIT_R1, index_mode, hoists);
+	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
+	               offsetof(SljitNativeVectorInput, source_validity_array));
+	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0),
+	               NumericCast<sljit_sw>(source_index * sizeof(const validity_t *)));
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM, 1);
+	auto source_all_valid = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
+	sljit_emit_op2(compiler, SLJIT_LSHR, SLJIT_R2, 0, SLJIT_R1, 0, SLJIT_IMM, 6);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_MEM2(SLJIT_R0, SLJIT_R2), 3);
+	sljit_emit_op2(compiler, SLJIT_MLSHR, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_R1, 0);
+	sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_IMM, 1);
+	sljit_set_label(source_all_valid, sljit_emit_label(compiler));
+}
+
+static void CollectSljitTypedExpressionTreeValidityReads(const ExecutionExpressionIR &node, vector<idx_t> &validity,
+                                                         vector<idx_t> &values) {
+	if (node.kind == ExecutionExpressionIRKind::UNARY && node.left &&
+	    (node.unary_op == ExecutionExpressionUnaryOp::IS_NULL ||
+	     node.unary_op == ExecutionExpressionUnaryOp::IS_NOT_NULL) &&
+	    node.left->kind == ExecutionExpressionIRKind::REFERENCE) {
+		validity.push_back(node.left->ref_index);
+		return;
+	}
+	if (node.kind == ExecutionExpressionIRKind::REFERENCE) {
+		values.push_back(node.ref_index);
+		return;
+	}
+	for (auto &child : node.children) {
+		CollectSljitTypedExpressionTreeValidityReads(*child, validity, values);
+	}
+	for (auto child : {node.left.get(), node.right.get(), node.else_node.get()}) {
+		if (child) {
+			CollectSljitTypedExpressionTreeValidityReads(*child, validity, values);
+		}
+	}
+}
+
+vector<bool>
+CollectSljitTypedExpressionTreeValidityOnlySources(const vector<reference<const ExecutionExpressionIR>> &expressions,
+                                                   idx_t source_count) {
+	vector<idx_t> validity;
+	vector<idx_t> values;
+	for (auto &expression : expressions) {
+		CollectSljitTypedExpressionTreeValidityReads(expression.get(), validity, values);
+	}
+	vector<bool> result(source_count, false);
+	for (auto source_index : validity) {
+		D_ASSERT(source_index < source_count);
+		result[source_index] = std::find(values.begin(), values.end(), source_index) == values.end();
+	}
+	return result;
+}
+
 void SetSljitJumpLabels(const vector<sljit_jump *> &jumps, sljit_label *label) {
 	for (auto jump : jumps) {
 		sljit_set_label(jump, label);

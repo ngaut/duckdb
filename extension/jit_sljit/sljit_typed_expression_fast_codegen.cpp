@@ -253,15 +253,22 @@ static void EmitSljitTypedExpressionTreeFastUnaryReg(struct sljit_compiler *comp
 	D_ASSERT(node.left);
 	switch (node.unary_op) {
 	case ExecutionExpressionUnaryOp::IS_NULL:
+	case ExecutionExpressionUnaryOp::IS_NOT_NULL: {
+		const bool is_null = node.unary_op == ExecutionExpressionUnaryOp::IS_NULL;
+		if (node.left->kind == ExecutionExpressionIRKind::REFERENCE) {
+			// a source's validity bit, which a source read only here keeps on rows the loop otherwise takes as valid
+			// (CollectSljitTypedExpressionTreeValidityOnlySources)
+			EmitSljitTypedExpressionTreeFastSourceValidBit(compiler, node.left->ref_index, index_mode, data_hoists);
+			if (is_null) {
+				sljit_emit_op2(compiler, SLJIT_XOR, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_IMM, 1);
+			}
+			return;
+		}
 		EmitSljitTypedExpressionTreeFastValueRegInternal(compiler, *node.left, spill_index, overflows, index_mode,
 		                                                 data_hoists);
-		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM, 0);
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM, is_null ? 0 : 1);
 		return;
-	case ExecutionExpressionUnaryOp::IS_NOT_NULL:
-		EmitSljitTypedExpressionTreeFastValueRegInternal(compiler, *node.left, spill_index, overflows, index_mode,
-		                                                 data_hoists);
-		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM, 1);
-		return;
+	}
 	case ExecutionExpressionUnaryOp::NOT:
 		EmitSljitTypedExpressionTreeFastValueRegInternal(compiler, *node.left, spill_index, overflows, index_mode,
 		                                                 data_hoists);

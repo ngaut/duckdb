@@ -197,7 +197,7 @@ SljitExecuteBoundUngroupedPrimitiveAggregateUpdate(ExecutionRegionRuntime &runti
 			    op.AggregateUpdate().payload_descriptors, op.AggregateUpdate().payload_source_layout,
 			    op.AggregateUpdate().combined_payload_source_indices,
 			    op.AggregateUpdate().combined_payload_source_not_null,
-			    op.AggregateUpdate().combined_payload_string_compares, payload_lanes, input, execute_sel, count,
+			    op.AggregateUpdate().combined_payload_source_facts, payload_lanes, input, execute_sel, count,
 			    payload_scratch);
 		}
 		if (trace_runtime) {

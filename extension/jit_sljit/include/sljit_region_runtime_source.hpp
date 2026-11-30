@@ -64,6 +64,8 @@ public:
 	bool HasCommonSelection() const;
 	bool AllSelectionsPresent() const;
 	bool HasAnySelection() const;
+	//! Sources whose NULLs the shape tests skip: the kernel reads only their validity bits (validity is kept)
+	void SetValidityOnly(const vector<bool> &sources);
 	bool AllValid() const;
 	bool SourceCanHaveNull() const;
 	bool FlatNoSelection(const SelectionVector *execute_sel) const;
@@ -78,6 +80,7 @@ private:
 	vector<const_data_ptr_t> data;
 	vector<const sel_t *> selections;
 	vector<const validity_t *> validity;
+	vector<bool> validity_only;
 };
 
 } // namespace duckdb

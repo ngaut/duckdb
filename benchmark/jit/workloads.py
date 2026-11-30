@@ -709,6 +709,12 @@ ENCODINGS_QUERIES = {
         "SELECT g, sum(rv), count(*) FROM __jit_encodings_facts WHERE rd > 5000 GROUP BY g",
         {1: True, 4: True},
     ),
+    # a column read only through IS NOT NULL beside a predicate that keeps half the rows at random: its NULLs leave the
+    # rows on the loops without NULLs
+    "validity_only_filter_sums": (
+        "SELECT sum(price), count(*) FROM __jit_encodings_facts WHERE n IS NOT NULL AND rd > 5000",
+        {1: True, 4: True},
+    ),
     # a perfect hash aggregate over an expression key of 16 bits
     "expression_key_groups": (
         "SELECT id % 50000 AS gg, sum(id) FROM __jit_encodings_facts GROUP BY gg",
@@ -778,6 +784,7 @@ ENCODINGS_THRESHOLDS = {
     "aggregate_filter_sums": ({1: 1.06, 4: 1.08}, {1: 225_800_000, 4: 228_400_000}),
     "aggregate_filter_random_groups": ({1: 1.32, 4: 1.33}, {1: 457_400_000, 4: 460_900_000}),
     "aggregate_filter_random_sums": ({1: 0.93, 4: 0.93}, {1: 225_100_000, 4: 227_100_000}),
+    "validity_only_filter_sums": ({1: 1.23, 4: 1.07}, {1: 371_500_000, 4: 376_200_000}),
     "random_filter_groups": ({1: 1.39, 4: 1.39}, {1: 484_900_000, 4: 488_800_000}),
     "random_filter_distinct": ({1: 1.15, 4: 0.89}, {1: 333_300_000, 4: 437_700_000}),
     "random_filter_sums": ({1: 1.21, 4: 1.17}, {1: 284_300_000, 4: 286_500_000}),

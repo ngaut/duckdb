@@ -53,7 +53,7 @@ static const uint8_t *SljitStringCompareDictionaryMatches(const Vector &source, 
 static void SljitExecuteUngroupedCombinedSourceAggregateUpdate(
     SljitNativeAggregateUpdateFunction function, const vector<SljitExecutableRegionExpression> &payloads,
     const vector<SljitAggregatePayloadDescriptor> &payload_descriptors, const vector<idx_t> &source_indices,
-    const vector<bool> &source_not_null, const SljitStringCompareSources &string_compares,
+    const vector<bool> &source_not_null, const SljitCombinedSourceFacts &source_facts,
     const vector<const ExecutionPrimitiveAggregateUpdateLane *> &lanes, DataChunk &input,
     const SelectionVector *execute_sel, idx_t count, SljitAggregatePayloadAdapterScratch &adapter_scratch) {
 	if (!function) {
@@ -96,7 +96,7 @@ static void SljitExecuteUngroupedCombinedSourceAggregateUpdate(
 	// look at its rows' validity: its NULL entries compare FALSE, which decides the filter as NULL would. It is
 	// prepared as valid, so its NULLs leave the batch on the fast path. Its validity is restored for the rows other
 	// sources' NULLs send to the generic path, unless the kernel runs those rows on its fast loops too.
-	auto &compare_only = string_compares.compare_only_sources;
+	auto &compare_only = source_facts.compare_only_sources;
 	auto &compared_valid = adapter_scratch.string_compared_valid_sources;
 	compared_valid = source_not_null;
 	for (idx_t source_idx = 0; source_idx < compare_only.size(); source_idx++) {
@@ -108,6 +108,7 @@ static void SljitExecuteUngroupedCombinedSourceAggregateUpdate(
 	SljitPrepareFusedAggregatePayloadSources(input, source_indices, execute_sel, count, payload_sources,
 	                                         "SLJIT ungrouped aggregate kernel source is out of range",
 	                                         &compared_valid);
+	payload_sources.SetValidityOnly(source_facts.validity_only_sources);
 
 	SljitNativeVectorInput native_input;
 	native_input.execute_sel = execute_sel ? execute_sel->data() : nullptr;
@@ -120,18 +121,18 @@ static void SljitExecuteUngroupedCombinedSourceAggregateUpdate(
 	native_input.expression_tree_logical_no_selection = !payload_sources.HasAnySelection();
 	native_input.expression_tree_logical_all_valid =
 	    native_input.expression_tree_logical_no_selection && native_input.expression_tree_all_valid;
-	if (!string_compares.compares.empty()) {
+	if (!source_facts.compares.empty()) {
 		auto &storage = adapter_scratch.string_match_storage;
 		auto &matches = adapter_scratch.string_matches;
-		storage.resize(string_compares.compares.size());
-		matches.resize(string_compares.compares.size());
+		storage.resize(source_facts.compares.size());
+		matches.resize(source_facts.compares.size());
 		for (idx_t compare_idx = 0; compare_idx < matches.size(); compare_idx++) {
-			auto &compare = string_compares.compares[compare_idx];
+			auto &compare = source_facts.compares[compare_idx];
 			auto &source = input.data[source_indices[compare.source]];
 			matches[compare_idx] = SljitStringCompareDictionaryMatches(
 			    source, payload_sources.DataArray()[compare.source], compare, count, storage[compare_idx]);
-			if (string_compares.fast_null_rows || compare.source >= compare_only.size() ||
-			    !compare_only[compare.source] || !SljitStringCompareHasDictionary(source, count)) {
+			if (source_facts.fast_null_rows || compare.source >= compare_only.size() || !compare_only[compare.source] ||
+			    !SljitStringCompareHasDictionary(source, count)) {
 				continue;
 			}
 			if (!matches[compare_idx]) {
@@ -161,7 +162,7 @@ SljitExecuteFilteredPrimitiveAggregateUpdate(SljitExecutableFilteredAggregateUpd
                                              SljitAggregatePayloadAdapterScratch &adapter_scratch) {
 	SljitExecuteUngroupedCombinedSourceAggregateUpdate(
 	    filtered_update.compiled.Function(), filtered_update.payloads, payload_descriptors,
-	    filtered_update.input_source_indices, filtered_update.input_source_not_null, filtered_update.string_compares,
+	    filtered_update.input_source_indices, filtered_update.input_source_not_null, filtered_update.source_facts,
 	    lanes, input, nullptr, count, adapter_scratch);
 }
 

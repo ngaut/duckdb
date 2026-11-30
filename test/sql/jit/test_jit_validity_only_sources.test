@@ -1,0 +1,71 @@
+# name: test/sql/jit/test_jit_validity_only_sources.test
+# description: A source a filtered aggregate reads only through IS [NOT] NULL keeps its rows on the loops without NULLs
+# group: [jit]
+
+# IS NULL and IS NOT NULL of a column the aggregate reads nowhere else, over NULLs at random, in runs, in every row or in
+# none, combined with other predicates, after a scan filter that selects rows, and beside a column that is also read for
+# its values all give the native results.
+
+require jit_sljit
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+CREATE TABLE nulls AS
+SELECT i AS id,
+       (hash(i) % 10000)::INTEGER AS k,
+       ((hash(i * 3) % 2000000)::BIGINT - 1000000) AS v,
+       CASE WHEN hash(i * 7) % 10 = 0 THEN NULL ELSE (hash(i * 7) % 1000)::INTEGER END AS sparse_nulls,
+       CASE WHEN hash(i * 11) % 10 < 9 THEN NULL ELSE i END AS dense_nulls,
+       CASE WHEN (i // 5000) % 2 = 0 THEN NULL ELSE i END AS run_nulls,
+       NULL::INTEGER AS all_null,
+       i AS no_null,
+       (i % 16)::INTEGER AS g
+FROM range(300000) t(i)
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE OR REPLACE TABLE r_{policy} AS
+SELECT 'sparse_is_null' AS q, count(*) AS a, sum(v)::HUGEINT AS b FROM nulls WHERE sparse_nulls IS NULL AND k < 5000
+UNION ALL
+SELECT 'sparse_not_null', count(*), sum(v) FROM nulls WHERE sparse_nulls IS NOT NULL AND k < 5000
+UNION ALL
+SELECT 'dense_is_null', count(*), sum(v) FROM nulls WHERE dense_nulls IS NULL AND k < 5000
+UNION ALL
+SELECT 'run_not_null', count(*), sum(v) FROM nulls WHERE run_nulls IS NOT NULL AND k % 3 = 1
+UNION ALL
+SELECT 'all_null', count(*), sum(v) FROM nulls WHERE all_null IS NULL AND k < 5000
+UNION ALL
+SELECT 'no_null', count(*), sum(v) FROM nulls WHERE no_null IS NULL OR k < 100
+UNION ALL
+SELECT 'two_sources', count(*), sum(v) FROM nulls WHERE (sparse_nulls IS NULL) <> (dense_nulls IS NULL)
+UNION ALL
+SELECT 'selected', count(*), sum(v) FROM nulls WHERE g = 3 AND sparse_nulls IS NOT NULL AND k < 7000
+UNION ALL
+SELECT 'also_values', count(*), sum(sparse_nulls) FROM nulls WHERE sparse_nulls IS NOT NULL AND k < 5000
+
+endloop
+
+query I
+SELECT count(*) FROM ((SELECT * FROM r_off EXCEPT ALL SELECT * FROM r_auto)
+                      UNION ALL (SELECT * FROM r_auto EXCEPT ALL SELECT * FROM r_off))
+----
+0
+
+endloop
