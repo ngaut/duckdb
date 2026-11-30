@@ -16,9 +16,6 @@ static constexpr int64_t BASIS_POINT_SCALE = 10000;
 static constexpr int64_t NATIVE_JOIN_PROTOCOL_PENALTY = 720;
 static constexpr int64_t NATIVE_HASH_JOIN_BUILD_SINK_PROTOCOL_PENALTY = 720;
 static constexpr int64_t MATERIALIZING_NATIVE_PROTOCOL_STAGE_MULTIPLIER = 2;
-static constexpr idx_t LARGE_NATIVE_GROUPED_LOOKUP_INPUT_ROWS = 8 * 1024 * 1024;
-static constexpr idx_t MIN_NATIVE_GROUPED_LOOKUP_EXPRESSION_COST = 64;
-static constexpr idx_t MIN_GENERATED_GROUPED_UPDATE_EXPRESSION_COST = 40;
 static constexpr idx_t LARGE_UNKNOWN_OUTPUT_LOOKUP_SOURCE_ROWS = 4 * 1024 * 1024;
 //! Planning and compiling a region costs a few hundred microseconds, more than generated code saves on a source of
 //! fewer batches: filtered scans into grouped and ungrouped aggregates break even near 50-200K rows
@@ -86,20 +83,9 @@ static bool PhysicalRunnerHasGeneratedJoinGroupedFusionProof(const PhysicalRunne
 	       input.generated_stage_count > input.native_grouped_state_address_lookup_count * 2;
 }
 
-static bool PhysicalRunnerLargeLowWorkGroupedUpdate(const PhysicalRunnerCostInput &input) {
-	const auto has_amortization_proof = PhysicalRunnerHasGeneratedGroupedLookupReplacementProof(input) ||
-	                                    PhysicalRunnerHasGeneratedJoinGroupedFusionProof(input);
-	const auto has_native_grouped_lookup = input.native_grouped_state_address_lookup_count > 0;
-	const auto has_grouped_update = has_native_grouped_lookup || input.generated_grouped_aggregate_stage_count > 0;
-	const auto minimum_expression_cost = has_native_grouped_lookup ? MIN_NATIVE_GROUPED_LOOKUP_EXPRESSION_COST
-	                                                               : MIN_GENERATED_GROUPED_UPDATE_EXPRESSION_COST;
-	return has_grouped_update && input.source_contract_input_cardinality >= LARGE_NATIVE_GROUPED_LOOKUP_INPUT_ROWS &&
-	       input.expression_cost < minimum_expression_cost && !has_amortization_proof;
-}
-
 static bool PhysicalRunnerCanAmortizeNativeGroupedStateAddressLookup(const PhysicalRunnerCostInput &input) {
 	if (input.native_grouped_state_address_lookup_count == 0 || input.source_contract_input_cardinality == 0 ||
-	    input.generated_backend_stage_count == 0 || PhysicalRunnerLargeLowWorkGroupedUpdate(input)) {
+	    input.generated_backend_stage_count == 0) {
 		return false;
 	}
 	if (PhysicalRunnerHasEstimatedGroupedReduction(input)) {
@@ -264,9 +250,6 @@ static bool PhysicalRunnerMaterializationElisionBenefitCanPay(const PhysicalRunn
 	if (input.source_contract_output_cardinality_unknown) {
 		return false;
 	}
-	if (PhysicalRunnerLargeLowWorkGroupedUpdate(input)) {
-		return false;
-	}
 	return true;
 }
 
@@ -405,8 +388,7 @@ static PhysicalRunnerAdmissionClass PhysicalRunnerEvaluateAdmissionClass(const P
 		return PhysicalRunnerAdmissionClass::FULL_PIPELINE;
 	}
 	if (facts.native_operator_stage_count == 0) {
-		return facts.has_generated_compute_work && input.generated_stage_count > 0 &&
-		               axis.generated_stage_benefit > 0 && !PhysicalRunnerLargeLowWorkGroupedUpdate(input)
+		return facts.has_generated_compute_work && input.generated_stage_count > 0 && axis.generated_stage_benefit > 0
 		           ? PhysicalRunnerAdmissionClass::GENERATED
 		           : PhysicalRunnerAdmissionClass::NONE;
 	}
@@ -450,8 +432,7 @@ static void PhysicalRunnerBuildAccelerationBasis(const PhysicalRunnerCostInput &
 		                                string("admission_class:") +
 		                                    PhysicalRunnerAdmissionClassToString(admission.admission_class));
 	}
-	if (facts.has_generated_compute_work && input.generated_stage_count > 0 && axis.generated_stage_benefit > 0 &&
-	    !PhysicalRunnerLargeLowWorkGroupedUpdate(input)) {
+	if (facts.has_generated_compute_work && input.generated_stage_count > 0 && axis.generated_stage_benefit > 0) {
 		PhysicalRunnerAppendReasonToken(admission.acceleration_basis, "generated_stage_benefit");
 	}
 	if (facts.native_operator_stage_count > 0 && PhysicalRunnerNativeOperatorBenefitPays(input, axis, admission)) {
@@ -504,7 +485,7 @@ static void PhysicalRunnerComputeWorkComponents(const PhysicalRunnerCostInput &i
                                                 const PhysicalRunnerAdmission &admission,
                                                 PhysicalRunnerCostProfile &profile) {
 	const auto expression_cost = SaturatingCostCast(input.expression_cost);
-	if (facts.has_generated_compute_work && !PhysicalRunnerLargeLowWorkGroupedUpdate(input)) {
+	if (facts.has_generated_compute_work) {
 		profile.generated_expression_work = expression_cost;
 		const auto generated_stage_benefit = SaturatingCostCast(axis.generated_stage_benefit);
 		const auto generated_backend_stage_count = PhysicalRunnerCostedGeneratedBackendStageCount(input, axis);
