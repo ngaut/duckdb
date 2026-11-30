@@ -56,12 +56,13 @@ EmitSljitPerfectHashPredicateSkipJumps(const SljitPerfectHashFusedUpdateEmitCont
 	return result;
 }
 
-void EmitSljitPerfectHashFastPredicateValue(const SljitPerfectHashFusedUpdateEmitContext &context,
-                                            const vector<SljitTypedExpressionTreeLoopHoist> *predicate_data_hoists) {
-	D_ASSERT(context.predicate);
+void EmitSljitPerfectHashPredicateValue(const SljitPerfectHashFusedUpdateEmitContext &context, bool fast_path,
+                                        bool all_valid, bool no_source_selection,
+                                        const vector<SljitTypedExpressionTreeLoopHoist> *predicate_data_hoists) {
+	D_ASSERT(context.predicate && (fast_path || all_valid));
 	vector<sljit_jump *> predicate_null;
-	EmitSljitPerfectHashExpressionTreeValue(context, *context.predicate, true, true, false, predicate_data_hoists,
-	                                        predicate_null);
+	EmitSljitPerfectHashExpressionTreeValue(context, *context.predicate, fast_path, all_valid, no_source_selection,
+	                                        predicate_data_hoists, predicate_null);
 	D_ASSERT(predicate_null.empty());
 }
 
@@ -386,13 +387,15 @@ void EmitSljitPerfectHashPayloadUpdates(const SljitPerfectHashFusedUpdateEmitCon
 		if (is_sum) {
 			vector<sljit_jump *> payload_invalid;
 			if (payloads[payload_idx].kind == SljitNativeRegionExpressionKind::REFERENCE) {
+				const bool selected = !options.fast_path && !options.no_source_selection;
 				auto reference_invalid = EmitLoadFusedAggregateReferenceValue(
-				    compiler, payloads[payload_idx], false, false, SLJIT_S3, options.payload_data_hoists);
+				    compiler, payloads[payload_idx], selected, false, SLJIT_S3, options.payload_data_hoists);
 				D_ASSERT(!reference_invalid);
 				(void)reference_invalid;
 			} else {
-				EmitSljitPerfectHashExpressionTreeValue(context, *payloads[payload_idx].expression_tree, true, true,
-				                                        false, options.payload_data_hoists, payload_invalid);
+				EmitSljitPerfectHashExpressionTreeValue(
+				    context, *payloads[payload_idx].expression_tree, options.fast_path, options.all_valid,
+				    options.no_source_selection, options.payload_data_hoists, payload_invalid);
 			}
 			D_ASSERT(payload_invalid.empty());
 			sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_SP), guard);
@@ -414,7 +417,7 @@ void EmitSljitPerfectHashPayloadUpdates(const SljitPerfectHashFusedUpdateEmitCon
 		                                                            descriptor.state_value_offset, SLJIT_R2);
 	};
 	if (options.row_guarded) {
-		D_ASSERT(context.row_guard_offset >= 0 && options.fast_path && options.all_valid && !use_reduction);
+		D_ASSERT(context.row_guard_offset >= 0 && options.all_valid && !options.null_rows && !use_reduction);
 		for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
 			emit_row_guarded_update(payload_idx);
 		}

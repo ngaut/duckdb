@@ -3,10 +3,10 @@
 # group: [jit]
 
 # Predicates that keep rows at random, few rows or almost all of them, in ungrouped and grouped aggregates (whose groups
-# no row passes stay absent), batches whose sampled first rows keep all or none of them, AND, OR and NOT outcomes
-# folded without a branch, HUGEINT carries, counts of columns, DOUBLE sums over NaN, infinity and -0.0 and IEEE
-# arithmetic that overflows or divides by zero, and a conjunction whose later child throws on the rows an earlier child
-# rejects all give the native results.
+# no row passes stay absent, over all rows or the rows a scan filter selects), batches whose sampled first rows keep all
+# or none of them, AND, OR and NOT outcomes folded without a branch, HUGEINT carries, counts of columns, DOUBLE sums over
+# NaN, infinity and -0.0 and IEEE arithmetic that overflows or divides by zero, and a conjunction whose later child
+# throws on the rows an earlier child rejects all give the native results.
 
 require jit_sljit
 
@@ -79,6 +79,11 @@ UNION ALL
 SELECT 'wide_count', k % 3000, 0, count(*) FROM rows_at_random WHERE d > 9990 GROUP BY k % 3000
 UNION ALL
 SELECT 'sample_kept_all', g, sum(v), count(*) FROM rows_at_random WHERE id % 2048 < 256 OR k < 5000 GROUP BY g
+UNION ALL
+SELECT 'selected_rows', g, sum(v), count(*) FROM rows_at_random WHERE d > 3000 AND (k + g) % 2 = 0 GROUP BY g
+UNION ALL
+SELECT 'selected_wide', k % 3000, sum(v), count(*) FROM rows_at_random WHERE d > 3000 AND (k + g) % 2 = 0
+GROUP BY k % 3000
 
 endloop
 

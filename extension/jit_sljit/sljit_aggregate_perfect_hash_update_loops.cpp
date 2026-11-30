@@ -9,6 +9,8 @@
 
 #include "sljitLir.h"
 
+#include <functional>
+
 namespace duckdb {
 
 static sljit_s32 SljitPerfectHashGroupSelectionArrayBaseReg() {
@@ -36,6 +38,9 @@ struct SljitPerfectHashUpdateLoopOptions {
 	SljitPerfectHashGroupLookupOptions group_lookup;
 	bool load_common_selected_source_index = false;
 	SljitPerfectHashPayloadUpdateOptions payload_update;
+	//! the packed loop the rows run first where they branch on the predicate, leaving S1 at the first row it did not
+	//! take
+	std::function<void()> branching_prelude;
 };
 
 static void EmitSljitPerfectHashFastGroupDataArrayBase(struct sljit_compiler *compiler) {
@@ -63,18 +68,20 @@ static void EmitSljitPerfectHashRowUpdate(const SljitPerfectHashFusedUpdateEmitC
 	EmitSljitPerfectHashPayloadUpdates(context, updates);
 }
 
+//! Rows whose predicate and payloads read valid values update by the predicate's outcome where the plan allows it
+//! (SljitPerfectHashFusedUpdatePlan::row_guard_offset) and a batch's sample chooses it (SLJIT_PREDICATE_SAMPLE_ROWS)
+static bool SljitPerfectHashLoopGuardsRows(const SljitPerfectHashFusedUpdateEmitContext &context,
+                                           const SljitPerfectHashUpdateLoopOptions &options) {
+	return context.row_guard_offset >= 0 && context.predicate && options.all_valid &&
+	       options.payload_update.all_valid && !options.payload_update.null_rows;
+}
+
 static sljit_jump *EmitSljitPerfectHashUpdateLoop(const SljitPerfectHashFusedUpdateEmitContext &context,
                                                   const SljitPerfectHashUpdateLoopOptions &options) {
 	auto compiler = context.compiler;
 	if (options.reset_index) {
 		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_IMM, 0);
 	}
-	vector<sljit_jump *> done;
-	auto loop = EmitSljitRowLoopHead(compiler, done);
-	EmitLoadFusedAggregateExecuteIndex(compiler, options.direct_logical_index);
-	auto predicate_skip_jumps =
-	    EmitSljitPerfectHashPredicateSkipJumps(context, options.predicate_fast_path, options.all_valid,
-	                                           options.no_source_selection, options.predicate_data_hoists);
 	auto group_lookup = options.group_lookup;
 	group_lookup.expression_fast_path = options.payload_update.fast_path;
 	group_lookup.expression_all_valid = options.payload_update.all_valid;
@@ -83,16 +90,78 @@ static sljit_jump *EmitSljitPerfectHashUpdateLoop(const SljitPerfectHashFusedUpd
 	group_lookup.expression_no_source_selection =
 	    options.payload_update.no_source_selection && !options.load_common_selected_source_index;
 	group_lookup.expression_data_hoists = options.payload_update.payload_data_hoists;
-	if (options.load_fast_group_data_array_base) {
-		EmitSljitPerfectHashFastGroupDataArrayBase(compiler);
+	auto emit_row_start = [&]() {
+		EmitLoadFusedAggregateExecuteIndex(compiler, options.direct_logical_index);
+	};
+	auto emit_array_bases = [&]() {
+		if (options.load_fast_group_data_array_base) {
+			EmitSljitPerfectHashFastGroupDataArrayBase(compiler);
+		}
+		if (options.load_fast_group_dictionary_runtime_array_base) {
+			EmitSljitPerfectHashFastGroupDictionaryRuntimeArrayBase(compiler);
+		}
+	};
+	auto emit_predicate_value = [&]() {
+		EmitSljitPerfectHashPredicateValue(context, options.predicate_fast_path, options.all_valid,
+		                                   options.no_source_selection, options.predicate_data_hoists);
+	};
+	auto emit_branching_rows = [&]() {
+		if (options.branching_prelude) {
+			options.branching_prelude();
+		}
+		vector<sljit_jump *> done;
+		auto loop = EmitSljitRowLoopHead(compiler, done);
+		emit_row_start();
+		auto predicate_skip_jumps =
+		    EmitSljitPerfectHashPredicateSkipJumps(context, options.predicate_fast_path, options.all_valid,
+		                                           options.no_source_selection, options.predicate_data_hoists);
+		emit_array_bases();
+		EmitSljitPerfectHashRowUpdate(context, group_lookup, options.payload_update,
+		                              options.load_common_selected_source_index);
+		EmitSljitPerfectHashPredicateSkipLabel(compiler, predicate_skip_jumps);
+		return EmitSljitRowLoopLatchExit(compiler, loop, done);
+	};
+	if (!SljitPerfectHashLoopGuardsRows(context, options)) {
+		return emit_branching_rows();
 	}
-	if (options.load_fast_group_dictionary_runtime_array_base) {
-		EmitSljitPerfectHashFastGroupDictionaryRuntimeArrayBase(compiler);
-	}
-	EmitSljitPerfectHashRowUpdate(context, group_lookup, options.payload_update,
-	                              options.load_common_selected_source_index);
-	EmitSljitPerfectHashPredicateSkipLabel(compiler, predicate_skip_jumps);
-	return EmitSljitRowLoopLatchExit(compiler, loop, done);
+	// the batch's first rows count what the predicate keeps; then every row runs guarded, or branching on it
+	const auto guard_offset = context.row_guard_offset;
+	const auto kept_offset = guard_offset + NumericCast<sljit_sw>(sizeof(sljit_sw));
+	const auto count_offset = guard_offset + NumericCast<sljit_sw>(2 * sizeof(sljit_sw));
+	const auto start_offset = guard_offset + NumericCast<sljit_sw>(3 * sizeof(sljit_sw));
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), kept_offset, SLJIT_IMM, 0);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), count_offset, SLJIT_S2, 0);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), start_offset, SLJIT_S1, 0);
+	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, SLJIT_S1, 0, SLJIT_IMM, SLJIT_PREDICATE_SAMPLE_ROWS);
+	auto whole_batch = sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_R0, 0, SLJIT_S2, 0);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S2, 0, SLJIT_R0, 0);
+	sljit_set_label(whole_batch, sljit_emit_label(compiler));
+	vector<sljit_jump *> sample_done;
+	auto sample_loop = EmitSljitRowLoopHead(compiler, sample_done);
+	emit_row_start();
+	emit_predicate_value();
+	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_MEM1(SLJIT_SP), kept_offset, SLJIT_MEM1(SLJIT_SP), kept_offset, SLJIT_R2,
+	               0);
+	sljit_set_label(EmitSljitRowLoopLatchExit(compiler, sample_loop, sample_done), sljit_emit_label(compiler));
+	sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R0, 0, SLJIT_S1, 0, SLJIT_MEM1(SLJIT_SP), start_offset);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_MEM1(SLJIT_SP), start_offset);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S2, 0, SLJIT_MEM1(SLJIT_SP), count_offset);
+	auto branching = EmitSljitPredicateSampleBranchJumps(compiler, SLJIT_MEM1(SLJIT_SP), kept_offset, SLJIT_R0);
+
+	vector<sljit_jump *> guarded_exits;
+	auto guarded_loop = EmitSljitRowLoopHead(compiler, guarded_exits);
+	emit_row_start();
+	emit_predicate_value();
+	sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_MEM1(SLJIT_SP), guard_offset, SLJIT_IMM, 0, SLJIT_R2, 0);
+	emit_array_bases();
+	auto guarded_updates = options.payload_update;
+	guarded_updates.row_guarded = true;
+	EmitSljitPerfectHashRowUpdate(context, group_lookup, guarded_updates, options.load_common_selected_source_index);
+	vector<sljit_jump *> done {EmitSljitRowLoopLatchExit(compiler, guarded_loop, guarded_exits)};
+	SetSljitJumpLabels(branching, sljit_emit_label(compiler));
+	done.push_back(emit_branching_rows());
+	SetSljitJumpLabels(done, sljit_emit_label(compiler));
+	return sljit_emit_jump(compiler, SLJIT_JUMP);
 }
 
 static void EmitSljitPerfectHashFastSourceDataHoists(struct sljit_compiler *compiler,
@@ -189,90 +258,31 @@ static sljit_jump *EmitSljitPerfectHashFlatFastLoop(const SljitPerfectHashFusedU
                                                     const SljitPerfectHashFusedUpdatePlan &update_plan,
                                                     const vector<SljitTypedExpressionTreeLoopHoist> *fast_data_hoists) {
 	auto compiler = context.compiler;
-	auto direct_lookup =
+	SljitPerfectHashUpdateLoopOptions loop_options;
+	loop_options.direct_logical_index = true;
+	loop_options.predicate_fast_path = true;
+	loop_options.all_valid = true;
+	loop_options.predicate_data_hoists = fast_data_hoists;
+	loop_options.load_fast_group_data_array_base = update_plan.hoist_fast_group_data_array_base;
+	loop_options.group_lookup =
 	    SljitPerfectHashDirectGroupLookupOptions(context, update_plan.hoist_fast_group_data_array_base);
-	direct_lookup.table = update_plan.fast_table_registers;
-	EmitLoadSljitPerfectHashTableRegisters(compiler, direct_lookup.table, direct_lookup.group_marking);
-	auto fast_lookup = direct_lookup;
-	fast_lookup.expression_fast_path = true;
-	fast_lookup.expression_all_valid = true;
-	fast_lookup.expression_data_hoists = fast_data_hoists;
-	const auto fast_updates = SljitPerfectHashPayloadUpdateOptionsForLoop(true, true, false, fast_data_hoists);
-	auto emit_row_start = [&]() {
-		EmitLoadFusedAggregateExecuteIndex(compiler, true);
-	};
-	auto emit_predicate_value = [&]() {
-		EmitSljitPerfectHashFastPredicateValue(context, fast_data_hoists);
-	};
-	vector<sljit_jump *> guarded_done;
-	if (update_plan.row_guard_offset >= 0) {
-		// The batch's first rows count what the predicate keeps (SLJIT_PREDICATE_SAMPLE_ROWS); then every row runs
-		// guarded, or branching on the predicate behind the packed prelude
-		const auto guard_offset = update_plan.row_guard_offset;
-		const auto kept_offset = guard_offset + NumericCast<sljit_sw>(sizeof(sljit_sw));
-		const auto count_offset = guard_offset + NumericCast<sljit_sw>(2 * sizeof(sljit_sw));
-		const auto start_offset = guard_offset + NumericCast<sljit_sw>(3 * sizeof(sljit_sw));
-		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), kept_offset, SLJIT_IMM, 0);
-		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), count_offset, SLJIT_S2, 0);
-		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), start_offset, SLJIT_S1, 0);
-		sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, SLJIT_S1, 0, SLJIT_IMM, SLJIT_PREDICATE_SAMPLE_ROWS);
-		auto whole_batch = sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_R0, 0, SLJIT_S2, 0);
-		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S2, 0, SLJIT_R0, 0);
-		sljit_set_label(whole_batch, sljit_emit_label(compiler));
-		vector<sljit_jump *> sample_done;
-		auto sample_loop = EmitSljitRowLoopHead(compiler, sample_done);
-		emit_row_start();
-		emit_predicate_value();
-		sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_MEM1(SLJIT_SP), kept_offset, SLJIT_MEM1(SLJIT_SP), kept_offset,
-		               SLJIT_R2, 0);
-		auto sample_exit = EmitSljitRowLoopLatchExit(compiler, sample_loop, sample_done);
-		sljit_set_label(sample_exit, sljit_emit_label(compiler));
-		sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R0, 0, SLJIT_S1, 0, SLJIT_MEM1(SLJIT_SP), start_offset);
-		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_MEM1(SLJIT_SP), start_offset);
-		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S2, 0, SLJIT_MEM1(SLJIT_SP), count_offset);
-		auto branching = EmitSljitPredicateSampleBranchJumps(compiler, SLJIT_MEM1(SLJIT_SP), kept_offset, SLJIT_R0);
-
-		vector<sljit_jump *> guarded_exits;
-		auto guarded_loop = EmitSljitRowLoopHead(compiler, guarded_exits);
-		emit_row_start();
-		emit_predicate_value();
-		sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_MEM1(SLJIT_SP), guard_offset, SLJIT_IMM, 0, SLJIT_R2, 0);
-		if (update_plan.hoist_fast_group_data_array_base) {
-			EmitSljitPerfectHashFastGroupDataArrayBase(compiler);
-		}
-		auto guarded_updates = fast_updates;
-		guarded_updates.row_guarded = true;
-		EmitSljitPerfectHashRowUpdate(context, fast_lookup, guarded_updates, false);
-		guarded_done.push_back(EmitSljitRowLoopLatchExit(compiler, guarded_loop, guarded_exits));
-		SetSljitJumpLabels(branching, sljit_emit_label(compiler));
-	}
+	loop_options.group_lookup.table = update_plan.fast_table_registers;
+	loop_options.payload_update = SljitPerfectHashPayloadUpdateOptionsForLoop(true, true, false, fast_data_hoists);
+	EmitLoadSljitPerfectHashTableRegisters(compiler, loop_options.group_lookup.table,
+	                                       loop_options.group_lookup.group_marking);
 	if (update_plan.predicate_simd_plan.supported) {
-		EmitSljitTypedExpressionTreeSimdHybridFilterLoop(
-		    compiler, *context.predicate, update_plan.predicate_simd_plan, update_plan.predicate_simd_mask_offset,
-		    [&]() {
-			    EmitSljitPerfectHashSimdLaneRowUpdate(
-			        context, direct_lookup,
-			        SljitPerfectHashPayloadUpdateOptionsForLoop(true, true, false, fast_data_hoists), fast_data_hoists,
-			        update_plan.hoist_fast_group_data_array_base ? EmitSljitPerfectHashFastGroupDataArrayBase
-			                                                     : nullptr);
-		    });
+		loop_options.branching_prelude = [&]() {
+			EmitSljitTypedExpressionTreeSimdHybridFilterLoop(
+			    compiler, *context.predicate, update_plan.predicate_simd_plan, update_plan.predicate_simd_mask_offset,
+			    [&]() {
+				    EmitSljitPerfectHashSimdLaneRowUpdate(
+				        context, loop_options.group_lookup, loop_options.payload_update, fast_data_hoists,
+				        update_plan.hoist_fast_group_data_array_base ? EmitSljitPerfectHashFastGroupDataArrayBase
+				                                                     : nullptr);
+			    });
+		};
 	}
-	vector<sljit_jump *> fast_done;
-	auto fast_loop = EmitSljitRowLoopHead(compiler, fast_done);
-	emit_row_start();
-	auto predicate_skip_jumps = EmitSljitPerfectHashPredicateSkipJumps(context, true, true, false, fast_data_hoists);
-	if (update_plan.hoist_fast_group_data_array_base) {
-		EmitSljitPerfectHashFastGroupDataArrayBase(compiler);
-	}
-	EmitSljitPerfectHashRowUpdate(context, fast_lookup, fast_updates, false);
-	EmitSljitPerfectHashPredicateSkipLabel(compiler, predicate_skip_jumps);
-	auto branching_done = EmitSljitRowLoopLatchExit(compiler, fast_loop, fast_done);
-	if (guarded_done.empty()) {
-		return branching_done;
-	}
-	guarded_done.push_back(branching_done);
-	SetSljitJumpLabels(guarded_done, sljit_emit_label(compiler));
-	return sljit_emit_jump(compiler, SLJIT_JUMP);
+	return EmitSljitPerfectHashUpdateLoop(context, loop_options);
 }
 
 // Flat rows with valid group keys whose payload sources may be NULL. Group and state flags are set per row: a state

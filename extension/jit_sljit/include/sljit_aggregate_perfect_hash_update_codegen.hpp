@@ -142,9 +142,10 @@ vector<sljit_jump *>
 EmitSljitPerfectHashPredicateSkipJumps(const SljitPerfectHashFusedUpdateEmitContext &context, bool fast_path,
                                        bool all_valid, bool no_source_selection,
                                        const vector<SljitTypedExpressionTreeLoopHoist> *predicate_data_hoists);
-//! The predicate's outcome, 0 or 1, into R2 at a flat valid row
-void EmitSljitPerfectHashFastPredicateValue(const SljitPerfectHashFusedUpdateEmitContext &context,
-                                            const vector<SljitTypedExpressionTreeLoopHoist> *predicate_data_hoists);
+//! The predicate's outcome, 0 or 1, into R2 at a row whose sources are valid, read as the index flags say
+void EmitSljitPerfectHashPredicateValue(const SljitPerfectHashFusedUpdateEmitContext &context, bool fast_path,
+                                        bool all_valid, bool no_source_selection,
+                                        const vector<SljitTypedExpressionTreeLoopHoist> *predicate_data_hoists);
 void EmitSljitPerfectHashPredicateSkipLabel(struct sljit_compiler *compiler,
                                             const vector<sljit_jump *> &predicate_skip_jumps);
 void EmitLoadSljitCommonSelectedSourceIndex(struct sljit_compiler *compiler);
