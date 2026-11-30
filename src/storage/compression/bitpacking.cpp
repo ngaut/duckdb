@@ -1219,22 +1219,20 @@ static T_U BitpackingPackedValue(const_data_ptr_t algorithm_group_ptr, bitpackin
 	D_ASSERT(width <= sizeof(T) * 8);
 	D_ASSERT(group_offset < BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE);
 
-	const auto bit_offset = group_offset * width;
-	auto word_idx = bit_offset / 32;
-	auto word_offset = bit_offset % 32;
-	idx_t bits_read = 0;
-	uint64_t value_bits = 0;
-	while (bits_read < width) {
-		const auto word = Load<uint32_t>(algorithm_group_ptr + word_idx * sizeof(uint32_t));
-		const auto bits_available = 32 - word_offset;
-		const auto bits_to_read = MinValue<idx_t>(width - bits_read, bits_available);
-		const auto mask = bits_to_read == 32 ? NumericLimits<uint32_t>::Maximum() : (uint32_t(1) << bits_to_read) - 1;
-		value_bits |= static_cast<uint64_t>((word >> word_offset) & mask) << bits_read;
-		bits_read += bits_to_read;
-		word_idx++;
-		word_offset = 0;
-	}
-	return static_cast<T_U>(value_bits);
+	// a value spans at most three of the group's width words; an index past the last word reads the last word again,
+	// whose bits then lie above the value
+	const idx_t bit_offset = group_offset * width;
+	const idx_t word_idx = bit_offset / 32;
+	const idx_t word_offset = bit_offset % 32;
+	const idx_t last_word = width - 1U;
+	const auto word = [&](idx_t idx) {
+		return static_cast<uint64_t>(
+		    Load<uint32_t>(algorithm_group_ptr + MinValue<idx_t>(idx, last_word) * sizeof(uint32_t)));
+	};
+	const uint64_t low = (word(word_idx) | (word(word_idx + 1) << 32U)) >> word_offset;
+	// the third word starts at bit 64 - word_offset: two shifts keep a zero offset defined
+	const uint64_t high = (word(word_idx + 2) << 1U) << (63U - word_offset);
+	return static_cast<T_U>((low | high) & (NumericLimits<uint64_t>::Maximum() >> (64U - width)));
 }
 
 template <class T, class T_U = typename MakeUnsigned<T>::type>
