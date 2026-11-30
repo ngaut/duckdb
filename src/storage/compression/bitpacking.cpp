@@ -32,10 +32,6 @@ namespace duckdb {
 
 constexpr const idx_t BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
 static constexpr const idx_t BITPACKING_METADATA_GROUP_SIZE = STANDARD_VECTOR_SIZE > 512 ? STANDARD_VECTOR_SIZE : 2048;
-//! Scan tuning limit in values, independent of the on-disk algorithm group size.
-static constexpr idx_t BITPACKING_SCAN_BATCH_SIZE = 128;
-static_assert(BITPACKING_SCAN_BATCH_SIZE % BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE == 0,
-              "Bitpacking scan batches must contain complete algorithm groups");
 
 typedef struct {
 	BitpackingMode mode;
@@ -674,19 +670,6 @@ void BitpackingFinalizeCompress(CompressionState &state_p) {
 //===--------------------------------------------------------------------===//
 // Scan
 //===--------------------------------------------------------------------===//
-template <class T, class T_U = typename MakeUnsigned<T>::type>
-static void ApplyFrameOfReference(unsafe_array_ptr<T> values, T frame_of_reference) {
-	if (!frame_of_reference) {
-		return;
-	}
-
-	// The frame of reference is read from disk, so add it with defined wrapping for every T value.
-	auto unsigned_values = reinterpret_cast<T_U *>(values.data());
-	for (idx_t i = 0; i < values.size(); i++) {
-		unsigned_values[i] += static_cast<T_U>(frame_of_reference);
-	}
-}
-
 // Based on https://github.com/lemire/FastPFor (Apache License 2.0)
 template <class T, class T_U = typename MakeUnsigned<T>::type>
 static T DeltaDecode(unsafe_array_ptr<T> values, T previous_value) {
@@ -711,6 +694,20 @@ static T DeltaDecode(unsafe_array_ptr<T> values, T previous_value) {
 	}
 
 	return values[count - 1];
+}
+
+//! The value a delta decode of the values ends with: the preceding value plus every delta
+template <class T, class T_U = typename MakeUnsigned<T>::type>
+static T DeltaSum(unsafe_array_ptr<T> values, T previous_value) {
+	// Use unsigned arithmetic to avoid signed overflow on corrupt data.
+	auto udata = reinterpret_cast<const T_U *>(values.data());
+	T_U sum = static_cast<T_U>(previous_value);
+	for (idx_t i = 0; i < values.size(); i++) {
+		sum += udata[i];
+	}
+	T result;
+	memcpy(&result, &sum, sizeof(T));
+	return result;
 }
 
 template <class T, class T_S = typename MakeSigned<T>::type>
@@ -777,8 +774,8 @@ public:
 			return payload->SubArray(algorithm_group_index * algorithm_group_size, algorithm_group_size);
 		}
 
-		//! Unpack complete groups, starting with the group containing offset.
-		//! An unaligned offset only permits one group; its padding may extend beyond count.
+		//! Unpack complete groups, starting with the group containing offset, and add the frame of reference.
+		//! The padding of the last group may extend beyond count.
 		void UnpackAlgorithmGroups(unsafe_array_ptr<T> target) const {
 			D_ASSERT(!AtEnd());
 			D_ASSERT(metadata.mode == BitpackingMode::FOR || metadata.mode == BitpackingMode::DELTA_FOR);
@@ -786,11 +783,10 @@ public:
 			D_ASSERT(target.size() % BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE == 0);
 			auto groups = target.size() / BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
 			auto algorithm_group_index = offset / BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
-			D_ASSERT(offset % BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE == 0 || groups == 1);
 			D_ASSERT(algorithm_group_index < algorithm_group_count);
 			D_ASSERT(groups <= algorithm_group_count - algorithm_group_index);
 			if (width == 0) {
-				std::fill(target.data(), target.data() + target.size(), T(0));
+				std::fill(target.data(), target.data() + target.size(), frame_of_reference);
 				return;
 			}
 			if (!payload) {
@@ -799,8 +795,8 @@ public:
 			auto algorithm_group_offset = algorithm_group_index * algorithm_group_size;
 			auto packed_groups = payload->SubArray(algorithm_group_offset, groups * algorithm_group_size);
 			// FOR residuals are non-negative, so they never need sign extension.
-			BitpackingPrimitives::UnPackBuffer<T>(data_ptr_cast(target.data()), packed_groups.data(), target.size(),
-			                                      width, true);
+			BitpackingPrimitives::UnPackBufferWithFrame<T>(data_ptr_cast(target.data()), packed_groups.data(),
+			                                               target.size(), width, frame_of_reference);
 		}
 	};
 
@@ -1040,32 +1036,21 @@ public:
 			// Skipping within a non-delta group advances the current group's row offset.
 			current_group.Advance(remaining_to_skip);
 			skipped += remaining_to_skip;
-		} else {
-			// DELTA_FOR must decode skipped values to retain the preceding delta.
+		} else if (remaining_to_skip > 0) {
+			// DELTA_FOR keeps the last skipped value as the preceding value of the next delta decode: the preceding
+			// value plus the skipped deltas, which one unpack of the algorithm groups they span decodes.
 			D_ASSERT(current_group.metadata.mode == BitpackingMode::DELTA_FOR);
-
-			while (skipped < skip_count) {
-				idx_t offset_in_compression_group =
-				    current_group.offset % BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
-				idx_t skipping_this_algorithm_group =
-				    MinValue(skip_count - skipped,
-				             BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE - offset_in_compression_group);
-
-				current_group.UnpackAlgorithmGroups(
-				    unsafe_array_ptr<T>(decompression_buffer, BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE));
-
-				unsafe_array_ptr<T_S> decompression_values(reinterpret_cast<T_S *>(decompression_buffer),
-				                                           BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE);
-				auto skipped_values =
-				    decompression_values.SubArray(offset_in_compression_group, skipping_this_algorithm_group);
-				ApplyFrameOfReference<T_S>(skipped_values, static_cast<T_S>(current_group.frame_of_reference));
-				// The last skipped value becomes the preceding value for the next delta decode.
-				current_group.delta_offset =
-				    static_cast<T>(DeltaDecode<T_S>(skipped_values, static_cast<T_S>(current_group.delta_offset)));
-
-				current_group.Advance(skipping_this_algorithm_group);
-				skipped += skipping_this_algorithm_group;
-			}
+			const idx_t offset_in_compression_group =
+			    current_group.offset % BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
+			current_group.UnpackAlgorithmGroups(unsafe_array_ptr<T>(
+			    decompression_buffer, AlignValue<idx_t, BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE>(
+			                              offset_in_compression_group + remaining_to_skip)));
+			unsafe_array_ptr<T_S> deltas(reinterpret_cast<T_S *>(decompression_buffer) + offset_in_compression_group,
+			                             remaining_to_skip);
+			current_group.delta_offset =
+			    static_cast<T>(DeltaSum<T_S>(deltas, static_cast<T_S>(current_group.delta_offset)));
+			current_group.Advance(remaining_to_skip);
+			skipped += remaining_to_skip;
 		}
 
 		D_ASSERT(skipped == skip_count);
@@ -1176,9 +1161,8 @@ void BitpackingScanPartial(ColumnSegment &segment, ColumnScanState &state, idx_t
 		T *current_result_ptr = result_data + result_offset + scanned;
 
 		if (offset_in_compression_group == 0 && to_scan >= BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE) {
-			// Decode complete algorithm groups together, then apply the frame once to the batch.
+			// Decode the complete algorithm groups together.
 			to_scan -= to_scan % BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
-			to_scan = MinValue<idx_t>(to_scan, BITPACKING_SCAN_BATCH_SIZE);
 			current_group.UnpackAlgorithmGroups(unsafe_array_ptr<T>(current_result_ptr, to_scan));
 		} else {
 			to_scan = MinValue<idx_t>(to_scan, BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE -
@@ -1193,15 +1177,11 @@ void BitpackingScanPartial(ColumnSegment &segment, ColumnScanState &state, idx_t
 
 		if (current_group.metadata.mode == BitpackingMode::DELTA_FOR) {
 			unsafe_array_ptr<T_S> current_results(reinterpret_cast<T_S *>(current_result_ptr), to_scan);
-			ApplyFrameOfReference<T_S>(current_results, static_cast<T_S>(current_group.frame_of_reference));
 			current_group.delta_offset =
 			    static_cast<T>(DeltaDecode<T_S>(current_results, static_cast<T_S>(current_group.delta_offset)));
 			if (scan_state.is_bool) {
 				VerifyBooleanValues(current_result_ptr, to_scan);
 			}
-		} else {
-			ApplyFrameOfReference<T>(unsafe_array_ptr<T>(current_result_ptr, to_scan),
-			                         current_group.frame_of_reference);
 		}
 
 		scanned += to_scan;
@@ -1289,15 +1269,12 @@ static T *BitpackingDecodeValues(BitpackingScanState<T> &scan_state, BitpackingG
 	}
 	if (group.metadata.mode == BitpackingMode::DELTA_FOR) {
 		unsafe_array_ptr<T_S> signed_values(reinterpret_cast<T_S *>(values), count);
-		ApplyFrameOfReference<T_S>(signed_values, static_cast<T_S>(group.frame_of_reference));
 		// The last decoded value becomes the preceding value for the next delta decode.
 		group.delta_offset = static_cast<T>(DeltaDecode<T_S>(signed_values, static_cast<T_S>(group.delta_offset)));
 		if (scan_state.is_bool) {
 			// the group header cannot prove that the decoded deltas stay within 0 and 1
 			VerifyBooleanValues(values, count);
 		}
-	} else {
-		ApplyFrameOfReference<T>(unsafe_array_ptr<T>(values, count), group.frame_of_reference);
 	}
 	return values;
 }

@@ -24,6 +24,32 @@ struct HugeIntPacker {
 	static void Unpack(const uint32_t *__restrict in, uhugeint_t *__restrict out, bitpacking_width_t width);
 };
 
+//! Unpacks whole groups of 32- and 64-bit values with vector instructions. Every group layout packs its values into
+//! one little-endian bitstream: eight values fill width bytes, and a lane gathers the four bytes holding its value,
+//! shifts the value to bit 0 and masks it. Reads only the packed bytes, and adds a frame of reference to every value
+//! with wrapping.
+struct BitstreamUnpacker {
+#if defined(__aarch64__) && defined(__ARM_NEON)
+	static constexpr bool AVAILABLE = true;
+#else
+	static constexpr bool AVAILABLE = false;
+#endif
+	static constexpr bitpacking_width_t LANE_BITS = 32;
+	//! The bytes one vector load reads; the packed groups must hold at least this many
+	static constexpr idx_t LOAD_SIZE = 16;
+
+	//! Whether a lane holds every value of the width: values start at multiples of the width's lowest set bit (at most
+	//! 8) within their first byte, and the latest start plus the width must fit the lane
+	static constexpr bool FitsLane(bitpacking_width_t width) {
+		return width > 0 && width <= LANE_BITS && width + 8 - MinValue<int>(width & -width, 8) <= LANE_BITS;
+	}
+	static bool Supports(bitpacking_width_t width, idx_t groups) {
+		return AVAILABLE && FitsLane(width) && groups * width * 4 >= LOAD_SIZE;
+	}
+	static void Unpack(data_ptr_t dst, const_data_ptr_t src, idx_t groups, bitpacking_width_t width, uint32_t frame);
+	static void Unpack(data_ptr_t dst, const_data_ptr_t src, idx_t groups, bitpacking_width_t width, uint64_t frame);
+};
+
 class BitpackingPrimitives {
 public:
 	static constexpr const idx_t BITPACKING_ALGORITHM_GROUP_SIZE = 32;
@@ -55,13 +81,44 @@ public:
 		}
 	}
 
-	// Unpacks a block of BITPACKING_ALGORITHM_GROUP_SIZE values
+	// Unpacks count values, rounded up to whole groups of BITPACKING_ALGORITHM_GROUP_SIZE values
 	// Assumes both src and dst to be of the correct size
 	template <class T>
 	inline static void UnPackBuffer(data_ptr_t dst, const_data_ptr_t src, idx_t count, bitpacking_width_t width,
 	                                bool skip_sign_extension = false) {
-		for (idx_t i = 0; i < count; i += BITPACKING_ALGORITHM_GROUP_SIZE) {
-			UnPackGroup<T>(dst + i * sizeof(T), src + (i * width) / 8, width, skip_sign_extension);
+		const idx_t groups = (count + BITPACKING_ALGORITHM_GROUP_SIZE - 1) / BITPACKING_ALGORITHM_GROUP_SIZE;
+		if (TryUnpackBitstream<T>(dst, src, groups, width, T(0))) {
+			if (NumericLimits<T>::IsSigned() && !skip_sign_extension && width < sizeof(T) * 8) {
+				for (idx_t i = 0; i < groups; i++) {
+					SignExtend<T>(dst + i * BITPACKING_ALGORITHM_GROUP_SIZE * sizeof(T), width);
+				}
+			}
+			return;
+		}
+		for (idx_t i = 0; i < groups; i++) {
+			UnPackGroup<T>(dst + i * BITPACKING_ALGORITHM_GROUP_SIZE * sizeof(T),
+			               src + (i * BITPACKING_ALGORITHM_GROUP_SIZE * width) / 8, width, skip_sign_extension);
+		}
+	}
+
+	// Unpacks count values, rounded up to whole groups, without sign extension, and adds frame_of_reference to every
+	// value with wrapping
+	template <class T>
+	inline static void UnPackBufferWithFrame(data_ptr_t dst, const_data_ptr_t src, idx_t count,
+	                                         bitpacking_width_t width, T frame_of_reference) {
+		const idx_t groups = (count + BITPACKING_ALGORITHM_GROUP_SIZE - 1) / BITPACKING_ALGORITHM_GROUP_SIZE;
+		if (TryUnpackBitstream<T>(dst, src, groups, width, frame_of_reference)) {
+			return;
+		}
+		UnPackBuffer<T>(dst, src, count, width, true);
+		using T_U = typename MakeUnsigned<T>::type;
+		const auto frame = static_cast<T_U>(frame_of_reference);
+		// narrow delta groups, which this path unpacks most, mostly have a zero frame
+		if (frame == T_U(0)) {
+			return;
+		}
+		for (idx_t i = 0; i < groups * BITPACKING_ALGORITHM_GROUP_SIZE; i++) {
+			Store<T_U>(Load<T_U>(dst + i * sizeof(T)) + frame, dst + i * sizeof(T));
 		}
 	}
 
@@ -75,7 +132,7 @@ public:
 	template <class T>
 	inline static void UnPackBlock(data_ptr_t dst, const_data_ptr_t src, bitpacking_width_t width,
 	                               bool skip_sign_extension = false) {
-		return UnPackGroup<T>(dst, src, width, skip_sign_extension);
+		UnPackBuffer<T>(dst, src, BITPACKING_ALGORITHM_GROUP_SIZE, width, skip_sign_extension);
 	}
 
 	// Calculates the minimum required number of bits per value that can store all values
@@ -113,6 +170,23 @@ public:
 	}
 
 private:
+	//! Unpacks the groups with the bitstream unpacker and adds the frame, when it supports the type and width
+	template <class T>
+	static bool TryUnpackBitstream(data_ptr_t dst, const_data_ptr_t src, idx_t groups, bitpacking_width_t width,
+	                               T frame_of_reference) {
+		if constexpr (BitstreamUnpacker::AVAILABLE && std::is_integral<T>::value &&
+		              (sizeof(T) == sizeof(uint32_t) || sizeof(T) == sizeof(uint64_t))) {
+			if (!BitstreamUnpacker::Supports(width, groups)) {
+				return false;
+			}
+			using T_LANE = typename std::conditional<sizeof(T) == sizeof(uint32_t), uint32_t, uint64_t>::type;
+			BitstreamUnpacker::Unpack(dst, src, groups, width, static_cast<T_LANE>(frame_of_reference));
+			return true;
+		} else {
+			return false;
+		}
+	}
+
 	template <class T, bool is_signed, bool round_to_next_byte = false>
 	static bitpacking_width_t FindMinimumBitWidth(T *values, idx_t count) {
 		T min_value = values[0];

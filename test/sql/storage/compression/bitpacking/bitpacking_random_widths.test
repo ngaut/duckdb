@@ -1,0 +1,92 @@
+# name: test/sql/storage/compression/bitpacking/bitpacking_random_widths.test
+# description: Bitpacked random values of every width read back exactly
+# group: [bitpacking]
+
+# Every 2048 rows draw random values of the next width, so each type packs groups of every width it holds, with
+# negative and positive frames of reference. Full scans, scans that start inside groups, selected reads of sparse and
+# dense selections with the skips between them, filters on the packed columns, and row fetches all return the values
+# the rows were made from, on the native scan and the JIT.
+
+load {TEST_DIR}/bitpacking_random_widths.db
+
+statement ok
+CREATE VIEW source AS
+SELECT i AS id,
+       ((hash(i) % (1::UBIGINT << (1 + (i // 2048) % 14))) + 100)::SMALLINT AS s,
+       ((hash(i) % (1::UBIGINT << (1 + (i // 2048) % 30)))::BIGINT - 5000000)::INTEGER AS n,
+       (hash(i) % (1::UBIGINT << (1 + (i // 2048) % 32)))::UINTEGER AS un,
+       ((hash(i) % (1::UBIGINT << (1 + (i // 2048) % 62)))::BIGINT - (1::BIGINT << 40)) AS b,
+       (hash(i) % (1::UBIGINT << (1 + (i // 2048) % 64 % 63))) AS ub,
+       -(hash(i) % (1::UBIGINT << (1 + (i // 2048) % 62)))::HUGEINT AS h
+FROM range(130001) r(i)
+
+foreach mode for delta_for
+
+statement ok
+SET force_compression = 'bitpacking'
+
+statement ok
+SET force_bitpacking_mode='{mode}'
+
+statement ok
+CREATE OR REPLACE TABLE packed AS SELECT * FROM source
+
+statement ok
+CHECKPOINT
+
+# scans read the checkpointed segments from disk
+restart
+
+# the native scan reads selected rows and skips the others in storage, the JIT reads the columns and filters them
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+query I
+SELECT count(*) FROM (
+    SELECT sum(hash(s)), sum(hash(n)), sum(hash(un)), sum(hash(b)), sum(hash(ub)), sum(hash(h)), sum(n), sum(b) FROM packed
+    EXCEPT
+    SELECT sum(hash(s)), sum(hash(n)), sum(hash(un)), sum(hash(b)), sum(hash(ub)), sum(hash(h)), sum(n), sum(b) FROM source)
+----
+0
+
+foreach selection id%7=3 id%64<40 id%1000=999 id%2048>2000 id//777=5 id>=70001
+
+query I
+SELECT count(*) FROM (
+    SELECT count(*), sum(hash(s)), sum(hash(n)), sum(hash(un)), sum(hash(b)), sum(hash(ub)), sum(hash(h)) FROM packed
+    WHERE {selection}
+    EXCEPT
+    SELECT count(*), sum(hash(s)), sum(hash(n)), sum(hash(un)), sum(hash(b)), sum(hash(ub)), sum(hash(h)) FROM source
+    WHERE {selection})
+----
+0
+
+endloop
+
+foreach filter n>500000 n<-4999000 un<1000 b>0 b<-1099510000000 ub>1000000000000 s=150
+
+query I
+SELECT count(*) FROM (
+    SELECT count(*), sum(hash(id)), sum(hash(s)), sum(hash(n)), sum(hash(un)), sum(hash(b)), sum(hash(ub)) FROM packed
+    WHERE {filter}
+    EXCEPT
+    SELECT count(*), sum(hash(id)), sum(hash(s)), sum(hash(n)), sum(hash(un)), sum(hash(b)), sum(hash(ub)) FROM source
+    WHERE {filter})
+----
+0
+
+endloop
+
+query I
+SELECT count(*) FROM (
+    SELECT * FROM packed WHERE rowid IN (0, 1, 31, 32, 33, 2047, 2048, 4097, 61439, 70001, 129999, 130000)
+    EXCEPT
+    SELECT * FROM source WHERE id IN (0, 1, 31, 32, 33, 2047, 2048, 4097, 61439, 70001, 129999, 130000))
+----
+0
+
+endloop
+
+endloop
