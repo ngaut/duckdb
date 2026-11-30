@@ -1433,18 +1433,18 @@ static bool BitpackingSelectionIsDense(BitpackingScanState<T> &scan_state, idx_t
 	}
 	const idx_t base = group.offset % GROUP_SIZE;
 	const idx_t spread_groups = ((base + vector_count + GROUP_SIZE - 1) / GROUP_SIZE + 1) / 2;
-	idx_t touched_groups = 0;
-	idx_t last_group = DConstants::INVALID_INDEX;
-	for (idx_t i = 0; i < sel_count; i++) {
-		const idx_t algorithm_group = (base + sel.get_index(i)) / GROUP_SIZE;
-		if (algorithm_group != last_group) {
-			last_group = algorithm_group;
-			if (++touched_groups >= spread_groups) {
-				return true;
-			}
-		}
+	if (!sel.IsSet()) {
+		return (base + sel_count + GROUP_SIZE - 1) / GROUP_SIZE >= spread_groups;
 	}
-	return false;
+	// consecutive ordered rows lie in different algorithm groups when their positions differ above the group bits; one
+	// pass without exits counts them and vectorizes
+	const auto indexes = sel.data();
+	const auto group_base = UnsafeNumericCast<sel_t>(base);
+	uint32_t group_changes = 0;
+	for (idx_t i = 1; i < sel_count; i++) {
+		group_changes += ((indexes[i] + group_base) ^ (indexes[i - 1] + group_base)) >= GROUP_SIZE;
+	}
+	return 1 + group_changes >= spread_groups;
 }
 
 template <class T>
