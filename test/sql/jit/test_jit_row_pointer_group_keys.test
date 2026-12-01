@@ -1,0 +1,224 @@
+# name: test/sql/jit/test_jit_row_pointer_group_keys.test
+# description: Group keys read from the build rows a join matched: plain, NULL, narrowed, compressed and year-of-date fields
+# group: [jit]
+
+# A grouped aggregate over a join can take its keys from the build rows the probe matched instead of gathering them
+# into vectors. Each key column is materialized from those rows (a probe filter selects some of them), cast the way the
+# key expression casts it. Build rows repeat their dates in probe order, and NULL fields become NULL keys. Every query
+# returns what the native engine returns.
+
+require jit_sljit
+
+load {TEST_DIR}/jit_row_pointer_group_keys.db
+
+statement ok
+CREATE TABLE build AS
+SELECT (i * 1009)::BIGINT AS k, 'name_' || (i % 37) AS name, 'a_much_longer_name_' || (i % 23) AS long_name,
+       CASE WHEN i % 11 = 0 THEN NULL ELSE 'nn_' || (i % 13) END AS nname,
+       DATE '1992-01-01' + (i * 7 % 2500)::INTEGER AS d, (i % 50)::BIGINT AS big,
+       CASE WHEN i % 17 = 0 THEN NULL ELSE (i % 9)::BIGINT END AS nbig
+FROM range(20000) r(i)
+
+statement ok
+CREATE TABLE probe AS
+SELECT i AS id, ((hash(i) % 20000) * 1009)::BIGINT AS k, (i % 1000)::BIGINT AS v
+FROM range(2000000) r(i)
+
+statement ok
+CHECKPOINT
+
+restart
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+SET jit_trace_runtime=true
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+statement ok
+SET jit_policy='off'
+
+statement ok
+CREATE OR REPLACE TABLE expected_cast_name AS SELECT CAST(b.big AS INTEGER) AS c, b.name, count(*) AS n FROM probe p JOIN build b ON p.k = b.k WHERE p.v < 500 GROUP BY ALL
+
+statement ok
+SET jit_policy='auto'
+
+statement ok
+SET jit_event_log_size=0
+
+statement ok
+SET jit_event_log_size=100
+
+statement ok
+CREATE OR REPLACE TABLE result_cast_name AS SELECT CAST(b.big AS INTEGER) AS c, b.name, count(*) AS n FROM probe p JOIN build b ON p.k = b.k WHERE p.v < 500 GROUP BY ALL
+
+statement ok
+CREATE OR REPLACE TABLE paths_cast_name AS SELECT string_agg(jit_runtime_path_counts, ';') AS paths FROM duckdb_jit_events() WHERE status = 'executed'
+
+query I
+SELECT count(*) FROM ((SELECT * FROM result_cast_name EXCEPT ALL SELECT * FROM expected_cast_name)
+                      UNION ALL (SELECT * FROM expected_cast_name EXCEPT ALL SELECT * FROM result_cast_name))
+----
+0
+
+statement ok
+SET jit_policy='off'
+
+statement ok
+CREATE OR REPLACE TABLE expected_nullable AS SELECT b.nname, b.nbig, count(*) AS n FROM probe p JOIN build b ON p.k = b.k WHERE p.v < 500 GROUP BY ALL
+
+statement ok
+SET jit_policy='auto'
+
+statement ok
+SET jit_event_log_size=0
+
+statement ok
+SET jit_event_log_size=100
+
+statement ok
+CREATE OR REPLACE TABLE result_nullable AS SELECT b.nname, b.nbig, count(*) AS n FROM probe p JOIN build b ON p.k = b.k WHERE p.v < 500 GROUP BY ALL
+
+statement ok
+CREATE OR REPLACE TABLE paths_nullable AS SELECT string_agg(jit_runtime_path_counts, ';') AS paths FROM duckdb_jit_events() WHERE status = 'executed'
+
+query I
+SELECT count(*) FROM ((SELECT * FROM result_nullable EXCEPT ALL SELECT * FROM expected_nullable)
+                      UNION ALL (SELECT * FROM expected_nullable EXCEPT ALL SELECT * FROM result_nullable))
+----
+0
+
+statement ok
+SET jit_policy='off'
+
+statement ok
+CREATE OR REPLACE TABLE expected_year_name AS SELECT year(b.d) AS y, b.name, count(*) AS n FROM probe p JOIN build b ON p.k = b.k WHERE p.v < 500 GROUP BY ALL
+
+statement ok
+SET jit_policy='auto'
+
+statement ok
+SET jit_event_log_size=0
+
+statement ok
+SET jit_event_log_size=100
+
+statement ok
+CREATE OR REPLACE TABLE result_year_name AS SELECT year(b.d) AS y, b.name, count(*) AS n FROM probe p JOIN build b ON p.k = b.k WHERE p.v < 500 GROUP BY ALL
+
+statement ok
+CREATE OR REPLACE TABLE paths_year_name AS SELECT string_agg(jit_runtime_path_counts, ';') AS paths FROM duckdb_jit_events() WHERE status = 'executed'
+
+query I
+SELECT count(*) FROM ((SELECT * FROM result_year_name EXCEPT ALL SELECT * FROM expected_year_name)
+                      UNION ALL (SELECT * FROM expected_year_name EXCEPT ALL SELECT * FROM result_year_name))
+----
+0
+
+statement ok
+SET jit_policy='off'
+
+statement ok
+CREATE OR REPLACE TABLE expected_date_name AS SELECT b.d, b.name, count(*) AS n FROM probe p JOIN build b ON p.k = b.k WHERE p.v < 500 GROUP BY ALL
+
+statement ok
+SET jit_policy='auto'
+
+statement ok
+SET jit_event_log_size=0
+
+statement ok
+SET jit_event_log_size=100
+
+statement ok
+CREATE OR REPLACE TABLE result_date_name AS SELECT b.d, b.name, count(*) AS n FROM probe p JOIN build b ON p.k = b.k WHERE p.v < 500 GROUP BY ALL
+
+statement ok
+CREATE OR REPLACE TABLE paths_date_name AS SELECT string_agg(jit_runtime_path_counts, ';') AS paths FROM duckdb_jit_events() WHERE status = 'executed'
+
+query I
+SELECT count(*) FROM ((SELECT * FROM result_date_name EXCEPT ALL SELECT * FROM expected_date_name)
+                      UNION ALL (SELECT * FROM expected_date_name EXCEPT ALL SELECT * FROM result_date_name))
+----
+0
+
+statement ok
+SET jit_policy='off'
+
+statement ok
+CREATE OR REPLACE TABLE expected_long_name_big AS SELECT b.long_name, b.big, count(*) AS n FROM probe p JOIN build b ON p.k = b.k WHERE p.v < 500 GROUP BY ALL
+
+statement ok
+SET jit_policy='auto'
+
+statement ok
+SET jit_event_log_size=0
+
+statement ok
+SET jit_event_log_size=100
+
+statement ok
+CREATE OR REPLACE TABLE result_long_name_big AS SELECT b.long_name, b.big, count(*) AS n FROM probe p JOIN build b ON p.k = b.k WHERE p.v < 500 GROUP BY ALL
+
+statement ok
+CREATE OR REPLACE TABLE paths_long_name_big AS SELECT string_agg(jit_runtime_path_counts, ';') AS paths FROM duckdb_jit_events() WHERE status = 'executed'
+
+query I
+SELECT count(*) FROM ((SELECT * FROM result_long_name_big EXCEPT ALL SELECT * FROM expected_long_name_big)
+                      UNION ALL (SELECT * FROM expected_long_name_big EXCEPT ALL SELECT * FROM result_long_name_big))
+----
+0
+
+statement ok
+SET jit_policy='off'
+
+statement ok
+CREATE OR REPLACE TABLE expected_substring_big AS SELECT substring(b.long_name, 1, 20) AS s, b.big, count(*) AS n FROM probe p JOIN build b ON p.k = b.k WHERE p.v < 500 GROUP BY ALL
+
+statement ok
+SET jit_policy='auto'
+
+statement ok
+SET jit_event_log_size=0
+
+statement ok
+SET jit_event_log_size=100
+
+statement ok
+CREATE OR REPLACE TABLE result_substring_big AS SELECT substring(b.long_name, 1, 20) AS s, b.big, count(*) AS n FROM probe p JOIN build b ON p.k = b.k WHERE p.v < 500 GROUP BY ALL
+
+statement ok
+CREATE OR REPLACE TABLE paths_substring_big AS SELECT string_agg(jit_runtime_path_counts, ';') AS paths FROM duckdb_jit_events() WHERE status = 'executed'
+
+query I
+SELECT count(*) FROM ((SELECT * FROM result_substring_big EXCEPT ALL SELECT * FROM expected_substring_big)
+                      UNION ALL (SELECT * FROM expected_substring_big EXCEPT ALL SELECT * FROM result_substring_big))
+----
+0
+
+# the keys come from the build rows: cast and plain fields, through the materialized key lookup
+query I
+SELECT count(*) FROM (SELECT paths FROM paths_cast_name UNION ALL SELECT paths FROM paths_nullable)
+WHERE paths LIKE '%group.row_pointer_field_cast%' AND paths LIKE '%row_pointer_grouped_lookup_update%'
+----
+2
+
+query I
+SELECT count(*) FROM (SELECT paths FROM paths_year_name UNION ALL SELECT paths FROM paths_date_name)
+WHERE paths LIKE '%group.row_pointer_field%'
+----
+2
+
+endloop

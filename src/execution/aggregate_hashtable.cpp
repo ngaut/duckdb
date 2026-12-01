@@ -2226,10 +2226,6 @@ static bool AggregateRowPointerGroupKeySourceIsValid(data_ptr_t row_pointer,
 
 static constexpr hash_t AGGREGATE_DESCRIPTOR_NULL_HASH = 0xbf58476d1ce4e5b9;
 
-static idx_t AggregateDescriptorValueSize(PhysicalType physical_type) {
-	return physical_type == PhysicalType::VARCHAR ? sizeof(string_t) : GetTypeIdSize(physical_type);
-}
-
 template <class SRC, class DST>
 static DST AggregateCheckedGroupKeyCast(SRC value) {
 	DST result;
@@ -2290,183 +2286,6 @@ static bool AggregateDateYearCompressedGroupKeyValue(const_data_ptr_t source_dat
 		return false;
 	}
 	return true;
-}
-
-template <class SRC, class DST>
-static bool AggregateStoreIntegralCompressedGroupKey(const_data_ptr_t source_data, idx_t source_idx, Vector &target,
-                                                     idx_t target_idx,
-                                                     const ExecutionRowPointerGroupKeySource &source) {
-	DST target_value;
-	if (!AggregateIntegralCompressedGroupKeyValue<SRC, DST>(source_data, source_idx, source, target_value)) {
-		return false;
-	}
-	auto target_values = FlatVector::GetDataMutable<DST>(target);
-	target_values[target_idx] = target_value;
-	return true;
-}
-
-template <class SRC>
-static bool AggregateStoreIntegralCompressedGroupKey(const_data_ptr_t source_data, idx_t source_idx, Vector &target,
-                                                     idx_t target_idx,
-                                                     const ExecutionRowPointerGroupKeySource &source) {
-	switch (source.target_physical_type) {
-	case PhysicalType::UINT8:
-		return AggregateStoreIntegralCompressedGroupKey<SRC, uint8_t>(source_data, source_idx, target, target_idx,
-		                                                              source);
-	case PhysicalType::UINT16:
-		return AggregateStoreIntegralCompressedGroupKey<SRC, uint16_t>(source_data, source_idx, target, target_idx,
-		                                                               source);
-	case PhysicalType::UINT32:
-		return AggregateStoreIntegralCompressedGroupKey<SRC, uint32_t>(source_data, source_idx, target, target_idx,
-		                                                               source);
-	case PhysicalType::UINT64:
-		return AggregateStoreIntegralCompressedGroupKey<SRC, uint64_t>(source_data, source_idx, target, target_idx,
-		                                                               source);
-	default:
-		return false;
-	}
-}
-
-template <class DST>
-static bool AggregateStoreDateYearCompressedGroupKey(const_data_ptr_t source_data, idx_t source_idx, Vector &target,
-                                                     idx_t target_idx,
-                                                     const ExecutionRowPointerGroupKeySource &source) {
-	DST target_value;
-	if (!AggregateDateYearCompressedGroupKeyValue<DST>(source_data, source_idx, source, target_value)) {
-		return false;
-	}
-	auto target_values = FlatVector::GetDataMutable<DST>(target);
-	target_values[target_idx] = target_value;
-	return true;
-}
-
-static bool AggregateStoreDateYearCompressedGroupKey(const_data_ptr_t source_data, idx_t source_idx, Vector &target,
-                                                     idx_t target_idx,
-                                                     const ExecutionRowPointerGroupKeySource &source) {
-	switch (source.target_physical_type) {
-	case PhysicalType::UINT8:
-		return AggregateStoreDateYearCompressedGroupKey<uint8_t>(source_data, source_idx, target, target_idx, source);
-	case PhysicalType::UINT16:
-		return AggregateStoreDateYearCompressedGroupKey<uint16_t>(source_data, source_idx, target, target_idx, source);
-	case PhysicalType::UINT32:
-		return AggregateStoreDateYearCompressedGroupKey<uint32_t>(source_data, source_idx, target, target_idx, source);
-	case PhysicalType::UINT64:
-		return AggregateStoreDateYearCompressedGroupKey<uint64_t>(source_data, source_idx, target, target_idx, source);
-	default:
-		return false;
-	}
-}
-
-static bool AggregateStoreDescriptorGroupKeyValue(const_data_ptr_t source_data, idx_t source_idx, Vector &target,
-                                                  idx_t target_idx, const ExecutionRowPointerGroupKeySource &source) {
-	auto target_data = FlatVector::GetDataMutable(target);
-	switch (source.cast_kind) {
-	case ExecutionRowPointerGroupKeyCastKind::NONE: {
-		if (source.source_physical_type != source.target_physical_type) {
-			return false;
-		}
-		const auto value_size = AggregateDescriptorValueSize(source.target_physical_type);
-		std::memcpy(target_data + target_idx * value_size, source_data + source_idx * value_size, value_size);
-		return true;
-	}
-	case ExecutionRowPointerGroupKeyCastKind::INT64_TO_INT32: {
-		D_ASSERT(source.target_physical_type == PhysicalType::INT32);
-		auto target_values = FlatVector::GetDataMutable<int32_t>(target);
-		const auto value = Load<int64_t>(source_data + source_idx * sizeof(int64_t));
-		target_values[target_idx] = source.unchecked_integral_cast
-		                                ? static_cast<int32_t>(value)
-		                                : AggregateCheckedGroupKeyCast<int64_t, int32_t>(value);
-		return true;
-	}
-	case ExecutionRowPointerGroupKeyCastKind::INT64_TO_INT16: {
-		D_ASSERT(source.target_physical_type == PhysicalType::INT16);
-		auto target_values = FlatVector::GetDataMutable<int16_t>(target);
-		const auto value = Load<int64_t>(source_data + source_idx * sizeof(int64_t));
-		target_values[target_idx] = source.unchecked_integral_cast
-		                                ? static_cast<int16_t>(value)
-		                                : AggregateCheckedGroupKeyCast<int64_t, int16_t>(value);
-		return true;
-	}
-	case ExecutionRowPointerGroupKeyCastKind::INT32_TO_INT8: {
-		D_ASSERT(source.target_physical_type == PhysicalType::INT8);
-		auto target_values = FlatVector::GetDataMutable<int8_t>(target);
-		const auto value = Load<int32_t>(source_data + source_idx * sizeof(int32_t));
-		target_values[target_idx] = source.unchecked_integral_cast
-		                                ? static_cast<int8_t>(value)
-		                                : AggregateCheckedGroupKeyCast<int32_t, int8_t>(value);
-		return true;
-	}
-	case ExecutionRowPointerGroupKeyCastKind::INTEGRAL_COMPRESS: {
-		switch (source.source_physical_type) {
-		case PhysicalType::INT8:
-			return AggregateStoreIntegralCompressedGroupKey<int8_t>(source_data, source_idx, target, target_idx,
-			                                                        source);
-		case PhysicalType::INT16:
-			return AggregateStoreIntegralCompressedGroupKey<int16_t>(source_data, source_idx, target, target_idx,
-			                                                         source);
-		case PhysicalType::INT32:
-			return AggregateStoreIntegralCompressedGroupKey<int32_t>(source_data, source_idx, target, target_idx,
-			                                                         source);
-		case PhysicalType::INT64:
-			return AggregateStoreIntegralCompressedGroupKey<int64_t>(source_data, source_idx, target, target_idx,
-			                                                         source);
-		default:
-			return false;
-		}
-	}
-	case ExecutionRowPointerGroupKeyCastKind::DATE_YEAR_COMPRESS:
-		if (source.source_physical_type != PhysicalType::INT32 || source.source_type.id() != LogicalTypeId::DATE) {
-			return false;
-		}
-		return AggregateStoreDateYearCompressedGroupKey(source_data, source_idx, target, target_idx, source);
-	case ExecutionRowPointerGroupKeyCastKind::STRING_SUBSTRING: {
-		if (source.source_physical_type != PhysicalType::VARCHAR ||
-		    source.target_physical_type != PhysicalType::VARCHAR) {
-			return false;
-		}
-		auto target_values = FlatVector::GetDataMutable<string_t>(target);
-		const auto value = Load<string_t>(source_data + source_idx * sizeof(string_t));
-		target_values[target_idx] = SubstringPrefixUnicode(value, source.string_substring_length);
-		return true;
-	}
-	case ExecutionRowPointerGroupKeyCastKind::STRING_COMPRESS: {
-		if (source.source_physical_type != PhysicalType::VARCHAR) {
-			return false;
-		}
-		const auto value = Load<string_t>(source_data + source_idx * sizeof(string_t));
-		switch (source.target_physical_type) {
-		case PhysicalType::UINT8: {
-			auto target_values = FlatVector::GetDataMutable<uint8_t>(target);
-			target_values[target_idx] = StringCompressUInt8Value(value);
-			return true;
-		}
-		case PhysicalType::UINT16: {
-			auto target_values = FlatVector::GetDataMutable<uint16_t>(target);
-			target_values[target_idx] = StringCompressValue<uint16_t>(value);
-			return true;
-		}
-		case PhysicalType::UINT32: {
-			auto target_values = FlatVector::GetDataMutable<uint32_t>(target);
-			target_values[target_idx] = StringCompressValue<uint32_t>(value);
-			return true;
-		}
-		case PhysicalType::UINT64: {
-			auto target_values = FlatVector::GetDataMutable<uint64_t>(target);
-			target_values[target_idx] = StringCompressValue<uint64_t>(value);
-			return true;
-		}
-		case PhysicalType::UINT128: {
-			auto target_values = FlatVector::GetDataMutable<uhugeint_t>(target);
-			target_values[target_idx] = StringCompressValue<uhugeint_t>(value);
-			return true;
-		}
-		default:
-			return false;
-		}
-	}
-	default:
-		return false;
-	}
 }
 
 static bool AggregateDescriptorGroupChunkMatches(DataChunk &chunk, const vector<LogicalType> &group_types) {
@@ -3426,9 +3245,265 @@ static bool AggregateDescriptorSourceValuesMatch(const AggregateRowPointerDescri
 	return true;
 }
 
+//! The group key values of an input vector
+struct AggregateInputVectorKeyReader {
+	const UnifiedVectorFormat &format;
+
+	//! Whether the row's key is valid, with the data holding it and its index there
+	DUCKDB_FORCE_INLINE bool Read(idx_t row_idx, const_data_ptr_t &data, idx_t &source_idx) const {
+		source_idx = format.sel->get_index(row_idx);
+		data = format.data;
+		return format.validity.RowIsValid(source_idx);
+	}
+};
+
+//! The group key field of the build rows a join matched; rows without a build row have a NULL key
+struct AggregateRowPointerKeyReader {
+	const data_ptr_t *row_pointers;
+	const ExecutionRowPointerGroupKeySource &source;
+
+	DUCKDB_FORCE_INLINE bool Read(idx_t row_idx, const_data_ptr_t &data, idx_t &source_idx) const {
+		const auto row_pointer = row_pointers[row_idx];
+		source_idx = 0;
+		data = row_pointer + source.row_layout_offset;
+		return AggregateRowPointerGroupKeySourceIsValid(row_pointer, source);
+	}
+};
+
+// Materializes one group key column of count rows. The cast and type dispatch runs once per column; the row loop
+// applies the value conversion.
+template <class DST, class READER, class CONVERT>
+static bool AggregateMaterializeGroupKeyColumn(const READER &reader, idx_t count, Vector &target, CONVERT &&convert) {
+	auto target_data = FlatVector::GetDataMutable<DST>(target);
+	auto &target_validity = FlatVector::ValidityMutable(target);
+	for (idx_t row_idx = 0; row_idx < count; row_idx++) {
+		const_data_ptr_t data;
+		idx_t source_idx;
+		if (!reader.Read(row_idx, data, source_idx)) {
+			target_validity.SetInvalid(row_idx);
+			continue;
+		}
+		if (!convert(data, source_idx, target_data[row_idx])) {
+			return false;
+		}
+	}
+	return true;
+}
+
+template <class T, class READER>
+static bool AggregateMaterializeCopiedGroupKey(const READER &reader, idx_t count, Vector &target) {
+	return AggregateMaterializeGroupKeyColumn<T>(reader, count, target,
+	                                             [](const_data_ptr_t data, idx_t source_idx, T &value) {
+		                                             value = Load<T>(data + source_idx * sizeof(T));
+		                                             return true;
+	                                             });
+}
+
+template <class READER>
+static bool AggregateMaterializeCopiedGroupKey(const ExecutionRowPointerGroupKeySource &source, const READER &reader,
+                                               idx_t count, Vector &target) {
+	if (source.source_physical_type != source.target_physical_type) {
+		return false;
+	}
+	switch (source.target_physical_type) {
+	case PhysicalType::BOOL:
+		return AggregateMaterializeCopiedGroupKey<bool>(reader, count, target);
+	case PhysicalType::INT8:
+		return AggregateMaterializeCopiedGroupKey<int8_t>(reader, count, target);
+	case PhysicalType::INT16:
+		return AggregateMaterializeCopiedGroupKey<int16_t>(reader, count, target);
+	case PhysicalType::INT32:
+		return AggregateMaterializeCopiedGroupKey<int32_t>(reader, count, target);
+	case PhysicalType::INT64:
+		return AggregateMaterializeCopiedGroupKey<int64_t>(reader, count, target);
+	case PhysicalType::UINT8:
+		return AggregateMaterializeCopiedGroupKey<uint8_t>(reader, count, target);
+	case PhysicalType::UINT16:
+		return AggregateMaterializeCopiedGroupKey<uint16_t>(reader, count, target);
+	case PhysicalType::UINT32:
+		return AggregateMaterializeCopiedGroupKey<uint32_t>(reader, count, target);
+	case PhysicalType::UINT64:
+		return AggregateMaterializeCopiedGroupKey<uint64_t>(reader, count, target);
+	case PhysicalType::INT128:
+		return AggregateMaterializeCopiedGroupKey<hugeint_t>(reader, count, target);
+	case PhysicalType::UINT128:
+		return AggregateMaterializeCopiedGroupKey<uhugeint_t>(reader, count, target);
+	case PhysicalType::FLOAT:
+		return AggregateMaterializeCopiedGroupKey<float>(reader, count, target);
+	case PhysicalType::DOUBLE:
+		return AggregateMaterializeCopiedGroupKey<double>(reader, count, target);
+	case PhysicalType::INTERVAL:
+		return AggregateMaterializeCopiedGroupKey<interval_t>(reader, count, target);
+	case PhysicalType::VARCHAR:
+		return AggregateMaterializeCopiedGroupKey<string_t>(reader, count, target);
+	default:
+		return false;
+	}
+}
+
+template <class SRC, class DST, class READER>
+static bool AggregateMaterializeIntegralCompressedGroupKey(const ExecutionRowPointerGroupKeySource &source,
+                                                           const READER &reader, idx_t count, Vector &target) {
+	return AggregateMaterializeGroupKeyColumn<DST>(
+	    reader, count, target, [&](const_data_ptr_t data, idx_t source_idx, DST &value) {
+		    return AggregateIntegralCompressedGroupKeyValue<SRC, DST>(data, source_idx, source, value);
+	    });
+}
+
+template <class SRC, class READER>
+static bool AggregateMaterializeIntegralCompressedGroupKey(const ExecutionRowPointerGroupKeySource &source,
+                                                           const READER &reader, idx_t count, Vector &target) {
+	switch (source.target_physical_type) {
+	case PhysicalType::UINT8:
+		return AggregateMaterializeIntegralCompressedGroupKey<SRC, uint8_t>(source, reader, count, target);
+	case PhysicalType::UINT16:
+		return AggregateMaterializeIntegralCompressedGroupKey<SRC, uint16_t>(source, reader, count, target);
+	case PhysicalType::UINT32:
+		return AggregateMaterializeIntegralCompressedGroupKey<SRC, uint32_t>(source, reader, count, target);
+	case PhysicalType::UINT64:
+		return AggregateMaterializeIntegralCompressedGroupKey<SRC, uint64_t>(source, reader, count, target);
+	default:
+		return false;
+	}
+}
+
+template <class SRC, class DST, class READER>
+static bool AggregateMaterializeNarrowedGroupKey(const ExecutionRowPointerGroupKeySource &source, const READER &reader,
+                                                 idx_t count, Vector &target) {
+	if (source.unchecked_integral_cast) {
+		return AggregateMaterializeGroupKeyColumn<DST>(
+		    reader, count, target, [](const_data_ptr_t data, idx_t source_idx, DST &value) {
+			    value = static_cast<DST>(Load<SRC>(data + source_idx * sizeof(SRC)));
+			    return true;
+		    });
+	}
+	return AggregateMaterializeGroupKeyColumn<DST>(
+	    reader, count, target, [](const_data_ptr_t data, idx_t source_idx, DST &value) {
+		    value = AggregateCheckedGroupKeyCast<SRC, DST>(Load<SRC>(data + source_idx * sizeof(SRC)));
+		    return true;
+	    });
+}
+
+// Rows from the same build row, or consecutive equal dates, repeat their year: the last date's year is reused.
+template <class DST, class READER>
+static bool AggregateMaterializeDateYearCompressedGroupKey(const ExecutionRowPointerGroupKeySource &source,
+                                                           const READER &reader, idx_t count, Vector &target) {
+	int32_t last_days = 0;
+	DST last_value = 0;
+	bool has_last = false;
+	return AggregateMaterializeGroupKeyColumn<DST>(
+	    reader, count, target, [&](const_data_ptr_t data, idx_t source_idx, DST &value) {
+		    const auto days = Load<int32_t>(data + source_idx * sizeof(int32_t));
+		    if (!has_last || days != last_days) {
+			    if (!AggregateDateYearCompressedGroupKeyValue<DST>(data, source_idx, source, last_value)) {
+				    return false;
+			    }
+			    last_days = days;
+			    has_last = true;
+		    }
+		    value = last_value;
+		    return true;
+	    });
+}
+
+template <class READER>
+static bool AggregateMaterializeDateYearCompressedGroupKey(const ExecutionRowPointerGroupKeySource &source,
+                                                           const READER &reader, idx_t count, Vector &target) {
+	if (source.source_physical_type != PhysicalType::INT32 || source.source_type.id() != LogicalTypeId::DATE) {
+		return false;
+	}
+	switch (source.target_physical_type) {
+	case PhysicalType::UINT8:
+		return AggregateMaterializeDateYearCompressedGroupKey<uint8_t>(source, reader, count, target);
+	case PhysicalType::UINT16:
+		return AggregateMaterializeDateYearCompressedGroupKey<uint16_t>(source, reader, count, target);
+	case PhysicalType::UINT32:
+		return AggregateMaterializeDateYearCompressedGroupKey<uint32_t>(source, reader, count, target);
+	case PhysicalType::UINT64:
+		return AggregateMaterializeDateYearCompressedGroupKey<uint64_t>(source, reader, count, target);
+	default:
+		return false;
+	}
+}
+
+template <class DST, class READER>
+static bool AggregateMaterializeStringCompressedGroupKey(const READER &reader, idx_t count, Vector &target) {
+	return AggregateMaterializeGroupKeyColumn<DST>(
+	    reader, count, target, [](const_data_ptr_t data, idx_t source_idx, DST &value) {
+		    const auto str = Load<string_t>(data + source_idx * sizeof(string_t));
+		    if constexpr (std::is_same<DST, uint8_t>::value) {
+			    value = StringCompressUInt8Value(str);
+		    } else {
+			    value = StringCompressValue<DST>(str);
+		    }
+		    return true;
+	    });
+}
+
+//! Materializes one group key column: the key source's values of the rows, cast as the source describes
+template <class READER>
+static bool AggregateMaterializeGroupKey(const ExecutionRowPointerGroupKeySource &source, const READER &reader,
+                                         idx_t count, Vector &target) {
+	switch (source.cast_kind) {
+	case ExecutionRowPointerGroupKeyCastKind::NONE:
+		return AggregateMaterializeCopiedGroupKey(source, reader, count, target);
+	case ExecutionRowPointerGroupKeyCastKind::INT64_TO_INT32:
+		return AggregateMaterializeNarrowedGroupKey<int64_t, int32_t>(source, reader, count, target);
+	case ExecutionRowPointerGroupKeyCastKind::INT64_TO_INT16:
+		return AggregateMaterializeNarrowedGroupKey<int64_t, int16_t>(source, reader, count, target);
+	case ExecutionRowPointerGroupKeyCastKind::INT32_TO_INT8:
+		return AggregateMaterializeNarrowedGroupKey<int32_t, int8_t>(source, reader, count, target);
+	case ExecutionRowPointerGroupKeyCastKind::INTEGRAL_COMPRESS:
+		switch (source.source_physical_type) {
+		case PhysicalType::INT8:
+			return AggregateMaterializeIntegralCompressedGroupKey<int8_t>(source, reader, count, target);
+		case PhysicalType::INT16:
+			return AggregateMaterializeIntegralCompressedGroupKey<int16_t>(source, reader, count, target);
+		case PhysicalType::INT32:
+			return AggregateMaterializeIntegralCompressedGroupKey<int32_t>(source, reader, count, target);
+		case PhysicalType::INT64:
+			return AggregateMaterializeIntegralCompressedGroupKey<int64_t>(source, reader, count, target);
+		default:
+			return false;
+		}
+	case ExecutionRowPointerGroupKeyCastKind::DATE_YEAR_COMPRESS:
+		return AggregateMaterializeDateYearCompressedGroupKey(source, reader, count, target);
+	case ExecutionRowPointerGroupKeyCastKind::STRING_SUBSTRING:
+		if (source.source_physical_type != PhysicalType::VARCHAR ||
+		    source.target_physical_type != PhysicalType::VARCHAR) {
+			return false;
+		}
+		return AggregateMaterializeGroupKeyColumn<string_t>(
+		    reader, count, target, [&](const_data_ptr_t data, idx_t source_idx, string_t &value) {
+			    value = SubstringPrefixUnicode(Load<string_t>(data + source_idx * sizeof(string_t)),
+			                                   source.string_substring_length);
+			    return true;
+		    });
+	case ExecutionRowPointerGroupKeyCastKind::STRING_COMPRESS:
+		if (source.source_physical_type != PhysicalType::VARCHAR) {
+			return false;
+		}
+		switch (source.target_physical_type) {
+		case PhysicalType::UINT8:
+			return AggregateMaterializeStringCompressedGroupKey<uint8_t>(reader, count, target);
+		case PhysicalType::UINT16:
+			return AggregateMaterializeStringCompressedGroupKey<uint16_t>(reader, count, target);
+		case PhysicalType::UINT32:
+			return AggregateMaterializeStringCompressedGroupKey<uint32_t>(reader, count, target);
+		case PhysicalType::UINT64:
+			return AggregateMaterializeStringCompressedGroupKey<uint64_t>(reader, count, target);
+		case PhysicalType::UINT128:
+			return AggregateMaterializeStringCompressedGroupKey<uhugeint_t>(reader, count, target);
+		default:
+			return false;
+		}
+	default:
+		return false;
+	}
+}
+
 static bool AggregateFillDescriptorGroupChunk(Allocator &allocator, const AggregateRowPointerDescriptorSourceInfo &info,
                                               const vector<ExecutionRowPointerGroupKeySource> &group_sources,
-                                              optional_ptr<const SelectionVector> selected_rows, idx_t selected_count,
                                               idx_t count, const vector<LogicalType> &layout_types, DataChunk &groups) {
 	vector<LogicalType> group_types;
 	group_types.reserve(group_sources.size());
@@ -3442,22 +3517,27 @@ static bool AggregateFillDescriptorGroupChunk(Allocator &allocator, const Aggreg
 		target.SetVectorType(VectorType::FLAT_VECTOR);
 		FlatVector::ValidityMutable(target).SetAllValid(count);
 		FlatVector::SetSize(target, count_t(count));
-		for (idx_t selected_idx = 0; selected_idx < selected_count; selected_idx++) {
-			const auto row_idx = selected_rows ? selected_rows->get_index_unsafe(selected_idx) : selected_idx;
-			const_data_ptr_t source_data;
-			idx_t source_idx;
-			bool source_is_valid;
-			if (!AggregateDescriptorSourceValueData(info, source, group_idx, row_idx, source_data, source_idx,
-			                                        source_is_valid)) {
+		bool materialized;
+		switch (source.source_kind) {
+		case ExecutionRowPointerGroupKeySourceKind::ROW_POINTER_FIELD:
+			// a field of a nullable column reads the row's validity bytes, which the layout has to locate
+			if (!info.row_pointers ||
+			    (!source.all_valid &&
+			     (source.row_layout_column_idx == DConstants::INVALID_INDEX || source.row_layout_column_count == 0))) {
 				return false;
 			}
-			if (!source_is_valid) {
-				FlatVector::ValidityMutable(target).SetInvalid(row_idx);
-				continue;
-			}
-			if (!AggregateStoreDescriptorGroupKeyValue(source_data, source_idx, target, row_idx, source)) {
-				return false;
-			}
+			materialized = AggregateMaterializeGroupKey(
+			    source, AggregateRowPointerKeyReader {info.row_pointers, source}, count, target);
+			break;
+		case ExecutionRowPointerGroupKeySourceKind::INPUT_VECTOR:
+			materialized = AggregateMaterializeGroupKey(
+			    source, AggregateInputVectorKeyReader {info.InputFormat(group_idx)}, count, target);
+			break;
+		default:
+			return false;
+		}
+		if (!materialized) {
+			return false;
 		}
 	}
 	groups.SetChildCardinality(count);
@@ -3472,142 +3552,6 @@ AggregateDescriptorSourcesUseOnlyInputVectors(const vector<ExecutionRowPointerGr
 		}
 	}
 	return !group_sources.empty();
-}
-
-// Materializes one transformed group key column. The cast and type dispatch runs once per column; the row loop
-// applies the same value conversions the row-pointer descriptors use.
-template <class DST, class CONVERT>
-static bool AggregateMaterializeGroupKeyColumn(const UnifiedVectorFormat &format, idx_t count, Vector &target,
-                                               CONVERT &&convert) {
-	auto target_data = FlatVector::GetDataMutable<DST>(target);
-	auto &target_validity = FlatVector::ValidityMutable(target);
-	for (idx_t row_idx = 0; row_idx < count; row_idx++) {
-		const auto source_idx = format.sel->get_index(row_idx);
-		if (!format.validity.RowIsValid(source_idx)) {
-			target_validity.SetInvalid(row_idx);
-			continue;
-		}
-		if (!convert(format.data, source_idx, target_data[row_idx])) {
-			return false;
-		}
-	}
-	return true;
-}
-
-template <class SRC, class DST>
-static bool AggregateMaterializeIntegralCompressedGroupKey(const ExecutionRowPointerGroupKeySource &source,
-                                                           const UnifiedVectorFormat &format, idx_t count,
-                                                           Vector &target) {
-	return AggregateMaterializeGroupKeyColumn<DST>(
-	    format, count, target, [&](const_data_ptr_t data, idx_t source_idx, DST &value) {
-		    return AggregateIntegralCompressedGroupKeyValue<SRC, DST>(data, source_idx, source, value);
-	    });
-}
-
-template <class SRC>
-static bool AggregateMaterializeIntegralCompressedGroupKey(const ExecutionRowPointerGroupKeySource &source,
-                                                           const UnifiedVectorFormat &format, idx_t count,
-                                                           Vector &target) {
-	switch (source.target_physical_type) {
-	case PhysicalType::UINT8:
-		return AggregateMaterializeIntegralCompressedGroupKey<SRC, uint8_t>(source, format, count, target);
-	case PhysicalType::UINT16:
-		return AggregateMaterializeIntegralCompressedGroupKey<SRC, uint16_t>(source, format, count, target);
-	case PhysicalType::UINT32:
-		return AggregateMaterializeIntegralCompressedGroupKey<SRC, uint32_t>(source, format, count, target);
-	case PhysicalType::UINT64:
-		return AggregateMaterializeIntegralCompressedGroupKey<SRC, uint64_t>(source, format, count, target);
-	default:
-		return false;
-	}
-}
-
-template <class SRC, class DST>
-static bool AggregateMaterializeNarrowedGroupKey(const ExecutionRowPointerGroupKeySource &source,
-                                                 const UnifiedVectorFormat &format, idx_t count, Vector &target) {
-	if (source.unchecked_integral_cast) {
-		return AggregateMaterializeGroupKeyColumn<DST>(
-		    format, count, target, [](const_data_ptr_t data, idx_t source_idx, DST &value) {
-			    value = static_cast<DST>(Load<SRC>(data + source_idx * sizeof(SRC)));
-			    return true;
-		    });
-	}
-	return AggregateMaterializeGroupKeyColumn<DST>(
-	    format, count, target, [](const_data_ptr_t data, idx_t source_idx, DST &value) {
-		    value = AggregateCheckedGroupKeyCast<SRC, DST>(Load<SRC>(data + source_idx * sizeof(SRC)));
-		    return true;
-	    });
-}
-
-template <class DST>
-static bool AggregateMaterializeStringCompressedGroupKey(const UnifiedVectorFormat &format, idx_t count,
-                                                         Vector &target) {
-	return AggregateMaterializeGroupKeyColumn<DST>(
-	    format, count, target, [](const_data_ptr_t data, idx_t source_idx, DST &value) {
-		    const auto str = Load<string_t>(data + source_idx * sizeof(string_t));
-		    if constexpr (std::is_same<DST, uint8_t>::value) {
-			    value = StringCompressUInt8Value(str);
-		    } else {
-			    value = StringCompressValue<DST>(str);
-		    }
-		    return true;
-	    });
-}
-
-static bool AggregateMaterializeInputVectorGroupKey(const ExecutionRowPointerGroupKeySource &source,
-                                                    const UnifiedVectorFormat &format, idx_t count, Vector &target) {
-	switch (source.cast_kind) {
-	case ExecutionRowPointerGroupKeyCastKind::INT64_TO_INT32:
-		return AggregateMaterializeNarrowedGroupKey<int64_t, int32_t>(source, format, count, target);
-	case ExecutionRowPointerGroupKeyCastKind::INT64_TO_INT16:
-		return AggregateMaterializeNarrowedGroupKey<int64_t, int16_t>(source, format, count, target);
-	case ExecutionRowPointerGroupKeyCastKind::INT32_TO_INT8:
-		return AggregateMaterializeNarrowedGroupKey<int32_t, int8_t>(source, format, count, target);
-	case ExecutionRowPointerGroupKeyCastKind::INTEGRAL_COMPRESS:
-		switch (source.source_physical_type) {
-		case PhysicalType::INT8:
-			return AggregateMaterializeIntegralCompressedGroupKey<int8_t>(source, format, count, target);
-		case PhysicalType::INT16:
-			return AggregateMaterializeIntegralCompressedGroupKey<int16_t>(source, format, count, target);
-		case PhysicalType::INT32:
-			return AggregateMaterializeIntegralCompressedGroupKey<int32_t>(source, format, count, target);
-		case PhysicalType::INT64:
-			return AggregateMaterializeIntegralCompressedGroupKey<int64_t>(source, format, count, target);
-		default:
-			return false;
-		}
-	case ExecutionRowPointerGroupKeyCastKind::STRING_COMPRESS:
-		if (source.source_physical_type != PhysicalType::VARCHAR) {
-			return false;
-		}
-		switch (source.target_physical_type) {
-		case PhysicalType::UINT8:
-			return AggregateMaterializeStringCompressedGroupKey<uint8_t>(format, count, target);
-		case PhysicalType::UINT16:
-			return AggregateMaterializeStringCompressedGroupKey<uint16_t>(format, count, target);
-		case PhysicalType::UINT32:
-			return AggregateMaterializeStringCompressedGroupKey<uint32_t>(format, count, target);
-		case PhysicalType::UINT64:
-			return AggregateMaterializeStringCompressedGroupKey<uint64_t>(format, count, target);
-		case PhysicalType::UINT128:
-			return AggregateMaterializeStringCompressedGroupKey<uhugeint_t>(format, count, target);
-		default:
-			return false;
-		}
-	default:
-		// The remaining casts are rare enough to keep the per-value store.
-		for (idx_t row_idx = 0; row_idx < count; row_idx++) {
-			const auto source_idx = format.sel->get_index(row_idx);
-			if (!format.validity.RowIsValid(source_idx)) {
-				FlatVector::ValidityMutable(target).SetInvalid(row_idx);
-				continue;
-			}
-			if (!AggregateStoreDescriptorGroupKeyValue(format.data, source_idx, target, row_idx, source)) {
-				return false;
-			}
-		}
-		return true;
-	}
 }
 
 // The stored group keys of an input-vector batch: unchanged input vectors are referenced, and transformed keys are
@@ -3639,7 +3583,7 @@ AggregatePrepareInputVectorGroupChunk(Allocator &allocator, DataChunk &payload_i
 		FlatVector::SetSize(target, count_t(count));
 		UnifiedVectorFormat format;
 		input.ToUnifiedFormat(format);
-		if (!AggregateMaterializeInputVectorGroupKey(source, format, count, target)) {
+		if (!AggregateMaterializeGroupKey(source, AggregateInputVectorKeyReader {format}, count, target)) {
 			return nullptr;
 		}
 		groups.data[group_idx].Reference(target);
@@ -3657,8 +3601,7 @@ static bool AggregateFillDescriptorGroupChunk(Allocator &allocator, DataChunk &p
 	                                                    info)) {
 		return false;
 	}
-	return AggregateFillDescriptorGroupChunk(allocator, info, group_sources, nullptr, count, count, layout_types,
-	                                         groups);
+	return AggregateFillDescriptorGroupChunk(allocator, info, group_sources, count, layout_types, groups);
 }
 
 bool GroupedAggregateHashTable::TryFindOrCreateRowPointerGroupStateTargets(
