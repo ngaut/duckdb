@@ -67,10 +67,13 @@ SljitNativePredicatePartialSimdPlan TryPlanSljitNativePredicatePartialSimd(const
 		return result;
 	}
 	residual->source_not_null = source_not_null;
-	SljitPredicateDictionaryResidualRegisters dictionary_registers;
-	sljit_s32 dictionary_saved_register_count;
+	SljitPredicatePartialSimdRegisters registers;
+	sljit_s32 saved_register_count;
+	if (!TryPlanSljitPredicatePartialSimdRegisters(false, registers, saved_register_count)) {
+		return result;
+	}
 	if (residual->source_indices.size() == 1 &&
-	    TryPlanSljitPredicateDictionaryResidualRegisters(dictionary_registers, dictionary_saved_register_count)) {
+	    TryPlanSljitPredicatePartialSimdRegisters(true, registers, saved_register_count)) {
 		result.residual_dictionary_source = residual->source_indices[0];
 	}
 

@@ -31,18 +31,20 @@ struct SljitNativePredicatePartialSimdPlan {
 	}
 };
 
-//! The registers a residual that reads one dictionary source keeps through the packed loop: its pass table, the
-//! source's dictionary selection, and the match count
-struct SljitPredicateDictionaryResidualRegisters {
+//! The registers the packed loop and the residual pass keep: the count of rows appended, and, for a residual that
+//! reads one dictionary source, its pass table and the source's dictionary selection. The packed loop calls no helper:
+//! it holds its compaction tables in the scratch register SLJIT_PREDICATE_COMPACT_TABLES
+struct SljitPredicatePartialSimdRegisters {
+	sljit_s32 match_count = 0;
 	sljit_s32 pass_table = 0;
 	sljit_s32 dictionary_selection = 0;
-	sljit_s32 match_count = 0;
 };
+static constexpr sljit_s32 SLJIT_PREDICATE_COMPACT_TABLES = SLJIT_R5;
 
-//! The dictionary residual's registers, saved registers past the packed predicate loop's (whose rows may call
-//! helpers), and the saved register count the kernel enters with; false when the target has none to spare
-bool TryPlanSljitPredicateDictionaryResidualRegisters(SljitPredicateDictionaryResidualRegisters &registers,
-                                                      sljit_s32 &saved_register_count);
+//! The packed loop's registers, saved registers past the predicate kernel's (its residual rows may call helpers), and
+//! the saved register count the kernel enters with; false when the target has none to spare
+bool TryPlanSljitPredicatePartialSimdRegisters(bool dictionary_residual, SljitPredicatePartialSimdRegisters &registers,
+                                               sljit_s32 &saved_register_count);
 
 SljitNativePredicatePartialSimdPlan TryPlanSljitNativePredicatePartialSimd(const ExecutionExpressionIR &root,
                                                                            const vector<bool> &source_not_null);

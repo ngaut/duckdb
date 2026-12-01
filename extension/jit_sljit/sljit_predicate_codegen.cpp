@@ -100,29 +100,147 @@ static void EmitSljitPartialSimdResidualRow(struct sljit_compiler *compiler, con
 	sljit_set_label(match_done, sljit_emit_label(compiler));
 }
 
-bool TryPlanSljitPredicateDictionaryResidualRegisters(SljitPredicateDictionaryResidualRegisters &registers,
-                                                      sljit_s32 &saved_register_count) {
+bool TryPlanSljitPredicatePartialSimdRegisters(bool dictionary_residual, SljitPredicatePartialSimdRegisters &registers,
+                                               sljit_s32 &saved_register_count) {
 	const auto &native_registers = GetSljitNativeVectorRegisterLayout();
-	if (!native_registers.HasOptionalInvariant()) {
+	const auto fixed_saved_count = MaxValue(SLJIT_PREDICATE_SAVED_REGISTERS, native_registers.saved_register_count);
+	// the scratch registers up to SLJIT_PREDICATE_COMPACT_TABLES
+	const sljit_s32 scratch_count = 6;
+	if (!native_registers.HasOptionalInvariant() ||
+	    !GetSljitTargetCapabilities().registers.SupportsLayout(scratch_count, fixed_saved_count)) {
 		return false;
 	}
-	SljitKernelFrame frame(5, MaxValue(SLJIT_PREDICATE_SAVED_REGISTERS, native_registers.saved_register_count), true);
-	registers.pass_table = frame.AllocateRegister();
-	registers.dictionary_selection = frame.AllocateRegister();
+	SljitKernelFrame frame(scratch_count, fixed_saved_count, true);
+	registers = SljitPredicatePartialSimdRegisters();
 	registers.match_count = frame.AllocateRegister();
+	if (dictionary_residual) {
+		registers.pass_table = frame.AllocateRegister();
+		registers.dictionary_selection = frame.AllocateRegister();
+	}
 	saved_register_count = frame.SavedCount();
-	return registers.match_count != 0;
+	return registers.match_count != 0 && (!dictionary_residual || registers.dictionary_selection != 0);
 }
 
-//! A residual that reads one dictionary source looks its row's dictionary entry up in the pass table: every packed
-//! prefix match is appended and counted only when its entry passes, with no per-row compare and no branch
+//! The predicate kernel's stack words for its packed prefix (after SLJIT_SELECT_LOCAL_SIZE's): the hybrid loop's mask
+//! block, then words the passes keep across residual rows that may call helpers
+struct SljitPartialSimdStack {
+	explicit SljitPartialSimdStack(sljit_sw base)
+	    : mask(AlignValue<sljit_sw, 16>(base)), next_row(mask + 32), match_end(next_row + 8), flips(match_end + 8),
+	      start(flips + 8), end(start + 8) {
+	}
+	sljit_sw mask;
+	sljit_sw next_row;
+	sljit_sw match_end;
+	sljit_sw flips;
+	sljit_sw start;
+	sljit_sw end;
+};
+
+//! A residual that reads one dictionary source looks its row's dictionary entry up in the pass table: the row is
+//! appended and counted only when its entry passes, with no per-row compare and no branch
 static void EmitSljitPartialSimdDictionaryResidualRow(struct sljit_compiler *compiler,
-                                                      const SljitPredicateDictionaryResidualRegisters &registers) {
+                                                      const SljitPredicatePartialSimdRegisters &registers) {
 	const auto output_selection = GetSljitNativeVectorRegisterLayout().optional_invariant;
 	sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_R0, 0, SLJIT_MEM2(registers.dictionary_selection, SLJIT_S1), 2);
 	sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R1, 0, SLJIT_MEM2(registers.pass_table, SLJIT_R0), 0);
 	sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_MEM2(output_selection, registers.match_count), 2, SLJIT_S1, 0);
 	sljit_emit_op2(compiler, SLJIT_ADD, registers.match_count, 0, registers.match_count, 0, SLJIT_R1, 0);
+}
+
+//! Narrows the packed prefix's matches, the output selection's rows from the stack's start up to match_count, to those
+//! whose dictionary entry passes the residual, in place and in order, with no branch that depends on the rows
+static void EmitSljitPartialSimdDictionaryResidualPass(struct sljit_compiler *compiler,
+                                                       const SljitPredicatePartialSimdRegisters &registers,
+                                                       const SljitPartialSimdStack &stack) {
+	const auto output_selection = GetSljitNativeVectorRegisterLayout().optional_invariant;
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, registers.match_count, 0);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R4, 0, SLJIT_MEM1(SLJIT_SP), stack.start);
+	sljit_emit_op1(compiler, SLJIT_MOV, registers.match_count, 0, SLJIT_R4, 0);
+	auto skip = sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_R4, 0, SLJIT_R2, 0);
+	auto loop = EmitSljitLoopHeadLabel(compiler);
+	sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_R0, 0, SLJIT_MEM2(output_selection, SLJIT_R4), 2);
+	sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_R1, 0, SLJIT_MEM2(registers.dictionary_selection, SLJIT_R0), 2);
+	sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R1, 0, SLJIT_MEM2(registers.pass_table, SLJIT_R1), 0);
+	sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_MEM2(output_selection, registers.match_count), 2, SLJIT_R0, 0);
+	sljit_emit_op2(compiler, SLJIT_ADD, registers.match_count, 0, registers.match_count, 0, SLJIT_R1, 0);
+	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R4, 0, SLJIT_R4, 0, SLJIT_IMM, 1);
+	sljit_set_label(sljit_emit_cmp(compiler, SLJIT_LESS, SLJIT_R4, 0, SLJIT_R2, 0), loop);
+	sljit_set_label(skip, sljit_emit_label(compiler));
+}
+
+//! Narrows the packed prefix's matches, the output selection's rows from the stack's start up to match_count, to those
+//! the residual keeps, in place and in order. Residual rows append where the stack count says and may call helpers.
+//! S1 ends where the packed loop left it
+static void EmitSljitPartialSimdResidualPass(struct sljit_compiler *compiler, const SljitNativePredicate &residual,
+                                             const SljitPredicatePartialSimdRegisters &registers,
+                                             const SljitPartialSimdStack &stack, vector<shared_ptr<void>> &owned_data) {
+	const auto output_selection = GetSljitNativeVectorRegisterLayout().optional_invariant;
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), stack.next_row, SLJIT_S1, 0);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), stack.match_end, registers.match_count, 0);
+	sljit_emit_op1(compiler, SLJIT_MOV, registers.match_count, 0, SLJIT_MEM1(SLJIT_SP), stack.start);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), SLJIT_SELECT_TRUE_COUNT_OFFSET, registers.match_count, 0);
+	// the match count names the next match to test from here on
+	auto loop = EmitSljitLoopHeadLabel(compiler);
+	auto done =
+	    sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, registers.match_count, 0, SLJIT_MEM1(SLJIT_SP), stack.match_end);
+	sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_S1, 0, SLJIT_MEM2(output_selection, registers.match_count), 2);
+	EmitSljitPartialSimdResidualRow(compiler, residual, owned_data);
+	sljit_emit_op2(compiler, SLJIT_ADD, registers.match_count, 0, registers.match_count, 0, SLJIT_IMM, 1);
+	sljit_set_label(sljit_emit_jump(compiler, SLJIT_JUMP), loop);
+	sljit_set_label(done, sljit_emit_label(compiler));
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_MEM1(SLJIT_SP), stack.next_row);
+	sljit_emit_op1(compiler, SLJIT_MOV, registers.match_count, 0, SLJIT_MEM1(SLJIT_SP), SLJIT_SELECT_TRUE_COUNT_OFFSET);
+}
+
+//! The packed prefix and its residual over the rows from S1 on, leaving the matches in the output selection's first
+//! match_count rows. The chunk's first groups are compacted and their residual run while they count how often a group
+//! with a match follows one without or the reverse; then rows whose groups rarely flip are clustered and run the
+//! hybrid loop, whose branches predict well, and others keep compacting and run the residual over the new matches
+static void EmitSljitPartialSimdPrefix(struct sljit_compiler *compiler, const SljitNativePredicatePartialSimdPlan &plan,
+                                       const SljitPredicatePartialSimdRegisters &registers,
+                                       const SljitPartialSimdStack &stack, bool dictionary,
+                                       vector<shared_ptr<void>> &owned_data) {
+	const auto output_selection = GetSljitNativeVectorRegisterLayout().optional_invariant;
+	auto emit_compaction = [&](sljit_sw sample_end_offset) {
+		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_PREDICATE_COMPACT_TABLES, 0, SLJIT_IMM,
+		               reinterpret_cast<sljit_sw>(&GetSljitSimdCompactTables()));
+		EmitSljitTypedExpressionTreeSimdCompactLoop(compiler, *plan.packed_prefix, plan.simd, output_selection,
+		                                            registers.match_count, SLJIT_PREDICATE_COMPACT_TABLES,
+		                                            sample_end_offset);
+	};
+	auto emit_residual_pass = [&]() {
+		if (dictionary) {
+			EmitSljitPartialSimdDictionaryResidualPass(compiler, registers, stack);
+		} else {
+			EmitSljitPartialSimdResidualPass(compiler, *plan.residual, registers, stack, owned_data);
+		}
+	};
+	sljit_emit_op1(compiler, SLJIT_MOV, registers.match_count, 0, SLJIT_IMM, 0);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), stack.start, SLJIT_IMM, 0);
+	emit_compaction(stack.end);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), stack.flips, SLJIT_R4, 0);
+	emit_residual_pass();
+	auto random_rows = sljit_emit_cmp(compiler, SLJIT_GREATER, SLJIT_MEM1(SLJIT_SP), stack.flips, SLJIT_IMM,
+	                                  SLJIT_SIMD_COMPACT_CLUSTERED_FLIPS);
+	if (dictionary) {
+		EmitSljitTypedExpressionTreeSimdHybridFilterLoop(compiler, *plan.packed_prefix, plan.simd, stack.mask, [&]() {
+			EmitSljitPartialSimdDictionaryResidualRow(compiler, registers);
+		});
+	} else {
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), SLJIT_SELECT_TRUE_COUNT_OFFSET, registers.match_count,
+		               0);
+		EmitSljitTypedExpressionTreeSimdHybridFilterLoop(compiler, *plan.packed_prefix, plan.simd, stack.mask, [&]() {
+			EmitSljitPartialSimdResidualRow(compiler, *plan.residual, owned_data);
+		});
+		sljit_emit_op1(compiler, SLJIT_MOV, registers.match_count, 0, SLJIT_MEM1(SLJIT_SP),
+		               SLJIT_SELECT_TRUE_COUNT_OFFSET);
+	}
+	auto clustered_done = sljit_emit_jump(compiler, SLJIT_JUMP);
+	sljit_set_label(random_rows, sljit_emit_label(compiler));
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), stack.start, registers.match_count, 0);
+	emit_compaction(-1);
+	emit_residual_pass();
+	sljit_set_label(clustered_done, sljit_emit_label(compiler));
 }
 
 static sljit_jump *EmitSljitNativePredicateLoop(struct sljit_compiler *compiler, const SljitNativePredicate &predicate,
@@ -233,26 +351,23 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativePredicate(const SljitNativ
 	if (SljitPredicateDoubleCompareUsesHelper(predicate)) {
 		local_size = SLJIT_SELECT_LOCAL_SIZE + sizeof(double) * 2;
 	}
-	sljit_sw simd_mask_offset = 0;
+	sljit_sw partial_stack_base = 0;
 	sljit_s32 scratches = 5 | SLJIT_ENTER_FLOAT(3);
 	sljit_s32 saved_registers = SLJIT_PREDICATE_SAVED_REGISTERS;
+	SljitPredicatePartialSimdRegisters partial_registers;
 	if (partial_simd.supported) {
-		simd_mask_offset = (local_size + 15) & ~sljit_sw(15);
-		local_size = simd_mask_offset + 24;
+		scratches = 6 | SLJIT_ENTER_FLOAT(3);
+		partial_stack_base = local_size;
+		local_size = SljitPartialSimdStack(partial_stack_base).end + NumericCast<sljit_sw>(sizeof(sljit_sw));
+		// the compaction's two registers, or the hybrid loop's horizontal mask classifier on ARM64
 		auto vector_register_count = partial_simd.simd.constant_count + partial_simd.simd.max_live_temps +
-		                             (partial_simd.simd.needs_all_ones ? idx_t(1) : idx_t(0));
-		// ARM64 keeps a horizontal mask classifier live across the packed
-		// predicate, avoiding a full movemask for uniform groups.
-		if (GetSljitTargetCapabilities().IsArm64()) {
-			vector_register_count++;
-		}
+		                             (partial_simd.simd.needs_all_ones ? idx_t(1) : idx_t(0)) +
+		                             SLJIT_SIMD_COMPACT_VECTOR_REGISTERS;
 		scratches |= SLJIT_ENTER_VECTOR(NumericCast<sljit_s32>(vector_register_count));
 		saved_registers = MaxValue(SLJIT_PREDICATE_SAVED_REGISTERS, native_registers.saved_register_count);
-	}
-	SljitPredicateDictionaryResidualRegisters dictionary;
-	if (partial_simd.HasResidualDictionary()) {
-		if (!TryPlanSljitPredicateDictionaryResidualRegisters(dictionary, saved_registers)) {
-			throw InternalException("SLJIT dictionary residual planned without its registers");
+		if (!TryPlanSljitPredicatePartialSimdRegisters(partial_simd.HasResidualDictionary(), partial_registers,
+		                                               saved_registers)) {
+			throw InternalException("SLJIT packed predicate prefix planned without its registers");
 		}
 	}
 	sljit_emit_enter(compiler, 0, SLJIT_ARGS1V(P), scratches, saved_registers, local_size);
@@ -268,31 +383,27 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativePredicate(const SljitNativ
 		sljit_emit_op1(compiler, SLJIT_MOV_P, native_registers.optional_invariant, 0, SLJIT_MEM1(SLJIT_S0),
 		               offsetof(SljitNativePredicateInput, true_sel));
 		EmitResetPredicateLoopState(compiler, false);
+		const SljitPartialSimdStack stack(partial_stack_base);
 		sljit_jump *dictionary_residual_done = nullptr;
 		if (partial_simd.HasResidualDictionary()) {
-			sljit_emit_op1(compiler, SLJIT_MOV_P, dictionary.pass_table, 0, SLJIT_MEM1(SLJIT_S0),
+			sljit_emit_op1(compiler, SLJIT_MOV_P, partial_registers.pass_table, 0, SLJIT_MEM1(SLJIT_S0),
 			               offsetof(SljitNativePredicateInput, residual_dictionary));
-			auto row_residual = sljit_emit_cmp(compiler, SLJIT_EQUAL, dictionary.pass_table, 0, SLJIT_IMM, 0);
-			sljit_emit_op1(compiler, SLJIT_MOV_P, dictionary.dictionary_selection, 0, SLJIT_MEM1(SLJIT_S0),
+			auto row_residual = sljit_emit_cmp(compiler, SLJIT_EQUAL, partial_registers.pass_table, 0, SLJIT_IMM, 0);
+			sljit_emit_op1(compiler, SLJIT_MOV_P, partial_registers.dictionary_selection, 0, SLJIT_MEM1(SLJIT_S0),
 			               offsetof(SljitNativePredicateInput, source_sel));
-			sljit_emit_op1(compiler, SLJIT_MOV_P, dictionary.dictionary_selection, 0,
-			               SLJIT_MEM1(dictionary.dictionary_selection),
+			sljit_emit_op1(compiler, SLJIT_MOV_P, partial_registers.dictionary_selection, 0,
+			               SLJIT_MEM1(partial_registers.dictionary_selection),
 			               SljitPointerArrayOffset(partial_simd.residual_dictionary_source));
-			sljit_emit_op1(compiler, SLJIT_MOV, dictionary.match_count, 0, SLJIT_IMM, 0);
-			EmitSljitTypedExpressionTreeSimdHybridFilterLoop(
-			    compiler, *partial_simd.packed_prefix, partial_simd.simd, simd_mask_offset,
-			    [&]() { EmitSljitPartialSimdDictionaryResidualRow(compiler, dictionary); });
-			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), SLJIT_SELECT_TRUE_COUNT_OFFSET,
-			               dictionary.match_count, 0);
+			EmitSljitPartialSimdPrefix(compiler, partial_simd, partial_registers, stack, true, owned_data);
 			dictionary_residual_done = sljit_emit_jump(compiler, SLJIT_JUMP);
 			sljit_set_label(row_residual, sljit_emit_label(compiler));
 		}
-		EmitSljitTypedExpressionTreeSimdHybridFilterLoop(
-		    compiler, *partial_simd.packed_prefix, partial_simd.simd, simd_mask_offset,
-		    [&]() { EmitSljitPartialSimdResidualRow(compiler, *partial_simd.residual, owned_data); });
+		EmitSljitPartialSimdPrefix(compiler, partial_simd, partial_registers, stack, false, owned_data);
 		if (dictionary_residual_done) {
 			sljit_set_label(dictionary_residual_done, sljit_emit_label(compiler));
 		}
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), SLJIT_SELECT_TRUE_COUNT_OFFSET,
+		               partial_registers.match_count, 0);
 		// Fewer than one packed group remains. Preserve the running append count and
 		// evaluate the complete predicate for this bounded tail.
 		done_jumps.push_back(

@@ -1379,6 +1379,89 @@ void EmitSljitTypedExpressionTreeSimdCountLoop(struct sljit_compiler *compiler, 
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), count_offset, SLJIT_R2, 0);
 }
 
+const SljitSimdCompactTables &GetSljitSimdCompactTables() {
+	static const SljitSimdCompactTables tables = [] {
+		SljitSimdCompactTables result {};
+		for (uint32_t mask = 0; mask < 16; mask++) {
+			uint32_t count = 0;
+			for (uint32_t lane = 0; lane < 4; lane++) {
+				if (mask & (1u << lane)) {
+					result.offsets[mask][count++] = lane;
+				}
+			}
+			result.counts[mask] = NumericCast<uint8_t>(count);
+		}
+		return result;
+	}();
+	return tables;
+}
+
+void EmitSljitTypedExpressionTreeSimdCompactLoop(struct sljit_compiler *compiler,
+                                                 const ExecutionExpressionIR &predicate,
+                                                 const SljitTypedExpressionTreeSimdPlan &plan,
+                                                 sljit_s32 output_selection, sljit_s32 count, sljit_s32 tables,
+                                                 sljit_sw sample_end_offset) {
+	D_ASSERT(plan.lanes == 2 || plan.lanes == 4);
+	SljitSimdEmitContext ctx;
+	ctx.simd_type = plan.simd_type;
+	ctx.scale = plan.elem_scale;
+	ctx.mixed = plan.mixed_width;
+	EmitSljitSimdBroadcastConstants(compiler, predicate, ctx);
+	if (plan.needs_all_ones) {
+		ctx.all_ones_reg = ctx.next_temp++;
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_IMM, -1);
+		sljit_emit_simd_replicate(compiler, ctx.simd_type, SLJIT_VR(ctx.all_ones_reg), SLJIT_R0, 0);
+	}
+	const auto offsets = ctx.next_temp++;
+	const auto rows = ctx.next_temp++;
+	constexpr auto row_type = SLJIT_SIMD_REG_128 | SLJIT_SIMD_ELEM_32;
+	// a group of two stores two rows: the store stays within the group's rows
+	const auto store_type = (plan.lanes == 4 ? SLJIT_SIMD_REG_128 : SLJIT_SIMD_REG_64) | SLJIT_SIMD_ELEM_32;
+	const bool sample = sample_end_offset >= 0;
+	if (sample) {
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R4, 0, SLJIT_IMM, 0);
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM, 0);
+		sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R1, 0, SLJIT_S1, 0, SLJIT_IMM,
+		               NumericCast<sljit_sw>(SLJIT_SIMD_COMPACT_SAMPLE_GROUPS * plan.lanes));
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), sample_end_offset, SLJIT_R1, 0);
+	}
+	auto loop = EmitSljitSimdLaneLoopEntry(compiler, plan.lanes);
+	auto mask = EmitSljitSimdMask(compiler, predicate, ctx);
+	sljit_emit_simd_sign(compiler, ctx.simd_type | SLJIT_SIMD_STORE | SLJIT_32, SLJIT_VR(mask.reg), SLJIT_R3, 0);
+	FreeSimdValue(ctx, mask);
+	// the passing lanes' offsets, packed first, plus the group's first row; the store writes a whole vector, of which
+	// the rows past the passing ones are overwritten by the next group or lie past the count
+	sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R0, 0, SLJIT_R3, 0, SLJIT_IMM, 4);
+	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, SLJIT_R0, 0, tables, 0);
+	sljit_emit_simd_mov(compiler, row_type, SLJIT_VR(offsets), SLJIT_MEM1(SLJIT_R0),
+	                    NumericCast<sljit_sw>(offsetof(SljitSimdCompactTables, offsets)));
+	sljit_emit_simd_replicate(compiler, row_type, SLJIT_VR(rows), SLJIT_S1, 0);
+	sljit_emit_simd_op2(compiler, row_type | SLJIT_SIMD_OP2_ADD, SLJIT_VR(offsets), SLJIT_VR(offsets), SLJIT_VR(rows),
+	                    0);
+	sljit_emit_simd_mov(compiler, store_type | SLJIT_SIMD_STORE, SLJIT_VR(offsets), SLJIT_MEM2(output_selection, count),
+	                    2);
+	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, SLJIT_R3, 0, tables, 0);
+	sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0),
+	               NumericCast<sljit_sw>(offsetof(SljitSimdCompactTables, counts)));
+	sljit_emit_op2(compiler, SLJIT_ADD, count, 0, count, 0, SLJIT_R0, 0);
+	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_S1, 0, SLJIT_S1, 0, SLJIT_IMM, plan.lanes);
+	sljit_jump *sample_done = nullptr;
+	if (sample) {
+		// R4 counts the groups whose state, holding a match or not, differs from the group before (R2)
+		sljit_emit_op2u(compiler, SLJIT_SUB | SLJIT_SET_Z, SLJIT_R3, 0, SLJIT_IMM, 0);
+		sljit_emit_op_flags(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_NOT_ZERO);
+		sljit_emit_op2(compiler, SLJIT_XOR, SLJIT_R1, 0, SLJIT_R0, 0, SLJIT_R2, 0);
+		sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R4, 0, SLJIT_R4, 0, SLJIT_R1, 0);
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_R0, 0);
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_SP), sample_end_offset);
+		sample_done = sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_S1, 0, SLJIT_R1, 0);
+	}
+	EmitSljitSimdLaneLoopLatch(compiler, loop, plan.lanes);
+	if (sample_done) {
+		sljit_set_label(sample_done, sljit_emit_label(compiler));
+	}
+}
+
 void EmitSljitTypedExpressionTreeSimdHybridFilterLoop(
     struct sljit_compiler *compiler, const ExecutionExpressionIR &predicate,
     const SljitTypedExpressionTreeSimdPlan &plan, sljit_sw mask_offset, const std::function<void()> &emit_matching_row,

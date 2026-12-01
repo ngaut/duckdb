@@ -116,6 +116,31 @@ void EmitSljitTypedExpressionTreeSimdSumLoop(struct sljit_compiler *compiler, co
                                              sljit_sw scratch_offset, const vector<idx_t> *validity_refs = nullptr,
                                              const vector<SljitTypedExpressionTreeLoopHoist> *hoists = nullptr);
 
+//! Per 4-bit lane mask: the passing lanes' offsets packed first, and how many pass
+struct SljitSimdCompactTables {
+	alignas(16) uint32_t offsets[16][4];
+	uint8_t counts[16];
+};
+const SljitSimdCompactTables &GetSljitSimdCompactTables();
+//! The vector registers EmitSljitTypedExpressionTreeSimdCompactLoop needs beyond the predicate's
+static constexpr sljit_s32 SLJIT_SIMD_COMPACT_VECTOR_REGISTERS = 2;
+//! The groups a sampling compaction runs, and the most groups in that sample whose state, holding a match or not,
+//! may differ from the group before while the rows still count as clustered
+static constexpr idx_t SLJIT_SIMD_COMPACT_SAMPLE_GROUPS = 16;
+static constexpr sljit_sw SLJIT_SIMD_COMPACT_CLUSTERED_FLIPS = 1;
+// Appends the rows of each packed group the predicate keeps to output_selection at count, advancing count, with no
+// branch that depends on the rows: a table indexed by the group's lane mask gives the passing lanes in order
+// (`tables` holds GetSljitSimdCompactTables()). At random selectivities the hybrid loop's group classification and
+// per-lane branches mispredict on most groups that hold a match; on clustered rows they predict well and skip empty
+// groups for free. With sample_end_offset >= 0 the loop runs at most SLJIT_SIMD_COMPACT_SAMPLE_GROUPS groups and
+// leaves in R4 how many of them flipped between holding a match and not (the stack word there is scratch). Assumes
+// flat, all-valid rows and an output selection with room for the input's rows; advances S1 past the groups it ran.
+void EmitSljitTypedExpressionTreeSimdCompactLoop(struct sljit_compiler *compiler,
+                                                 const ExecutionExpressionIR &predicate,
+                                                 const SljitTypedExpressionTreeSimdPlan &plan,
+                                                 sljit_s32 output_selection, sljit_s32 count, sljit_s32 tables,
+                                                 sljit_sw sample_end_offset = -1);
+
 // Emits the hybrid packed-mask filter loop: the predicate mask for `lanes` rows is
 // computed with packed SIMD, then `emit_matching_row` is invoked once per lane to
 // emit the scalar work for a matching row (S1 holds that row's flat index; the
