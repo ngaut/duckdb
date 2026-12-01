@@ -515,45 +515,6 @@ static bool SljitTryPreaggregateJoinInputRowPointerComplementarySums(
 	return SljitDispatchPreaggregatedInputVectorGroupTargetType(group_source.target_physical_type, dispatch);
 }
 
-template <class GROUP_TYPE, class LOAD_GROUP, class PREFLIGHT, class FLUSH_ACCUMULATOR>
-static bool
-SljitAccumulateJoinInputRowPointerComplementarySums(SljitDirectJoinOutputAggregateStrategy &strategy,
-                                                    LOAD_GROUP &&load_group, Vector &row_pointers, idx_t count,
-                                                    const SljitComplementarySumRHSField &predicate_field,
-                                                    const SljitStringSetComplementarySumDescriptor &classification,
-                                                    PREFLIGHT &&preflight, FLUSH_ACCUMULATOR &flush_accumulator) {
-	if (count == 0 || row_pointers.GetVectorType() != VectorType::FLAT_VECTOR) {
-		return false;
-	}
-	auto &accumulator = SljitGetJoinInputComplementarySumAccumulator<GROUP_TYPE>(strategy);
-	auto row_pointer_data = FlatVector::GetData<data_ptr_t>(row_pointers);
-	if (!preflight(count)) {
-		return false;
-	}
-	auto accumulate_rows = [&](auto &predicate_matcher) {
-		for (idx_t row_idx = 0; row_idx < count; row_idx++) {
-			GROUP_TYPE key {};
-			bool group_is_valid;
-			if (!load_group(row_idx, key, group_is_valid)) {
-				throw InternalException("SLJIT selected group transform failed after successful preflight");
-			}
-			bool predicate_is_valid;
-			const bool predicate_matches = predicate_matcher.Match(row_pointer_data[row_idx], predicate_is_valid);
-			if (accumulator.Accumulate(group_is_valid, key, predicate_is_valid, predicate_matches)) {
-				continue;
-			}
-			if (!flush_accumulator()) {
-				throw InternalException("SLJIT join-input complementary accumulator overflow flush failed");
-			}
-			if (!accumulator.Accumulate(group_is_valid, key, predicate_is_valid, predicate_matches)) {
-				throw InternalException("SLJIT join-input complementary accumulator remained full after flush");
-			}
-		}
-		return true;
-	};
-	return SljitWithComplementarySumRHSMatcher(predicate_field, classification, accumulate_rows);
-}
-
 struct SljitPreparedJoinInputComplementarySumUpdate {
 	ExecutionRowPointerGroupKeySource group_source;
 	optional_ptr<ExecutionSinkBinding> sink_binding;

@@ -129,24 +129,6 @@ static bool SljitTryBindStringSetComplementarySumLanes(
 	return true;
 }
 
-static bool
-SljitTryBindStringSetComplementarySumUpdate(SljitExecutableRegionOp &op, DataChunk &payload_input,
-                                            const vector<idx_t> &payload_source_indices,
-                                            const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
-                                            SljitStringSetComplementarySumUpdateState &state) {
-	state = SljitStringSetComplementarySumUpdateState();
-	SljitStringSetComplementarySumDescriptor descriptor;
-	if (!SljitTryBindStringSetComplementarySumDescriptor(op, payload_source_indices, descriptor) ||
-	    !SljitStringSetComplementarySumInputIsVarchar(payload_input, descriptor) ||
-	    !SljitTryBindStringSetComplementarySumLanes(op, payload_lanes, descriptor, state)) {
-		return false;
-	}
-	state.predicate_source_idx = descriptor.predicate_source_idx;
-	state.constants = descriptor.constants;
-	state.signatures = descriptor.signatures;
-	return true;
-}
-
 static void SljitApplyStringSetComplementarySumLane(data_ptr_t state_address,
                                                     const ExecutionPrimitiveAggregateUpdateLane &lane, bool increment) {
 	auto state_base = state_address + lane.state_offset;

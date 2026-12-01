@@ -106,22 +106,6 @@ static bool SljitTryBindGroupedAggregateUpdatePrimitive(const vector<SljitExecut
 	return true;
 }
 
-//! A grouped update fed selected rows (a generated filter's view) updates them directly: count-star
-//! preaggregation reads a materialized chunk
-static bool SljitTryBindSelectedInputGroupedAggregateUpdatePrimitive(const vector<SljitExecutableRegionOp> &ops,
-                                                                     idx_t aggregate_idx,
-                                                                     SljitGroupedAggregateUpdatePrimitive &primitive) {
-	if (!SljitCanBindGroupedAggregateUpdatePrimitive(ops, aggregate_idx) ||
-	    !SljitGroupedAggregateUpdateCanUseDirectPrimitivePayloadUpdate(ops[aggregate_idx])) {
-		return false;
-	}
-	SljitGroupedAggregateUpdatePrimitive candidate;
-	candidate.aggregate_idx = aggregate_idx;
-	candidate.strategy = SljitGroupedAggregateUpdateStrategyKind::DIRECT_PRIMITIVE_PAYLOAD_UPDATE;
-	primitive = std::move(candidate);
-	return true;
-}
-
 static bool SljitTryBindFilteredGroupedAggregateUpdatePrimitive(const vector<SljitExecutableRegionOp> &ops,
                                                                 idx_t filter_idx, idx_t aggregate_idx,
                                                                 SljitGroupedAggregateUpdatePrimitive &primitive) {

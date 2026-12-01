@@ -75,15 +75,6 @@ static bool SljitTryBindFilteredUngroupedAggregateUpdatePrimitive(const vector<S
 	return true;
 }
 
-static SljitUngroupedAggregateUpdatePrimitive
-SljitBindUngroupedAggregateUpdatePrimitive(const vector<SljitExecutableRegionOp> &ops, idx_t aggregate_idx) {
-	SljitUngroupedAggregateUpdatePrimitive primitive;
-	if (!SljitTryBindUngroupedAggregateUpdatePrimitive(ops, aggregate_idx, primitive)) {
-		throw InternalException("SLJIT ungrouped aggregate update primitive cannot bind requested operator");
-	}
-	return primitive;
-}
-
 static bool SljitCanBindUngroupedAggregateUpdatePrimitive(const vector<SljitExecutableRegionOp> &ops,
                                                           const SljitUngroupedAggregateUpdatePrimitive &primitive) {
 	switch (primitive.strategy) {
