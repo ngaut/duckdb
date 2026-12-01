@@ -14,15 +14,11 @@
 
 namespace duckdb {
 
-//! Evaluates the expression into R2: a row where it is NULL takes one of null_exits, with S4 still holding the source
-//! selections when the evaluation borrowed it. Over rows without NULLs (fast_path, all_valid) only a tree that yields
-//! NULL from valid sources (a CASE with a NULL branch) exits
-static void EmitSljitPerfectHashExpressionTreeValue(const SljitPerfectHashFusedUpdateEmitContext &context,
-                                                    const ExecutionExpressionIR &expression, bool fast_path,
-                                                    bool all_valid, bool no_source_selection,
-                                                    const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists,
-                                                    vector<sljit_jump *> &null_exits) {
-	auto compiler = context.compiler;
+//! How a row reads the expression sources: SELECTED rows hold the source selections in S4, loaded here
+static SljitTreeRowAccess
+EmitSljitPerfectHashTreeRowAccess(struct sljit_compiler *compiler, bool fast_path, bool all_valid,
+                                  bool no_source_selection,
+                                  const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists) {
 	SljitTreeRowAccess row;
 	row.hoists = data_hoists;
 	row.nullable = !(fast_path || all_valid);
@@ -38,22 +34,36 @@ static void EmitSljitPerfectHashExpressionTreeValue(const SljitPerfectHashFusedU
 		// the generic loops read every source through its own selection
 		row.hoists = nullptr;
 	}
+	return row;
+}
+
+//! Evaluates the expression into R2: a row where it is NULL takes one of null_exits, with S4 still holding the source
+//! selections when the evaluation borrowed it. Over rows without NULLs (fast_path, all_valid) only a tree that yields
+//! NULL from valid sources (a CASE with a NULL branch) exits
+static void EmitSljitPerfectHashExpressionTreeValue(const SljitPerfectHashFusedUpdateEmitContext &context,
+                                                    const ExecutionExpressionIR &expression, bool fast_path,
+                                                    bool all_valid, bool no_source_selection,
+                                                    const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists,
+                                                    vector<sljit_jump *> &null_exits) {
+	auto row =
+	    EmitSljitPerfectHashTreeRowAccess(context.compiler, fast_path, all_valid, no_source_selection, data_hoists);
 	idx_t spill_index = 0;
-	EmitSljitTypedExpressionTreeValueReg(compiler, expression, spill_index, context.overflows, row, null_exits);
+	EmitSljitTypedExpressionTreeValueReg(context.compiler, expression, spill_index, context.overflows, row, null_exits);
 }
 
 vector<sljit_jump *>
 EmitSljitPerfectHashPredicateSkipJumps(const SljitPerfectHashFusedUpdateEmitContext &context, bool fast_path,
                                        bool all_valid, bool no_source_selection,
                                        const vector<SljitTypedExpressionTreeLoopHoist> *predicate_data_hoists) {
-	vector<sljit_jump *> result;
 	if (!context.predicate) {
-		return result;
+		return {};
 	}
-	EmitSljitPerfectHashExpressionTreeValue(context, *context.predicate, fast_path, all_valid, no_source_selection,
-	                                        predicate_data_hoists, result);
-	result.push_back(sljit_emit_cmp(context.compiler, SLJIT_EQUAL, SLJIT_R2, 0, SLJIT_IMM, 0));
-	return result;
+	// the rows the predicate rejects, NULL included, jump past the update
+	auto row = EmitSljitPerfectHashTreeRowAccess(context.compiler, fast_path, all_valid, no_source_selection,
+	                                             predicate_data_hoists);
+	idx_t spill_index = 0;
+	return EmitSljitTypedExpressionTreeJumps(context.compiler, *context.predicate, false, spill_index,
+	                                         context.overflows, row);
 }
 
 void EmitSljitPerfectHashPredicateValue(const SljitPerfectHashFusedUpdateEmitContext &context, bool fast_path,
@@ -467,16 +477,17 @@ void EmitSljitPerfectHashPayloadUpdates(const SljitPerfectHashFusedUpdateEmitCon
 			emit_guarded_update(payload_idx);
 			continue;
 		}
-		// the payload's value in R2 (COUNT drops it), or a jump to skip this aggregate's update on a NULL row
+		// the payload's value in value_reg (COUNT drops it), or a jump to skip this aggregate's update on a NULL row
 		vector<sljit_jump *> payload_invalid;
+		sljit_s32 value_reg = SLJIT_R2;
 		if (!descriptor.has_payload) {
 			// COUNT(*)
 		} else if (codegen_plan.shared_binary.Enabled() && options.all_valid &&
 		           codegen_plan.shared_binary.lanes[payload_idx].matched) {
-			EmitSljitSharedBinaryPayloadLane(compiler, codegen_plan.shared_binary.lanes[payload_idx],
-			                                 binary_shared_value_reg, context.binary_shared_value_offset,
-			                                 shared_index_mode, context.overflows, options.payload_data_hoists,
-			                                 selected_shared_payload && state_clobbers_selected_source_array);
+			value_reg = EmitSljitSharedBinaryPayloadLane(
+			    compiler, codegen_plan.shared_binary.lanes[payload_idx], binary_shared_value_reg,
+			    context.binary_shared_value_offset, shared_index_mode, context.overflows, options.payload_data_hoists,
+			    selected_shared_payload && state_clobbers_selected_source_array);
 		} else if (payloads[payload_idx].kind == SljitNativeRegionExpressionKind::REFERENCE) {
 			const bool selected = !options.fast_path && !options.no_source_selection;
 			const bool check_validity = !options.all_valid && !options.null_rows;
@@ -501,7 +512,7 @@ void EmitSljitPerfectHashPayloadUpdates(const SljitPerfectHashFusedUpdateEmitCon
 			}
 			if (descriptor.ReadsValue()) {
 				EmitSljitDensePerfectHashAccumulate(compiler, dense_reduction_plan.lanes[payload_idx],
-				                                    descriptor.primitive_kind, context.reduction_state_reg, SLJIT_R2);
+				                                    descriptor.primitive_kind, context.reduction_state_reg, value_reg);
 			} else {
 				EmitSljitDensePerfectHashIncrementCount(compiler, dense_reduction_plan.lanes[payload_idx],
 				                                        context.reduction_state_reg);
@@ -514,7 +525,7 @@ void EmitSljitPerfectHashPayloadUpdates(const SljitPerfectHashFusedUpdateEmitCon
 				                          : (context.table_registers.one ? context.table_registers.one : SLJIT_IMM);
 				EmitSljitGroupedAggregateAccumulateSumImmediate(
 				    compiler, descriptor.primitive_kind, context.state_pointer_reg, state_offset,
-				    descriptor.state_value_offset, descriptor.state_is_set_offset, SLJIT_R2, set_flag);
+				    descriptor.state_value_offset, descriptor.state_is_set_offset, value_reg, set_flag);
 			} else {
 				EmitSljitGroupedAggregateIncrementInt64Immediate(compiler, context.state_pointer_reg, state_offset,
 				                                                 descriptor.state_value_offset);

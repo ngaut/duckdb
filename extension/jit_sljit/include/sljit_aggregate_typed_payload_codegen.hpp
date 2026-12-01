@@ -63,11 +63,13 @@ void EmitSljitSharedBinaryPayloadBase(struct sljit_compiler *compiler, const Slj
                                       vector<SljitArithmeticOverflowSite> &overflows,
                                       const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists = nullptr,
                                       bool restore_selected_source_array = false);
-void EmitSljitSharedBinaryPayloadLane(struct sljit_compiler *compiler, const SljitSharedBinaryPayloadLane &lane,
-                                      sljit_s32 shared_value_reg, sljit_sw shared_value_offset,
-                                      SljitAggregateExpressionIndexMode index_mode,
-                                      vector<SljitArithmeticOverflowSite> &overflows,
-                                      const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists = nullptr,
-                                      bool restore_selected_source_array = false);
+//! Evaluates the lane's value and returns the register holding it: shared_value_reg for a lane that is the base, R2
+//! otherwise
+sljit_s32 EmitSljitSharedBinaryPayloadLane(struct sljit_compiler *compiler, const SljitSharedBinaryPayloadLane &lane,
+                                           sljit_s32 shared_value_reg, sljit_sw shared_value_offset,
+                                           SljitAggregateExpressionIndexMode index_mode,
+                                           vector<SljitArithmeticOverflowSite> &overflows,
+                                           const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists = nullptr,
+                                           bool restore_selected_source_array = false);
 
 } // namespace duckdb

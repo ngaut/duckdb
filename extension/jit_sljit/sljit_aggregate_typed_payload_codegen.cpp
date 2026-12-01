@@ -306,29 +306,28 @@ void EmitSljitSharedBinaryPayloadBase(struct sljit_compiler *compiler, const Slj
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), shared_value_offset, SLJIT_R2, 0);
 }
 
-void EmitSljitSharedBinaryPayloadLane(struct sljit_compiler *compiler, const SljitSharedBinaryPayloadLane &lane,
-                                      sljit_s32 shared_value_reg, sljit_sw shared_value_offset,
-                                      SljitAggregateExpressionIndexMode index_mode,
-                                      vector<SljitArithmeticOverflowSite> &overflows,
-                                      const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists,
-                                      bool restore_selected_source_array) {
+sljit_s32 EmitSljitSharedBinaryPayloadLane(struct sljit_compiler *compiler, const SljitSharedBinaryPayloadLane &lane,
+                                           sljit_s32 shared_value_reg, sljit_sw shared_value_offset,
+                                           SljitAggregateExpressionIndexMode index_mode,
+                                           vector<SljitArithmeticOverflowSite> &overflows,
+                                           const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists,
+                                           bool restore_selected_source_array) {
 	D_ASSERT(lane.matched);
 	if (lane.use_base_directly) {
 		if (shared_value_reg != 0) {
-			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, shared_value_reg, 0);
-		} else {
-			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_SP), shared_value_offset);
+			return shared_value_reg;
 		}
-		return;
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_SP), shared_value_offset);
+		return SLJIT_R2;
 	}
 	D_ASSERT(lane.root);
 	D_ASSERT(lane.other_value);
 	EmitSljitSharedPayloadExpression(compiler, *lane.other_value, index_mode, overflows, data_hoists,
 	                                 restore_selected_source_array);
-	if (shared_value_reg != 0) {
-		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R4, 0, shared_value_reg, 0);
-	} else {
+	auto base = shared_value_reg;
+	if (base == 0) {
 		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R4, 0, SLJIT_MEM1(SLJIT_SP), shared_value_offset);
+		base = SLJIT_R4;
 	}
 	SljitNativeIntegerBinaryOp native_op;
 	if (!TryGetSljitExpressionTreeBinaryOp(lane.root->binary_op, native_op)) {
@@ -337,13 +336,14 @@ void EmitSljitSharedBinaryPayloadLane(struct sljit_compiler *compiler, const Slj
 	auto binary_kind = SljitTypedExpressionTreeIntegerKind(*lane.root);
 	auto binary_op = NativeIntegerBinaryOp(binary_kind, native_op);
 	if (lane.base_on_left) {
-		sljit_emit_op2(compiler, binary_op, SLJIT_R2, 0, SLJIT_R4, 0, SLJIT_R2, 0);
+		sljit_emit_op2(compiler, binary_op, SLJIT_R2, 0, base, 0, SLJIT_R2, 0);
 	} else {
-		sljit_emit_op2(compiler, binary_op, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_R4, 0);
+		sljit_emit_op2(compiler, binary_op, SLJIT_R2, 0, SLJIT_R2, 0, base, 0);
 	}
 	if (binary_kind == SljitNativeIntegerKind::INT32) {
 		sljit_emit_op1(compiler, SLJIT_MOV_S32, SLJIT_R2, 0, SLJIT_R2, 0);
 	}
+	return SLJIT_R2;
 }
 
 } // namespace duckdb

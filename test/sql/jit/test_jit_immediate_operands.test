@@ -1,0 +1,70 @@
+# name: test/sql/jit/test_jit_immediate_operands.test
+# description: Sums and differences with a small constant operand, in grouped and ungrouped aggregates and filters
+# group: [jit]
+
+# A sum or difference that cannot overflow adds a small constant as an immediate, whichever side of a sum it is on and
+# whatever its sign, over INTEGER, BIGINT and DECIMAL values; a constant minus a value keeps its order. One that can
+# overflow raises the native error.
+
+require jit_sljit
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+CREATE TABLE t AS
+SELECT (i % 7)::INTEGER AS g, ((hash(i) % 2001)::INTEGER - 1000) AS v32, ((hash(i * 3) % 2001)::BIGINT - 1000) AS v64,
+       (((hash(i * 5) % 20001)::BIGINT - 10000) / 100.0)::DECIMAL(15,2) AS d,
+       CASE WHEN i = 150000 THEN 9223372036854775807 ELSE (hash(i * 7) % 1000)::BIGINT END AS big
+FROM range(300000) r(i)
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE OR REPLACE TABLE r_{policy} AS
+SELECT 'grouped' AS q, g, sum(v32 + 7) AS a, sum(-9 + v32) AS b, sum(v64 - 11) AS c, sum(v64 + -13) AS e,
+       sum(5 - v64) AS f, sum(d + 2.5) AS h, sum(d - -0.75) AS k, count(*) AS n
+FROM t GROUP BY g
+UNION ALL
+SELECT 'ungrouped', 0, sum(v32 - 4095), sum(4095 + v32), sum(v64 + -4095), sum(v64 - 1), sum(-1 - v64), sum(d + -1.25),
+       sum(0.01 + d), count(*)
+FROM t
+UNION ALL
+SELECT 'filtered', g, sum(v32 + 3), sum(v64 - 3), 0, 0, 0, sum(d - 1), 0, count(*)
+FROM t WHERE v32 + 17 > 0 AND v64 - 21 < 0 AND -5 + v32 <> 3 GROUP BY g
+
+endloop
+
+query I
+SELECT count(*) FROM ((SELECT * FROM r_off EXCEPT ALL SELECT * FROM r_auto)
+                      UNION ALL (SELECT * FROM r_auto EXCEPT ALL SELECT * FROM r_off))
+----
+0
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+statement error
+SELECT g, sum(big + 1) FROM t GROUP BY g
+----
+Overflow in addition of INT64
+
+endloop
+
+endloop

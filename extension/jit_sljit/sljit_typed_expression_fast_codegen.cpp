@@ -78,6 +78,55 @@ static void EmitSljitTypedExpressionTreeFastLeafReg(struct sljit_compiler *compi
 	sljit_emit_op1(compiler, load_op, target, 0, SLJIT_MEM2(data_reg, index_reg), scale);
 }
 
+//! An integer sum or difference that cannot overflow adds a small constant operand as an immediate: a sum's constant
+//! may be either operand, a difference's only the right one. Sets the other operand and the constant
+static bool TryGetSljitTypedExpressionTreeFastImmediateOperand(const ExecutionExpressionIR &node,
+                                                               const ExecutionExpressionIR *&other, int64_t &constant) {
+	if (node.kind != ExecutionExpressionIRKind::BINARY || !node.left || !node.right ||
+	    SljitTypedExpressionTreeIsDoubleNode(node) ||
+	    (node.binary_op != ExecutionExpressionBinaryOp::ADD &&
+	     node.binary_op != ExecutionExpressionBinaryOp::SUBTRACT)) {
+		return false;
+	}
+	const auto checks = SljitTypedExpressionTreeOverflowChecks(node);
+	if (checks.overflow || checks.range) {
+		return false;
+	}
+	const ExecutionExpressionIR *constant_node;
+	if (node.right->kind == ExecutionExpressionIRKind::CONSTANT) {
+		constant_node = node.right.get();
+		other = node.left.get();
+	} else if (node.left->kind == ExecutionExpressionIRKind::CONSTANT &&
+	           node.binary_op == ExecutionExpressionBinaryOp::ADD) {
+		constant_node = node.left.get();
+		other = node.right.get();
+	} else {
+		return false;
+	}
+	if (other->kind == ExecutionExpressionIRKind::CONSTANT) {
+		return false;
+	}
+	constant = SljitTypedExpressionTreeConstantValue(*constant_node);
+	// an arm64 sum's 12-bit immediate; x86 takes any 32-bit one
+	return constant > -4096 && constant < 4096;
+}
+
+//! Adds or subtracts the constant of TryGetSljitTypedExpressionTreeFastImmediateOperand to target_reg in place
+static void EmitSljitTypedExpressionTreeFastImmediateOp(struct sljit_compiler *compiler,
+                                                        const ExecutionExpressionIR &node, int64_t constant,
+                                                        sljit_s32 target_reg) {
+	SljitNativeIntegerBinaryOp native_op;
+	if (!TryGetSljitExpressionTreeBinaryOp(node.binary_op, native_op)) {
+		throw InternalException("Unsupported SLJIT typed expression-tree binary operator");
+	}
+	const auto binary_op = NativeIntegerBinaryOp(SljitTypedExpressionTreeIntegerKind(node), native_op);
+	sljit_emit_op2(compiler, binary_op, target_reg, 0, target_reg, 0, SLJIT_IMM, NumericCast<sljit_sw>(constant));
+	// a 32-bit operation leaves the register's upper half undefined
+	if ((binary_op & SLJIT_32) != 0) {
+		sljit_emit_op1(compiler, SLJIT_MOV_S32, target_reg, 0, target_reg, 0);
+	}
+}
+
 //! A comparison, modulo or division reads a constant right operand as an immediate, so it never takes a register
 static bool SljitTypedExpressionTreeFastRightIsImmediate(const ExecutionExpressionIR &node) {
 	return node.right->kind == ExecutionExpressionIRKind::CONSTANT &&
@@ -138,11 +187,13 @@ static void EmitSljitTypedExpressionTreeFastBinaryOpReg(struct sljit_compiler *c
 		throw InternalException("Unsupported SLJIT typed expression-tree binary operator");
 	}
 	// The target may alias an operand: a sum or difference overwrites it in place (the overflow stub recovers it), a
-	// product lands in the dead scratch R1 so both operands survive for the stub.
+	// checked product lands in the dead scratch R1 so both operands survive for the stub.
 	auto binary_kind = SljitTypedExpressionTreeIntegerKind(node);
-	const auto result_reg = native_op == SljitNativeIntegerBinaryOp::MULTIPLY ? SLJIT_R1 : target_reg;
-	EmitSljitCheckedIntegerBinaryOp(compiler, binary_kind, native_op, result_reg, left_reg, right_reg,
-	                                SljitTypedExpressionTreeOverflowChecks(node), overflows);
+	const auto checks = SljitTypedExpressionTreeOverflowChecks(node);
+	const bool checked = checks.overflow || checks.range;
+	const auto result_reg = native_op == SljitNativeIntegerBinaryOp::MULTIPLY && checked ? SLJIT_R1 : target_reg;
+	EmitSljitCheckedIntegerBinaryOp(compiler, binary_kind, native_op, result_reg, left_reg, right_reg, checks,
+	                                overflows);
 	if (result_reg != target_reg) {
 		sljit_emit_op1(compiler, SLJIT_MOV, target_reg, 0, result_reg, 0);
 	}
@@ -159,6 +210,13 @@ EmitSljitTypedExpressionTreeFastLeafBinaryReg(struct sljit_compiler *compiler, c
                                               vector<SljitArithmeticOverflowSite> &overflows,
                                               const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists) {
 	D_ASSERT(SljitTypedExpressionTreeFastIsLeafBinary(node));
+	const ExecutionExpressionIR *other;
+	int64_t constant;
+	if (TryGetSljitTypedExpressionTreeFastImmediateOperand(node, other, constant)) {
+		EmitSljitTypedExpressionTreeFastLeafReg(compiler, *other, target, index_mode, data_hoists);
+		EmitSljitTypedExpressionTreeFastImmediateOp(compiler, node, constant, target);
+		return;
+	}
 	EmitSljitTypedExpressionTreeFastLeafReg(compiler, *node.left, target, index_mode, data_hoists);
 	if (!SljitTypedExpressionTreeFastRightIsImmediate(node)) {
 		EmitSljitTypedExpressionTreeFastLeafReg(compiler, *node.right, SLJIT_R3, index_mode, data_hoists);
@@ -238,6 +296,14 @@ static void EmitSljitTypedExpressionTreeFastBinaryReg(struct sljit_compiler *com
 		sljit_set_label(is_true, sljit_emit_label(compiler));
 		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM, 1);
 		sljit_set_label(done, sljit_emit_label(compiler));
+		return;
+	}
+	const ExecutionExpressionIR *other;
+	int64_t constant;
+	if (TryGetSljitTypedExpressionTreeFastImmediateOperand(node, other, constant)) {
+		EmitSljitTypedExpressionTreeFastValueRegInternal(compiler, *other, spill_index, overflows, index_mode,
+		                                                 data_hoists);
+		EmitSljitTypedExpressionTreeFastImmediateOp(compiler, node, constant, SLJIT_R2);
 		return;
 	}
 	auto operands =
