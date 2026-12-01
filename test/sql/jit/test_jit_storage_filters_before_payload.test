@@ -1,11 +1,11 @@
 # name: test/sql/jit/test_jit_storage_filters_before_payload.test
-# description: Numeric static filters of a scan whose join filters cut its rows run in storage, ahead of its other columns
+# description: Static filters of a scan whose join filters cut its rows run in storage, ahead of its other columns
 # group: [jit]
 
 # Behind a selective join filter, a generated static filter would see rows whose payload the scan already decoded.
-# Storage keeps numeric static filters there, so it decodes the payload only for the rows every filter keeps. A string
-# static filter stays generated, and so does a filter whose join filter keeps every key or whose scan reads no payload.
-# Every placement returns DuckDB's rows.
+# Storage keeps the static filters there, numeric and string alike, so it decodes the payload only for the rows every
+# filter keeps. A filter whose join filter keeps every key, or whose scan reads no payload, stays generated. Every
+# placement returns DuckDB's rows.
 
 statement ok
 LOAD jit_sljit
@@ -93,9 +93,9 @@ SELECT count(*) FROM r_auto WHERE n > 0
 
 endloop
 
-# the selective join's numeric filter runs in storage, which returns the projected columns of the rows all filters
-# keep; the string filter and the join filter that keeps every key leave the generated filter after the scan, which
-# returns the join filter's survivors in the source layout
+# the selective join's numeric and string filters run in storage, which returns the projected columns of the rows all
+# filters keep; the join filter that keeps every key leaves the generated filter after the scan, which returns the join
+# filter's survivors in the source layout
 statement ok
 SET threads=1
 
@@ -131,7 +131,7 @@ SELECT count(*) FILTER (WHERE source_stage_count_breakdown LIKE '%storage_scan_a
 FROM duckdb_jit_events()
 WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%hash_join_probe%'
 ----
-0	1
+1	0
 
 statement ok
 SELECT * FROM duckdb_jit_clear_events()

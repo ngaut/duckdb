@@ -500,8 +500,10 @@ TEST_CASE("JIT preserves source layout through generated filter projection repai
 	                          "       (CASE WHEN i % 7 = 0 THEN 'special requests ' ELSE 'ordinary ' END) "
 	                          "           || i::VARCHAR AS note, "
 	                          "       (i * 3)::BIGINT AS payload FROM range(200000) tbl(i)"));
+	// the join keeps three quarters of the fact keys: a join filter keeping more than half leaves the static filter to
+	// the region's generated filter, behind the scan's join filter
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_source_repair_dim AS "
-	                          "SELECT (i * 10)::BIGINT AS k FROM range(20000) tbl(i)"));
+	                          "SELECT i::BIGINT AS k FROM range(150000) tbl(i)"));
 
 	const string query = "SELECT sum(group_sum) FROM ("
 	                     "  SELECT f.k % 128 AS bucket, sum(f.payload) AS group_sum "

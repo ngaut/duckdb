@@ -247,11 +247,10 @@ static bool SljitPreferStorageFilters(const ExecutionRegionNode &node, const Exe
 }
 
 //! Whether a scan whose finalized runtime join filters keep at most half of its rows (the source estimate then stays
-//! below the table's rows) keeps its numeric static filters in storage. Behind the join filters, a generated static
-//! filter sees rows whose payload, the columns the pipeline reads that no filter reads, the scan already decoded;
-//! storage decodes the payload only for the rows every filter keeps, and orders the filters by what each costs and
-//! keeps. Join filters that keep more turn themselves off. String filters follow SljitPreferStorageFilters: a generated
-//! string filter searches faster than storage does.
+//! below the table's rows) keeps its static filters in storage. Behind the join filters, a generated static filter sees
+//! rows whose payload, the columns the pipeline reads that no filter reads, the scan already decoded; storage decodes
+//! the payload only for the rows every filter keeps, runs the region's compiled filter kernels, and orders the filters
+//! by what each costs and keeps. Join filters that keep more turn themselves off.
 static bool SljitStoragePrecedesPayloadReads(const ExecutionRegionNode &node,
                                              const ExecutionRegionTableScanContract &contract) {
 	if (!contract.finalized_dynamic_filter_cardinality_estimate ||
@@ -260,13 +259,6 @@ static bool SljitStoragePrecedesPayloadReads(const ExecutionRegionNode &node,
 	}
 	vector<idx_t> filter_columns = contract.dynamic_filter_columns;
 	for (auto &filter : node.source->filters) {
-		if (SljitSourceFilterIsConstantTrue(filter)) {
-			continue;
-		}
-		if (filter.scan_column_index >= contract.source_contract_input_types.size() ||
-		    contract.source_contract_input_types[filter.scan_column_index].InternalType() == PhysicalType::VARCHAR) {
-			return false;
-		}
 		filter_columns.push_back(filter.scan_column_index);
 	}
 	return std::any_of(contract.read_columns.begin(), contract.read_columns.end(), [&](idx_t column) {
