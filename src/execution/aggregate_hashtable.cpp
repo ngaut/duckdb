@@ -2224,8 +2224,6 @@ static bool AggregateRowPointerGroupKeySourceIsValid(data_ptr_t row_pointer,
 	    ValidityBytes(row_pointer, source.row_layout_column_count).GetValidityEntryUnsafe(entry_idx), idx_in_entry);
 }
 
-static constexpr hash_t AGGREGATE_DESCRIPTOR_NULL_HASH = 0xbf58476d1ce4e5b9;
-
 template <class SRC, class DST>
 static DST AggregateCheckedGroupKeyCast(SRC value) {
 	DST result;
@@ -2333,19 +2331,6 @@ struct AggregateRowPointerDescriptorSourceInfo {
 	}
 };
 
-enum class AggregateRowPointerGroupLookupStrategy : uint8_t {
-	SINGLE_ROW_POINTER_FIELD_TARGETS,
-	DIRECT_DESCRIPTOR_TARGETS,
-	MATERIALIZED_DESCRIPTOR_TARGETS
-};
-
-static bool
-AggregateRowPointerDescriptorSourcesCanMaterialize(DataChunk &payload_input, Vector &row_pointers,
-                                                   const vector<ExecutionRowPointerGroupKeySource> &group_sources);
-
-static bool AggregateDescriptorSourcesCanMaterialize(DataChunk &payload_input, optional_ptr<Vector> row_pointers,
-                                                     const vector<ExecutionRowPointerGroupKeySource> &group_sources);
-
 static bool AggregateDescriptorSourcesNeedRowPointers(const vector<ExecutionRowPointerGroupKeySource> &group_sources) {
 	for (auto &source : group_sources) {
 		if (source.source_kind == ExecutionRowPointerGroupKeySourceKind::ROW_POINTER_FIELD) {
@@ -2353,74 +2338,6 @@ static bool AggregateDescriptorSourcesNeedRowPointers(const vector<ExecutionRowP
 		}
 	}
 	return false;
-}
-
-static bool AggregateRowPointerSingleFieldDirectTypeSupported(PhysicalType type) {
-	switch (type) {
-	case PhysicalType::BOOL:
-	case PhysicalType::UINT8:
-	case PhysicalType::INT8:
-	case PhysicalType::UINT16:
-	case PhysicalType::INT16:
-	case PhysicalType::UINT32:
-	case PhysicalType::INT32:
-	case PhysicalType::UINT64:
-	case PhysicalType::INT64:
-		return true;
-	default:
-		return false;
-	}
-}
-
-static bool AggregateRowPointerSingleFieldDirectCastSupported(const ExecutionRowPointerGroupKeySource &source) {
-	if (!AggregateRowPointerSingleFieldDirectTypeSupported(source.target_physical_type)) {
-		return false;
-	}
-	switch (source.cast_kind) {
-	case ExecutionRowPointerGroupKeyCastKind::NONE:
-		return source.source_physical_type == source.target_physical_type;
-	case ExecutionRowPointerGroupKeyCastKind::INT64_TO_INT32:
-		return source.source_physical_type == PhysicalType::INT64 && source.target_physical_type == PhysicalType::INT32;
-	case ExecutionRowPointerGroupKeyCastKind::INT64_TO_INT16:
-		return source.source_physical_type == PhysicalType::INT64 && source.target_physical_type == PhysicalType::INT16;
-	case ExecutionRowPointerGroupKeyCastKind::INT32_TO_INT8:
-		return source.source_physical_type == PhysicalType::INT32 && source.target_physical_type == PhysicalType::INT8;
-	case ExecutionRowPointerGroupKeyCastKind::DATE_YEAR_COMPRESS:
-		return source.source_physical_type == PhysicalType::INT32 && source.source_type.id() == LogicalTypeId::DATE &&
-		       (source.target_physical_type == PhysicalType::UINT8 ||
-		        source.target_physical_type == PhysicalType::UINT16 ||
-		        source.target_physical_type == PhysicalType::UINT32 ||
-		        source.target_physical_type == PhysicalType::UINT64);
-	case ExecutionRowPointerGroupKeyCastKind::STRING_COMPRESS:
-		return source.source_physical_type == PhysicalType::VARCHAR &&
-		       (source.target_physical_type == PhysicalType::UINT8 ||
-		        source.target_physical_type == PhysicalType::UINT16 ||
-		        source.target_physical_type == PhysicalType::UINT32 ||
-		        source.target_physical_type == PhysicalType::UINT64);
-	case ExecutionRowPointerGroupKeyCastKind::STRING_SUBSTRING:
-		return source.source_physical_type == PhysicalType::VARCHAR &&
-		       source.target_physical_type == PhysicalType::VARCHAR;
-	default:
-		return false;
-	}
-}
-
-static bool
-AggregateRowPointerSingleFieldCanProbeDirect(DataChunk &payload_input, Vector &row_pointers,
-                                             const vector<ExecutionRowPointerGroupKeySource> &group_sources) {
-	if (group_sources.size() != 1 ||
-	    !AggregateRowPointerDescriptorSourcesCanMaterialize(payload_input, row_pointers, group_sources)) {
-		return false;
-	}
-	auto &source = group_sources[0];
-	return source.source_kind == ExecutionRowPointerGroupKeySourceKind::ROW_POINTER_FIELD &&
-	       AggregateRowPointerSingleFieldDirectCastSupported(source);
-}
-
-static bool
-AggregateRowPointerDescriptorSourcesCanMaterialize(DataChunk &payload_input, Vector &row_pointers,
-                                                   const vector<ExecutionRowPointerGroupKeySource> &group_sources) {
-	return AggregateDescriptorSourcesCanMaterialize(payload_input, optional_ptr<Vector>(&row_pointers), group_sources);
 }
 
 static bool AggregateDescriptorSourcesCanMaterialize(DataChunk &payload_input, optional_ptr<Vector> row_pointers,
@@ -2448,12 +2365,6 @@ static bool AggregateDescriptorSourcesCanMaterialize(DataChunk &payload_input, o
 	return true;
 }
 
-static bool AggregateDescriptorSourcesCanProbeDirect(DataChunk &payload_input, optional_ptr<Vector> row_pointers,
-                                                     const vector<ExecutionRowPointerGroupKeySource> &group_sources) {
-	return group_sources.size() <= AGGREGATE_MAX_FAST_GROUPS &&
-	       AggregateDescriptorSourcesCanMaterialize(payload_input, row_pointers, group_sources);
-}
-
 static bool AggregateDescriptorSourcesAreInputVectors(const vector<ExecutionRowPointerGroupKeySource> &group_sources) {
 	for (auto &source : group_sources) {
 		if (source.source_kind != ExecutionRowPointerGroupKeySourceKind::INPUT_VECTOR) {
@@ -2468,30 +2379,6 @@ AggregateInputVectorDescriptorSourcesCanMaterialize(DataChunk &payload_input,
                                                     const vector<ExecutionRowPointerGroupKeySource> &group_sources) {
 	return AggregateDescriptorSourcesAreInputVectors(group_sources) &&
 	       AggregateDescriptorSourcesCanMaterialize(payload_input, nullptr, group_sources);
-}
-
-static bool
-AggregateInputVectorDescriptorSourcesCanProbeDirect(DataChunk &payload_input,
-                                                    const vector<ExecutionRowPointerGroupKeySource> &group_sources) {
-	return AggregateDescriptorSourcesAreInputVectors(group_sources) &&
-	       AggregateDescriptorSourcesCanProbeDirect(payload_input, nullptr, group_sources);
-}
-
-static bool
-AggregateRowPointerDescriptorSourcesCanProbeDirect(DataChunk &payload_input, Vector &row_pointers,
-                                                   const vector<ExecutionRowPointerGroupKeySource> &group_sources) {
-	return AggregateDescriptorSourcesCanProbeDirect(payload_input, optional_ptr<Vector>(&row_pointers), group_sources);
-}
-
-static AggregateRowPointerGroupLookupStrategy
-AggregateSelectRowPointerGroupLookupStrategy(DataChunk &payload_input, Vector &row_pointers,
-                                             const vector<ExecutionRowPointerGroupKeySource> &group_sources) {
-	if (AggregateRowPointerSingleFieldCanProbeDirect(payload_input, row_pointers, group_sources)) {
-		return AggregateRowPointerGroupLookupStrategy::SINGLE_ROW_POINTER_FIELD_TARGETS;
-	}
-	return AggregateRowPointerDescriptorSourcesCanProbeDirect(payload_input, row_pointers, group_sources)
-	           ? AggregateRowPointerGroupLookupStrategy::DIRECT_DESCRIPTOR_TARGETS
-	           : AggregateRowPointerGroupLookupStrategy::MATERIALIZED_DESCRIPTOR_TARGETS;
 }
 
 static bool AggregatePrepareDescriptorSourceInfo(DataChunk &payload_input, optional_ptr<Vector> row_pointers,
@@ -2520,91 +2407,6 @@ static bool AggregatePrepareRowPointerDescriptorSourceInfo(
     const vector<LogicalType> &layout_types, AggregateRowPointerDescriptorSourceInfo &info) {
 	return AggregatePrepareDescriptorSourceInfo(payload_input, optional_ptr<Vector>(&row_pointers), group_sources,
 	                                            layout_types, info);
-}
-
-static bool AggregateDescriptorSourceValueData(const AggregateRowPointerDescriptorSourceInfo &info,
-                                               const ExecutionRowPointerGroupKeySource &source, idx_t group_idx,
-                                               idx_t row_idx, const_data_ptr_t &source_data, idx_t &source_idx,
-                                               bool &source_is_valid) {
-	source_data = nullptr;
-	source_idx = 0;
-	source_is_valid = false;
-	if (source.source_kind == ExecutionRowPointerGroupKeySourceKind::ROW_POINTER_FIELD) {
-		if (!info.row_pointers) {
-			return false;
-		}
-		auto row_pointer = info.row_pointers[row_idx];
-		if (!row_pointer) {
-			return true;
-		}
-		if (!source.all_valid &&
-		    (source.row_layout_column_idx == DConstants::INVALID_INDEX || source.row_layout_column_count == 0)) {
-			return false;
-		}
-		if (!source.all_valid && !AggregateRowPointerGroupKeySourceIsValid(row_pointer, source)) {
-			return true;
-		}
-		source_is_valid = true;
-		source_data = row_pointer + source.row_layout_offset;
-		return true;
-	}
-	if (source.source_kind == ExecutionRowPointerGroupKeySourceKind::INPUT_VECTOR) {
-		auto &format = info.InputFormat(group_idx);
-		source_idx = format.sel->get_index(row_idx);
-		if (!format.validity.RowIsValid(source_idx)) {
-			return true;
-		}
-		source_is_valid = true;
-		source_data = format.data;
-		return true;
-	}
-	return false;
-}
-
-static bool
-AggregateDescriptorSourcesUseOnlyRowPointerFields(const vector<ExecutionRowPointerGroupKeySource> &group_sources) {
-	return ExecutionRowPointerGroupKeySourcesAreRowPointerFields(group_sources);
-}
-
-static hash_t AggregateHashDescriptorValue(const_data_ptr_t source_data, idx_t source_idx, PhysicalType type) {
-	switch (type) {
-	case PhysicalType::BOOL:
-		return Hash(Load<bool>(source_data + source_idx * sizeof(bool)));
-	case PhysicalType::UINT8:
-		return Hash(Load<uint8_t>(source_data + source_idx * sizeof(uint8_t)));
-	case PhysicalType::INT8:
-		return Hash(Load<int8_t>(source_data + source_idx * sizeof(int8_t)));
-	case PhysicalType::UINT16:
-		return Hash(Load<uint16_t>(source_data + source_idx * sizeof(uint16_t)));
-	case PhysicalType::INT16:
-		return Hash(Load<int16_t>(source_data + source_idx * sizeof(int16_t)));
-	case PhysicalType::UINT32:
-		return Hash(Load<uint32_t>(source_data + source_idx * sizeof(uint32_t)));
-	case PhysicalType::INT32:
-		return Hash(Load<int32_t>(source_data + source_idx * sizeof(int32_t)));
-	case PhysicalType::UINT64:
-		return Hash(Load<uint64_t>(source_data + source_idx * sizeof(uint64_t)));
-	case PhysicalType::INT64:
-		return Hash(Load<int64_t>(source_data + source_idx * sizeof(int64_t)));
-	case PhysicalType::UINT128: {
-		const auto value = Load<uhugeint_t>(source_data + source_idx * sizeof(uhugeint_t));
-		return MurmurHash64(value.lower) ^ MurmurHash64(value.upper);
-	}
-	case PhysicalType::INT128: {
-		const auto value = Load<hugeint_t>(source_data + source_idx * sizeof(hugeint_t));
-		return MurmurHash64(value.lower) ^ MurmurHash64(static_cast<uint64_t>(value.upper));
-	}
-	case PhysicalType::FLOAT:
-		return Hash(Load<float>(source_data + source_idx * sizeof(float)));
-	case PhysicalType::DOUBLE:
-		return Hash(Load<double>(source_data + source_idx * sizeof(double)));
-	case PhysicalType::INTERVAL:
-		return Hash(Load<interval_t>(source_data + source_idx * sizeof(interval_t)));
-	case PhysicalType::VARCHAR:
-		return Hash(Load<string_t>(source_data + source_idx * sizeof(string_t)));
-	default:
-		throw InternalException("Unsupported direct row-pointer aggregate descriptor hash type");
-	}
 }
 
 // Descriptor keys match under DuckDB's equality, which for floating-point keys is not C++'s: every NaN equals every
@@ -2657,186 +2459,6 @@ static bool AggregateDescriptorRawSourceValuesMatch(const_data_ptr_t left_data, 
 		return AggregateDescriptorRawStringValuesMatch(left_data, left_idx, right_data, right_idx);
 	default:
 		throw InternalException("Unsupported direct row-pointer aggregate descriptor compare type");
-	}
-}
-
-template <class T>
-static bool AggregateDescriptorRawSourceValueMatchesStored(const_data_ptr_t source_data, idx_t source_idx,
-                                                           data_ptr_t row_location, idx_t layout_offset) {
-	return Equals::Operation<T>(Load<T>(source_data + source_idx * sizeof(T)), Load<T>(row_location + layout_offset));
-}
-
-static bool AggregateDescriptorRawStringValueMatchesStored(const_data_ptr_t source_data, idx_t source_idx,
-                                                           data_ptr_t row_location, idx_t layout_offset) {
-	return Load<string_t>(source_data + source_idx * sizeof(string_t)) == Load<string_t>(row_location + layout_offset);
-}
-
-static bool AggregateDescriptorRawSourceValueMatchesStored(const_data_ptr_t source_data, idx_t source_idx,
-                                                           data_ptr_t row_location, idx_t layout_offset,
-                                                           PhysicalType type) {
-	switch (type) {
-	case PhysicalType::BOOL:
-		return AggregateDescriptorRawSourceValueMatchesStored<bool>(source_data, source_idx, row_location,
-		                                                            layout_offset);
-	case PhysicalType::UINT8:
-		return AggregateDescriptorRawSourceValueMatchesStored<uint8_t>(source_data, source_idx, row_location,
-		                                                               layout_offset);
-	case PhysicalType::INT8:
-		return AggregateDescriptorRawSourceValueMatchesStored<int8_t>(source_data, source_idx, row_location,
-		                                                              layout_offset);
-	case PhysicalType::UINT16:
-		return AggregateDescriptorRawSourceValueMatchesStored<uint16_t>(source_data, source_idx, row_location,
-		                                                                layout_offset);
-	case PhysicalType::INT16:
-		return AggregateDescriptorRawSourceValueMatchesStored<int16_t>(source_data, source_idx, row_location,
-		                                                               layout_offset);
-	case PhysicalType::UINT32:
-		return AggregateDescriptorRawSourceValueMatchesStored<uint32_t>(source_data, source_idx, row_location,
-		                                                                layout_offset);
-	case PhysicalType::INT32:
-		return AggregateDescriptorRawSourceValueMatchesStored<int32_t>(source_data, source_idx, row_location,
-		                                                               layout_offset);
-	case PhysicalType::UINT64:
-		return AggregateDescriptorRawSourceValueMatchesStored<uint64_t>(source_data, source_idx, row_location,
-		                                                                layout_offset);
-	case PhysicalType::INT64:
-		return AggregateDescriptorRawSourceValueMatchesStored<int64_t>(source_data, source_idx, row_location,
-		                                                               layout_offset);
-	case PhysicalType::UINT128:
-		return AggregateDescriptorRawSourceValueMatchesStored<uhugeint_t>(source_data, source_idx, row_location,
-		                                                                  layout_offset);
-	case PhysicalType::INT128:
-		return AggregateDescriptorRawSourceValueMatchesStored<hugeint_t>(source_data, source_idx, row_location,
-		                                                                 layout_offset);
-	case PhysicalType::FLOAT:
-		return AggregateDescriptorRawSourceValueMatchesStored<float>(source_data, source_idx, row_location,
-		                                                             layout_offset);
-	case PhysicalType::DOUBLE:
-		return AggregateDescriptorRawSourceValueMatchesStored<double>(source_data, source_idx, row_location,
-		                                                              layout_offset);
-	case PhysicalType::INTERVAL:
-		return AggregateDescriptorRawSourceValueMatchesStored<interval_t>(source_data, source_idx, row_location,
-		                                                                  layout_offset);
-	case PhysicalType::VARCHAR:
-		return AggregateDescriptorRawStringValueMatchesStored(source_data, source_idx, row_location, layout_offset);
-	default:
-		throw InternalException("Unsupported direct row-pointer aggregate descriptor stored compare type");
-	}
-}
-
-template <class SRC, class DST>
-static bool AggregateHashIntegralCompressedDescriptorValue(const_data_ptr_t source_data, idx_t source_idx,
-                                                           const ExecutionRowPointerGroupKeySource &source,
-                                                           hash_t &value_hash) {
-	DST target_value;
-	if (!AggregateIntegralCompressedGroupKeyValue<SRC, DST>(source_data, source_idx, source, target_value)) {
-		return false;
-	}
-	value_hash = Hash(target_value);
-	return true;
-}
-
-template <class SRC>
-static bool AggregateHashIntegralCompressedDescriptorValue(const_data_ptr_t source_data, idx_t source_idx,
-                                                           const ExecutionRowPointerGroupKeySource &source,
-                                                           hash_t &value_hash) {
-	switch (source.target_physical_type) {
-	case PhysicalType::UINT8:
-		return AggregateHashIntegralCompressedDescriptorValue<SRC, uint8_t>(source_data, source_idx, source,
-		                                                                    value_hash);
-	case PhysicalType::UINT16:
-		return AggregateHashIntegralCompressedDescriptorValue<SRC, uint16_t>(source_data, source_idx, source,
-		                                                                     value_hash);
-	case PhysicalType::UINT32:
-		return AggregateHashIntegralCompressedDescriptorValue<SRC, uint32_t>(source_data, source_idx, source,
-		                                                                     value_hash);
-	case PhysicalType::UINT64:
-		return AggregateHashIntegralCompressedDescriptorValue<SRC, uint64_t>(source_data, source_idx, source,
-		                                                                     value_hash);
-	default:
-		return false;
-	}
-}
-
-static bool AggregateHashIntegralCompressedDescriptorValue(const_data_ptr_t source_data, idx_t source_idx,
-                                                           const ExecutionRowPointerGroupKeySource &source,
-                                                           hash_t &value_hash) {
-	switch (source.source_physical_type) {
-	case PhysicalType::INT8:
-		return AggregateHashIntegralCompressedDescriptorValue<int8_t>(source_data, source_idx, source, value_hash);
-	case PhysicalType::INT16:
-		return AggregateHashIntegralCompressedDescriptorValue<int16_t>(source_data, source_idx, source, value_hash);
-	case PhysicalType::INT32:
-		return AggregateHashIntegralCompressedDescriptorValue<int32_t>(source_data, source_idx, source, value_hash);
-	case PhysicalType::INT64:
-		return AggregateHashIntegralCompressedDescriptorValue<int64_t>(source_data, source_idx, source, value_hash);
-	default:
-		return false;
-	}
-}
-
-template <class DST>
-static bool AggregateHashDateYearCompressedDescriptorValue(const_data_ptr_t source_data, idx_t source_idx,
-                                                           const ExecutionRowPointerGroupKeySource &source,
-                                                           hash_t &value_hash) {
-	DST target_value;
-	if (!AggregateDateYearCompressedGroupKeyValue<DST>(source_data, source_idx, source, target_value)) {
-		return false;
-	}
-	value_hash = Hash(target_value);
-	return true;
-}
-
-static bool AggregateHashDateYearCompressedDescriptorValue(const_data_ptr_t source_data, idx_t source_idx,
-                                                           const ExecutionRowPointerGroupKeySource &source,
-                                                           hash_t &value_hash) {
-	if (source.source_physical_type != PhysicalType::INT32 || source.source_type.id() != LogicalTypeId::DATE) {
-		return false;
-	}
-	switch (source.target_physical_type) {
-	case PhysicalType::UINT8:
-		return AggregateHashDateYearCompressedDescriptorValue<uint8_t>(source_data, source_idx, source, value_hash);
-	case PhysicalType::UINT16:
-		return AggregateHashDateYearCompressedDescriptorValue<uint16_t>(source_data, source_idx, source, value_hash);
-	case PhysicalType::UINT32:
-		return AggregateHashDateYearCompressedDescriptorValue<uint32_t>(source_data, source_idx, source, value_hash);
-	case PhysicalType::UINT64:
-		return AggregateHashDateYearCompressedDescriptorValue<uint64_t>(source_data, source_idx, source, value_hash);
-	default:
-		return false;
-	}
-}
-
-template <class RESULT_TYPE>
-static bool AggregateHashStringCompressedDescriptorValue(const string_t &value, hash_t &value_hash) {
-	value_hash = Hash(StringCompressValue<RESULT_TYPE>(value));
-	return true;
-}
-
-static bool AggregateHashStringCompressedDescriptorValue(const_data_ptr_t source_data, idx_t source_idx,
-                                                         const ExecutionRowPointerGroupKeySource &source,
-                                                         hash_t &value_hash) {
-	if (source.source_physical_type != PhysicalType::VARCHAR) {
-		return false;
-	}
-	const auto value = Load<string_t>(source_data + source_idx * sizeof(string_t));
-	switch (source.target_physical_type) {
-	case PhysicalType::UINT8:
-		value_hash = Hash(StringCompressUInt8Value(value));
-		return true;
-	case PhysicalType::UINT16:
-		return AggregateHashStringCompressedDescriptorValue<uint16_t>(value, value_hash);
-	case PhysicalType::UINT32:
-		return AggregateHashStringCompressedDescriptorValue<uint32_t>(value, value_hash);
-	case PhysicalType::UINT64:
-		return AggregateHashStringCompressedDescriptorValue<uint64_t>(value, value_hash);
-	case PhysicalType::UINT128: {
-		const auto compressed_value = StringCompressValue<uhugeint_t>(value);
-		value_hash = MurmurHash64(compressed_value.lower) ^ MurmurHash64(compressed_value.upper);
-		return true;
-	}
-	default:
-		return false;
 	}
 }
 
@@ -3023,53 +2645,6 @@ bool ExecutionRowPointerGroupKeySourcesAreRowPointerFields(
 	return !group_sources.empty();
 }
 
-static bool AggregateDescriptorSourceRepeatsWithRowPointer(const ExecutionRowPointerGroupKeySource &source) {
-	if (source.source_kind == ExecutionRowPointerGroupKeySourceKind::ROW_POINTER_FIELD) {
-		return true;
-	}
-	return source.source_kind == ExecutionRowPointerGroupKeySourceKind::INPUT_VECTOR &&
-	       source.input_vector_repeats_with_row_pointer;
-}
-
-static bool
-AggregateDescriptorSourcesRepeatWithRowPointer(const vector<ExecutionRowPointerGroupKeySource> &group_sources) {
-	for (auto &source : group_sources) {
-		if (!AggregateDescriptorSourceRepeatsWithRowPointer(source)) {
-			return false;
-		}
-	}
-	return !group_sources.empty();
-}
-
-static bool AggregateDescriptorSourceRepeatsBySourceIndex(const AggregateRowPointerDescriptorSourceInfo &info,
-                                                          const ExecutionRowPointerGroupKeySource &source,
-                                                          idx_t group_idx, idx_t row_idx, idx_t other_row_idx) {
-	if (source.source_kind == ExecutionRowPointerGroupKeySourceKind::ROW_POINTER_FIELD) {
-		if (!info.row_pointers) {
-			return false;
-		}
-		return info.row_pointers[row_idx] == info.row_pointers[other_row_idx];
-	}
-	if (source.source_kind != ExecutionRowPointerGroupKeySourceKind::INPUT_VECTOR) {
-		return false;
-	}
-	auto &format = info.InputFormat(group_idx);
-	return format.sel->get_index(row_idx) == format.sel->get_index(other_row_idx);
-}
-
-static bool
-AggregateDescriptorSourcesRepeatBySourceIndex(const AggregateRowPointerDescriptorSourceInfo &info,
-                                              const vector<ExecutionRowPointerGroupKeySource> &group_sources,
-                                              idx_t row_idx, idx_t other_row_idx) {
-	for (idx_t group_idx = 0; group_idx < group_sources.size(); group_idx++) {
-		if (!AggregateDescriptorSourceRepeatsBySourceIndex(info, group_sources[group_idx], group_idx, row_idx,
-		                                                   other_row_idx)) {
-			return false;
-		}
-	}
-	return !group_sources.empty();
-}
-
 bool ExecutionRowPointerGroupKeysEqual(data_ptr_t left_row_pointer, data_ptr_t right_row_pointer,
                                        const vector<ExecutionRowPointerGroupKeySource> &group_sources) {
 	if (!left_row_pointer || !right_row_pointer ||
@@ -3092,153 +2667,6 @@ bool ExecutionRowPointerGroupKeysEqual(data_ptr_t left_row_pointer, data_ptr_t r
 		const auto left_data = left_row_pointer + source.row_layout_offset;
 		const auto right_data = right_row_pointer + source.row_layout_offset;
 		if (!AggregateDescriptorSourceValuesMatch(source, left_data, 0, right_data, 0)) {
-			return false;
-		}
-	}
-	return true;
-}
-
-template <class SRC, class DST>
-static bool AggregateIntegralCompressedDescriptorValueMatchesStored(const_data_ptr_t source_data, idx_t source_idx,
-                                                                    data_ptr_t row_location, idx_t layout_offset,
-                                                                    const ExecutionRowPointerGroupKeySource &source) {
-	DST target_value;
-	if (!AggregateIntegralCompressedGroupKeyValue<SRC, DST>(source_data, source_idx, source, target_value)) {
-		return false;
-	}
-	return Load<DST>(row_location + layout_offset) == target_value;
-}
-
-template <class SRC>
-static bool AggregateIntegralCompressedDescriptorValueMatchesStored(const_data_ptr_t source_data, idx_t source_idx,
-                                                                    data_ptr_t row_location, idx_t layout_offset,
-                                                                    const ExecutionRowPointerGroupKeySource &source) {
-	switch (source.target_physical_type) {
-	case PhysicalType::UINT8:
-		return AggregateIntegralCompressedDescriptorValueMatchesStored<SRC, uint8_t>(
-		    source_data, source_idx, row_location, layout_offset, source);
-	case PhysicalType::UINT16:
-		return AggregateIntegralCompressedDescriptorValueMatchesStored<SRC, uint16_t>(
-		    source_data, source_idx, row_location, layout_offset, source);
-	case PhysicalType::UINT32:
-		return AggregateIntegralCompressedDescriptorValueMatchesStored<SRC, uint32_t>(
-		    source_data, source_idx, row_location, layout_offset, source);
-	case PhysicalType::UINT64:
-		return AggregateIntegralCompressedDescriptorValueMatchesStored<SRC, uint64_t>(
-		    source_data, source_idx, row_location, layout_offset, source);
-	default:
-		return false;
-	}
-}
-
-static bool AggregateIntegralCompressedDescriptorValueMatchesStored(const_data_ptr_t source_data, idx_t source_idx,
-                                                                    data_ptr_t row_location, idx_t layout_offset,
-                                                                    const ExecutionRowPointerGroupKeySource &source) {
-	switch (source.source_physical_type) {
-	case PhysicalType::INT8:
-		return AggregateIntegralCompressedDescriptorValueMatchesStored<int8_t>(source_data, source_idx, row_location,
-		                                                                       layout_offset, source);
-	case PhysicalType::INT16:
-		return AggregateIntegralCompressedDescriptorValueMatchesStored<int16_t>(source_data, source_idx, row_location,
-		                                                                        layout_offset, source);
-	case PhysicalType::INT32:
-		return AggregateIntegralCompressedDescriptorValueMatchesStored<int32_t>(source_data, source_idx, row_location,
-		                                                                        layout_offset, source);
-	case PhysicalType::INT64:
-		return AggregateIntegralCompressedDescriptorValueMatchesStored<int64_t>(source_data, source_idx, row_location,
-		                                                                        layout_offset, source);
-	default:
-		return false;
-	}
-}
-
-template <class DST>
-static bool AggregateDateYearCompressedDescriptorValueMatchesStored(const_data_ptr_t source_data, idx_t source_idx,
-                                                                    data_ptr_t row_location, idx_t layout_offset,
-                                                                    const ExecutionRowPointerGroupKeySource &source) {
-	DST target_value;
-	if (!AggregateDateYearCompressedGroupKeyValue<DST>(source_data, source_idx, source, target_value)) {
-		return false;
-	}
-	return Load<DST>(row_location + layout_offset) == target_value;
-}
-
-static bool AggregateDateYearCompressedDescriptorValueMatchesStored(const_data_ptr_t source_data, idx_t source_idx,
-                                                                    data_ptr_t row_location, idx_t layout_offset,
-                                                                    const ExecutionRowPointerGroupKeySource &source) {
-	if (source.source_physical_type != PhysicalType::INT32 || source.source_type.id() != LogicalTypeId::DATE) {
-		return false;
-	}
-	switch (source.target_physical_type) {
-	case PhysicalType::UINT8:
-		return AggregateDateYearCompressedDescriptorValueMatchesStored<uint8_t>(source_data, source_idx, row_location,
-		                                                                        layout_offset, source);
-	case PhysicalType::UINT16:
-		return AggregateDateYearCompressedDescriptorValueMatchesStored<uint16_t>(source_data, source_idx, row_location,
-		                                                                         layout_offset, source);
-	case PhysicalType::UINT32:
-		return AggregateDateYearCompressedDescriptorValueMatchesStored<uint32_t>(source_data, source_idx, row_location,
-		                                                                         layout_offset, source);
-	case PhysicalType::UINT64:
-		return AggregateDateYearCompressedDescriptorValueMatchesStored<uint64_t>(source_data, source_idx, row_location,
-		                                                                         layout_offset, source);
-	default:
-		return false;
-	}
-}
-
-template <class RESULT_TYPE>
-static bool AggregateStringCompressedDescriptorValueMatchesStored(const string_t &value, data_ptr_t row_location,
-                                                                  idx_t layout_offset) {
-	return Load<RESULT_TYPE>(row_location + layout_offset) == StringCompressValue<RESULT_TYPE>(value);
-}
-
-static bool AggregateStringCompressedDescriptorValueMatchesStored(const_data_ptr_t source_data, idx_t source_idx,
-                                                                  data_ptr_t row_location, idx_t layout_offset,
-                                                                  const ExecutionRowPointerGroupKeySource &source) {
-	if (source.source_physical_type != PhysicalType::VARCHAR) {
-		return false;
-	}
-	const auto value = Load<string_t>(source_data + source_idx * sizeof(string_t));
-	switch (source.target_physical_type) {
-	case PhysicalType::UINT8:
-		return Load<uint8_t>(row_location + layout_offset) == StringCompressUInt8Value(value);
-	case PhysicalType::UINT16:
-		return AggregateStringCompressedDescriptorValueMatchesStored<uint16_t>(value, row_location, layout_offset);
-	case PhysicalType::UINT32:
-		return AggregateStringCompressedDescriptorValueMatchesStored<uint32_t>(value, row_location, layout_offset);
-	case PhysicalType::UINT64:
-		return AggregateStringCompressedDescriptorValueMatchesStored<uint64_t>(value, row_location, layout_offset);
-	case PhysicalType::UINT128:
-		return AggregateStringCompressedDescriptorValueMatchesStored<uhugeint_t>(value, row_location, layout_offset);
-	default:
-		return false;
-	}
-}
-
-static bool AggregateDescriptorSourceValuesMatch(const AggregateRowPointerDescriptorSourceInfo &info,
-                                                 const vector<ExecutionRowPointerGroupKeySource> &group_sources,
-                                                 idx_t row_idx, idx_t other_row_idx) {
-	for (idx_t group_idx = 0; group_idx < group_sources.size(); group_idx++) {
-		auto &source = group_sources[group_idx];
-		const_data_ptr_t left_data;
-		const_data_ptr_t right_data;
-		idx_t left_idx;
-		idx_t right_idx;
-		bool left_is_valid;
-		bool right_is_valid;
-		if (!AggregateDescriptorSourceValueData(info, source, group_idx, row_idx, left_data, left_idx, left_is_valid) ||
-		    !AggregateDescriptorSourceValueData(info, source, group_idx, other_row_idx, right_data, right_idx,
-		                                        right_is_valid)) {
-			return false;
-		}
-		if (left_is_valid != right_is_valid) {
-			return false;
-		}
-		if (!left_is_valid) {
-			continue;
-		}
-		if (!AggregateDescriptorSourceValuesMatch(source, left_data, left_idx, right_data, right_idx)) {
 			return false;
 		}
 	}
@@ -3542,16 +2970,6 @@ static bool AggregateFillDescriptorGroupChunk(Allocator &allocator, const Aggreg
 	}
 	groups.SetChildCardinality(count);
 	return true;
-}
-
-static bool
-AggregateDescriptorSourcesUseOnlyInputVectors(const vector<ExecutionRowPointerGroupKeySource> &group_sources) {
-	for (auto &source : group_sources) {
-		if (source.source_kind != ExecutionRowPointerGroupKeySourceKind::INPUT_VECTOR) {
-			return false;
-		}
-	}
-	return !group_sources.empty();
 }
 
 // The stored group keys of an input-vector batch: unchanged input vectors are referenced, and transformed keys are
