@@ -287,6 +287,54 @@ bool UnpackBitstreamLanes(data_ptr_t dst, const_data_ptr_t src, idx_t groups, bi
 
 } // namespace
 
+uint32_t DeltaPrefixSum::Decode(uint32_t *values, idx_t count, uint32_t previous) {
+	const auto zero = vdupq_n_u32(0);
+	auto running = vdupq_n_u32(previous);
+	const auto vectors_end = values + count / 8 * 8;
+	auto value = values;
+	for (; value < vectors_end; value += 8) {
+		auto low = vld1q_u32(value);
+		auto high = vld1q_u32(value + 4);
+		// sums within a vector: add the vector moved up one lane, then the result moved up two lanes
+		low = vaddq_u32(low, vextq_u32(zero, low, 3));
+		high = vaddq_u32(high, vextq_u32(zero, high, 3));
+		low = vaddq_u32(low, vextq_u32(zero, low, 2));
+		high = vaddq_u32(high, vextq_u32(zero, high, 2));
+		high = vaddq_u32(high, vdupq_laneq_u32(low, 3));
+		vst1q_u32(value, vaddq_u32(low, running));
+		vst1q_u32(value + 4, vaddq_u32(high, running));
+		running = vaddq_u32(running, vdupq_laneq_u32(high, 3));
+	}
+	auto last = vgetq_lane_u32(running, 0);
+	for (; value < values + count; value++) {
+		last = *value += last;
+	}
+	return last;
+}
+
+uint64_t DeltaPrefixSum::Decode(uint64_t *values, idx_t count, uint64_t previous) {
+	const auto zero = vdupq_n_u64(0);
+	auto running = vdupq_n_u64(previous);
+	const auto vectors_end = values + count / 4 * 4;
+	auto value = values;
+	for (; value < vectors_end; value += 4) {
+		auto low = vld1q_u64(value);
+		auto high = vld1q_u64(value + 2);
+		// sums within a vector: add the vector moved up one lane
+		low = vaddq_u64(low, vextq_u64(zero, low, 1));
+		high = vaddq_u64(high, vextq_u64(zero, high, 1));
+		high = vaddq_u64(high, vdupq_laneq_u64(low, 1));
+		vst1q_u64(value, vaddq_u64(low, running));
+		vst1q_u64(value + 2, vaddq_u64(high, running));
+		running = vaddq_u64(running, vdupq_laneq_u64(high, 1));
+	}
+	auto last = vgetq_lane_u64(running, 0);
+	for (; value < values + count; value++) {
+		last = *value += last;
+	}
+	return last;
+}
+
 bool BitstreamUnpacker::Unpack(data_ptr_t dst, const_data_ptr_t src, idx_t groups, bitpacking_width_t width,
                                uint32_t frame) {
 	return UnpackBitstreamLanes(dst, src, groups, width, frame);

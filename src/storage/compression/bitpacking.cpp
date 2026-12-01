@@ -682,6 +682,11 @@ static T DeltaDecode(unsafe_array_ptr<T> values, T previous_value) {
 	T_U carry = static_cast<T_U>(previous_value);
 
 	auto count = values.size();
+	if constexpr (DeltaPrefixSum::AVAILABLE &&
+	              (std::is_same<T_U, uint32_t>::value || std::is_same<T_U, uint64_t>::value)) {
+		DeltaPrefixSum::Decode(udata, count, carry);
+		return values[count - 1];
+	}
 	const size_t UnrollQty = 4;
 	const size_t sz0 = (count / UnrollQty) * UnrollQty;
 	size_t i = 0;

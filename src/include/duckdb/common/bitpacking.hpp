@@ -43,6 +43,16 @@ struct BitstreamUnpacker {
 	static bool Unpack(data_ptr_t dst, const_data_ptr_t src, idx_t groups, bitpacking_width_t width, uint64_t frame);
 };
 
+//! Delta decodes 32- and 64-bit values with vector instructions: every value becomes the value before it plus its
+//! delta, with wrapping. A vector of deltas sums up in place, and the running value advances once per step of vectors,
+//! so the running value waits on one addition per step instead of one per value.
+struct DeltaPrefixSum {
+	static constexpr bool AVAILABLE = BitstreamUnpacker::AVAILABLE;
+	//! Decodes the deltas in place from the value before the first one, and returns the last value
+	static uint32_t Decode(uint32_t *values, idx_t count, uint32_t previous);
+	static uint64_t Decode(uint64_t *values, idx_t count, uint64_t previous);
+};
+
 class BitpackingPrimitives {
 public:
 	static constexpr const idx_t BITPACKING_ALGORITHM_GROUP_SIZE = 32;

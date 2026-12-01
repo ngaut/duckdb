@@ -59,7 +59,38 @@ void TestUnpackEveryWidth() {
 	}
 }
 
+//! Delta decodes deltas of every magnitude, so the sums wrap, at every count around the vector steps
+template <class T>
+void TestDeltaPrefixSum() {
+	if constexpr (DeltaPrefixSum::AVAILABLE) {
+		std::mt19937_64 rng(7);
+		for (idx_t count = 0; count <= 70; count++) {
+			for (int magnitude : {3, 32, 64}) {
+				vector<T> deltas(count);
+				for (auto &delta : deltas) {
+					delta = static_cast<T>(magnitude == 64 ? rng() : rng() & ((uint64_t(1) << magnitude) - 1));
+				}
+				const T previous = static_cast<T>(rng());
+				vector<T> decoded = deltas;
+				const auto last = DeltaPrefixSum::Decode(decoded.data(), count, previous);
+				T expected = previous;
+				for (idx_t i = 0; i < count; i++) {
+					expected += deltas[i];
+					INFO("count " << count << " magnitude " << magnitude << " value " << i);
+					REQUIRE(decoded[i] == expected);
+				}
+				REQUIRE(last == expected);
+			}
+		}
+	}
+}
+
 } // namespace
+
+TEST_CASE("Delta prefix sums decode every count", "[bitpacking]") {
+	TestDeltaPrefixSum<uint32_t>();
+	TestDeltaPrefixSum<uint64_t>();
+}
 
 TEST_CASE("Bitpacked groups of every width unpack exactly", "[bitpacking]") {
 	TestUnpackEveryWidth<uint32_t>();
