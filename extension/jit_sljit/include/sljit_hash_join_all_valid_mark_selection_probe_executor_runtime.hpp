@@ -13,82 +13,6 @@
 
 namespace duckdb {
 
-template <bool SELECTED, bool DICTIONARY_EMISSION, bool USE_SALT, bool HAS_BLOOM, class MATCHER, class CONSUMER>
-static void ExecuteAllValidHashJoinChainMarkSelectionProbe(SljitNativeRegularHashJoinProbeInput &input, MATCHER matcher,
-                                                           CONSUMER &consumer) {
-	using Row = typename MATCHER::Row;
-	const auto key_sel = SELECTED ? input.source_sel[0] : nullptr;
-	const auto entries = input.entries;
-	const auto bitmask = input.bitmask;
-	const auto bucket_shift = input.bucket_shift;
-	const auto count = input.count;
-	const auto prefetch_offset = matcher.PrefetchOffset();
-	const SljitHashJoinEntryDecoder entry_decoder(input);
-
-	for (idx_t row_idx = input.input_offset; row_idx < count; row_idx++) {
-		const auto source_idx = SELECTED ? key_sel[row_idx] : UnsafeNumericCast<sel_t>(row_idx);
-		const Row key_row = matcher.Load(source_idx);
-		const auto hash = matcher.BuildHash(key_row);
-		const auto ht_offset = UnsafeNumericCast<idx_t>((hash >> bucket_shift) & bitmask);
-		auto row_location = SljitHashJoinFindFirstChainPointer<USE_SALT, HAS_BLOOM>(
-		    input, entry_decoder, entries, hash, ht_offset, prefetch_offset,
-		    [&](data_ptr_t candidate) { return matcher.MatchesFirst(key_row, candidate); });
-		bool matched = false;
-		bool row_matches_first = row_location != nullptr;
-		while (row_location) {
-			const auto next_row_location = SljitHashJoinNextChainPointer<DICTIONARY_EMISSION>(input, row_location);
-			if (next_row_location) {
-				SljitPrefetchHashJoinRow(next_row_location, prefetch_offset);
-			}
-			matched = row_matches_first ? matcher.MatchesKnownFirst(key_row, row_location)
-			                            : matcher.Matches(key_row, row_location);
-			row_matches_first = false;
-			if (matched) {
-				consumer.EmitMatch(row_idx, row_location);
-				break;
-			}
-			row_location = next_row_location;
-		}
-		if (!matched) {
-			consumer.EmitNoMatch(row_idx);
-		}
-	}
-
-	consumer.Finish();
-}
-
-template <bool SELECTED, bool DICTIONARY_EMISSION, class MATCHER, class CONSUMER>
-static void ExecuteAllValidHashJoinChainMarkSelectionProbeForInput(SljitNativeRegularHashJoinProbeInput &input,
-                                                                   MATCHER matcher, CONSUMER &consumer) {
-	if (SljitHashJoinProbeLayoutUsesSalt(input.layout_kind)) {
-		if (input.bloom_filter_bits) {
-			ExecuteAllValidHashJoinChainMarkSelectionProbe<SELECTED, DICTIONARY_EMISSION, true, true>(input, matcher,
-			                                                                                          consumer);
-		} else {
-			ExecuteAllValidHashJoinChainMarkSelectionProbe<SELECTED, DICTIONARY_EMISSION, true, false>(input, matcher,
-			                                                                                           consumer);
-		}
-	} else {
-		if (input.bloom_filter_bits) {
-			ExecuteAllValidHashJoinChainMarkSelectionProbe<SELECTED, DICTIONARY_EMISSION, false, true>(input, matcher,
-			                                                                                           consumer);
-		} else {
-			ExecuteAllValidHashJoinChainMarkSelectionProbe<SELECTED, DICTIONARY_EMISSION, false, false>(input, matcher,
-			                                                                                            consumer);
-		}
-	}
-}
-
-template <bool SELECTED, class MATCHER, class CONSUMER>
-static void ExecuteAllValidHashJoinChainMarkSelectionProbeForInput(SljitNativeRegularHashJoinProbeInput &input,
-                                                                   MATCHER matcher, CONSUMER &consumer) {
-	if (SljitHashJoinProbeLayoutUsesDictionaryEmission(input.layout_kind)) {
-		ExecuteAllValidHashJoinChainMarkSelectionProbeForInput<SELECTED, true>(input, matcher, consumer);
-	} else {
-		ExecuteAllValidHashJoinChainMarkSelectionProbeForInput<SELECTED, false>(input, matcher, consumer);
-	}
-}
-
 template <bool SELECTED, bool USE_SALT, bool HAS_BLOOM, class MATCHER, class CONSUMER>
 static void ExecuteAllValidHashJoinChainMarkSelectionExistenceProbe(SljitNativeRegularHashJoinProbeInput &input,
                                                                     MATCHER matcher, CONSUMER &consumer) {
@@ -108,7 +32,7 @@ static void ExecuteAllValidHashJoinChainMarkSelectionExistenceProbe(SljitNativeR
 		const auto ht_offset = UnsafeNumericCast<idx_t>((hash >> bucket_shift) & bitmask);
 		auto row_location = SljitHashJoinFindFirstChainPointer<USE_SALT, HAS_BLOOM>(
 		    input, entry_decoder, entries, hash, ht_offset, prefetch_offset,
-		    [&](data_ptr_t candidate) { return matcher.MatchesFirst(key_row, candidate); });
+		    [&](data_ptr_t candidate) { return matcher.Matches(key_row, candidate); });
 		if (row_location) {
 			consumer.EmitMatch(row_idx, row_location);
 		} else {

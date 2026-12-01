@@ -271,6 +271,7 @@ static void SljitExecuteRegularHashJoinProbe(
 	RecordSljitRegionStageRuntimePath(runtime, op_idx, op.Kind(), executed_probe_stage, generated_stage_start);
 	state.input_offset = native_input.input_offset;
 	state.resume_row_pointer = native_input.resume_row_pointer;
+	state.chain_walk = native_input.chain_walk;
 	state.finished = native_input.finished;
 	auto selected_count = native_input.selected_count;
 	if (plan.residual_predicate) {

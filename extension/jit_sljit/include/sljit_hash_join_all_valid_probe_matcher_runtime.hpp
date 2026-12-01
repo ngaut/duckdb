@@ -42,14 +42,6 @@ struct SljitHashJoinUint64PairMatcher {
 		return key0_offset;
 	}
 
-	inline bool MatchesFirst(const Row &row, data_ptr_t row_location) const {
-		return Matches(row, row_location);
-	}
-
-	inline bool MatchesKnownFirst(const Row &, data_ptr_t) const {
-		return true;
-	}
-
 	inline bool Matches(const Row &row, data_ptr_t row_location) const {
 		return SljitHashJoinKeysEqual<uint64_t>(row_location, key0_offset, row.key0) &&
 		       SljitHashJoinKeysEqual<uint64_t>(row_location, key1_offset, row.key1);
@@ -83,14 +75,6 @@ struct SljitHashJoinSingleKeyMatcher {
 
 	inline idx_t PrefetchOffset() const {
 		return key_offset;
-	}
-
-	inline bool MatchesFirst(const Row &row, data_ptr_t row_location) const {
-		return Matches(row, row_location);
-	}
-
-	inline bool MatchesKnownFirst(const Row &, data_ptr_t) const {
-		return true;
 	}
 
 	inline bool Matches(const Row &row, data_ptr_t row_location) const {

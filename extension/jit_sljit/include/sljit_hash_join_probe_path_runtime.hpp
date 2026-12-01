@@ -177,6 +177,8 @@ static SljitPreparedRegularHashJoinProbeInput SljitPrepareRegularHashJoinProbeIn
 	native_input.selected_count = 0;
 	native_input.input_offset = state.input_offset;
 	native_input.resume_row_pointer = state.resume_row_pointer;
+	source_scratch.PrepareChainWalk(native_input);
+	native_input.chain_walk = state.chain_walk;
 	native_input.finished = false;
 	return result;
 }

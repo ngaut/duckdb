@@ -526,6 +526,17 @@ struct SljitNativePredicateInput {
 	std::exception_ptr error;
 };
 
+//! A chain probe's walk over the probe rows whose chains have build rows left. Each pass emits every listed row's
+//! current build row and keeps, in place, the rows whose chains continue, so one pass's chain loads are independent.
+struct SljitHashJoinChainWalk {
+	//! the rows listed for the current pass
+	idx_t count = 0;
+	//! the current pass's next listed row
+	idx_t position = 0;
+	//! the rows the current pass kept for the next one
+	idx_t kept = 0;
+};
+
 struct SljitNativeRegularHashJoinProbeInput {
 	const_data_ptr_t *source_data = nullptr;
 	const sel_t **source_sel = nullptr;
@@ -551,6 +562,10 @@ struct SljitNativeRegularHashJoinProbeInput {
 	idx_t selected_count = 0;
 	idx_t input_offset = 0;
 	data_ptr_t resume_row_pointer = nullptr;
+	//! A chain probe's walk: the listed probe rows and each one's current build row, STANDARD_VECTOR_SIZE entries each
+	sel_t *chain_rows = nullptr;
+	data_ptr_t *chain_pointers = nullptr;
+	SljitHashJoinChainWalk chain_walk;
 	bool finished = false;
 	std::exception_ptr error;
 };
