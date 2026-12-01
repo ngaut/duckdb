@@ -93,6 +93,24 @@ BuildSljitAggregateSourceDataPointerHoists(const vector<SljitNativeRegionExpress
 }
 
 vector<SljitTypedExpressionTreeLoopHoist>
+BuildSljitAggregateSourceDataPointerHoists(const vector<SljitNativeRegionExpressionPlan> &payloads,
+                                           const vector<reference<const ExecutionExpressionIR>> &expressions,
+                                           SljitKernelFrame &frame) {
+	vector<SljitTypedExpressionTreeLoopHoist> result;
+	for (auto &entry : BuildSljitAggregateSourceUseCounts(payloads, expressions)) {
+		auto reg = frame.AllocateRegister();
+		if (!reg) {
+			break;
+		}
+		SljitTypedExpressionTreeLoopHoist hoist;
+		hoist.source_index = entry.first;
+		hoist.location = SljitOperand::Register(reg);
+		result.push_back(hoist);
+	}
+	return result;
+}
+
+vector<SljitTypedExpressionTreeLoopHoist>
 BuildSljitExpressionSourceDataPointerHoists(const vector<reference<const ExecutionExpressionIR>> &expressions,
                                             const vector<sljit_s32> &data_regs, idx_t min_use_count) {
 	return BuildSljitAggregateSourceDataPointerHoists({}, expressions, data_regs, min_use_count);

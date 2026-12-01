@@ -32,7 +32,6 @@ struct SljitPerfectHashFusedUpdateEmitContext {
 	sljit_sw state_pointer_offset;
 	sljit_sw group_index_offset;
 	sljit_sw binary_shared_value_offset;
-	bool hoist_group_data_pointers;
 	bool dedicated_state_register;
 	sljit_s32 state_pointer_reg;
 	sljit_s32 reduction_state_reg;
@@ -44,6 +43,8 @@ struct SljitPerfectHashFusedUpdateEmitContext {
 	sljit_sw row_guard_offset;
 	//! SljitPerfectHashFusedUpdatePlan::table_registers, loaded when the kernel enters
 	const SljitPerfectHashTableRegisters &table_registers;
+	//! SljitPerfectHashFusedUpdatePlan::group_key_registers: their data pointers loaded when the kernel enters
+	const vector<SljitPerfectHashGroupKeyRegisters> &group_key_registers;
 };
 
 struct SljitPerfectHashGroupLookupOptions {
@@ -56,14 +57,13 @@ struct SljitPerfectHashGroupLookupOptions {
 	bool expression_fast_path = false;
 	bool expression_all_valid = false;
 	bool expression_no_source_selection = false;
-	bool use_fast_group_data_array_base = false;
 	bool group_selection_all_present = false;
 	bool use_dictionary_group_contributions = false;
 	sljit_s32 group_sel_array_base_reg = 0;
-	sljit_s32 group_data_array_base_reg_override = 0;
 	sljit_s32 group_dictionary_runtime_array_base_reg = 0;
-	//! The key registers the loop loaded (SljitPerfectHashFusedUpdatePlan::group_key_registers), or none
-	const vector<SljitPerfectHashGroupKeyRegisters> *group_keys = nullptr;
+	//! Whether the loop loaded the keys' selections (and, with use_dictionary_group_contributions, their contribution
+	//! maps) into their registers
+	bool group_key_selections_loaded = false;
 	const vector<SljitTypedExpressionTreeLoopHoist> *expression_data_hoists = nullptr;
 };
 
@@ -92,8 +92,8 @@ struct SljitPerfectHashFusedUpdatePlan {
 	SljitPerfectHashGroupMarking valid_row_group_marking = SljitPerfectHashGroupMarking::PER_ROW;
 	SljitPerfectHashGroupWitness group_witness;
 	SljitTypedExpressionTreeSimdPlan predicate_simd_plan;
+	//! The sources every loop reads through a register holding the data pointer, loaded when the kernel enters
 	vector<SljitTypedExpressionTreeLoopHoist> source_data_hoists;
-	vector<SljitTypedExpressionTreeLoopHoist> fast_source_data_hoists;
 	idx_t perfect_hash_group_count = 0;
 	sljit_sw local_size = 0;
 	sljit_sw state_pointer_offset = -1;
@@ -113,17 +113,13 @@ struct SljitPerfectHashFusedUpdatePlan {
 	//! Flat batches whose payload sources hold NULLs run a fast loop: every payload and the predicate are null-strict
 	//! (a payload skips its update on a NULL source, the predicate decides NULL as FALSE) and every group is a column
 	bool null_checked_loop = false;
-	bool hoist_source_data_pointers = false;
-	bool hoist_group_data_pointers = false;
-	bool hoist_fast_source_data_pointers = false;
-	bool hoist_fast_group_data_array_base = false;
 	bool dedicated_state_register = false;
 	bool dedicated_reduction_state_register = false;
 	//! The registers every loop keeps the table's invariants in. No loop resumes after a helper call, so these are the
 	//! scratch registers past the loop protocol's, then saved ones. group_flags holds the array the valid rows' marking
 	//! reads, which the loops that mark otherwise load themselves
 	SljitPerfectHashTableRegisters table_registers;
-	//! Per group key, the registers the loops whose keys are all selected load it in
+	//! Per group key, the registers its data pointer, selection and contribution map are held in
 	//! (SljitPerfectHashGroupKeyRegisters)
 	vector<SljitPerfectHashGroupKeyRegisters> group_key_registers;
 	sljit_s32 state_pointer_reg = SLJIT_S4;

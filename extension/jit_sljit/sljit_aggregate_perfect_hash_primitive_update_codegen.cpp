@@ -65,7 +65,7 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativePerfectHashGroupedFusedPri
 			                                       flat ? SljitFusedAggregateGroupIndexMode::LOGICAL
 			                                            : SljitFusedAggregateGroupIndexMode::SELECTED_NULLABLE);
 			auto group_is_null = EmitFusedAggregateJumpIfGroupValidityNull(compiler, group_idx, SLJIT_R1);
-			EmitLoadFusedAggregateGroupData(compiler, group_idx, group, SLJIT_R1, SLJIT_R2, false, SLJIT_R0);
+			EmitLoadFusedAggregateGroupData(compiler, group_idx, group, SLJIT_R1, SLJIT_R2, 0);
 			if (group.minimum != 0) {
 				sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_IMM,
 				               NumericCast<sljit_sw>(group.minimum));

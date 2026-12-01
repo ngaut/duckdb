@@ -406,7 +406,6 @@ TEST_CASE("SLJIT backend requires an addressable native-vector register ABI", "[
 
 		const auto &perfect_hash = GetSljitPerfectHashRegisterLayout();
 		CHECK(perfect_hash.has_dedicated_state == capabilities.registers.SupportsLayout(5, 8));
-		CHECK(perfect_hash.has_group_data == capabilities.registers.SupportsLayout(5, 10));
 	}
 }
 

@@ -34,7 +34,6 @@ struct SljitPerfectHashUpdateLoopOptions {
 	bool all_valid = false;
 	bool no_source_selection = false;
 	const vector<SljitTypedExpressionTreeLoopHoist> *predicate_data_hoists = nullptr;
-	bool load_fast_group_data_array_base = false;
 	bool load_fast_group_dictionary_runtime_array_base = false;
 	SljitPerfectHashGroupLookupOptions group_lookup;
 	bool load_common_selected_source_index = false;
@@ -43,11 +42,6 @@ struct SljitPerfectHashUpdateLoopOptions {
 	//! take
 	std::function<void()> branching_prelude;
 };
-
-static void EmitSljitPerfectHashFastGroupDataArrayBase(struct sljit_compiler *compiler) {
-	sljit_emit_op1(compiler, SLJIT_MOV_P, GetSljitPerfectHashRegisterLayout().state, 0, SLJIT_MEM1(SLJIT_S0),
-	               offsetof(SljitNativeVectorInput, group_data_array));
-}
 
 static void EmitSljitPerfectHashFastGroupDictionaryRuntimeArrayBase(struct sljit_compiler *compiler) {
 	sljit_emit_op1(compiler, SLJIT_MOV_P, GetSljitPerfectHashRegisterLayout().state, 0, SLJIT_MEM1(SLJIT_S0),
@@ -95,9 +89,6 @@ static sljit_jump *EmitSljitPerfectHashUpdateLoop(const SljitPerfectHashFusedUpd
 		EmitLoadFusedAggregateExecuteIndex(compiler, options.direct_logical_index);
 	};
 	auto emit_array_bases = [&]() {
-		if (options.load_fast_group_data_array_base) {
-			EmitSljitPerfectHashFastGroupDataArrayBase(compiler);
-		}
 		if (options.load_fast_group_dictionary_runtime_array_base) {
 			EmitSljitPerfectHashFastGroupDictionaryRuntimeArrayBase(compiler);
 		}
@@ -165,34 +156,18 @@ static sljit_jump *EmitSljitPerfectHashUpdateLoop(const SljitPerfectHashFusedUpd
 	return sljit_emit_jump(compiler, SLJIT_JUMP);
 }
 
-static void EmitSljitPerfectHashFastSourceDataHoists(struct sljit_compiler *compiler,
-                                                     const SljitPerfectHashFusedUpdatePlan &update_plan) {
-	if (!update_plan.hoist_fast_source_data_pointers) {
-		return;
-	}
-	for (idx_t hoist_idx = update_plan.source_data_hoists.size();
-	     hoist_idx < update_plan.fast_source_data_hoists.size(); hoist_idx++) {
-		auto &hoist = update_plan.fast_source_data_hoists[hoist_idx];
-		sljit_emit_op1(compiler, SLJIT_MOV_P, hoist.location.operand, 0, SLJIT_MEM1(SLJIT_S5),
-		               SljitPointerArrayOffset(hoist.source_index));
-	}
-}
-
 static SljitPerfectHashGroupLookupOptions
-SljitPerfectHashDirectGroupLookupOptions(const SljitPerfectHashFusedUpdateEmitContext &context,
-                                         bool use_fast_group_data_array_base);
+SljitPerfectHashDirectGroupLookupOptions(const SljitPerfectHashFusedUpdateEmitContext &context);
 static SljitPerfectHashPayloadUpdateOptions
 SljitPerfectHashPayloadUpdateOptionsForLoop(bool fast_path, bool all_valid, bool no_source_selection,
                                             const vector<SljitTypedExpressionTreeLoopHoist> *payload_data_hoists);
 
 static SljitPerfectHashGroupLookupOptions
-SljitPerfectHashDirectGroupLookupOptions(const SljitPerfectHashFusedUpdateEmitContext &context,
-                                         bool use_fast_group_data_array_base) {
+SljitPerfectHashDirectGroupLookupOptions(const SljitPerfectHashFusedUpdateEmitContext &context) {
 	SljitPerfectHashGroupLookupOptions result;
 	result.materialize_state_pointer = !context.dense_reduction_plan.Ready();
 	result.group_marking = context.valid_row_group_marking;
 	result.direct_group_index = true;
-	result.use_fast_group_data_array_base = use_fast_group_data_array_base;
 	return result;
 }
 
@@ -221,8 +196,8 @@ static void EmitSljitPerfectHashAllSelectedGroupKeys(struct sljit_compiler *comp
                                                      const SljitPerfectHashFusedUpdatePlan &update_plan,
                                                      bool contributions, SljitPerfectHashGroupLookupOptions &lookup) {
 	EmitSljitPerfectHashGroupSelectionArrayBase(compiler);
-	EmitLoadSljitPerfectHashGroupKeyRegisters(compiler, update_plan.group_key_registers, contributions);
-	lookup.group_keys = &update_plan.group_key_registers;
+	EmitLoadSljitPerfectHashGroupKeySelections(compiler, update_plan.group_key_registers, contributions);
+	lookup.group_key_selections_loaded = true;
 }
 
 static SljitPerfectHashUpdateLoopOptions SljitPerfectHashDictionaryGroupLoopOptions(
@@ -251,17 +226,17 @@ static SljitPerfectHashUpdateLoopOptions SljitPerfectHashDictionaryGroupLoopOpti
 	return result;
 }
 
-// The packed-predicate hybrid loop emits this body once per matching lane: load the
-// selected execute index, re-establish the hoisted group array base the packed loop
-// may have clobbered, and update the row through the fast expression path.
+// The packed-predicate hybrid loop emits this body once per matching lane: load the selected execute index,
+// re-establish the dictionary runtime array base the packed loop may have clobbered, and update the row through the
+// fast expression path.
 static void EmitSljitPerfectHashSimdLaneRowUpdate(const SljitPerfectHashFusedUpdateEmitContext &context,
                                                   SljitPerfectHashGroupLookupOptions lookup,
                                                   const SljitPerfectHashPayloadUpdateOptions &payload_update,
                                                   const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists,
-                                                  void (*emit_hoisted_array_base)(struct sljit_compiler *)) {
+                                                  bool load_dictionary_runtime_array_base) {
 	EmitLoadFusedAggregateExecuteIndex(context.compiler, true);
-	if (emit_hoisted_array_base) {
-		emit_hoisted_array_base(context.compiler);
+	if (load_dictionary_runtime_array_base) {
+		EmitSljitPerfectHashFastGroupDictionaryRuntimeArrayBase(context.compiler);
 	}
 	lookup.expression_fast_path = true;
 	lookup.expression_all_valid = true;
@@ -271,26 +246,22 @@ static void EmitSljitPerfectHashSimdLaneRowUpdate(const SljitPerfectHashFusedUpd
 
 static sljit_jump *EmitSljitPerfectHashFlatFastLoop(const SljitPerfectHashFusedUpdateEmitContext &context,
                                                     const SljitPerfectHashFusedUpdatePlan &update_plan,
-                                                    const vector<SljitTypedExpressionTreeLoopHoist> *fast_data_hoists) {
+                                                    const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists) {
 	auto compiler = context.compiler;
 	SljitPerfectHashUpdateLoopOptions loop_options;
 	loop_options.direct_logical_index = true;
 	loop_options.predicate_fast_path = true;
 	loop_options.all_valid = true;
-	loop_options.predicate_data_hoists = fast_data_hoists;
-	loop_options.load_fast_group_data_array_base = update_plan.hoist_fast_group_data_array_base;
-	loop_options.group_lookup =
-	    SljitPerfectHashDirectGroupLookupOptions(context, update_plan.hoist_fast_group_data_array_base);
-	loop_options.payload_update = SljitPerfectHashPayloadUpdateOptionsForLoop(true, true, false, fast_data_hoists);
+	loop_options.predicate_data_hoists = data_hoists;
+	loop_options.group_lookup = SljitPerfectHashDirectGroupLookupOptions(context);
+	loop_options.payload_update = SljitPerfectHashPayloadUpdateOptionsForLoop(true, true, false, data_hoists);
 	if (update_plan.predicate_simd_plan.supported) {
 		loop_options.branching_prelude = [&]() {
 			EmitSljitTypedExpressionTreeSimdHybridFilterLoop(
 			    compiler, *context.predicate, update_plan.predicate_simd_plan, update_plan.predicate_simd_mask_offset,
 			    [&]() {
-				    EmitSljitPerfectHashSimdLaneRowUpdate(
-				        context, loop_options.group_lookup, loop_options.payload_update, fast_data_hoists,
-				        update_plan.hoist_fast_group_data_array_base ? EmitSljitPerfectHashFastGroupDataArrayBase
-				                                                     : nullptr);
+				    EmitSljitPerfectHashSimdLaneRowUpdate(context, loop_options.group_lookup,
+				                                          loop_options.payload_update, data_hoists, false);
 			    });
 		};
 	}
@@ -305,7 +276,7 @@ EmitSljitPerfectHashNullCheckedLoop(const SljitPerfectHashFusedUpdateEmitContext
 	auto compiler = context.compiler;
 	const auto &registers = GetSljitNativeVectorRegisterLayout();
 	if (registers.HasOptionalInvariant()) {
-		// the source validity array: the fast loops may keep a source data pointer in this register
+		// the source validity array
 		sljit_emit_op1(compiler, SLJIT_MOV_P, registers.optional_invariant, 0, SLJIT_MEM1(SLJIT_S0),
 		               offsetof(SljitNativeVectorInput, source_validity_array));
 	}
@@ -313,7 +284,7 @@ EmitSljitPerfectHashNullCheckedLoop(const SljitPerfectHashFusedUpdateEmitContext
 	loops.predicate = context.predicate;
 	loops.hoists = data_hoists;
 	loops.emit_row = [&](SljitRowShape, const SljitTreeRowAccess &) {
-		auto lookup = SljitPerfectHashDirectGroupLookupOptions(context, false);
+		auto lookup = SljitPerfectHashDirectGroupLookupOptions(context);
 		lookup.group_marking = SljitPerfectHashGroupMarking::PER_ROW;
 		auto payload_update = SljitPerfectHashPayloadUpdateOptionsForLoop(true, false, false, data_hoists);
 		payload_update.null_rows = true;
@@ -352,40 +323,34 @@ EmitSljitPerfectHashFlatPayloadDictionaryGroupLoop(const SljitPerfectHashFusedUp
 		    [&]() {
 			    EmitSljitPerfectHashSimdLaneRowUpdate(context, loop_options.group_lookup, loop_options.payload_update,
 			                                          data_hoists,
-			                                          loop_options.load_fast_group_dictionary_runtime_array_base
-			                                              ? EmitSljitPerfectHashFastGroupDictionaryRuntimeArrayBase
-			                                              : nullptr);
+			                                          loop_options.load_fast_group_dictionary_runtime_array_base);
 		    });
 	}
 	return EmitSljitPerfectHashUpdateLoop(context, loop_options);
 }
 
-static sljit_jump *EmitSljitPerfectHashFlatPayloadSelectedGroupLoop(
-    const SljitPerfectHashFusedUpdateEmitContext &context, const SljitPerfectHashFusedUpdatePlan &update_plan,
-    const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists, bool use_group_data_array_base_reg) {
+static sljit_jump *
+EmitSljitPerfectHashFlatPayloadSelectedGroupLoop(const SljitPerfectHashFusedUpdateEmitContext &context,
+                                                 const SljitPerfectHashFusedUpdatePlan &update_plan,
+                                                 const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists) {
 	auto compiler = context.compiler;
 	SljitPerfectHashUpdateLoopOptions loop_options;
 	loop_options.direct_logical_index = true;
 	loop_options.predicate_fast_path = true;
 	loop_options.all_valid = true;
 	loop_options.predicate_data_hoists = data_hoists;
-	loop_options.load_fast_group_data_array_base = use_group_data_array_base_reg;
 	loop_options.group_lookup = SljitPerfectHashSelectedGroupLookupOptions(context);
 	EmitSljitPerfectHashAllSelectedGroupKeys(compiler, update_plan, false, loop_options.group_lookup);
 	loop_options.group_lookup.group_selection_all_present = true;
 	loop_options.group_lookup.group_sel_array_base_reg = SljitPerfectHashGroupSelectionArrayBaseReg();
-	loop_options.group_lookup.group_data_array_base_reg_override =
-	    use_group_data_array_base_reg ? GetSljitPerfectHashRegisterLayout().state : 0;
 	loop_options.payload_update = SljitPerfectHashPayloadUpdateOptionsForLoop(true, true, false, data_hoists);
 	if (update_plan.predicate_simd_plan.supported) {
-		EmitSljitTypedExpressionTreeSimdHybridFilterLoop(
-		    compiler, *context.predicate, update_plan.predicate_simd_plan, update_plan.predicate_simd_mask_offset,
-		    [&]() {
-			    EmitSljitPerfectHashSimdLaneRowUpdate(
-			        context, loop_options.group_lookup, loop_options.payload_update, data_hoists,
-			        loop_options.load_fast_group_data_array_base ? EmitSljitPerfectHashFastGroupDataArrayBase
-			                                                     : nullptr);
-		    });
+		EmitSljitTypedExpressionTreeSimdHybridFilterLoop(compiler, *context.predicate, update_plan.predicate_simd_plan,
+		                                                 update_plan.predicate_simd_mask_offset, [&]() {
+			                                                 EmitSljitPerfectHashSimdLaneRowUpdate(
+			                                                     context, loop_options.group_lookup,
+			                                                     loop_options.payload_update, data_hoists, false);
+		                                                 });
 	}
 	return EmitSljitPerfectHashUpdateLoop(context, loop_options);
 }
@@ -393,11 +358,7 @@ static sljit_jump *EmitSljitPerfectHashFlatPayloadSelectedGroupLoop(
 void EmitSljitPerfectHashFusedUpdateLoops(const SljitPerfectHashFusedUpdateEmitContext &context,
                                           const SljitPerfectHashFusedUpdatePlan &update_plan) {
 	auto compiler = context.compiler;
-	const auto data_hoists = update_plan.hoist_source_data_pointers ? &update_plan.source_data_hoists : nullptr;
-	const auto fast_data_hoists =
-	    update_plan.hoist_fast_source_data_pointers ? &update_plan.fast_source_data_hoists : data_hoists;
-	const bool can_use_common_selected_group_data_base_reg =
-	    update_plan.dedicated_state_register || update_plan.dedicated_reduction_state_register;
+	const auto data_hoists = update_plan.source_data_hoists.empty() ? nullptr : &update_plan.source_data_hoists;
 
 	struct sljit_jump *fast_done = nullptr;
 	const bool dictionary_groups = SljitPerfectHashGroupsCacheDictionaryContributions(context.group_plans);
@@ -421,8 +382,7 @@ void EmitSljitPerfectHashFusedUpdateLoops(const SljitPerfectHashFusedUpdateEmitC
 		sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
 		               offsetof(SljitNativeVectorInput, perfect_hash_group_flat_all_valid));
 		auto use_selected_group_loop = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
-		EmitSljitPerfectHashFastSourceDataHoists(compiler, update_plan);
-		fast_done = EmitSljitPerfectHashFlatFastLoop(context, update_plan, fast_data_hoists);
+		fast_done = EmitSljitPerfectHashFlatFastLoop(context, update_plan, data_hoists);
 
 		sljit_set_label(use_selected_group_loop, sljit_emit_label(compiler));
 		sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
@@ -439,15 +399,14 @@ void EmitSljitPerfectHashFusedUpdateLoops(const SljitPerfectHashFusedUpdateEmitC
 		sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
 		               offsetof(SljitNativeVectorInput, group_selection_all_present));
 		use_partially_selected_group_loop = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
-		flat_payload_selected_group_done = EmitSljitPerfectHashFlatPayloadSelectedGroupLoop(
-		    context, update_plan, data_hoists, can_use_common_selected_group_data_base_reg);
+		flat_payload_selected_group_done =
+		    EmitSljitPerfectHashFlatPayloadSelectedGroupLoop(context, update_plan, data_hoists);
 
 		auto generic_loop_label = sljit_emit_label(compiler);
 		sljit_set_label(use_generic_loop, generic_loop_label);
 		sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
 		               offsetof(SljitNativeVectorInput, perfect_hash_inputs_all_valid));
 		auto use_generic_selected_loop = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
-		EmitSljitPerfectHashFastSourceDataHoists(compiler, update_plan);
 		sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
 		               offsetof(SljitNativeVectorInput, perfect_hash_inputs_flat_no_selection));
 		auto use_source_selected_loop = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
@@ -456,9 +415,9 @@ void EmitSljitPerfectHashFusedUpdateLoops(const SljitPerfectHashFusedUpdateEmitC
 		loop_options.reset_index = true;
 		loop_options.all_valid = true;
 		loop_options.no_source_selection = true;
-		loop_options.predicate_data_hoists = fast_data_hoists;
-		loop_options.group_lookup = SljitPerfectHashDirectGroupLookupOptions(context, false);
-		loop_options.payload_update = SljitPerfectHashPayloadUpdateOptionsForLoop(false, true, true, fast_data_hoists);
+		loop_options.predicate_data_hoists = data_hoists;
+		loop_options.group_lookup = SljitPerfectHashDirectGroupLookupOptions(context);
+		loop_options.payload_update = SljitPerfectHashPayloadUpdateOptionsForLoop(false, true, true, data_hoists);
 		logical_fast_done = EmitSljitPerfectHashUpdateLoop(context, loop_options);
 
 		sljit_set_label(use_source_selected_loop, sljit_emit_label(compiler));
@@ -483,13 +442,10 @@ void EmitSljitPerfectHashFusedUpdateLoops(const SljitPerfectHashFusedUpdateEmitC
 		loop_options.direct_logical_index = true;
 		loop_options.all_valid = true;
 		loop_options.predicate_data_hoists = data_hoists;
-		loop_options.load_fast_group_data_array_base = can_use_common_selected_group_data_base_reg;
 		loop_options.group_lookup = SljitPerfectHashSelectedGroupLookupOptions(context);
 		EmitSljitPerfectHashAllSelectedGroupKeys(compiler, update_plan, false, loop_options.group_lookup);
 		loop_options.group_lookup.group_selection_all_present = true;
 		loop_options.group_lookup.group_sel_array_base_reg = SljitPerfectHashGroupSelectionArrayBaseReg();
-		loop_options.group_lookup.group_data_array_base_reg_override =
-		    can_use_common_selected_group_data_base_reg ? GetSljitPerfectHashRegisterLayout().state : 0;
 		loop_options.load_common_selected_source_index = true;
 		loop_options.payload_update = SljitPerfectHashPayloadUpdateOptionsForLoop(false, true, true, data_hoists);
 		common_selected_group_present_fast_done = EmitSljitPerfectHashUpdateLoop(context, loop_options);
@@ -499,10 +455,10 @@ void EmitSljitPerfectHashFusedUpdateLoops(const SljitPerfectHashFusedUpdateEmitC
 		loop_options.reset_index = true;
 		loop_options.direct_logical_index = true;
 		loop_options.all_valid = true;
-		loop_options.predicate_data_hoists = fast_data_hoists;
+		loop_options.predicate_data_hoists = data_hoists;
 		loop_options.group_lookup = SljitPerfectHashSelectedGroupLookupOptions(context);
 		loop_options.load_common_selected_source_index = true;
-		loop_options.payload_update = SljitPerfectHashPayloadUpdateOptionsForLoop(false, true, true, fast_data_hoists);
+		loop_options.payload_update = SljitPerfectHashPayloadUpdateOptionsForLoop(false, true, true, data_hoists);
 		common_selected_fast_done = EmitSljitPerfectHashUpdateLoop(context, loop_options);
 
 		sljit_set_label(use_per_source_selected_loop, sljit_emit_label(compiler));
@@ -518,9 +474,9 @@ void EmitSljitPerfectHashFusedUpdateLoops(const SljitPerfectHashFusedUpdateEmitC
 		loop_options = SljitPerfectHashUpdateLoopOptions();
 		loop_options.reset_index = true;
 		loop_options.all_valid = true;
-		loop_options.predicate_data_hoists = fast_data_hoists;
+		loop_options.predicate_data_hoists = data_hoists;
 		loop_options.group_lookup = SljitPerfectHashSelectedGroupLookupOptions(context);
-		loop_options.payload_update = SljitPerfectHashPayloadUpdateOptionsForLoop(false, true, false, fast_data_hoists);
+		loop_options.payload_update = SljitPerfectHashPayloadUpdateOptionsForLoop(false, true, false, data_hoists);
 		selected_fast_done = EmitSljitPerfectHashUpdateLoop(context, loop_options);
 
 		auto generic_selected_loop_label = sljit_emit_label(compiler);

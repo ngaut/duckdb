@@ -31,14 +31,11 @@ static unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativePerfectHashGroupedF
 	const auto &group_plans = update_plan.group_plans;
 	const auto &codegen_plan = update_plan.codegen_plan;
 	const auto &dense_reduction_plan = update_plan.dense_reduction_plan;
-	const auto &source_data_hoists = update_plan.source_data_hoists;
 	const auto perfect_hash_group_count = update_plan.perfect_hash_group_count;
 	const auto local_size = update_plan.local_size;
 	const auto state_pointer_offset = update_plan.state_pointer_offset;
 	const auto group_index_offset = update_plan.group_index_offset;
 	const auto binary_shared_value_offset = update_plan.binary_shared_value_offset;
-	const auto hoist_source_data_pointers = update_plan.hoist_source_data_pointers;
-	const auto hoist_group_data_pointers = update_plan.hoist_group_data_pointers;
 	const auto dedicated_state_register = update_plan.dedicated_state_register;
 	const auto state_pointer_reg = update_plan.state_pointer_reg;
 	const auto reduction_state_reg = update_plan.reduction_state_reg;
@@ -54,19 +51,10 @@ static unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativePerfectHashGroupedF
 	EmitInitSljitNativeVectorLoop(compiler);
 	EmitInitSljitNativeVectorSourceArrays(compiler);
 	EmitLoadSljitPerfectHashTableRegisters(compiler, update_plan.table_registers, update_plan.valid_row_group_marking);
-	if (hoist_source_data_pointers) {
-		for (auto &hoist : source_data_hoists) {
-			sljit_emit_op1(compiler, SLJIT_MOV_P, hoist.location.operand, 0, SLJIT_MEM1(SLJIT_S5),
-			               SljitPointerArrayOffset(hoist.source_index));
-		}
-	}
-	if (hoist_group_data_pointers) {
-		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
-		               offsetof(SljitNativeVectorInput, group_data_array));
-		for (idx_t group_idx = 0; group_idx < group_plans.size(); group_idx++) {
-			sljit_emit_op1(compiler, SLJIT_MOV_P, SljitPerfectHashGroupDataPointerReg(group_idx), 0,
-			               SLJIT_MEM1(SLJIT_R0), SljitPointerArrayOffset(group_idx));
-		}
+	EmitLoadSljitPerfectHashGroupKeyData(compiler, update_plan.group_key_registers);
+	for (auto &hoist : update_plan.source_data_hoists) {
+		sljit_emit_op1(compiler, SLJIT_MOV_P, hoist.location.operand, 0, SLJIT_MEM1(SLJIT_S5),
+		               SljitPointerArrayOffset(hoist.source_index));
 	}
 	SljitPerfectHashFusedUpdateEmitContext emit_context {
 	    compiler,
@@ -84,7 +72,6 @@ static unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativePerfectHashGroupedF
 	    state_pointer_offset,
 	    group_index_offset,
 	    binary_shared_value_offset,
-	    hoist_group_data_pointers,
 	    dedicated_state_register,
 	    state_pointer_reg,
 	    reduction_state_reg,
@@ -92,6 +79,7 @@ static unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativePerfectHashGroupedF
 	    update_plan.guard_offset,
 	    update_plan.row_guard_offset,
 	    update_plan.table_registers,
+	    update_plan.group_key_registers,
 	};
 	EmitSljitPerfectHashFusedUpdateLoops(emit_context, update_plan);
 	EmitSljitDensePerfectHashAggregateReductionCommit(compiler, dense_reduction_plan, codegen_plan.payload_descriptors,

@@ -9,6 +9,7 @@
 #include "sljit_aggregate_perfect_hash_update_codegen.hpp"
 
 #include "sljit_aggregate_fused_codegen.hpp"
+#include "sljit_aggregate_source_hoist_codegen.hpp"
 #include "sljit_kernel_frame.hpp"
 #include "sljit_typed_expression_plan.hpp"
 
@@ -143,11 +144,12 @@ SljitPerfectHashValidRowGroupWitness(const SljitFusedAggregateCodegenPlan &plan,
 	return result;
 }
 
-//! SljitPerfectHashFusedUpdatePlan::table_registers and group_key_registers, hottest first: the table's invariants and
-//! the 1 every row reads, then each key's selection and contribution map
-static void PlanSljitPerfectHashLoopRegisters(SljitPerfectHashFusedUpdatePlan &plan) {
-	const auto scratch_count = plan.scratch_register_count & 0xff;
-	SljitKernelFrame frame(scratch_count, plan.saved_register_count);
+//! SljitPerfectHashFusedUpdatePlan::table_registers, group_key_registers and source_data_hoists, hottest first: the
+//! table's invariants and the 1 every row reads, then two registers per group key, then the sources the rows read
+static void PlanSljitPerfectHashLoopRegisters(const vector<SljitNativeRegionExpressionPlan> &payloads,
+                                              const vector<reference<const ExecutionExpressionIR>> &row_expressions,
+                                              SljitPerfectHashFusedUpdatePlan &plan) {
+	SljitKernelFrame frame(plan.scratch_register_count & 0xff, plan.saved_register_count);
 	auto &table = plan.table_registers;
 	// a dense reduction keeps its states on the stack: its loops never read the table
 	if (!plan.dense_reduction_plan.Ready()) {
@@ -158,13 +160,18 @@ static void PlanSljitPerfectHashLoopRegisters(SljitPerfectHashFusedUpdatePlan &p
 		}
 		table.one = frame.AllocateRegister();
 	}
+	// a typed group key reads its sources as the payloads do
 	plan.group_key_registers.resize(plan.group_plans.size());
-	for (auto &key : plan.group_key_registers) {
+	for (idx_t group_idx = 0; group_idx < plan.group_plans.size(); group_idx++) {
+		if (plan.group_plans[group_idx].expression_kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE) {
+			continue;
+		}
+		auto &key = plan.group_key_registers[group_idx];
+		key.data = frame.AllocateRegister();
+		key.contributions = key.data;
 		key.selection = frame.AllocateRegister();
 	}
-	for (auto &key : plan.group_key_registers) {
-		key.contributions = frame.AllocateRegister();
-	}
+	plan.source_data_hoists = BuildSljitAggregateSourceDataPointerHoists(payloads, row_expressions, frame);
 	plan.scratch_register_count = (plan.scratch_register_count & ~sljit_s32(0xff)) | frame.ScratchCount();
 	plan.saved_register_count = frame.SavedCount();
 }
@@ -264,13 +271,6 @@ bool TryBuildSljitPerfectHashFusedUpdatePlan(
 	TryBuildSljitDensePerfectHashAggregateReductionPlan(aggregates, contract, payloads_not_null,
 	                                                    batch_lower_never_overflows, result.local_size,
 	                                                    result.dense_reduction_plan);
-	const auto row_expressions = SljitPerfectHashRowExpressions(result.group_plans, predicate);
-	result.source_data_hoists = BuildSljitPerfectHashSourceDataPointerHoists(payloads, row_expressions);
-	result.hoist_source_data_pointers = registers.has_group_data &&
-	                                    result.source_data_hoists.size() >= result.group_plans.size() &&
-	                                    !result.source_data_hoists.empty();
-	const bool group_data_pointer_hoist_candidate =
-	    !result.hoist_source_data_pointers && registers.has_group_data && result.group_plans.size() <= 2;
 	// a group's first row marks its sums as set only when every row it holds updates every sum
 	if (!result.dense_reduction_plan.Ready() && !result.codegen_plan.payloads_exit_null &&
 	    SljitPerfectHashStatesMarkableOnFirstTouch(aggregates)) {
@@ -282,31 +282,8 @@ bool TryBuildSljitPerfectHashFusedUpdatePlan(
 		result.row_guard_offset = result.local_size;
 		result.local_size += NumericCast<sljit_sw>(4 * sizeof(sljit_sw));
 	}
-	result.fast_source_data_hoists =
-	    result.codegen_plan.fast_path_supported
-	        ? (result.hoist_source_data_pointers
-	               ? BuildSljitPerfectHashSourceDataPointerHoists(payloads, row_expressions, 3, true)
-	               : BuildSljitPerfectHashSpareFastSourceDataPointerHoists(payloads, row_expressions))
-	        : result.source_data_hoists;
-	if (!result.hoist_source_data_pointers) {
-		result.source_data_hoists.clear();
-	} else if (result.fast_source_data_hoists.size() < result.source_data_hoists.size()) {
-		result.fast_source_data_hoists = result.source_data_hoists;
-	}
-	result.hoist_group_data_pointers = group_data_pointer_hoist_candidate;
-	result.hoist_fast_source_data_pointers = !result.fast_source_data_hoists.empty() &&
-	                                         (!result.hoist_source_data_pointers ||
-	                                          result.fast_source_data_hoists.size() > result.source_data_hoists.size());
 	result.dedicated_state_register = registers.has_dedicated_state && !result.dense_reduction_plan.Ready();
 	result.dedicated_reduction_state_register = registers.has_dedicated_state && result.dense_reduction_plan.Ready();
-	// In each flat fast-path row, S7 starts as a transient group-data-array base
-	// and becomes the direct perfect-hash state pointer only after every group
-	// key has consumed it. This removes repeated input-struct loads without
-	// borrowing registers owned by the typed SIMD expression emitter.
-	result.hoist_fast_group_data_array_base =
-	    result.hoist_source_data_pointers && result.codegen_plan.fast_path_supported &&
-	    (result.dense_reduction_plan.Ready() || result.dedicated_state_register) &&
-	    SljitCanPrecomputePerfectHashStringGroupOffset(result.group_plans);
 	result.state_pointer_reg = result.dedicated_state_register ? registers.state : SLJIT_S4;
 	result.reduction_state_reg = result.dedicated_reduction_state_register ? registers.reduction_state : SLJIT_S4;
 	result.saved_register_count = result.dedicated_state_register
@@ -315,10 +292,7 @@ bool TryBuildSljitPerfectHashFusedUpdatePlan(
 	if (result.dedicated_reduction_state_register) {
 		result.saved_register_count = registers.saved_register_count;
 	}
-	if (result.hoist_group_data_pointers || result.hoist_source_data_pointers) {
-		result.saved_register_count = registers.group_data_saved_register_count;
-	}
-	PlanSljitPerfectHashLoopRegisters(result);
+	PlanSljitPerfectHashLoopRegisters(payloads, SljitPerfectHashRowExpressions(result.group_plans, predicate), result);
 	return true;
 }
 

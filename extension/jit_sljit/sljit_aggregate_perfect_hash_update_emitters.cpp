@@ -191,24 +191,24 @@ void EmitSljitPerfectHashGroupLookup(const SljitPerfectHashFusedUpdateEmitContex
 		sljit_jump *group_is_null = nullptr;
 		vector<sljit_jump *> group_null_exits;
 		bool group_index_saved = false;
-		const auto key = options.group_keys ? (*options.group_keys)[group_idx] : SljitPerfectHashGroupKeyRegisters();
+		const auto &key = context.group_key_registers[group_idx];
+		const auto selection_reg = options.group_key_selections_loaded ? key.selection : 0;
 		if (options.use_dictionary_group_contributions) {
 			D_ASSERT(options.group_selection_all_present);
 			D_ASSERT(group.expression_kind == SljitNativeRegionExpressionKind::STRING_COMPRESS);
+			// the contribution map took the data register: a new dictionary entry reads the data from the input
+			const auto contributions_reg = options.group_key_selections_loaded ? key.contributions : 0;
 			EmitLoadFusedAggregateGroupSourceIndex(compiler, group_idx, SLJIT_R1, group_index_mode,
-			                                       options.group_sel_array_base_reg, key.selection);
+			                                       options.group_sel_array_base_reg, selection_reg);
 			auto map = EmitSljitPerfectHashDictionaryContributionMap(
-			    compiler, group_idx, options.group_dictionary_runtime_array_base_reg, key.contributions);
+			    compiler, group_idx, options.group_dictionary_runtime_array_base_reg, contributions_reg);
 			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_MEM2(map, SLJIT_R1), 3);
 			auto contribution_ready = sljit_emit_cmp(compiler, SLJIT_NOT_EQUAL, SLJIT_R2, 0, SLJIT_IMM, -1);
-			const auto group_data_reg =
-			    context.hoist_group_data_pointers ? SljitPerfectHashGroupDataPointerReg(group_idx) : SLJIT_R0;
-			EmitLoadFusedAggregateGroupData(compiler, group_idx, group, SLJIT_R1, SLJIT_R2,
-			                                context.hoist_group_data_pointers, group_data_reg, false, 0,
+			EmitLoadFusedAggregateGroupData(compiler, group_idx, group, SLJIT_R1, SLJIT_R2, 0, false,
 			                                fuse_nonempty_string_compress_bias);
 			EmitSljitPerfectHashNormalizeGroupContribution(compiler, group, fuse_nonempty_string_compress_bias);
 			EmitSljitPerfectHashRecordDictionaryContribution(
-			    compiler, group_idx, options.group_dictionary_runtime_array_base_reg, key.contributions);
+			    compiler, group_idx, options.group_dictionary_runtime_array_base_reg, contributions_reg);
 			sljit_set_label(contribution_ready, sljit_emit_label(compiler));
 		} else if (group.expression_kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE) {
 			if (!group.expression_tree) {
@@ -226,18 +226,12 @@ void EmitSljitPerfectHashGroupLookup(const SljitPerfectHashFusedUpdateEmitContex
 			}
 		} else {
 			EmitLoadFusedAggregateGroupSourceIndex(compiler, group_idx, SLJIT_R1, group_index_mode,
-			                                       options.group_sel_array_base_reg, key.selection);
+			                                       options.group_sel_array_base_reg, selection_reg);
 			if (options.check_group_validity) {
 				group_is_null = EmitFusedAggregateJumpIfGroupValidityNull(compiler, group_idx, SLJIT_R1);
 			}
-			const auto group_data_reg =
-			    context.hoist_group_data_pointers ? SljitPerfectHashGroupDataPointerReg(group_idx) : SLJIT_R0;
-			const auto group_data_array_base_reg = options.use_fast_group_data_array_base
-			                                           ? GetSljitPerfectHashRegisterLayout().state
-			                                           : options.group_data_array_base_reg_override;
-			EmitLoadFusedAggregateGroupData(
-			    compiler, group_idx, group, SLJIT_R1, SLJIT_R2, context.hoist_group_data_pointers, group_data_reg,
-			    use_precomputed_string_offset, group_data_array_base_reg, fuse_nonempty_string_compress_bias);
+			EmitLoadFusedAggregateGroupData(compiler, group_idx, group, SLJIT_R1, SLJIT_R2, key.data,
+			                                use_precomputed_string_offset, fuse_nonempty_string_compress_bias);
 		}
 		if (!options.use_dictionary_group_contributions) {
 			EmitSljitPerfectHashNormalizeGroupContribution(compiler, group, fuse_nonempty_string_compress_bias);

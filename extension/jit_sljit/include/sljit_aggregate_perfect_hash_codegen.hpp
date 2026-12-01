@@ -86,11 +86,14 @@ struct SljitPerfectHashTableRegisters {
 	sljit_s32 one = 0;
 };
 
-//! Registers the loops that read selected group keys keep a key's invariants in; 0 where none was left
+//! Registers the loops keep a group key's invariants in; 0 where none was left
 struct SljitPerfectHashGroupKeyRegisters {
-	//! The key's selection, in the loops whose keys all have one
+	//! The key's data pointer, loaded when the kernel enters
+	sljit_s32 data = 0;
+	//! The key's selection, loaded by the loops whose keys all have one
 	sljit_s32 selection = 0;
-	//! The key's dictionary contribution map, in the loops that cache contributions
+	//! The key's dictionary contribution map, loaded by the loops that cache contributions; they read the key's data
+	//! only for a new dictionary entry, from the input, so the map may take the data register
 	sljit_s32 contributions = 0;
 };
 
@@ -107,13 +110,6 @@ bool SljitCanPrecomputePerfectHashStringGroupOffset(const vector<SljitPerfectHas
 //! The row loop's expressions besides its payloads: the typed group keys and the predicate
 vector<reference<const ExecutionExpressionIR>>
 SljitPerfectHashRowExpressions(const vector<SljitPerfectHashGroupPlan> &groups, const ExecutionExpressionIR *predicate);
-vector<SljitTypedExpressionTreeLoopHoist>
-BuildSljitPerfectHashSourceDataPointerHoists(const vector<SljitNativeRegionExpressionPlan> &payloads,
-                                             const vector<reference<const ExecutionExpressionIR>> &row_expressions,
-                                             idx_t max_hoists = 2, bool include_fast_validity_reg = false);
-vector<SljitTypedExpressionTreeLoopHoist> BuildSljitPerfectHashSpareFastSourceDataPointerHoists(
-    const vector<SljitNativeRegionExpressionPlan> &payloads,
-    const vector<reference<const ExecutionExpressionIR>> &row_expressions);
 void EmitSljitPerfectHashSetOutputGroup(struct sljit_compiler *compiler, sljit_s32 group_index_reg,
                                         const SljitPerfectHashTableRegisters &table);
 void EmitSljitPerfectHashStatePointer(struct sljit_compiler *compiler, sljit_s32 group_index_reg, sljit_s32 target_reg,
@@ -122,11 +118,14 @@ void EmitSljitPerfectHashStatePointer(struct sljit_compiler *compiler, sljit_s32
 void EmitLoadSljitPerfectHashTableRegisters(struct sljit_compiler *compiler,
                                             const SljitPerfectHashTableRegisters &table,
                                             SljitPerfectHashGroupMarking marking);
+//! Loads each key's data pointer into its register
+void EmitLoadSljitPerfectHashGroupKeyData(struct sljit_compiler *compiler,
+                                          const vector<SljitPerfectHashGroupKeyRegisters> &keys);
 //! Loads each key's selection into its register, and its dictionary contribution map when contributions is set. The
 //! input's keys must all be selected, and its dictionary groups ready for the contribution maps
-void EmitLoadSljitPerfectHashGroupKeyRegisters(struct sljit_compiler *compiler,
-                                               const vector<SljitPerfectHashGroupKeyRegisters> &keys,
-                                               bool contributions);
+void EmitLoadSljitPerfectHashGroupKeySelections(struct sljit_compiler *compiler,
+                                                const vector<SljitPerfectHashGroupKeyRegisters> &keys,
+                                                bool contributions);
 //! Loads the key's source row into target_reg; a SELECTED_PRESENT key reads its selection from selection_reg when set
 void EmitLoadFusedAggregateGroupSourceIndex(
     struct sljit_compiler *compiler, idx_t group_idx, sljit_s32 target_reg,
@@ -134,13 +133,11 @@ void EmitLoadFusedAggregateGroupSourceIndex(
     sljit_s32 group_sel_array_base_reg = 0, sljit_s32 selection_reg = 0);
 struct sljit_jump *EmitFusedAggregateJumpIfGroupValidityNull(struct sljit_compiler *compiler, idx_t group_idx,
                                                              sljit_s32 index_reg);
+//! Loads the key's value at index_reg into target_reg, from the data pointer in data_reg (0: read from the input)
 void EmitLoadFusedAggregateGroupData(struct sljit_compiler *compiler, idx_t group_idx,
                                      const SljitPerfectHashGroupPlan &group, sljit_s32 index_reg, sljit_s32 target_reg,
-                                     bool use_hoisted_group_data, sljit_s32 group_data_reg,
-                                     bool use_precomputed_string_offset = false,
-                                     sljit_s32 group_data_array_base_reg = 0,
+                                     sljit_s32 data_reg, bool use_precomputed_string_offset = false,
                                      bool fuse_nonempty_string_compress_bias = false);
-sljit_s32 SljitPerfectHashGroupDataPointerReg(idx_t group_idx);
 
 vector<bool> BuildSljitAggregatePayloadNotNull(const vector<SljitNativeRegionExpressionPlan> &payloads,
                                                const vector<ExecutionRegionAggregateInput> &aggregates,

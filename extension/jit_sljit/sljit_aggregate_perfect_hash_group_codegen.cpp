@@ -18,24 +18,6 @@
 
 namespace duckdb {
 
-static vector<sljit_s32> BuildSljitPerfectHashSourceDataPointerRegs(idx_t max_hoists, bool include_fast_validity_reg) {
-	vector<sljit_s32> result;
-	const auto &registers = GetSljitPerfectHashRegisterLayout();
-	if (!registers.has_group_data) {
-		return result;
-	}
-	if (max_hoists > 0) {
-		result.push_back(registers.group_data[0]);
-	}
-	if (max_hoists > 1) {
-		result.push_back(registers.group_data[1]);
-	}
-	if (include_fast_validity_reg && max_hoists > 2) {
-		result.push_back(GetSljitNativeVectorRegisterLayout().optional_invariant);
-	}
-	return result;
-}
-
 vector<reference<const ExecutionExpressionIR>>
 SljitPerfectHashRowExpressions(const vector<SljitPerfectHashGroupPlan> &groups,
                                const ExecutionExpressionIR *predicate) {
@@ -49,30 +31,6 @@ SljitPerfectHashRowExpressions(const vector<SljitPerfectHashGroupPlan> &groups,
 		result.push_back(*predicate);
 	}
 	return result;
-}
-
-vector<SljitTypedExpressionTreeLoopHoist>
-BuildSljitPerfectHashSourceDataPointerHoists(const vector<SljitNativeRegionExpressionPlan> &payloads,
-                                             const vector<reference<const ExecutionExpressionIR>> &row_expressions,
-                                             idx_t max_hoists, bool include_fast_validity_reg) {
-	auto regs = BuildSljitPerfectHashSourceDataPointerRegs(max_hoists, include_fast_validity_reg);
-	// Source data pointers are invariant for the complete generated row loop.
-	// A source referenced once is therefore still reused once per row;
-	// requiring two references leaves saved registers idle while the
-	// hot loop reloads vector metadata. The perfect-hash planner decides whether
-	// source or group invariants own S8/S9, so every source selected by that layout
-	// belongs in a register.
-	return BuildSljitAggregateSourceDataPointerHoists(payloads, row_expressions, regs, 1);
-}
-
-vector<SljitTypedExpressionTreeLoopHoist> BuildSljitPerfectHashSpareFastSourceDataPointerHoists(
-    const vector<SljitNativeRegionExpressionPlan> &payloads,
-    const vector<reference<const ExecutionExpressionIR>> &row_expressions) {
-	vector<sljit_s32> regs;
-	if (GetSljitPerfectHashRegisterLayout().has_group_data) {
-		regs.push_back(GetSljitNativeVectorRegisterLayout().optional_invariant);
-	}
-	return BuildSljitAggregateSourceDataPointerHoists(payloads, row_expressions, regs, 2);
 }
 
 void EmitSljitPerfectHashSetOutputGroup(struct sljit_compiler *compiler, sljit_s32 group_index_reg,
@@ -131,9 +89,21 @@ void EmitLoadSljitPerfectHashTableRegisters(struct sljit_compiler *compiler,
 	}
 }
 
-void EmitLoadSljitPerfectHashGroupKeyRegisters(struct sljit_compiler *compiler,
-                                               const vector<SljitPerfectHashGroupKeyRegisters> &keys,
-                                               bool contributions) {
+void EmitLoadSljitPerfectHashGroupKeyData(struct sljit_compiler *compiler,
+                                          const vector<SljitPerfectHashGroupKeyRegisters> &keys) {
+	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
+	               offsetof(SljitNativeVectorInput, group_data_array));
+	for (idx_t group_idx = 0; group_idx < keys.size(); group_idx++) {
+		if (keys[group_idx].data) {
+			sljit_emit_op1(compiler, SLJIT_MOV_P, keys[group_idx].data, 0, SLJIT_MEM1(SLJIT_R0),
+			               SljitPointerArrayOffset(group_idx));
+		}
+	}
+}
+
+void EmitLoadSljitPerfectHashGroupKeySelections(struct sljit_compiler *compiler,
+                                                const vector<SljitPerfectHashGroupKeyRegisters> &keys,
+                                                bool contributions) {
 	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
 	               offsetof(SljitNativeVectorInput, group_sel_array));
 	for (idx_t group_idx = 0; group_idx < keys.size(); group_idx++) {
@@ -204,52 +174,40 @@ struct sljit_jump *EmitFusedAggregateJumpIfGroupValidityNull(struct sljit_compil
 	return source_is_null;
 }
 
+//! The register holding the key's data pointer: data_reg, else R0 loaded from the input
+static sljit_s32 EmitSljitFusedAggregateGroupDataPointer(struct sljit_compiler *compiler, idx_t group_idx,
+                                                         sljit_s32 data_reg) {
+	if (data_reg) {
+		return data_reg;
+	}
+	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
+	               offsetof(SljitNativeVectorInput, group_data_array));
+	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0), SljitPointerArrayOffset(group_idx));
+	return SLJIT_R0;
+}
+
 static void EmitLoadFusedAggregateGroupIntegerData(struct sljit_compiler *compiler, idx_t group_idx,
                                                    SljitNativeIntegerKind kind, sljit_s32 index_reg,
-                                                   sljit_s32 target_reg, bool use_hoisted_group_data,
-                                                   sljit_s32 group_data_reg, sljit_s32 group_data_array_base_reg) {
-	if (use_hoisted_group_data) {
-		if (group_data_reg != SLJIT_R0) {
-			sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, group_data_reg, 0);
-		}
-	} else if (group_data_array_base_reg != 0) {
-		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(group_data_array_base_reg),
-		               SljitPointerArrayOffset(group_idx));
-	} else {
-		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
-		               offsetof(SljitNativeVectorInput, group_data_array));
-		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0), SljitPointerArrayOffset(group_idx));
-	}
-	sljit_emit_op1(compiler, NativeIntegerLoadOp(kind), target_reg, 0, SLJIT_MEM2(SLJIT_R0, index_reg),
+                                                   sljit_s32 target_reg, sljit_s32 data_reg) {
+	const auto data = EmitSljitFusedAggregateGroupDataPointer(compiler, group_idx, data_reg);
+	sljit_emit_op1(compiler, NativeIntegerLoadOp(kind), target_reg, 0, SLJIT_MEM2(data, index_reg),
 	               NativeIntegerDataScale(kind));
 }
 
 static void EmitLoadFusedAggregateGroupMiniStringCompressData(struct sljit_compiler *compiler, idx_t group_idx,
                                                               sljit_s32 index_reg, sljit_s32 target_reg,
-                                                              bool use_hoisted_group_data, sljit_s32 group_data_reg,
-                                                              bool may_be_empty, bool use_precomputed_string_offset,
-                                                              sljit_s32 group_data_array_base_reg,
+                                                              sljit_s32 data_reg, bool may_be_empty,
+                                                              bool use_precomputed_string_offset,
                                                               bool fuse_nonempty_string_compress_bias) {
 	static constexpr sljit_sw STRING_LENGTH_OFFSET = 0;
 	static constexpr sljit_sw STRING_INLINE_PREFIX_OFFSET = sizeof(uint32_t);
 	static constexpr sljit_sw STRING_POINTER_OFFSET = sizeof(uint32_t) + string_t::PREFIX_BYTES;
 
-	if (use_hoisted_group_data) {
-		if (group_data_reg != SLJIT_R0) {
-			sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, group_data_reg, 0);
-		}
-	} else if (group_data_array_base_reg != 0) {
-		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(group_data_array_base_reg),
-		               SljitPointerArrayOffset(group_idx));
-	} else {
-		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
-		               offsetof(SljitNativeVectorInput, group_data_array));
-		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0), SljitPointerArrayOffset(group_idx));
-	}
+	const auto data = EmitSljitFusedAggregateGroupDataPointer(compiler, group_idx, data_reg);
 	if (!use_precomputed_string_offset) {
 		sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R4, 0, index_reg, 0, SLJIT_IMM, SLJIT_STRING_T_SHIFT);
 	}
-	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_R4, 0);
+	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, data, 0, SLJIT_R4, 0);
 
 	if (string_t::PREFIX_LENGTH > 0) {
 		if (!may_be_empty) {
@@ -293,22 +251,10 @@ static void EmitLoadFusedAggregateGroupMiniStringCompressData(struct sljit_compi
 static void EmitLoadFusedAggregateGroupTransformedIntegerData(struct sljit_compiler *compiler, idx_t group_idx,
                                                               const SljitPerfectHashGroupPlan &group,
                                                               sljit_s32 index_reg, sljit_s32 target_reg,
-                                                              bool use_hoisted_group_data, sljit_s32 group_data_reg,
-                                                              sljit_s32 group_data_array_base_reg) {
-	if (use_hoisted_group_data) {
-		if (group_data_reg != SLJIT_R0) {
-			sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, group_data_reg, 0);
-		}
-	} else if (group_data_array_base_reg != 0) {
-		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(group_data_array_base_reg),
-		               SljitPointerArrayOffset(group_idx));
-	} else {
-		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
-		               offsetof(SljitNativeVectorInput, group_data_array));
-		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0), SljitPointerArrayOffset(group_idx));
-	}
+                                                              sljit_s32 data_reg) {
+	const auto data = EmitSljitFusedAggregateGroupDataPointer(compiler, group_idx, data_reg);
 	sljit_emit_op1(compiler, NativeSignedIntegerLoadOp(group.integer_source_width), target_reg, 0,
-	               SLJIT_MEM2(SLJIT_R0, index_reg), NativeSignedIntegerDataScale(group.integer_source_width));
+	               SLJIT_MEM2(data, index_reg), NativeSignedIntegerDataScale(group.integer_source_width));
 	if (group.expression_kind == SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS) {
 		sljit_emit_op2(compiler, SLJIT_SUB, target_reg, 0, target_reg, 0, SLJIT_IMM,
 		               NumericCast<sljit_sw>(group.integer_source_minimum));
@@ -317,32 +263,20 @@ static void EmitLoadFusedAggregateGroupTransformedIntegerData(struct sljit_compi
 
 void EmitLoadFusedAggregateGroupData(struct sljit_compiler *compiler, idx_t group_idx,
                                      const SljitPerfectHashGroupPlan &group, sljit_s32 index_reg, sljit_s32 target_reg,
-                                     bool use_hoisted_group_data, sljit_s32 group_data_reg,
-                                     bool use_precomputed_string_offset, sljit_s32 group_data_array_base_reg,
+                                     sljit_s32 data_reg, bool use_precomputed_string_offset,
                                      bool fuse_nonempty_string_compress_bias) {
 	if (group.expression_kind == SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS ||
 	    group.expression_kind == SljitNativeRegionExpressionKind::INTEGER_CAST) {
-		EmitLoadFusedAggregateGroupTransformedIntegerData(compiler, group_idx, group, index_reg, target_reg,
-		                                                  use_hoisted_group_data, group_data_reg,
-		                                                  group_data_array_base_reg);
+		EmitLoadFusedAggregateGroupTransformedIntegerData(compiler, group_idx, group, index_reg, target_reg, data_reg);
 		return;
 	}
 	if (group.expression_kind == SljitNativeRegionExpressionKind::STRING_COMPRESS) {
-		EmitLoadFusedAggregateGroupMiniStringCompressData(
-		    compiler, group_idx, index_reg, target_reg, use_hoisted_group_data, group_data_reg, group.minimum == 0,
-		    use_precomputed_string_offset, group_data_array_base_reg, fuse_nonempty_string_compress_bias);
+		EmitLoadFusedAggregateGroupMiniStringCompressData(compiler, group_idx, index_reg, target_reg, data_reg,
+		                                                  group.minimum == 0, use_precomputed_string_offset,
+		                                                  fuse_nonempty_string_compress_bias);
 		return;
 	}
-	EmitLoadFusedAggregateGroupIntegerData(compiler, group_idx, group.integer_kind, index_reg, target_reg,
-	                                       use_hoisted_group_data, group_data_reg, group_data_array_base_reg);
-}
-
-sljit_s32 SljitPerfectHashGroupDataPointerReg(idx_t group_idx) {
-	const auto &registers = GetSljitPerfectHashRegisterLayout();
-	if (registers.has_group_data && group_idx < 2) {
-		return registers.group_data[group_idx];
-	}
-	throw InternalException("SLJIT perfect-hash group data register is out of range");
+	EmitLoadFusedAggregateGroupIntegerData(compiler, group_idx, group.integer_kind, index_reg, target_reg, data_reg);
 }
 
 } // namespace duckdb

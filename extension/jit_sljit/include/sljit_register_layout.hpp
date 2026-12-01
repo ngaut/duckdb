@@ -27,12 +27,9 @@ struct SljitNativeVectorRegisterLayout {
 
 struct SljitPerfectHashRegisterLayout {
 	bool has_dedicated_state = false;
-	bool has_group_data = false;
 	sljit_s32 state = 0;
 	sljit_s32 reduction_state = 0;
-	sljit_s32 group_data[2] = {0, 0};
 	sljit_s32 saved_register_count = 0;
-	sljit_s32 group_data_saved_register_count = 0;
 };
 
 const SljitNativeVectorRegisterLayout &GetSljitNativeVectorRegisterLayout();

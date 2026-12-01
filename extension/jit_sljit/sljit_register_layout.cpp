@@ -23,20 +23,12 @@ static SljitPerfectHashRegisterLayout BuildSljitPerfectHashRegisterLayout() {
 	result.state = SljitSavedRegisterAt(4);
 	result.reduction_state = result.state;
 	result.saved_register_count = native_vector.saved_register_count;
-	result.group_data_saved_register_count = result.saved_register_count;
 
 	if (registers.SupportsLayout(5, 8)) {
 		result.has_dedicated_state = true;
 		result.state = SljitSavedRegisterAt(7);
 		result.reduction_state = result.state;
 		result.saved_register_count = 8;
-		result.group_data_saved_register_count = result.saved_register_count;
-	}
-	if (registers.SupportsLayout(5, 10)) {
-		result.has_group_data = true;
-		result.group_data[0] = SljitSavedRegisterAt(8);
-		result.group_data[1] = SljitSavedRegisterAt(9);
-		result.group_data_saved_register_count = 10;
 	}
 	return result;
 }
