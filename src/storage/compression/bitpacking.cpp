@@ -1417,6 +1417,12 @@ static bool BitpackingSelectionIsDense(BitpackingScanState<T> &scan_state, idx_t
 	if (sel_count * 2 > vector_count) {
 		return true;
 	}
+	if (group.metadata.mode == BitpackingMode::DELTA_FOR) {
+		// A DELTA_FOR value needs every delta before it in its metadata group, so a selected read decodes the deltas it
+		// skips one algorithm group at a time anyway: the vectorized decode of the whole range costs less unless very
+		// few rows are selected
+		return sel_count * 128 > vector_count;
+	}
 	if (sel_count * 32 <= vector_count || group.metadata.mode == BitpackingMode::CONSTANT ||
 	    group.metadata.mode == BitpackingMode::CONSTANT_DELTA) {
 		return false;
