@@ -501,6 +501,8 @@ enum class ExecutionRegionPhysicalPipelineSlot : uint8_t { SOURCE, OPERATOR, SIN
 struct ExecutionRegionPhysicalPipelineCostFacts {
 	PhysicalRunnerCostInput cost_input;
 	ExecutionRegionCandidateTraits traits;
+	//! The pipeline source's contract, built once for the whole costing
+	ExecutionContract source_contract;
 	bool exact_source_cardinality_bounds_pipeline = true;
 	bool native_sink_boundary = false;
 };
@@ -724,9 +726,9 @@ static bool TryAccumulateExecutionRegionPhysicalOperatorCost(const PhysicalOpera
 		input.estimated_cardinality = MaxValue(input.estimated_cardinality, op.estimated_cardinality);
 	}
 	if (slot == ExecutionRegionPhysicalPipelineSlot::SOURCE) {
-		auto source_contract = op.GetExecutionContract(ExecutionRegionOperatorSlot::SOURCE, false);
-		traits.source_kind = ExecutionRegionPhysicalSourceKind(op, source_contract);
-		AccumulateExecutionRegionPhysicalSourceContractCost(op, source_contract, facts);
+		facts.source_contract = op.GetExecutionContract(ExecutionRegionOperatorSlot::SOURCE, false);
+		traits.source_kind = ExecutionRegionPhysicalSourceKind(op, facts.source_contract);
+		AccumulateExecutionRegionPhysicalSourceContractCost(op, facts.source_contract, facts);
 		if (traits.source_kind == ExecutionRegionSourceKind::STATEFUL_OPERATOR) {
 			return true;
 		}
@@ -922,11 +924,10 @@ static void FinalizeExecutionRegionPhysicalPipelineCostInput(Pipeline &pipeline,
                                                              ExecutionRegionPhysicalPipelineCostFacts &facts) {
 	auto &cost_input = facts.cost_input;
 	auto source = pipeline.GetSource();
-	if (source && facts.exact_source_cardinality_bounds_pipeline) {
-		auto contract = source->GetExecutionContract(ExecutionRegionOperatorSlot::SOURCE, false);
-		if (contract.source.estimated_source_cardinality_exact) {
-			cost_input.estimated_cardinality = contract.source.estimated_source_cardinality;
-		}
+	auto &source_contract = facts.source_contract;
+	if (source && facts.exact_source_cardinality_bounds_pipeline &&
+	    source_contract.source.estimated_source_cardinality_exact) {
+		cost_input.estimated_cardinality = source_contract.source.estimated_source_cardinality;
 	}
 	cost_input.full_pipeline = pipeline.GetSource() && pipeline.GetSink();
 	facts.traits.source_execution = ExecutionRegionSourceExecutionKind::NONE;
@@ -935,8 +936,7 @@ static void FinalizeExecutionRegionPhysicalPipelineCostInput(Pipeline &pipeline,
 	    cost_input.generated_work_class == PhysicalRunnerGeneratedWorkClass::PROJECTION_GLUE &&
 	    facts.traits.source_kind == ExecutionRegionSourceKind::STATEFUL_OPERATOR) {
 		D_ASSERT(source);
-		auto contract = source->GetExecutionContract(ExecutionRegionOperatorSlot::SOURCE, false);
-		if (ExecutionRegionPhysicalSourceUsesReadySourceContract(contract)) {
+		if (ExecutionRegionPhysicalSourceUsesReadySourceContract(source_contract)) {
 			facts.traits.source_execution = ExecutionRegionSourceExecutionKind::SOURCE_CONTRACT;
 			cost_input.native_protocol_class = ClassifyExecutionRegionNativeProtocol(facts.traits);
 		}
