@@ -1604,41 +1604,6 @@ bool RadixPartitionedHashTable::TryAppendNewGroupsWithStateAddresses(
 	return true;
 }
 
-bool RadixPartitionedHashTable::TryAppendNewGroupKeysWithStateAddresses(
-    ExecutionContext &context, DataChunk &groups, OperatorSinkInput &input,
-    const ExecutionRegionAggregateSinkInfo &sink_info,
-    ExecutionGroupedAggregateStateAddressUpdateFunction update_function, void *update_state,
-    optional_ptr<ExecutionOperatorStageRecorder> recorder,
-    optional_ptr<const ExecutionDenseGroupDomain> dense_domain) const {
-	if (!RadixValidateStateAddressCallbackUpdate(sink_info, update_function) ||
-	    groups.ColumnCount() != sink_info.groups.size()) {
-		return false;
-	}
-	for (idx_t group_idx = 0; group_idx < sink_info.groups.size(); group_idx++) {
-		if (groups.data[group_idx].GetType() != sink_info.groups[group_idx].type) {
-			return false;
-		}
-	}
-
-	RadixSinkEntryScope scope(context, *this, input, recorder,
-	                          "direct_append_new_group_keys_state_address.prepare_sink_state",
-	                          "direct_append_new_group_keys_state_address.finish_sink_state");
-	auto &ht = scope.HT();
-	auto &lstate = scope.LState();
-
-	auto append_start = RadixTraceStart(recorder);
-	if (!ht.TryAppendNewGroupsWithStateAddressesFast(groups, update_function, update_state, recorder, dense_domain)) {
-		RecordRadixHTDirectAppendResult(scope.GState(), lstate, groups.size(), false, recorder);
-		RecordRadixTraceStage(recorder, "direct_append_new_group_keys_state_address.append_miss", append_start);
-		return false;
-	}
-	RecordRadixHTDirectAppendResult(scope.GState(), lstate, groups.size(), true, recorder);
-	RecordRadixTraceStage(recorder, "direct_append_new_group_keys_state_address.append", append_start);
-
-	scope.Arm();
-	return true;
-}
-
 bool RadixPartitionedHashTable::TryEnableProvenUniqueAppend(ExecutionContext &context, OperatorSinkInput &input,
                                                             DataChunk &groups,
                                                             ExecutionGroupedAggregateAppendProof append_proof) const {
@@ -1660,12 +1625,6 @@ void RadixPartitionedHashTable::RecordDirectStateAddressUpdates(ExecutionContext
                                                                 idx_t count) const {
 	auto &ht = PrepareRadixHTSinkState(context, *this, input);
 	ht.RecordSinkCount(count);
-}
-
-void RadixPartitionedHashTable::FinishStateUpdates(ExecutionContext &context, OperatorSinkInput &input) const {
-	auto &gstate = input.global_state.Cast<RadixHTGlobalSinkState>();
-	auto &lstate = input.local_state.Cast<RadixHTLocalSinkState>();
-	FinishRadixHTSinkState(context.client, gstate, lstate);
 }
 
 //! A key two threads' proven-unique rows share: the source row's states combine into the target row's

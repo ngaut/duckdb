@@ -116,18 +116,10 @@ public:
 	                                     void *update_state,
 	                                     optional_ptr<ExecutionOperatorStageRecorder> recorder = nullptr,
 	                                     optional_ptr<const ExecutionDenseGroupDomain> dense_domain = nullptr) const;
-	bool
-	TryAppendNewGroupKeysWithStateAddresses(ExecutionContext &context, DataChunk &groups, OperatorSinkInput &input,
-	                                        const ExecutionRegionAggregateSinkInfo &sink_info,
-	                                        ExecutionGroupedAggregateStateAddressUpdateFunction update_function,
-	                                        void *update_state,
-	                                        optional_ptr<ExecutionOperatorStageRecorder> recorder = nullptr,
-	                                        optional_ptr<const ExecutionDenseGroupDomain> dense_domain = nullptr) const;
 	bool TryEnableProvenUniqueAppend(ExecutionContext &context, OperatorSinkInput &input, DataChunk &groups,
 	                                 ExecutionGroupedAggregateAppendProof append_proof = {}) const;
 	void RequireAppendFinalCombine(ExecutionContext &context, OperatorSinkInput &input) const;
 	void RecordDirectStateAddressUpdates(ExecutionContext &context, OperatorSinkInput &input, idx_t count) const;
-	void FinishStateUpdates(ExecutionContext &context, OperatorSinkInput &input) const;
 	void Combine(ExecutionContext &context, GlobalSinkState &gstate, LocalSinkState &lstate) const;
 	void Finalize(ClientContext &context, GlobalSinkState &gstate) const;
 

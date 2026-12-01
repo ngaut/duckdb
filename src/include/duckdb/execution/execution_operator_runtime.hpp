@@ -240,20 +240,6 @@ struct ExecutionGroupedAggregateStateAddressState {
 		(void)dense_domain;
 		return false;
 	}
-	virtual bool
-	TryAppendNewGroupKeysWithStateAddresses(DataChunk &groups, const ExecutionRegionAggregateSinkInfo &sink_info,
-	                                        ExecutionGroupedAggregateStateAddressUpdateFunction update_function,
-	                                        void *update_state,
-	                                        optional_ptr<ExecutionOperatorStageRecorder> recorder = nullptr,
-	                                        optional_ptr<const ExecutionDenseGroupDomain> dense_domain = nullptr) {
-		(void)groups;
-		(void)sink_info;
-		(void)update_function;
-		(void)update_state;
-		(void)recorder;
-		(void)dense_domain;
-		return false;
-	}
 	virtual bool TryEnableProvenUniqueAppend(DataChunk &groups,
 	                                         ExecutionGroupedAggregateAppendProof append_proof = {}) {
 		(void)groups;

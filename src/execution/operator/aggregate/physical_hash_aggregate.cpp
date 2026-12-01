@@ -508,19 +508,6 @@ public:
 		    context, input, single_grouping.input, sink_info, update_function, update_state, recorder, dense_domain);
 	}
 
-	bool TryAppendNewGroupKeysWithStateAddresses(
-	    DataChunk &groups, const ExecutionRegionAggregateSinkInfo &sink_info,
-	    ExecutionGroupedAggregateStateAddressUpdateFunction update_function, void *update_state,
-	    optional_ptr<ExecutionOperatorStageRecorder> recorder = nullptr,
-	    optional_ptr<const ExecutionDenseGroupDomain> dense_domain = nullptr) override {
-		if (!CanUseSingleGroupingState()) {
-			return false;
-		}
-		auto single_grouping = GetSingleGroupingSinkState();
-		return single_grouping.grouping.table_data.TryAppendNewGroupKeysWithStateAddresses(
-		    context, groups, single_grouping.input, sink_info, update_function, update_state, recorder, dense_domain);
-	}
-
 	bool TryEnableProvenUniqueAppend(DataChunk &groups,
 	                                 ExecutionGroupedAggregateAppendProof append_proof = {}) override {
 		if (!CanUseSingleGroupingState()) {
@@ -608,18 +595,6 @@ void PhysicalHashAggregate::SetMultiScan(GlobalSinkState &state) {
 		RadixPartitionedHashTable::SetMultiScan(*grouping_state.table_state);
 	}
 }
-
-struct DistinctCountFinalizeFastPath {
-	idx_t payload_index = DConstants::INVALID_INDEX;
-	LogicalType payload_logical_type;
-	PhysicalType payload_type = PhysicalType::INVALID;
-	idx_t state_offset = DConstants::INVALID_INDEX;
-	idx_t state_value_offset = DConstants::INVALID_INDEX;
-};
-
-static bool TryGetDistinctCountFinalizeFastPath(const PhysicalHashAggregate &op,
-                                                const HashAggregateGroupingData &grouping_data, idx_t aggregate_index,
-                                                idx_t payload_index, DistinctCountFinalizeFastPath &result);
 
 //===--------------------------------------------------------------------===//
 // Sink
@@ -952,147 +927,6 @@ private:
 	idx_t next_payload_idx = 0;
 };
 
-static bool TryGetDistinctCountFinalizeFastPath(const PhysicalHashAggregate &op,
-                                                const HashAggregateGroupingData &grouping_data, idx_t aggregate_index,
-                                                idx_t payload_index, DistinctCountFinalizeFastPath &result) {
-	if (op.grouped_aggregate_data.aggregates.size() != 1 || aggregate_index != 0) {
-		return false;
-	}
-	if (op.groupings.size() != 1 || op.grouped_aggregate_data.groups.empty()) {
-		return false;
-	}
-	auto &aggregate = op.grouped_aggregate_data.aggregates[aggregate_index]->Cast<BoundAggregateExpression>();
-	if (!aggregate.IsDistinct() || aggregate.GetFilter() || aggregate.GetOrderBys() ||
-	    aggregate.GetChildren().size() != 1) {
-		return false;
-	}
-	auto &function = aggregate.Function();
-	if (!function.HasPrimitiveUpdateABI()) {
-		return false;
-	}
-	auto &abi = function.GetPrimitiveUpdateABI();
-	if (abi.kind != AggregatePrimitiveUpdateKind::COUNT || abi.state_size != sizeof(int64_t) ||
-	    abi.state_value_offset + sizeof(int64_t) > abi.state_size) {
-		return false;
-	}
-	AggregateStateInput state_input(function, aggregate.BindInfo().get());
-	if (function.HasStateSizeCallback() && function.GetStateSizeCallback()(state_input) != abi.state_size) {
-		return false;
-	}
-	auto &layout = grouping_data.table_data.GetLayout();
-	if (layout.AggregateCount() <= aggregate_index ||
-	    layout.GetOffsets().size() <= layout.ColumnCount() + aggregate_index) {
-		return false;
-	}
-	result.payload_index = payload_index;
-	result.payload_logical_type = aggregate.GetChildren()[0]->GetReturnType();
-	result.payload_type = result.payload_logical_type.InternalType();
-	result.state_offset = layout.GetOffsets()[layout.ColumnCount() + aggregate_index];
-	result.state_value_offset = result.state_offset + abi.state_value_offset;
-	return true;
-}
-
-static ExecutionRegionAggregateSinkInfo
-BuildDistinctCountFinalizeSinkInfo(idx_t aggregate_index, const DistinctCountFinalizeFastPath &fast_path) {
-	ExecutionRegionAggregateSinkInfo result;
-	result.contract.kind = ExecutionRegionAggregateOperatorKind::HASH;
-	result.contract.aggregate_count = 1;
-	result.contract.grouped_state_layout_ready = true;
-	result.contract.native_grouped_state_contract.status = ExecutionRegionStateContractStatus::READY;
-	result.contract.grouped_state_offsets.resize(aggregate_index + 1, DConstants::INVALID_INDEX);
-	result.contract.grouped_state_offsets[aggregate_index] = fast_path.state_offset;
-
-	ExecutionRegionAggregateInput aggregate;
-	aggregate.aggregate_index = aggregate_index;
-	aggregate.payload_index = fast_path.payload_index;
-	aggregate.child_count = 1;
-	aggregate.child_indices.push_back(fast_path.payload_index);
-	aggregate.child_types.push_back(fast_path.payload_logical_type);
-	aggregate.primitive_update_ready = true;
-	aggregate.primitive_update_kind = AggregatePrimitiveUpdateKind::COUNT;
-	aggregate.primitive_update_input_type = fast_path.payload_type;
-	aggregate.primitive_update_state_size = sizeof(int64_t);
-	aggregate.primitive_update_state_value_offset = 0;
-	result.aggregates.push_back(std::move(aggregate));
-	return result;
-}
-
-static ExecutionPrimitiveAggregateUpdateLane
-BuildDistinctCountFinalizeLane(idx_t aggregate_index, const DistinctCountFinalizeFastPath &fast_path) {
-	ExecutionPrimitiveAggregateUpdateLane result;
-	result.ready = true;
-	result.kind = AggregatePrimitiveUpdateKind::COUNT;
-	result.aggregate_index = aggregate_index;
-	result.payload_type = fast_path.payload_type;
-	result.state_size = sizeof(int64_t);
-	result.state_offset = fast_path.state_offset;
-	result.state_value_offset = 0;
-	return result;
-}
-
-static void ReferenceCompactDistinctGroups(ClientContext &context, const RadixPartitionedHashTable &table,
-                                           DataChunk &distinct_rows, idx_t group_by_size, DataChunk &groups) {
-	if (groups.ColumnCount() == 0) {
-		groups.Initialize(context, table.group_types);
-	}
-	for (idx_t group_idx = 0; group_idx < group_by_size; group_idx++) {
-		groups.data[group_idx].Reference(distinct_rows.data[group_idx]);
-	}
-	groups.SetChildCardinality(distinct_rows.size());
-}
-
-static bool TryFinalizeDistinctCountFastPath(ExecutionContext &context, const HashAggregateGroupingData &grouping_data,
-                                             OperatorSinkInput &sink_input, DataChunk &group_chunk,
-                                             DataChunk &distinct_rows, const DistinctCountFinalizeFastPath &fast_path) {
-	const auto count = distinct_rows.size();
-	if (count == 0) {
-		return true;
-	}
-	if (group_chunk.size() != count || fast_path.payload_index >= distinct_rows.ColumnCount() ||
-	    fast_path.state_value_offset == DConstants::INVALID_INDEX) {
-		return false;
-	}
-
-	const auto aggregate_index = idx_t(0);
-	DataChunk compact_groups;
-	ReferenceCompactDistinctGroups(context.client, grouping_data.table_data, distinct_rows, group_chunk.ColumnCount(),
-	                               compact_groups);
-	auto sink_info = BuildDistinctCountFinalizeSinkInfo(aggregate_index, fast_path);
-	auto lane = BuildDistinctCountFinalizeLane(aggregate_index, fast_path);
-	vector<const ExecutionPrimitiveAggregateUpdateLane *> lanes;
-	lanes.push_back(&lane);
-	vector<idx_t> payload_source_indices;
-	payload_source_indices.push_back(fast_path.payload_index);
-	Vector group_hashes(LogicalType::HASH);
-	compact_groups.Hash(group_hashes);
-	if (grouping_data.table_data.TryUpdateNewPrimitiveGroupsWithPayloadInput(context, compact_groups, distinct_rows,
-	                                                                         payload_source_indices, sink_input,
-	                                                                         sink_info, lanes, nullptr, group_hashes)) {
-		return true;
-	}
-
-	Vector addresses(LogicalType::POINTER);
-	grouping_data.table_data.ResolveStateAddresses(context, group_chunk, sink_input, addresses);
-	addresses.Flatten();
-	auto state_addresses = FlatVector::GetData<uintptr_t>(addresses);
-
-	auto &payload = distinct_rows.data[fast_path.payload_index];
-	UnifiedVectorFormat payload_data;
-	payload.ToUnifiedFormat(payload_data);
-	for (idx_t row_idx = 0; row_idx < count; row_idx++) {
-		const auto payload_idx = payload_data.sel->get_index(row_idx);
-		if (!payload_data.validity.RowIsValid(payload_idx)) {
-			continue;
-		}
-		auto state = reinterpret_cast<int64_t *>(reinterpret_cast<data_ptr_t>(state_addresses[row_idx]) +
-		                                         fast_path.state_value_offset);
-		(*state)++;
-	}
-
-	grouping_data.table_data.FinishStateUpdates(context, sink_input);
-	return true;
-}
-
 void HashAggregateDistinctFinalizeEvent::Schedule() {
 	auto n_tasks = CreateGlobalSources();
 	n_tasks = MinValue<idx_t>(n_tasks, TaskScheduler::GetScheduler(context).NumberOfThreads());
@@ -1247,14 +1081,6 @@ TaskExecutionResult HashAggregateDistinctFinalizeTask::AggregateDistinctGrouping
 				auto &group = grouped_aggregate_data.groups[group_idx];
 				auto &bound_ref_expr = group->Cast<BoundReferenceExpression>();
 				group_chunk.data[bound_ref_expr.Index()].Reference(output_chunk.data[group_idx]);
-			}
-
-			DistinctCountFinalizeFastPath count_fast_path;
-			if (TryGetDistinctCountFinalizeFastPath(op, grouping_data, agg_idx, group_by_size, count_fast_path)) {
-				if (TryFinalizeDistinctCountFastPath(execution_context, grouping_data, sink_input, group_chunk,
-				                                     output_chunk, count_fast_path)) {
-					continue;
-				}
 			}
 
 			aggregate_input_chunk.Reset();
