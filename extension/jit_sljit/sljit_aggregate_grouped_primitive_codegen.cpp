@@ -120,9 +120,9 @@ void EmitSljitGroupedAggregateValuePointerImmediate(struct sljit_compiler *compi
 }
 
 void EmitSljitGroupedAggregateSetStateIsSetImmediate(struct sljit_compiler *compiler, sljit_s32 base_reg,
-                                                     idx_t state_offset, idx_t state_is_set_offset) {
+                                                     idx_t state_offset, idx_t state_is_set_offset, sljit_s32 one) {
 	sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_MEM1(base_reg),
-	               NumericCast<sljit_sw>(state_offset + state_is_set_offset), SLJIT_IMM, 1);
+	               NumericCast<sljit_sw>(state_offset + state_is_set_offset), one, one == SLJIT_IMM ? 1 : 0);
 }
 
 void EmitSljitGroupedAggregateAccumulateInt64Immediate(struct sljit_compiler *compiler, sljit_s32 base_reg,
@@ -195,46 +195,41 @@ void EmitSljitGroupedAggregateAccumulateHugeintImmediateNoStateSet(struct sljit_
 
 void EmitSljitGroupedAggregateAccumulateDoubleImmediate(struct sljit_compiler *compiler, sljit_s32 base_reg,
                                                         idx_t state_offset, idx_t value_offset,
-                                                        idx_t state_is_set_offset, sljit_s32 value_freg) {
+                                                        idx_t state_is_set_offset, sljit_s32 value_freg,
+                                                        sljit_s32 one) {
 	EmitSljitGroupedAggregateValuePointerImmediate(compiler, base_reg, state_offset, value_offset);
 	sljit_emit_fmem(compiler, SLJIT_MOV_F64 | SLJIT_MEM_ALIGNED_32, SLJIT_FR1, SLJIT_MEM1(SLJIT_R0), 0);
 	sljit_emit_fop2(compiler, SLJIT_ADD_F64, SLJIT_FR1, 0, SLJIT_FR1, 0, value_freg, 0);
 	sljit_emit_fmem(compiler, SLJIT_MOV_F64 | SLJIT_MEM_STORE | SLJIT_MEM_ALIGNED_32, SLJIT_FR1, SLJIT_MEM1(SLJIT_R0),
 	                0);
-	EmitSljitGroupedAggregateSetStateIsSetImmediate(compiler, base_reg, state_offset, state_is_set_offset);
+	EmitSljitGroupedAggregateSetStateIsSetImmediate(compiler, base_reg, state_offset, state_is_set_offset, one);
 }
 
 void EmitSljitGroupedAggregateAccumulateSumImmediate(struct sljit_compiler *compiler, AggregatePrimitiveUpdateKind kind,
                                                      sljit_s32 base_reg, idx_t state_offset, idx_t value_offset,
                                                      idx_t state_is_set_offset, sljit_s32 value_reg,
-                                                     bool states_marked_on_first_touch) {
+                                                     sljit_s32 set_flag) {
 	switch (kind) {
 	case AggregatePrimitiveUpdateKind::SUM_INT64:
-		if (states_marked_on_first_touch) {
-			EmitSljitGroupedAggregateAccumulateInt64ImmediateNoStateSet(compiler, base_reg, state_offset, value_offset,
-			                                                            value_reg);
-		} else {
-			EmitSljitGroupedAggregateAccumulateInt64Immediate(compiler, base_reg, state_offset, value_offset,
-			                                                  state_is_set_offset, value_reg);
-		}
-		return;
+		EmitSljitGroupedAggregateAccumulateInt64ImmediateNoStateSet(compiler, base_reg, state_offset, value_offset,
+		                                                            value_reg);
+		break;
 	case AggregatePrimitiveUpdateKind::SUM_HUGEINT:
-		if (states_marked_on_first_touch) {
-			EmitSljitGroupedAggregateAccumulateHugeintImmediateNoStateSet(compiler, base_reg, state_offset,
-			                                                              value_offset, value_reg);
-		} else {
-			EmitSljitGroupedAggregateAccumulateHugeintImmediate(compiler, base_reg, state_offset, value_offset,
-			                                                    state_is_set_offset, value_reg);
-		}
-		return;
+		EmitSljitGroupedAggregateAccumulateHugeintImmediateNoStateSet(compiler, base_reg, state_offset, value_offset,
+		                                                              value_reg);
+		break;
 	case AggregatePrimitiveUpdateKind::SUM_DOUBLE:
-		D_ASSERT(!states_marked_on_first_touch);
+		D_ASSERT(set_flag);
 		sljit_emit_fcopy(compiler, SLJIT_COPY_TO_F64, SLJIT_FR0, value_reg);
 		EmitSljitGroupedAggregateAccumulateDoubleImmediate(compiler, base_reg, state_offset, value_offset,
-		                                                   state_is_set_offset, SLJIT_FR0);
+		                                                   state_is_set_offset, SLJIT_FR0, set_flag);
 		return;
 	default:
 		throw InternalException("SLJIT grouped aggregate update for an unsupported sum kind");
+	}
+	if (set_flag) {
+		EmitSljitGroupedAggregateSetStateIsSetImmediate(compiler, base_reg, state_offset, state_is_set_offset,
+		                                                set_flag);
 	}
 }
 

@@ -83,6 +83,10 @@ void EmitSljitPerfectHashSetOutputGroup(struct sljit_compiler *compiler, sljit_s
 		               offsetof(SljitNativeVectorInput, perfect_hash_group_is_set));
 		group_is_set = SLJIT_R0;
 	}
+	if (table.one) {
+		sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_MEM2(group_is_set, group_index_reg), 0, table.one, 0);
+		return;
+	}
 	sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_MEM2(group_is_set, group_index_reg), 0, SLJIT_IMM, 1);
 }
 
@@ -122,13 +126,45 @@ void EmitLoadSljitPerfectHashTableRegisters(struct sljit_compiler *compiler,
 		sljit_emit_op1(compiler, SLJIT_MOV, table.tuple_size, 0, SLJIT_MEM1(SLJIT_S0),
 		               offsetof(SljitNativeVectorInput, perfect_hash_tuple_size));
 	}
+	if (table.one) {
+		sljit_emit_op1(compiler, SLJIT_MOV, table.one, 0, SLJIT_IMM, 1);
+	}
+}
+
+void EmitLoadSljitPerfectHashGroupKeyRegisters(struct sljit_compiler *compiler,
+                                               const vector<SljitPerfectHashGroupKeyRegisters> &keys,
+                                               bool contributions) {
+	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
+	               offsetof(SljitNativeVectorInput, group_sel_array));
+	for (idx_t group_idx = 0; group_idx < keys.size(); group_idx++) {
+		if (keys[group_idx].selection) {
+			sljit_emit_op1(compiler, SLJIT_MOV_P, keys[group_idx].selection, 0, SLJIT_MEM1(SLJIT_R0),
+			               SljitPointerArrayOffset(group_idx));
+		}
+	}
+	if (!contributions) {
+		return;
+	}
+	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
+	               offsetof(SljitNativeVectorInput, perfect_hash_dictionary_groups));
+	for (idx_t group_idx = 0; group_idx < keys.size(); group_idx++) {
+		if (keys[group_idx].contributions) {
+			sljit_emit_op1(compiler, SLJIT_MOV_P, keys[group_idx].contributions, 0, SLJIT_MEM1(SLJIT_R0),
+			               NumericCast<sljit_sw>(group_idx * sizeof(SljitPerfectHashDictionaryGroupRuntime) +
+			                                     offsetof(SljitPerfectHashDictionaryGroupRuntime, contributions)));
+		}
+	}
 }
 
 void EmitLoadFusedAggregateGroupSourceIndex(struct sljit_compiler *compiler, idx_t group_idx, sljit_s32 target_reg,
-                                            SljitFusedAggregateGroupIndexMode mode,
-                                            sljit_s32 group_sel_array_base_reg) {
+                                            SljitFusedAggregateGroupIndexMode mode, sljit_s32 group_sel_array_base_reg,
+                                            sljit_s32 selection_reg) {
 	if (mode == SljitFusedAggregateGroupIndexMode::LOGICAL) {
 		sljit_emit_op1(compiler, SLJIT_MOV, target_reg, 0, SLJIT_S3, 0);
+		return;
+	}
+	if (mode == SljitFusedAggregateGroupIndexMode::SELECTED_PRESENT && selection_reg) {
+		sljit_emit_op1(compiler, SLJIT_MOV_U32, target_reg, 0, SLJIT_MEM2(selection_reg, SLJIT_S3), 2);
 		return;
 	}
 	if (group_sel_array_base_reg != 0) {

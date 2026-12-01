@@ -53,6 +53,7 @@ static unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativePerfectHashGroupedF
 	EmitZeroSljitDensePerfectHashAggregateReduction(compiler, dense_reduction_plan);
 	EmitInitSljitNativeVectorLoop(compiler);
 	EmitInitSljitNativeVectorSourceArrays(compiler);
+	EmitLoadSljitPerfectHashTableRegisters(compiler, update_plan.table_registers, update_plan.valid_row_group_marking);
 	if (hoist_source_data_pointers) {
 		for (auto &hoist : source_data_hoists) {
 			sljit_emit_op1(compiler, SLJIT_MOV_P, hoist.location.operand, 0, SLJIT_MEM1(SLJIT_S5),
@@ -90,6 +91,7 @@ static unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativePerfectHashGroupedF
 	    update_plan.valid_row_group_marking,
 	    update_plan.guard_offset,
 	    update_plan.row_guard_offset,
+	    update_plan.table_registers,
 	};
 	EmitSljitPerfectHashFusedUpdateLoops(emit_context, update_plan);
 	EmitSljitDensePerfectHashAggregateReductionCommit(compiler, dense_reduction_plan, codegen_plan.payload_descriptors,

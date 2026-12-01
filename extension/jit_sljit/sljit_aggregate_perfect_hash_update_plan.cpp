@@ -9,6 +9,7 @@
 #include "sljit_aggregate_perfect_hash_update_codegen.hpp"
 
 #include "sljit_aggregate_fused_codegen.hpp"
+#include "sljit_kernel_frame.hpp"
 #include "sljit_typed_expression_plan.hpp"
 
 #include "duckdb/common/types/cast_helpers.hpp"
@@ -142,49 +143,30 @@ SljitPerfectHashValidRowGroupWitness(const SljitFusedAggregateCodegenPlan &plan,
 	return result;
 }
 
-static void AssignSljitPerfectHashFastTableRegisters(SljitPerfectHashFusedUpdatePlan &plan) {
-	// a dense reduction keeps its states on the stack: the loop never reads the table
-	if (plan.dense_reduction_plan.Ready() || !plan.codegen_plan.fast_path_supported) {
-		return;
-	}
-	const auto &registers = GetSljitPerfectHashRegisterLayout();
-	const auto &native_vector = GetSljitNativeVectorRegisterLayout();
-	vector<sljit_s32> owned {plan.state_pointer_reg};
-	for (auto &hoist : plan.source_data_hoists) {
-		owned.push_back(hoist.location.operand);
-	}
-	for (auto &hoist : plan.fast_source_data_hoists) {
-		owned.push_back(hoist.location.operand);
-	}
-	if (plan.hoist_group_data_pointers) {
-		for (idx_t group_idx = 0; group_idx < plan.group_plans.size(); group_idx++) {
-			owned.push_back(SljitPerfectHashGroupDataPointerReg(group_idx));
+//! SljitPerfectHashFusedUpdatePlan::table_registers and group_key_registers, hottest first: the table's invariants and
+//! the 1 every row reads, then each key's selection and contribution map
+static void PlanSljitPerfectHashLoopRegisters(SljitPerfectHashFusedUpdatePlan &plan) {
+	const auto scratch_count = plan.scratch_register_count & 0xff;
+	SljitKernelFrame frame(scratch_count, plan.saved_register_count);
+	auto &table = plan.table_registers;
+	// a dense reduction keeps its states on the stack: its loops never read the table
+	if (!plan.dense_reduction_plan.Ready()) {
+		table.state_base = frame.AllocateRegister();
+		table.tuple_size = frame.AllocateRegister();
+		if (plan.valid_row_group_marking != SljitPerfectHashGroupMarking::DEFERRED) {
+			table.group_flags = frame.AllocateRegister();
 		}
+		table.one = frame.AllocateRegister();
 	}
-	vector<sljit_s32> candidates;
-	if (native_vector.HasOptionalInvariant()) {
-		candidates.push_back(native_vector.optional_invariant);
+	plan.group_key_registers.resize(plan.group_plans.size());
+	for (auto &key : plan.group_key_registers) {
+		key.selection = frame.AllocateRegister();
 	}
-	if (registers.has_group_data) {
-		candidates.push_back(registers.group_data[0]);
-		candidates.push_back(registers.group_data[1]);
+	for (auto &key : plan.group_key_registers) {
+		key.contributions = frame.AllocateRegister();
 	}
-	// deferred marks leave the flag arrays alone
-	vector<reference<sljit_s32>> invariants {plan.fast_table_registers.state_base};
-	if (plan.valid_row_group_marking != SljitPerfectHashGroupMarking::DEFERRED) {
-		invariants.push_back(plan.fast_table_registers.group_flags);
-	}
-	invariants.push_back(plan.fast_table_registers.tuple_size);
-	idx_t next_invariant = 0;
-	for (auto candidate : candidates) {
-		if (next_invariant == invariants.size() || std::find(owned.begin(), owned.end(), candidate) != owned.end()) {
-			continue;
-		}
-		invariants[next_invariant++].get() = candidate;
-		if (candidate == registers.group_data[0] || candidate == registers.group_data[1]) {
-			plan.saved_register_count = MaxValue(plan.saved_register_count, registers.group_data_saved_register_count);
-		}
-	}
+	plan.scratch_register_count = (plan.scratch_register_count & ~sljit_s32(0xff)) | frame.ScratchCount();
+	plan.saved_register_count = frame.SavedCount();
 }
 
 bool TryBuildSljitPerfectHashFusedUpdatePlan(
@@ -336,7 +318,7 @@ bool TryBuildSljitPerfectHashFusedUpdatePlan(
 	if (result.hoist_group_data_pointers || result.hoist_source_data_pointers) {
 		result.saved_register_count = registers.group_data_saved_register_count;
 	}
-	AssignSljitPerfectHashFastTableRegisters(result);
+	PlanSljitPerfectHashLoopRegisters(result);
 	return true;
 }
 

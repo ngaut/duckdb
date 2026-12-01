@@ -161,8 +161,10 @@ void EmitLoadGroupedAggregateStateAddress(struct sljit_compiler *compiler, sljit
 void EmitLoadGroupedAggregateStateAddressByLoopIndex(struct sljit_compiler *compiler, sljit_s32 target_reg);
 void EmitSljitGroupedAggregateValuePointerImmediate(struct sljit_compiler *compiler, sljit_s32 base_reg,
                                                     idx_t state_offset, idx_t value_offset);
+//! Stores 1 into the state's set flag, from one: SLJIT_IMM, or a register holding 1
 void EmitSljitGroupedAggregateSetStateIsSetImmediate(struct sljit_compiler *compiler, sljit_s32 base_reg,
-                                                     idx_t state_offset, idx_t state_is_set_offset);
+                                                     idx_t state_offset, idx_t state_is_set_offset,
+                                                     sljit_s32 one = SLJIT_IMM);
 void EmitSljitGroupedAggregateAccumulateInt64Immediate(struct sljit_compiler *compiler, sljit_s32 base_reg,
                                                        idx_t state_offset, idx_t value_offset,
                                                        idx_t state_is_set_offset, sljit_s32 value_reg);
@@ -185,13 +187,15 @@ void EmitSljitGroupedAggregateAccumulateHugeintImmediateNoStateSet(struct sljit_
                                                                    sljit_s32 value_reg);
 void EmitSljitGroupedAggregateAccumulateDoubleImmediate(struct sljit_compiler *compiler, sljit_s32 base_reg,
                                                         idx_t state_offset, idx_t value_offset,
-                                                        idx_t state_is_set_offset, sljit_s32 value_freg);
-//! Adds the value in value_reg (a DOUBLE's bits for a DOUBLE sum) to a SUM state at base_reg + state_offset,
-//! marking it set unless the loop marks states on first touch (which DOUBLE sums never use)
+                                                        idx_t state_is_set_offset, sljit_s32 value_freg,
+                                                        sljit_s32 one = SLJIT_IMM);
+//! Adds the value in value_reg (a DOUBLE's bits for a DOUBLE sum) to a SUM state at base_reg + state_offset and
+//! stores 1 into its set flag from set_flag (SLJIT_IMM, or a register holding 1). A set_flag of 0 leaves the flag to
+//! the group's first touch, which marks every state set (DOUBLE sums never leave it)
 void EmitSljitGroupedAggregateAccumulateSumImmediate(struct sljit_compiler *compiler, AggregatePrimitiveUpdateKind kind,
                                                      sljit_s32 base_reg, idx_t state_offset, idx_t value_offset,
                                                      idx_t state_is_set_offset, sljit_s32 value_reg,
-                                                     bool states_marked_on_first_touch = false);
+                                                     sljit_s32 set_flag = SLJIT_IMM);
 
 void EmitSljitLoadDoubleStateLocal(struct sljit_compiler *compiler, sljit_sw local_sum_offset);
 void EmitLoadSljitHugeintReference(struct sljit_compiler *compiler, sljit_sw source_data_offset,

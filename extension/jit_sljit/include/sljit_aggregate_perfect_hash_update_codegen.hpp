@@ -42,6 +42,8 @@ struct SljitPerfectHashFusedUpdateEmitContext {
 	sljit_sw guard_offset;
 	//! SljitPerfectHashFusedUpdatePlan::row_guard_offset
 	sljit_sw row_guard_offset;
+	//! SljitPerfectHashFusedUpdatePlan::table_registers, loaded when the kernel enters
+	const SljitPerfectHashTableRegisters &table_registers;
 };
 
 struct SljitPerfectHashGroupLookupOptions {
@@ -60,8 +62,9 @@ struct SljitPerfectHashGroupLookupOptions {
 	sljit_s32 group_sel_array_base_reg = 0;
 	sljit_s32 group_data_array_base_reg_override = 0;
 	sljit_s32 group_dictionary_runtime_array_base_reg = 0;
+	//! The key registers the loop loaded (SljitPerfectHashFusedUpdatePlan::group_key_registers), or none
+	const vector<SljitPerfectHashGroupKeyRegisters> *group_keys = nullptr;
 	const vector<SljitTypedExpressionTreeLoopHoist> *expression_data_hoists = nullptr;
-	SljitPerfectHashTableRegisters table;
 };
 
 struct SljitPerfectHashPayloadUpdateOptions {
@@ -116,9 +119,13 @@ struct SljitPerfectHashFusedUpdatePlan {
 	bool hoist_fast_group_data_array_base = false;
 	bool dedicated_state_register = false;
 	bool dedicated_reduction_state_register = false;
-	//! The saved registers the flat fast loop keeps the table's invariants in: those no source data pointer, group data
-	//! pointer or state pointer owns
-	SljitPerfectHashTableRegisters fast_table_registers;
+	//! The registers every loop keeps the table's invariants in. No loop resumes after a helper call, so these are the
+	//! scratch registers past the loop protocol's, then saved ones. group_flags holds the array the valid rows' marking
+	//! reads, which the loops that mark otherwise load themselves
+	SljitPerfectHashTableRegisters table_registers;
+	//! Per group key, the registers the loops whose keys are all selected load it in
+	//! (SljitPerfectHashGroupKeyRegisters)
+	vector<SljitPerfectHashGroupKeyRegisters> group_key_registers;
 	sljit_s32 state_pointer_reg = SLJIT_S4;
 	sljit_s32 reduction_state_reg = SLJIT_S4;
 	sljit_s32 saved_register_count = 0;

@@ -4,9 +4,10 @@
 
 # Predicates that keep rows at random, few rows or almost all of them, in ungrouped and grouped aggregates (whose groups
 # no row passes stay absent, over all rows or the rows a scan filter selects), batches whose sampled first rows keep all
-# or none of them, AND, OR and NOT outcomes folded without a branch, HUGEINT carries, counts of columns, DOUBLE sums over
-# NaN, infinity and -0.0 and IEEE arithmetic that overflows or divides by zero, and a conjunction whose later child
-# throws on the rows an earlier child rejects all give the native results.
+# or none of them, two sums whose groups some batches update guarded and others branching, AND, OR and NOT outcomes
+# folded without a branch, HUGEINT carries, counts of columns, DOUBLE sums over NaN, infinity and -0.0 and IEEE
+# arithmetic that overflows or divides by zero, and a conjunction whose later child throws on the rows an earlier child
+# rejects all give the native results.
 
 require jit_sljit
 
@@ -84,6 +85,9 @@ SELECT 'selected_rows', g, sum(v), count(*) FROM rows_at_random WHERE d > 3000 A
 UNION ALL
 SELECT 'selected_wide', k % 3000, sum(v), count(*) FROM rows_at_random WHERE d > 3000 AND (k + g) % 2 = 0
 GROUP BY k % 3000
+UNION ALL
+SELECT 'two_sums_mixed_batches', (id // 2048) % 2 * 16 + g, sum(v) + sum(d), count(*) FROM rows_at_random
+WHERE (id // 2048) % 2 = 1 OR (d > 5000 AND g <> 3) GROUP BY (id // 2048) % 2 * 16 + g
 
 endloop
 
@@ -96,6 +100,7 @@ SELECT count(*) FROM ((SELECT * FROM g_off EXCEPT ALL SELECT * FROM g_auto)
 # a group none of whose rows pass is absent
 query I
 SELECT count(*) FROM g_auto WHERE (q = 'few_groups' AND grp = 3) OR (q = 'few_groups_sum' AND grp = 5) OR (q = 'wide' AND grp = 7)
+    OR (q = 'two_sums_mixed_batches' AND grp = 3)
 ----
 0
 

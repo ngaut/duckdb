@@ -82,6 +82,16 @@ struct SljitPerfectHashTableRegisters {
 	//! groups when every row marks its group
 	sljit_s32 group_flags = 0;
 	sljit_s32 tuple_size = 0;
+	//! Holds 1, the value a row stores into its group's flag and its sums' set flags
+	sljit_s32 one = 0;
+};
+
+//! Registers the loops that read selected group keys keep a key's invariants in; 0 where none was left
+struct SljitPerfectHashGroupKeyRegisters {
+	//! The key's selection, in the loops whose keys all have one
+	sljit_s32 selection = 0;
+	//! The key's dictionary contribution map, in the loops that cache contributions
+	sljit_s32 contributions = 0;
 };
 
 enum class SljitFusedAggregateGroupIndexMode : uint8_t { LOGICAL, SELECTED_NULLABLE, SELECTED_PRESENT };
@@ -112,10 +122,16 @@ void EmitSljitPerfectHashStatePointer(struct sljit_compiler *compiler, sljit_s32
 void EmitLoadSljitPerfectHashTableRegisters(struct sljit_compiler *compiler,
                                             const SljitPerfectHashTableRegisters &table,
                                             SljitPerfectHashGroupMarking marking);
+//! Loads each key's selection into its register, and its dictionary contribution map when contributions is set. The
+//! input's keys must all be selected, and its dictionary groups ready for the contribution maps
+void EmitLoadSljitPerfectHashGroupKeyRegisters(struct sljit_compiler *compiler,
+                                               const vector<SljitPerfectHashGroupKeyRegisters> &keys,
+                                               bool contributions);
+//! Loads the key's source row into target_reg; a SELECTED_PRESENT key reads its selection from selection_reg when set
 void EmitLoadFusedAggregateGroupSourceIndex(
     struct sljit_compiler *compiler, idx_t group_idx, sljit_s32 target_reg,
     SljitFusedAggregateGroupIndexMode mode = SljitFusedAggregateGroupIndexMode::SELECTED_NULLABLE,
-    sljit_s32 group_sel_array_base_reg = 0);
+    sljit_s32 group_sel_array_base_reg = 0, sljit_s32 selection_reg = 0);
 struct sljit_jump *EmitFusedAggregateJumpIfGroupValidityNull(struct sljit_compiler *compiler, idx_t group_idx,
                                                              sljit_s32 index_reg);
 void EmitLoadFusedAggregateGroupData(struct sljit_compiler *compiler, idx_t group_idx,

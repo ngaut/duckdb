@@ -107,24 +107,32 @@ static void EmitSljitPerfectHashNormalizeGroupContribution(struct sljit_compiler
 	}
 }
 
-static void EmitSljitPerfectHashLoadDictionaryContributionMap(struct sljit_compiler *compiler, idx_t group_idx,
-                                                              sljit_s32 dictionary_runtime_array_base_reg) {
+//! The register holding the key's dictionary contribution map: its key register, else R0 loaded with it
+static sljit_s32 EmitSljitPerfectHashDictionaryContributionMap(struct sljit_compiler *compiler, idx_t group_idx,
+                                                               sljit_s32 dictionary_runtime_array_base_reg,
+                                                               sljit_s32 contributions_reg) {
+	if (contributions_reg) {
+		return contributions_reg;
+	}
 	const auto runtime_offset = NumericCast<sljit_sw>(group_idx * sizeof(SljitPerfectHashDictionaryGroupRuntime));
 	if (dictionary_runtime_array_base_reg != 0) {
 		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(dictionary_runtime_array_base_reg),
 		               runtime_offset + offsetof(SljitPerfectHashDictionaryGroupRuntime, contributions));
-		return;
+		return SLJIT_R0;
 	}
 	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
 	               offsetof(SljitNativeVectorInput, perfect_hash_dictionary_groups));
 	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0),
 	               runtime_offset + offsetof(SljitPerfectHashDictionaryGroupRuntime, contributions));
+	return SLJIT_R0;
 }
 
 static void EmitSljitPerfectHashRecordDictionaryContribution(struct sljit_compiler *compiler, idx_t group_idx,
-                                                             sljit_s32 dictionary_runtime_array_base_reg) {
-	EmitSljitPerfectHashLoadDictionaryContributionMap(compiler, group_idx, dictionary_runtime_array_base_reg);
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM2(SLJIT_R0, SLJIT_R1), 3, SLJIT_R2, 0);
+                                                             sljit_s32 dictionary_runtime_array_base_reg,
+                                                             sljit_s32 contributions_reg) {
+	auto map = EmitSljitPerfectHashDictionaryContributionMap(compiler, group_idx, dictionary_runtime_array_base_reg,
+	                                                         contributions_reg);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM2(map, SLJIT_R1), 3, SLJIT_R2, 0);
 
 	const auto runtime_offset = NumericCast<sljit_sw>(group_idx * sizeof(SljitPerfectHashDictionaryGroupRuntime));
 	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
@@ -146,6 +154,11 @@ void EmitSljitPerfectHashGroupLookup(const SljitPerfectHashFusedUpdateEmitContex
 	auto compiler = context.compiler;
 	auto &group_plans = context.group_plans;
 	auto &dense_reduction_plan = context.dense_reduction_plan;
+	// the flag array the table registers hold is the one the valid rows' marking reads
+	auto table = context.table_registers;
+	if (options.group_marking != context.valid_row_group_marking) {
+		table.group_flags = 0;
+	}
 	bool group_index_initialized = false;
 	const auto group_index_mode =
 	    options.direct_group_index
@@ -178,14 +191,15 @@ void EmitSljitPerfectHashGroupLookup(const SljitPerfectHashFusedUpdateEmitContex
 		sljit_jump *group_is_null = nullptr;
 		vector<sljit_jump *> group_null_exits;
 		bool group_index_saved = false;
+		const auto key = options.group_keys ? (*options.group_keys)[group_idx] : SljitPerfectHashGroupKeyRegisters();
 		if (options.use_dictionary_group_contributions) {
 			D_ASSERT(options.group_selection_all_present);
 			D_ASSERT(group.expression_kind == SljitNativeRegionExpressionKind::STRING_COMPRESS);
 			EmitLoadFusedAggregateGroupSourceIndex(compiler, group_idx, SLJIT_R1, group_index_mode,
-			                                       options.group_sel_array_base_reg);
-			EmitSljitPerfectHashLoadDictionaryContributionMap(compiler, group_idx,
-			                                                  options.group_dictionary_runtime_array_base_reg);
-			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_MEM2(SLJIT_R0, SLJIT_R1), 3);
+			                                       options.group_sel_array_base_reg, key.selection);
+			auto map = EmitSljitPerfectHashDictionaryContributionMap(
+			    compiler, group_idx, options.group_dictionary_runtime_array_base_reg, key.contributions);
+			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_MEM2(map, SLJIT_R1), 3);
 			auto contribution_ready = sljit_emit_cmp(compiler, SLJIT_NOT_EQUAL, SLJIT_R2, 0, SLJIT_IMM, -1);
 			const auto group_data_reg =
 			    context.hoist_group_data_pointers ? SljitPerfectHashGroupDataPointerReg(group_idx) : SLJIT_R0;
@@ -193,8 +207,8 @@ void EmitSljitPerfectHashGroupLookup(const SljitPerfectHashFusedUpdateEmitContex
 			                                context.hoist_group_data_pointers, group_data_reg, false, 0,
 			                                fuse_nonempty_string_compress_bias);
 			EmitSljitPerfectHashNormalizeGroupContribution(compiler, group, fuse_nonempty_string_compress_bias);
-			EmitSljitPerfectHashRecordDictionaryContribution(compiler, group_idx,
-			                                                 options.group_dictionary_runtime_array_base_reg);
+			EmitSljitPerfectHashRecordDictionaryContribution(
+			    compiler, group_idx, options.group_dictionary_runtime_array_base_reg, key.contributions);
 			sljit_set_label(contribution_ready, sljit_emit_label(compiler));
 		} else if (group.expression_kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE) {
 			if (!group.expression_tree) {
@@ -212,7 +226,7 @@ void EmitSljitPerfectHashGroupLookup(const SljitPerfectHashFusedUpdateEmitContex
 			}
 		} else {
 			EmitLoadFusedAggregateGroupSourceIndex(compiler, group_idx, SLJIT_R1, group_index_mode,
-			                                       options.group_sel_array_base_reg);
+			                                       options.group_sel_array_base_reg, key.selection);
 			if (options.check_group_validity) {
 				group_is_null = EmitFusedAggregateJumpIfGroupValidityNull(compiler, group_idx, SLJIT_R1);
 			}
@@ -263,16 +277,16 @@ void EmitSljitPerfectHashGroupLookup(const SljitPerfectHashFusedUpdateEmitContex
 	}
 	switch (options.group_marking) {
 	case SljitPerfectHashGroupMarking::PER_ROW:
-		EmitSljitPerfectHashSetOutputGroup(compiler, SLJIT_S4, options.table);
+		EmitSljitPerfectHashSetOutputGroup(compiler, SLJIT_S4, table);
 		break;
 	case SljitPerfectHashGroupMarking::FIRST_TOUCH:
-		EmitSljitPerfectHashJumpIfFirstTouch(compiler, SLJIT_S4, options.table, context.first_touch_sites);
+		EmitSljitPerfectHashJumpIfFirstTouch(compiler, SLJIT_S4, table, context.first_touch_sites);
 		break;
 	case SljitPerfectHashGroupMarking::DEFERRED:
 		break;
 	}
 	const auto computed_state_reg = context.dedicated_state_register ? context.state_pointer_reg : SLJIT_S4;
-	EmitSljitPerfectHashStatePointer(compiler, SLJIT_S4, computed_state_reg, options.table);
+	EmitSljitPerfectHashStatePointer(compiler, SLJIT_S4, computed_state_reg, table);
 	if (!context.dedicated_state_register) {
 		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_MEM1(SLJIT_SP), context.state_pointer_offset, SLJIT_S4, 0);
 	}
@@ -501,10 +515,12 @@ void EmitSljitPerfectHashPayloadUpdates(const SljitPerfectHashFusedUpdateEmitCon
 		} else {
 			EmitSljitPerfectHashPayloadStatePointer(context);
 			if (descriptor.ReadsValue()) {
+				const auto set_flag = options.states_marked_on_first_touch
+				                          ? 0
+				                          : (context.table_registers.one ? context.table_registers.one : SLJIT_IMM);
 				EmitSljitGroupedAggregateAccumulateSumImmediate(
 				    compiler, descriptor.primitive_kind, context.state_pointer_reg, state_offset,
-				    descriptor.state_value_offset, descriptor.state_is_set_offset, SLJIT_R2,
-				    options.states_marked_on_first_touch);
+				    descriptor.state_value_offset, descriptor.state_is_set_offset, SLJIT_R2, set_flag);
 			} else {
 				EmitSljitGroupedAggregateIncrementInt64Immediate(compiler, context.state_pointer_reg, state_offset,
 				                                                 descriptor.state_value_offset);
