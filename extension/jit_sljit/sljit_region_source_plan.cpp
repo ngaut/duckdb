@@ -11,6 +11,8 @@
 #include "sljit_native_predicate_simd_plan.hpp"
 #include "sljit_register_layout.hpp"
 
+#include <algorithm>
+
 namespace duckdb {
 
 static SljitSourceContractPlan
@@ -244,6 +246,34 @@ static bool SljitPreferStorageFilters(const ExecutionRegionNode &node, const Exe
 	return false;
 }
 
+//! Whether a scan whose finalized runtime join filters keep at most half of its rows (the source estimate then stays
+//! below the table's rows) keeps its numeric static filters in storage. Behind the join filters, a generated static
+//! filter sees rows whose payload, the columns the pipeline reads that no filter reads, the scan already decoded;
+//! storage decodes the payload only for the rows every filter keeps, and orders the filters by what each costs and
+//! keeps. Join filters that keep more turn themselves off. String filters follow SljitPreferStorageFilters: a generated
+//! string filter searches faster than storage does.
+static bool SljitStoragePrecedesPayloadReads(const ExecutionRegionNode &node,
+                                             const ExecutionRegionTableScanContract &contract) {
+	if (!contract.finalized_dynamic_filter_cardinality_estimate ||
+	    node.source->estimated_source_cardinality >= contract.estimated_source_cardinality) {
+		return false;
+	}
+	vector<idx_t> filter_columns = contract.dynamic_filter_columns;
+	for (auto &filter : node.source->filters) {
+		if (SljitSourceFilterIsConstantTrue(filter)) {
+			continue;
+		}
+		if (filter.scan_column_index >= contract.source_contract_input_types.size() ||
+		    contract.source_contract_input_types[filter.scan_column_index].InternalType() == PhysicalType::VARCHAR) {
+			return false;
+		}
+		filter_columns.push_back(filter.scan_column_index);
+	}
+	return std::any_of(contract.read_columns.begin(), contract.read_columns.end(), [&](idx_t column) {
+		return std::find(filter_columns.begin(), filter_columns.end(), column) == filter_columns.end();
+	});
+}
+
 static SljitRegionNodePlan SljitSourceBoundaryRequiresContract(const ExecutionRegionNode &node,
                                                                const ExecutionRegionTableScanContract &contract,
                                                                bool include_strategy, bool render_diagnostics) {
@@ -294,11 +324,13 @@ static SljitRegionNodePlan PlanSljitSourceContractNode(const ExecutionRegionNode
 	}
 	if (table_scan_contract.dynamic_filters && table_scan_contract.filter_pushdown) {
 		if (generated_filters_ready) {
-			if (SljitPreferStorageFilters(node, table_scan_contract, generated_filter_ops)) {
+			const bool storage_sensitive = SljitPreferStorageFilters(node, table_scan_contract, generated_filter_ops);
+			if (storage_sensitive || SljitStoragePrecedesPayloadReads(node, table_scan_contract)) {
 				string reason = "vectorized static and dynamic " + string(SljitSourceKindName(node)) +
 				                " filters;source-strategy=duckdb-scan-filtered-source-contract";
 				AppendSljitSourceFilterFacts(reason, node, table_scan_contract, false);
-				reason += ";source_strategy_reason=storage-sensitive-filter";
+				reason += storage_sensitive ? ";source_strategy_reason=storage-sensitive-filter"
+				                            : ";source_strategy_reason=storage-filters-before-payload-reads";
 				reason += ";source_contract_filter_pushdown=true";
 				reason += ";source_contract_dynamic_filters=true";
 				return SljitStorageFilteredSourceNode(std::move(reason), node, render_diagnostics);

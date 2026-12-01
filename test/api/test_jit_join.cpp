@@ -197,17 +197,17 @@ TEST_CASE("JIT executes exact-filter probe to hash-build primitive sequences", "
 	                          "SELECT (i % 50000)::INTEGER AS filter_key, i::BIGINT AS join_key "
 	                          "FROM range(200000) tbl(i)"));
 	// The wide filter keys span the fact's whole filter_key domain [0, 49999], so join statistics derive no fact-scan
-	// filter and the exact-filter probe feeds the hash build without any generated code.
+	// filter. The narrow filter keys make join statistics add `filter_key <= 499` to the fact scan: a numeric filter
+	// that storage runs with the selective join filters ahead of the other columns. Either way the exact-filter probe
+	// feeds the hash build without any generated code.
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_exact_build_wide_filter AS "
 	                          "SELECT i::INTEGER AS filter_key FROM range(499) tbl(i) UNION ALL SELECT 49999"));
-	// The narrow filter keys make join statistics add `filter_key <= 499` to the fact scan, which leads the region as
-	// a generated selection-only filter ahead of the same probe-to-build primitives.
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_exact_build_narrow_filter AS "
 	                          "SELECT i::INTEGER AS filter_key FROM range(500) tbl(i)"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_exact_build_probe AS "
 	                          "SELECT i::BIGINT AS join_key FROM range(200000) tbl(i)"));
 
-	auto run_exact_filter_build = [&](const string &filter_table, bool expect_generated_source_filter) {
+	auto run_exact_filter_build = [&](const string &filter_table) {
 		ClearJitTrace(manager, true);
 		auto result = con.Query("SELECT count(*) FROM jit_exact_build_probe p JOIN ("
 		                        "  SELECT f.join_key FROM jit_exact_build_fact f "
@@ -226,15 +226,14 @@ TEST_CASE("JIT executes exact-filter probe to hash-build primitive sequences", "
 			    event.candidate_traits.hash_join_operator_count == 1 && event.selected_uses_scan_filters &&
 			    StringUtil::Contains(event.reason, "exact_filter_proof_count=1")) {
 				found_primitive_compile = true;
-				REQUIRE((event.code_size > 0) == expect_generated_source_filter);
+				REQUIRE(event.code_size == 0);
 			}
 			if (EventPhase(event) == "runtime" && EventStatus(event) == "executed" &&
 			    StringUtil::Contains(EventJitRuntimePathCounts(event),
 			                         "hash_join_probe.perfect_probe.exact_source_filter=") &&
 			    StringUtil::Contains(EventJitRuntimePathCounts(event), "hash_join_build.selected_required_sources=")) {
 				found_primitive_runtime = true;
-				REQUIRE(StringUtil::Contains(EventJitRuntimePathCounts(event), "filter.selection.") ==
-				        expect_generated_source_filter);
+				REQUIRE(!StringUtil::Contains(EventJitRuntimePathCounts(event), "filter.selection."));
 				REQUIRE(StringUtil::Contains(EventJitRuntimeProofCounts(event), "backend_owned_work="));
 				REQUIRE(EventJitRuntimeDelegationCounts(event).empty());
 			}
@@ -242,8 +241,8 @@ TEST_CASE("JIT executes exact-filter probe to hash-build primitive sequences", "
 		REQUIRE(found_primitive_compile);
 		REQUIRE(found_primitive_runtime);
 	};
-	run_exact_filter_build("jit_exact_build_wide_filter", false);
-	run_exact_filter_build("jit_exact_build_narrow_filter", true);
+	run_exact_filter_build("jit_exact_build_wide_filter");
+	run_exact_filter_build("jit_exact_build_narrow_filter");
 }
 
 TEST_CASE("JIT composes exact regular-prefix probes with projected hash builds", "[api][jit]") {

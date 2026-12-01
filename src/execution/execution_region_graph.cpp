@@ -416,6 +416,11 @@ static void ApplyExecutionRegionFinalizedDynamicFilterEstimate(const PhysicalTab
 	if (!contract.dynamic_filters || !scan.dynamic_filters || !scan.dynamic_filters->HasFilters()) {
 		return;
 	}
+	if (auto dynamic_filters = scan.dynamic_filters->GetFinalTableFilters(scan, nullptr)) {
+		for (auto &filter_entry : *dynamic_filters) {
+			contract.dynamic_filter_columns.push_back(filter_entry.GetIndex().GetIndex());
+		}
+	}
 	auto filters = scan.dynamic_filters->GetFinalTableFilters(scan, scan.table_filters.get());
 	if (!filters || !filters->HasFilters()) {
 		return;

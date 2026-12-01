@@ -1,0 +1,163 @@
+# name: test/sql/jit/test_jit_storage_filters_before_payload.test
+# description: Numeric static filters of a scan whose join filters cut its rows run in storage, ahead of its other columns
+# group: [jit]
+
+# Behind a selective join filter, a generated static filter would see rows whose payload the scan already decoded.
+# Storage keeps numeric static filters there, so it decodes the payload only for the rows every filter keeps. A string
+# static filter stays generated, and so does a filter whose join filter keeps every key or whose scan reads no payload.
+# Every placement returns DuckDB's rows.
+
+statement ok
+LOAD jit_sljit
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_generated_stage_benefit=4096
+
+statement ok
+SET jit_cbo_materialization_elision_benefit=4096
+
+statement ok
+SET jit_cbo_native_operator_stage_benefit=4096
+
+statement ok
+SET jit_cbo_full_pipeline_benefit=4096
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+# dim_selective keeps a tenth of the fact keys, dim_all keeps them all; f_day, f_price and f_date are numeric static
+# filter columns, f_mode a string one, and payload, f_price and id the columns read after the filters
+statement ok
+CREATE TABLE fact AS
+SELECT i AS id, (hash(i) % 400000)::BIGINT AS k, (hash(i * 7) % 1000)::INTEGER AS f_day,
+       ((hash(i * 11) % 100000) / 100.0)::DECIMAL(15,2) AS f_price, DATE '1992-01-01' + (hash(i * 13) % 2500)::INTEGER AS f_date,
+       ['AIR','MAIL','SHIP','RAIL'][((hash(i * 17) % 4) + 1)::BIGINT] AS f_mode,
+       CASE WHEN i % 11 = 0 THEN NULL ELSE (hash(i * 19) % 1000)::BIGINT END AS payload
+FROM range(2000000) t(i)
+
+statement ok
+CREATE TABLE dim_selective AS SELECT (i * 10)::BIGINT AS k, i % 7 AS v FROM range(40000) t(i)
+
+statement ok
+CREATE TABLE dim_all AS SELECT i::BIGINT AS k, i % 7 AS v FROM range(400000) t(i)
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE OR REPLACE TABLE r_{policy} AS
+SELECT 'int_range' AS q, count(*) AS n, sum(f.payload + d.v) AS s FROM fact f JOIN dim_selective d ON f.k = d.k
+WHERE f.f_day < 200
+UNION ALL
+SELECT 'two_numeric', count(*), sum(f.id) FROM fact f JOIN dim_selective d ON f.k = d.k
+WHERE f.f_day BETWEEN 100 AND 600 AND f.f_price > 300.00
+UNION ALL
+SELECT 'date_range', count(*), sum(f.payload) FROM fact f JOIN dim_selective d ON f.k = d.k
+WHERE f.f_date >= DATE '1994-01-01' AND f.f_date < DATE '1995-01-01'
+UNION ALL
+SELECT 'string', count(*), sum(f.payload + d.v) FROM fact f JOIN dim_selective d ON f.k = d.k
+WHERE f.f_mode = 'MAIL' AND f.f_day < 500
+UNION ALL
+SELECT 'join_keeps_all', count(*), sum(f.payload + d.v) FROM fact f JOIN dim_all d ON f.k = d.k WHERE f.f_day < 200
+UNION ALL
+SELECT 'count_only', count(*), 0 FROM fact f JOIN dim_selective d ON f.k = d.k WHERE f.f_day < 200
+UNION ALL
+SELECT 'grouped', count(*), sum(s) FROM (SELECT d.v, sum(f.f_price) AS s FROM fact f JOIN dim_selective d ON f.k = d.k
+                                          WHERE f.f_day < 300 GROUP BY d.v)
+
+endloop
+
+query I
+SELECT count(*) FROM ((SELECT * FROM r_off EXCEPT ALL SELECT * FROM r_auto)
+                      UNION ALL (SELECT * FROM r_auto EXCEPT ALL SELECT * FROM r_off))
+----
+0
+
+query I
+SELECT count(*) FROM r_auto WHERE n > 0
+----
+7
+
+endloop
+
+# the selective join's numeric filter runs in storage, which returns the projected columns of the rows all filters
+# keep; the string filter and the join filter that keeps every key leave the generated filter after the scan, which
+# returns the join filter's survivors in the source layout
+statement ok
+SET threads=1
+
+statement ok
+SET jit_event_log_size=10000
+
+statement ok
+SET jit_trace_runtime=true
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT count(*), sum(f.payload + d.v) FROM fact f JOIN dim_selective d ON f.k = d.k WHERE f.f_day < 200
+
+query II
+SELECT count(*) FILTER (WHERE source_stage_count_breakdown LIKE '%storage_scan_all_columns%'),
+       count(*) FILTER (WHERE source_stage_count_breakdown LIKE '%storage_scan_source_input%')
+FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%hash_join_probe%'
+----
+1	0
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT count(*), sum(f.payload + d.v) FROM fact f JOIN dim_selective d ON f.k = d.k WHERE f.f_mode = 'MAIL' AND f.f_day < 500
+
+query II
+SELECT count(*) FILTER (WHERE source_stage_count_breakdown LIKE '%storage_scan_all_columns%'),
+       count(*) FILTER (WHERE source_stage_count_breakdown LIKE '%storage_scan_source_input%')
+FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%hash_join_probe%'
+----
+0	1
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT count(*), sum(f.payload + d.v) FROM fact f JOIN dim_all d ON f.k = d.k WHERE f.f_day < 200
+
+query II
+SELECT count(*) FILTER (WHERE source_stage_count_breakdown LIKE '%storage_scan_all_columns%'),
+       count(*) FILTER (WHERE source_stage_count_breakdown LIKE '%storage_scan_source_input%')
+FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%hash_join_probe%'
+----
+0	1
+
+# a scan that reads only its filter columns has no payload to spare: its numeric filter stays generated
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT count(*) FROM fact f JOIN dim_selective d ON f.k = d.k WHERE f.f_day < 200
+
+query II
+SELECT count(*) FILTER (WHERE source_stage_count_breakdown LIKE '%storage_scan_all_columns%'),
+       count(*) FILTER (WHERE source_stage_count_breakdown LIKE '%storage_scan_source_input%')
+FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%hash_join_probe%'
+----
+0	1

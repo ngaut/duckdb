@@ -178,6 +178,7 @@ static string DescribeExecutionRegionTableScanContract(const ExecutionRegionTabl
 	result += ",dynamic_filters=" + ExecutionRegionBool(contract.dynamic_filters);
 	result += ",finalized_dynamic_filter_cardinality_estimate=" +
 	          ExecutionRegionBool(contract.finalized_dynamic_filter_cardinality_estimate);
+	result += ",dynamic_filter_columns=" + BuildExecutionRegionIdxList(contract.dynamic_filter_columns);
 	result += ">";
 	return result;
 }
