@@ -9,6 +9,7 @@
 #pragma once
 
 #include "sljit_filter_runtime.hpp"
+#include "sljit_native_leg_pool.hpp"
 #include "sljit_projection_executor_runtime.hpp"
 #include "sljit_region_adapter_scratch.hpp"
 #include "sljit_region_executable.hpp"
@@ -19,55 +20,52 @@
 
 namespace duckdb {
 
-//! Measures whether the region or DuckDB's operators run a class of a pipeline's chunks faster. The legs alternate
-//! chunk by chunk, so both see the pipeline's state warm up alike (the first chunks of an aggregate touch most of its
-//! groups for the first time). Each chunk is timed from one source chunk to the next, without the source's fetch: the
-//! fetch is the same for either leg and holds the waits for the scan's lock, which would bury the legs' difference.
-//! The first chunk of each leg, which warms its code, is left out. Each of DuckDB's chunks is compared with the
-//! generated chunk before it, which ran on the same kind of core unless the thread just moved, and the median of those
-//! ratios decides, so a chunk whose thread was preempted or moved to a slower core sways only its own pair. DuckDB's
-//! operators keep the class's remaining chunks only when they were faster beyond the measurement's noise
+//! One thread's side of a pooled leg measurement. The legs alternate chunk by chunk, so both see the pipeline's state
+//! warm up alike (the first chunks of an aggregate touch most of its groups for the first time). Each chunk is timed
+//! from one source chunk to the next, without the source's fetch: the fetch is the same for either leg and holds the
+//! waits for the scan's lock, which would bury the legs' difference. The thread's first chunk of each leg, which warms
+//! its code, is left out. Each of DuckDB's chunks is compared with the generated chunk before it, which ran on the same
+//! kind of core unless the thread just moved.
 class SljitNativeLegMeasurement {
 public:
-	static constexpr idx_t LEG_CHUNKS = 16;
+	static constexpr idx_t LEG_CHUNKS = SljitNativeLegPool::LEG_CHUNKS;
+
+	explicit SljitNativeLegMeasurement(SljitNativeLegPool &pool_p) : pool(pool_p) {
+	}
 
 	//! Whether DuckDB's operators take the class's next chunk
 	bool TakesNative() {
+		if (pool.Decided()) {
+			return pool.Native();
+		}
 		const auto chunk = chunk_count++;
 		if (chunk < 2 * LEG_CHUNKS) {
 			return IsNativeChunk(chunk);
 		}
-		if (!decided) {
-			decided = true;
-			if (pair_count != 0) {
-				std::nth_element(native_ratios.begin(), native_ratios.begin() + pair_count / 2,
-				                 native_ratios.begin() + pair_count);
-				native = native_ratios[pair_count / 2] * NOISE_PERCENT_DENOMINATOR <
-				         RATIO_SCALE * (NOISE_PERCENT_DENOMINATOR - NOISE_PERCENT);
-			}
-		}
-		return native;
+		pool.Decide();
+		return pool.Native();
 	}
 
 	//! The time and rows of the class's latest chunk
 	void Attribute(int64_t nanos, idx_t rows) {
 		const auto chunk = chunk_count - 1;
-		if (chunk < 2 || chunk >= 2 * LEG_CHUNKS || rows == 0) {
+		if (chunk < 2 || chunk >= 2 * LEG_CHUNKS || rows == 0 || pool.Decided()) {
 			return;
 		}
-		const auto nanos_per_row = std::max<int64_t>(nanos, 1) * RATIO_SCALE / NumericCast<int64_t>(rows);
+		constexpr auto scale = SljitNativeLegPool::RATIO_SCALE;
+		const auto nanos_per_row = std::max<int64_t>(nanos, 1) * scale / NumericCast<int64_t>(rows);
 		if (!IsNativeChunk(chunk)) {
 			generated_chunk = chunk;
 			generated_nanos_per_row = nanos_per_row;
 			return;
 		}
 		if (generated_chunk + 1 == chunk) {
-			native_ratios[pair_count++] = nanos_per_row * RATIO_SCALE / std::max<int64_t>(generated_nanos_per_row, 1);
+			pool.AddRatio(nanos_per_row * scale / std::max<int64_t>(generated_nanos_per_row, 1));
 		}
 	}
 
 	bool Decided() const {
-		return decided;
+		return pool.Decided();
 	}
 
 private:
@@ -76,18 +74,10 @@ private:
 	}
 
 private:
-	static constexpr int64_t NOISE_PERCENT = 3;
-	static constexpr int64_t NOISE_PERCENT_DENOMINATOR = 100;
-	//! fixed point for the times per row and their ratios
-	static constexpr int64_t RATIO_SCALE = 1024;
-
+	SljitNativeLegPool &pool;
 	idx_t chunk_count = 0;
 	idx_t generated_chunk = 0;
 	int64_t generated_nanos_per_row = 0;
-	std::array<int64_t, LEG_CHUNKS> native_ratios;
-	idx_t pair_count = 0;
-	bool decided = false;
-	bool native = false;
 };
 
 //! Turns the chunks a region fetches through its source contract into the chunks DuckDB's scan would have produced,
@@ -201,8 +191,10 @@ private:
 class SljitNativeContinuationDecision {
 public:
 	SljitNativeContinuationDecision(ExecutionRegionRuntime &runtime_p,
-	                                optional_ptr<SljitExecutableNativeContinuation> plan)
-	    : runtime(runtime_p) {
+	                                optional_ptr<SljitExecutableNativeContinuation> plan,
+	                                std::array<SljitNativeLegPool, 2> &leg_pools)
+	    : runtime(runtime_p), measurements {
+	                              {SljitNativeLegMeasurement(leg_pools[0]), SljitNativeLegMeasurement(leg_pools[1])}} {
 		if (!plan) {
 			return;
 		}

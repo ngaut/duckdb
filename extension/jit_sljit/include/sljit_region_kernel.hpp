@@ -9,6 +9,7 @@
 #pragma once
 
 #include "sljit_full_pipeline_recipe_state.hpp"
+#include "sljit_native_leg_pool.hpp"
 #include "sljit_region_runtime.hpp"
 
 #include "duckdb/common/atomic.hpp"
@@ -90,6 +91,8 @@ private:
 	shared_ptr<const SljitNativeRegionArtifact> artifact;
 	SljitRegionInstanceBindings bindings;
 	vector<SljitSharedPerfectHashPredicateClassificationCache> shared_predicate_classifications;
+	//! The leg measurements the region's threads pool, per chunk class
+	std::array<SljitNativeLegPool, 2> native_leg_pools;
 	mutable atomic<idx_t> executed_filter_rows {0};
 	//! The compressed segments whose strings a scan filter matched without decompressing them
 	mutable atomic<idx_t> compressed_string_match_segments {0};

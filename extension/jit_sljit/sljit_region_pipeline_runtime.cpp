@@ -188,7 +188,7 @@ unique_ptr<ExecutionRegionChunkStep> SljitNativeRegionKernel::CreateChunkStep(Ex
 	return make_uniq<SljitPrimitiveRecipeChunkStep<SljitNativeRegionKernel>>(
 	    *this, runtime, artifact->ops, recipe_plan.Recipe(), bindings.source_distinct_counts,
 	    bindings.source_min_values, bindings.source_max_values, shared_predicate_classifications, local_state.scratch,
-	    local_state.terminal, native_continuation);
+	    local_state.terminal, native_continuation, native_leg_pools);
 }
 
 //! A step ending in a generated ungrouped aggregate costs about as much as copying a few hundred rows: the source
