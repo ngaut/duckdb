@@ -125,11 +125,16 @@ void AdaptiveFilter::Adopt(const vector<idx_t> &order) {
 	runtimes.clear();
 }
 
-//! One slow vector (its thread was preempted, a row group began) moves a mean, not the median
-static double MedianRuntime(vector<double> &runtimes) {
-	const auto middle = runtimes.begin() + NumericCast<int64_t>(runtimes.size() / 2);
-	std::nth_element(runtimes.begin(), middle, runtimes.end());
-	return *middle;
+//! The mean of the middle half of the runtimes: a slow vector (its thread was preempted, a row group began) or a short
+//! one (the last of a row group) moves neither, and averaging the rest smooths over the ticks of the timer
+static double TypicalRuntime(vector<double> &runtimes) {
+	std::sort(runtimes.begin(), runtimes.end());
+	const auto quarter = runtimes.size() / 4;
+	double sum = 0;
+	for (idx_t i = quarter; i < runtimes.size() - quarter; i++) {
+		sum += runtimes[i];
+	}
+	return sum / static_cast<double>(runtimes.size() - 2 * quarter);
 }
 
 bool AdaptiveFilter::AdaptRuntimeStatistics(double duration) {
@@ -145,10 +150,11 @@ bool AdaptiveFilter::AdaptRuntimeStatistics(double duration) {
 	}
 	bool kept = false;
 	if (observe && runtimes.size() == observe_interval) {
-		// keep swap if runtime decreased, else reverse swap
-		const auto trial_runtime = MedianRuntime(runtimes);
+		// keep the swap only if it saves more than the timings of a busy host vary, a sixteenth: keeping noise would
+		// reset the swap's likeliness and swap back and forth between orders that cost the same
+		const auto trial_runtime = TypicalRuntime(runtimes);
 		const char *action;
-		if (prev_runtime - trial_runtime <= 0) {
+		if (trial_runtime >= prev_runtime * 15 / 16) {
 			// reverse swap because runtime didn't decrease
 			std::swap(permutation[swaps[swap_idx].first], permutation[swaps[swap_idx].second]);
 
@@ -168,14 +174,14 @@ bool AdaptiveFilter::AdaptRuntimeStatistics(double duration) {
 			    logger, AdaptiveFilterLogType, "REORDER", log_file_path, permutation,
 			    (vector<pair<string, string>> {{"action", action},
 			                                   {"swap_idx", to_string(swap_idx)},
-			                                   {"prev_median_us", StringUtil::Format("%.3f", prev_runtime * 1e6)},
-			                                   {"trial_median_us", StringUtil::Format("%.3f", trial_runtime * 1e6)}}));
+			                                   {"prev_runtime_us", StringUtil::Format("%.3f", prev_runtime * 1e6)},
+			                                   {"trial_runtime_us", StringUtil::Format("%.3f", trial_runtime * 1e6)}}));
 		}
 		observe = false;
 		runtimes.clear();
 	} else if (!observe && runtimes.size() == execute_interval) {
 		// save the runtime of the current order to evaluate the swap
-		prev_runtime = MedianRuntime(runtimes);
+		prev_runtime = TypicalRuntime(runtimes);
 
 		// get swap index and swap likeliness
 		if (!generator) {

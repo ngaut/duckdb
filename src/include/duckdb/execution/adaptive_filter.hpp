@@ -72,7 +72,7 @@ private:
 	idx_t execute_interval = 0;
 	//! The runtimes of the vectors filtered since the current phase began
 	vector<double> runtimes;
-	//! The median runtime of the order before the swap under observation
+	//! The typical runtime of the order before the swap under observation
 	double prev_runtime = 0;
 	bool observe = false;
 	bool warmup = false;
