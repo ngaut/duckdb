@@ -9,6 +9,8 @@
 #pragma once
 
 #include "duckdb/common/common.hpp"
+#include "duckdb/common/atomic.hpp"
+#include "duckdb/common/mutex.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/storage/buffer/buffer_handle.hpp"
 #include "duckdb/storage/storage_lock.hpp"
@@ -188,16 +190,33 @@ struct ScanFilter {
 	}
 };
 
+//! The filter order the scan states of one table scan learn together. Each scan state tries orders on the vectors it
+//! scans with its own adaptive filter; an order one of them keeps, every other one takes up at its next vector. The
+//! scan then learns the order from the vectors of all its threads instead of each thread learning it alone.
+class ScanFilterOrder {
+public:
+	ScanFilterOrder();
+
+private:
+	friend class ScanFilterInfo;
+	//! Bumped whenever a scan state keeps an order, so the others notice it without taking the lock
+	atomic<idx_t> version;
+	mutex lock;
+	vector<idx_t> kept_order;
+};
+
 class ScanFilterInfo {
 public:
 	~ScanFilterInfo();
 
+	//! A scan state that passes no filter order learns one of its own
 	void Initialize(ClientContext &context, TableFilterSet &filters, const vector<StorageIndex> &column_ids,
 	                TableFilterExecutionMode execution_mode = TableFilterExecutionMode::FILTER_AND_PRUNE,
 	                optional_ptr<const TableFilterKernelProvider> kernel_provider = nullptr,
-	                optional_ptr<const vector<idx_t>> kernel_filter_indices = nullptr);
+	                optional_ptr<const vector<idx_t>> kernel_filter_indices = nullptr,
+	                shared_ptr<ScanFilterOrder> filter_order = nullptr);
 	void Initialize(ClientContext &context, TableFilterSet &pruning_filters, TableFilterSet &residual_filters,
-	                const vector<StorageIndex> &column_ids);
+	                const vector<StorageIndex> &column_ids, shared_ptr<ScanFilterOrder> filter_order = nullptr);
 
 	const vector<ScanFilter> &GetPruningFilterList() const {
 		return pruning_filter_list;
@@ -222,8 +241,10 @@ public:
 		return column_ids;
 	}
 
-	optional_ptr<AdaptiveFilter> GetAdaptiveFilter();
-	AdaptiveFilterState BeginFilter() const;
+	//! Starts filtering a vector; the filters run in the order GetFilterOrder returns until EndFilter
+	AdaptiveFilterState BeginFilter();
+	//! Indexes into the residual filter list, in the order to evaluate them
+	const vector<idx_t> &GetFilterOrder() const;
 	void EndFilter(AdaptiveFilterState state);
 
 	//! Whether or not there is any filter we need to execute
@@ -259,15 +280,19 @@ private:
 	                          optional_ptr<const TableFilterKernelProvider> kernel_provider = nullptr,
 	                          optional_ptr<const vector<idx_t>> kernel_filter_indices = nullptr);
 	void InitializeResidualFilterMetadata(ClientContext &context, TableFilterSet &filters,
-	                                      const vector<StorageIndex> &column_ids);
+	                                      const vector<StorageIndex> &column_ids,
+	                                      shared_ptr<ScanFilterOrder> filter_order);
 	void MarkRowLevelFilterAlwaysTrue(ScanFilter &filter);
 
 	//! The filters used to skip row groups and column segments.
 	optional_ptr<TableFilterSet> pruning_filters;
 	//! Maps scan projection indexes to storage column indexes
 	optional_ptr<const vector<StorageIndex>> column_ids;
-	//! Adaptive filter info (if any)
+	//! Learns the order of the residual filters on the vectors this scan state scans
 	unique_ptr<AdaptiveFilter> adaptive_filter;
+	//! The order learned with the other scan states of the scan that passed it, and the version this one last took
+	shared_ptr<ScanFilterOrder> filter_order;
+	idx_t filter_order_version = 0;
 	vector<ScanFilter> pruning_filter_list;
 	vector<ScanFilter> residual_filter_list;
 	bool separate_residual_filters = false;
@@ -467,11 +492,13 @@ public:
 	                optional_ptr<SampleOptions> table_sampling = nullptr, idx_t estimated_table_row_count = 0,
 	                TableFilterExecutionMode filter_execution_mode = TableFilterExecutionMode::FILTER_AND_PRUNE,
 	                optional_ptr<const TableFilterKernelProvider> kernel_provider = nullptr,
-	                optional_ptr<const vector<idx_t>> kernel_filter_indices = nullptr);
+	                optional_ptr<const vector<idx_t>> kernel_filter_indices = nullptr,
+	                shared_ptr<ScanFilterOrder> filter_order = nullptr);
 	void InitializeWithSeparateResidualFilters(vector<StorageIndex> column_ids, ClientContext &context,
 	                                           TableFilterSet &pruning_filters, TableFilterSet &residual_filters,
 	                                           optional_ptr<SampleOptions> table_sampling = nullptr,
-	                                           idx_t estimated_table_row_count = 0);
+	                                           idx_t estimated_table_row_count = 0,
+	                                           shared_ptr<ScanFilterOrder> filter_order = nullptr);
 
 	const vector<StorageIndex> &GetColumnIds();
 

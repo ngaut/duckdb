@@ -63,6 +63,8 @@ struct TableScanExecutionSourceContractGlobalState {
 	bool return_source_contract_input = false;
 	bool can_remove_filter_columns = false;
 	bool is_create_index = false;
+	//! The filter order the contract's scan states learn together
+	shared_ptr<ScanFilterOrder> filter_order = make_shared_ptr<ScanFilterOrder>();
 };
 
 static TableScanExecutionSourceConfig
@@ -357,12 +359,14 @@ private:
 			D_ASSERT(filters);
 			execution_source_contract_scan_state.InitializeWithSeparateResidualFilters(
 			    gstate.execution_source_contract.storage_ids, context.client, *filters,
-			    *gstate.execution_source_config.residual_filters, op.extra_info.sample_options);
+			    *gstate.execution_source_config.residual_filters, op.extra_info.sample_options, 0,
+			    gstate.execution_source_contract.filter_order);
 		} else {
 			execution_source_contract_scan_state.Initialize(
 			    gstate.execution_source_contract.storage_ids, context.client, filters, op.extra_info.sample_options, 0,
 			    gstate.execution_source_config.filter_execution_mode,
-			    gstate.execution_source_config.filter_kernel_provider, filter_kernel_indices);
+			    gstate.execution_source_config.filter_kernel_provider, filter_kernel_indices,
+			    gstate.execution_source_contract.filter_order);
 		}
 		// The first row group is claimed lazily by the contract fetch loop, mirroring
 		// the vectorized scan: construction-time claims strand row groups when the

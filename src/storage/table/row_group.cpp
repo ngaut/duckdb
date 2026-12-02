@@ -1329,11 +1329,10 @@ void RowGroup::ProcessPreparedScan(ScanOptions options, CollectionScanState &sta
 			sel.Initialize(nullptr);
 		}
 		//! first, we scan the columns with filters, fetch their data and generate a selection vector.
-		auto adaptive_filter = filter_info.GetAdaptiveFilter();
 		auto filter_state = filter_info.BeginFilter();
 		if (has_filters) {
 			auto &filter_list = filter_info.GetResidualFilterList();
-			const auto &permutation = adaptive_filter->GetPermutation();
+			const auto &permutation = filter_info.GetFilterOrder();
 			for (idx_t i = 0; i < filter_list.size(); i++) {
 				auto filter_idx = permutation[i];
 				auto &filter = filter_list[filter_idx];

@@ -22,11 +22,8 @@ AdaptiveFilter::AdaptiveFilter(const Expression &expr) : observe_interval(10), e
 		if (conj_expr.GetChildren()[idx]->CanThrow() || ExpressionBarrier::Contains(*conj_expr.GetChildren()[idx])) {
 			disable_permutations = true;
 		}
-		if (idx != conj_expr.GetChildren().size() - 1) {
-			swap_likeliness.push_back(100);
-		}
 	}
-	right_random_border = 100 * (conj_expr.GetChildren().size() - 1);
+	InitializeSwaps();
 }
 
 AdaptiveFilter::AdaptiveFilter(const TableFilterSet &table_filters, vector<idx_t> filter_global_pos_p)
@@ -39,11 +36,20 @@ AdaptiveFilter::AdaptiveFilter(const TableFilterSet &table_filters, vector<idx_t
 			disable_permutations = true;
 		}
 	}
-	for (idx_t idx = 1; idx < table_filters.FilterCount(); idx++) {
-		swap_likeliness.push_back(100);
-	}
 	filter_global_pos = std::move(filter_global_pos_p);
-	right_random_border = 100 * (table_filters.FilterCount() - 1);
+	InitializeSwaps();
+}
+
+void AdaptiveFilter::InitializeSwaps() {
+	// any two positions swap: a selective filter behind several others reaches the front in one step instead of
+	// through orders that are slower on the way
+	for (idx_t left = 0; left < permutation.size(); left++) {
+		for (idx_t right = left + 1; right < permutation.size(); right++) {
+			swaps.emplace_back(left, right);
+			swap_likeliness.push_back(100);
+		}
+	}
+	right_random_border = 100 * swaps.size();
 }
 
 bool AdaptiveFilter::Remap(const TableFilterSet &new_filters, vector<idx_t> new_ids) {
@@ -67,7 +73,6 @@ bool AdaptiveFilter::Remap(const TableFilterSet &new_filters, vector<idx_t> new_
 		p = old_to_new[p];
 	}
 	filter_global_pos = std::move(new_ids);
-	right_random_border = 100 * (new_filters.FilterCount() - 1);
 	return true;
 }
 
@@ -105,88 +110,93 @@ AdaptiveFilterState AdaptiveFilter::BeginFilter() const {
 	return state;
 }
 
-void AdaptiveFilter::EndFilter(AdaptiveFilterState state) {
+bool AdaptiveFilter::EndFilter(AdaptiveFilterState state) {
 	if (permutation.size() <= 1 || disable_permutations) {
 		// nothing to permute
-		return;
+		return false;
 	}
-	AdaptRuntimeStatistics(state.monotonic_start.ElapsedSeconds());
+	return AdaptRuntimeStatistics(state.monotonic_start.ElapsedSeconds());
 }
 
-void AdaptiveFilter::AdaptRuntimeStatistics(double duration) {
-	iteration_count++;
-	runtime_sum += duration;
+void AdaptiveFilter::Adopt(const vector<idx_t> &order) {
+	D_ASSERT(order.size() == permutation.size());
+	permutation = order;
+	observe = false;
+	runtimes.clear();
+}
 
+//! One slow vector (its thread was preempted, a row group began) moves a mean, not the median
+static double MedianRuntime(vector<double> &runtimes) {
+	const auto middle = runtimes.begin() + NumericCast<int64_t>(runtimes.size() / 2);
+	std::nth_element(runtimes.begin(), middle, runtimes.end());
+	return *middle;
+}
+
+bool AdaptiveFilter::AdaptRuntimeStatistics(double duration) {
 	D_ASSERT(!disable_permutations);
-	if (!warmup) {
-		// the last swap was observed
-		if (observe && iteration_count == observe_interval) {
-			// keep swap if runtime decreased, else reverse swap
-			auto trial_mean = runtime_sum / static_cast<double>(iteration_count);
-			const char *action;
-			if (prev_mean - trial_mean <= 0) {
-				// reverse swap because runtime didn't decrease
-				std::swap(permutation[swap_idx], permutation[swap_idx + 1]);
-
-				// decrease swap likeliness, but make sure there is always a small likeliness left
-				if (swap_likeliness[swap_idx] > 1) {
-					swap_likeliness[swap_idx] /= 2;
-				}
-				action = "reverted";
-			} else {
-				// keep swap because runtime decreased, reset likeliness
-				swap_likeliness[swap_idx] = 100;
-				action = "kept";
-			}
-			if (logger) {
-				DUCKDB_LOG(
-				    logger, AdaptiveFilterLogType, "REORDER", log_file_path, permutation,
-				    (vector<pair<string, string>> {{"action", action},
-				                                   {"swap_idx", to_string(swap_idx)},
-				                                   {"prev_mean_us", StringUtil::Format("%.3f", prev_mean * 1e6)},
-				                                   {"trial_mean_us", StringUtil::Format("%.3f", trial_mean * 1e6)}}));
-			}
-			observe = false;
-
-			// reset values
-			iteration_count = 0;
-			runtime_sum = 0.0;
-		} else if (!observe && iteration_count == execute_interval) {
-			// save old mean to evaluate swap
-			prev_mean = runtime_sum / static_cast<double>(iteration_count);
-
-			// get swap index and swap likeliness
-			// a <= i <= b
-			if (!generator) {
-				generator = make_uniq<RandomEngine>();
-			}
-			auto random_number = generator->NextRandomInteger(1, NumericCast<uint32_t>(right_random_border));
-
-			swap_idx = random_number / 100;                    // index to be swapped
-			idx_t likeliness = random_number - 100 * swap_idx; // random number between [0, 100)
-
-			// check if swap is going to happen
-			if (swap_likeliness[swap_idx] > likeliness) { // always true for the first swap of an index
-				// swap
-				std::swap(permutation[swap_idx], permutation[swap_idx + 1]);
-
-				// observe whether swap will be applied
-				observe = true;
-			}
-
-			// reset values
-			iteration_count = 0;
-			runtime_sum = 0.0;
-		}
-	} else {
-		if (iteration_count == 5) {
-			// initially set all values
-			iteration_count = 0;
-			runtime_sum = 0.0;
+	runtimes.push_back(duration);
+	if (warmup) {
+		if (runtimes.size() == 5) {
+			runtimes.clear();
 			observe = false;
 			warmup = false;
 		}
+		return false;
 	}
+	bool kept = false;
+	if (observe && runtimes.size() == observe_interval) {
+		// keep swap if runtime decreased, else reverse swap
+		const auto trial_runtime = MedianRuntime(runtimes);
+		const char *action;
+		if (prev_runtime - trial_runtime <= 0) {
+			// reverse swap because runtime didn't decrease
+			std::swap(permutation[swaps[swap_idx].first], permutation[swaps[swap_idx].second]);
+
+			// decrease swap likeliness, but make sure there is always a small likeliness left
+			if (swap_likeliness[swap_idx] > 1) {
+				swap_likeliness[swap_idx] /= 2;
+			}
+			action = "reverted";
+		} else {
+			// keep swap because runtime decreased, reset likeliness
+			swap_likeliness[swap_idx] = 100;
+			action = "kept";
+			kept = true;
+		}
+		if (logger) {
+			DUCKDB_LOG(
+			    logger, AdaptiveFilterLogType, "REORDER", log_file_path, permutation,
+			    (vector<pair<string, string>> {{"action", action},
+			                                   {"swap_idx", to_string(swap_idx)},
+			                                   {"prev_median_us", StringUtil::Format("%.3f", prev_runtime * 1e6)},
+			                                   {"trial_median_us", StringUtil::Format("%.3f", trial_runtime * 1e6)}}));
+		}
+		observe = false;
+		runtimes.clear();
+	} else if (!observe && runtimes.size() == execute_interval) {
+		// save the runtime of the current order to evaluate the swap
+		prev_runtime = MedianRuntime(runtimes);
+
+		// get swap index and swap likeliness
+		if (!generator) {
+			generator = make_uniq<RandomEngine>();
+		}
+		auto random_number = generator->NextRandomInteger(1, NumericCast<uint32_t>(right_random_border));
+
+		swap_idx = random_number / 100;                    // index to be swapped
+		idx_t likeliness = random_number - 100 * swap_idx; // random number between [0, 100)
+
+		// check if swap is going to happen
+		if (swap_likeliness[swap_idx] > likeliness) { // always true for the first swap of an index
+			// swap
+			std::swap(permutation[swaps[swap_idx].first], permutation[swaps[swap_idx].second]);
+
+			// observe whether swap will be applied
+			observe = true;
+		}
+		runtimes.clear();
+	}
+	return kept;
 }
 
 } // namespace duckdb

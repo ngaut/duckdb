@@ -372,6 +372,8 @@ private:
 	//! Scan initialization info retained for creating scan states
 	vector<StorageIndex> storage_ids;
 	optional_ptr<TableFilterSet> filters;
+	//! The filter order the scan states learn together
+	shared_ptr<ScanFilterOrder> filter_order = make_shared_ptr<ScanFilterOrder>();
 	optional_ptr<SampleOptions> sample_options;
 	//! Guards assignment claims, keeping job batch indexes dense in claim order
 	mutex read_ahead_lock;
@@ -399,7 +401,8 @@ public:
 			scan_state.local_state.reorderer =
 			    make_uniq<RowGroupReorderer>(*bind_data.order_options, TransactionData(tx));
 		}
-		scan_state.Initialize(storage_ids, context, filters, sample_options, total_rows);
+		scan_state.Initialize(storage_ids, context, filters, sample_options, total_rows,
+		                      TableFilterExecutionMode::FILTER_AND_PRUNE, nullptr, nullptr, filter_order);
 		scan_state.options.force_fetch_row = Settings::Get<DebugForceFetchRowSetting>(context);
 	}
 

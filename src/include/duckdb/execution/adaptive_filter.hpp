@@ -34,12 +34,16 @@ public:
 	explicit AdaptiveFilter(const TableFilterSet &table_filters, vector<idx_t> filter_global_pos = {});
 
 public:
-	void AdaptRuntimeStatistics(double duration);
+	//! Returns whether the filter kept a new order
+	bool AdaptRuntimeStatistics(double duration);
 
 	bool Remap(const TableFilterSet &new_filters, vector<idx_t> new_ids);
 
 	AdaptiveFilterState BeginFilter() const;
-	void EndFilter(AdaptiveFilterState state);
+	//! Returns whether the filter kept a new order
+	bool EndFilter(AdaptiveFilterState state);
+	//! Continues from an order another adaptive filter of the same filters kept, measuring it before the next swap
+	void Adopt(const vector<idx_t> &order);
 
 	const vector<idx_t> &GetPermutation() const {
 		return permutation;
@@ -52,20 +56,24 @@ public:
 private:
 	vector<pair<string, string>> BuildInitInfo(AdaptiveFilterSource source,
 	                                           const vector<idx_t> &filter_identities) const;
+	void InitializeSwaps();
 
 private:
 	vector<idx_t> permutation;
+	//! The pairs of positions a trial swaps, and how likely each is tried
+	vector<pair<idx_t, idx_t>> swaps;
 	vector<idx_t> swap_likeliness;
 	bool disable_permutations = false;
 	vector<idx_t> filter_global_pos;
 	//! used for adaptive expression reordering
-	idx_t iteration_count = 0;
 	idx_t swap_idx = 0;
 	idx_t right_random_border = 0;
 	idx_t observe_interval = 0;
 	idx_t execute_interval = 0;
-	double runtime_sum = 0;
-	double prev_mean = 0;
+	//! The runtimes of the vectors filtered since the current phase began
+	vector<double> runtimes;
+	//! The median runtime of the order before the swap under observation
+	double prev_runtime = 0;
 	bool observe = false;
 	bool warmup = false;
 	unique_ptr<RandomEngine> generator;

@@ -24,11 +24,12 @@ void TableScanState::Initialize(vector<StorageIndex> column_ids_p, optional_ptr<
                                 optional_ptr<TableFilterSet> table_filters, optional_ptr<SampleOptions> table_sampling,
                                 idx_t estimated_table_row_count, TableFilterExecutionMode filter_execution_mode,
                                 optional_ptr<const TableFilterKernelProvider> kernel_provider,
-                                optional_ptr<const vector<idx_t>> kernel_filter_indices) {
+                                optional_ptr<const vector<idx_t>> kernel_filter_indices,
+                                shared_ptr<ScanFilterOrder> filter_order) {
 	this->column_ids = std::move(column_ids_p);
 	if (table_filters) {
 		filters.Initialize(*context, *table_filters, column_ids, filter_execution_mode, kernel_provider,
-		                   kernel_filter_indices);
+		                   kernel_filter_indices, std::move(filter_order));
 	}
 	InitializeSampling(table_sampling, estimated_table_row_count);
 }
@@ -83,15 +84,19 @@ void TableScanState::InitializeWithSeparateResidualFilters(vector<StorageIndex> 
                                                            TableFilterSet &pruning_filters,
                                                            TableFilterSet &residual_filters,
                                                            optional_ptr<SampleOptions> table_sampling,
-                                                           idx_t estimated_table_row_count) {
+                                                           idx_t estimated_table_row_count,
+                                                           shared_ptr<ScanFilterOrder> filter_order) {
 	this->column_ids = std::move(column_ids_p);
-	filters.Initialize(context, pruning_filters, residual_filters, column_ids);
+	filters.Initialize(context, pruning_filters, residual_filters, column_ids, std::move(filter_order));
 	InitializeSampling(table_sampling, estimated_table_row_count);
 }
 
 const vector<StorageIndex> &TableScanState::GetColumnIds() {
 	D_ASSERT(!column_ids.empty());
 	return column_ids;
+}
+
+ScanFilterOrder::ScanFilterOrder() : version(0) {
 }
 
 ScanFilterInfo::~ScanFilterInfo() {
@@ -142,7 +147,8 @@ void ScanFilterInfo::InitializeFilterList(ClientContext &context, TableFilterSet
 void ScanFilterInfo::Initialize(ClientContext &context, TableFilterSet &filters, const vector<StorageIndex> &column_ids,
                                 TableFilterExecutionMode execution_mode,
                                 optional_ptr<const TableFilterKernelProvider> kernel_provider,
-                                optional_ptr<const vector<idx_t>> kernel_filter_indices) {
+                                optional_ptr<const vector<idx_t>> kernel_filter_indices,
+                                shared_ptr<ScanFilterOrder> filter_order) {
 	// a scan can carry only multi-column filters: those prune row groups but are never evaluated per row
 	D_ASSERT(filters.HasFilters() || filters.HasMultiColumnFilters());
 	pruning_filters = &filters;
@@ -150,7 +156,7 @@ void ScanFilterInfo::Initialize(ClientContext &context, TableFilterSet &filters,
 	execute_residual_filters = execution_mode == TableFilterExecutionMode::FILTER_AND_PRUNE;
 	InitializeFilterList(context, filters, column_ids, pruning_filter_list, kernel_provider, kernel_filter_indices);
 	if (execute_residual_filters) {
-		InitializeResidualFilterMetadata(context, filters, column_ids);
+		InitializeResidualFilterMetadata(context, filters, column_ids, std::move(filter_order));
 	} else {
 		column_has_filter.resize(column_ids.size(), false);
 		base_column_has_filter = column_has_filter;
@@ -158,7 +164,8 @@ void ScanFilterInfo::Initialize(ClientContext &context, TableFilterSet &filters,
 }
 
 void ScanFilterInfo::Initialize(ClientContext &context, TableFilterSet &pruning_filters_p,
-                                TableFilterSet &residual_filters_p, const vector<StorageIndex> &column_ids) {
+                                TableFilterSet &residual_filters_p, const vector<StorageIndex> &column_ids,
+                                shared_ptr<ScanFilterOrder> filter_order) {
 	D_ASSERT(pruning_filters_p.HasFilters() || pruning_filters_p.HasMultiColumnFilters());
 	D_ASSERT(residual_filters_p.HasFilters());
 	pruning_filters = &pruning_filters_p;
@@ -167,7 +174,7 @@ void ScanFilterInfo::Initialize(ClientContext &context, TableFilterSet &pruning_
 	execute_residual_filters = true;
 	InitializeFilterList(context, pruning_filters_p, column_ids, pruning_filter_list);
 	InitializeFilterList(context, residual_filters_p, column_ids, residual_filter_list);
-	InitializeResidualFilterMetadata(context, residual_filters_p, column_ids);
+	InitializeResidualFilterMetadata(context, residual_filters_p, column_ids, std::move(filter_order));
 }
 
 void ScanFilterInfo::MarkUnreadColumns(const vector<idx_t> &returned_columns) {
@@ -185,14 +192,15 @@ void ScanFilterInfo::MarkDroppedColumns(const vector<idx_t> &kept_columns) {
 		for (auto &filter : *list) {
 			const auto column = filter.scan_column_index.GetIndex();
 			auto &state = filter.filter_state->Cast<ExpressionFilterState>();
-			state.values_dropped =
-			    state.values_unread && std::find(kept_columns.begin(), kept_columns.end(), column) == kept_columns.end();
+			state.values_dropped = state.values_unread &&
+			                       std::find(kept_columns.begin(), kept_columns.end(), column) == kept_columns.end();
 		}
 	}
 }
 
 void ScanFilterInfo::InitializeResidualFilterMetadata(ClientContext &context, TableFilterSet &filters,
-                                                      const vector<StorageIndex> &column_ids) {
+                                                      const vector<StorageIndex> &column_ids,
+                                                      shared_ptr<ScanFilterOrder> filter_order_p) {
 	if (filters.HasFilters()) {
 		adaptive_filter = make_uniq<AdaptiveFilter>(filters);
 		vector<idx_t> filter_identities;
@@ -205,6 +213,7 @@ void ScanFilterInfo::InitializeResidualFilterMetadata(ClientContext &context, Ta
 		}
 		adaptive_filter->SetLogger(context.GetContext().GetLoggerPtr(), "", AdaptiveFilterSource::INITIAL,
 		                           filter_identities);
+		filter_order = filter_order_p ? std::move(filter_order_p) : make_shared_ptr<ScanFilterOrder>();
 	}
 	column_has_filter.reserve(column_ids.size());
 	for (auto col_idx : ProjectionIndex::GetIndexes(column_ids.size())) {
@@ -318,22 +327,32 @@ void ScanFilterInfo::MarkRowLevelFilterAlwaysTrue(ScanFilter &filter) {
 	always_true_filters++;
 }
 
-optional_ptr<AdaptiveFilter> ScanFilterInfo::GetAdaptiveFilter() {
-	return adaptive_filter.get();
-}
-
-AdaptiveFilterState ScanFilterInfo::BeginFilter() const {
-	if (!execute_residual_filters || !adaptive_filter) {
+AdaptiveFilterState ScanFilterInfo::BeginFilter() {
+	if (!adaptive_filter) {
 		return AdaptiveFilterState();
+	}
+	auto &order = *filter_order;
+	if (order.version.load(std::memory_order_acquire) != filter_order_version) {
+		// another scan state kept an order
+		lock_guard<mutex> guard(order.lock);
+		adaptive_filter->Adopt(order.kept_order);
+		filter_order_version = order.version.load(std::memory_order_relaxed);
 	}
 	return adaptive_filter->BeginFilter();
 }
 
+const vector<idx_t> &ScanFilterInfo::GetFilterOrder() const {
+	return adaptive_filter->GetPermutation();
+}
+
 void ScanFilterInfo::EndFilter(AdaptiveFilterState state) {
-	if (!execute_residual_filters || !adaptive_filter) {
+	if (!adaptive_filter || !adaptive_filter->EndFilter(state)) {
 		return;
 	}
-	adaptive_filter->EndFilter(state);
+	auto &order = *filter_order;
+	lock_guard<mutex> guard(order.lock);
+	order.kept_order = adaptive_filter->GetPermutation();
+	filter_order_version = order.version.fetch_add(1, std::memory_order_release) + 1;
 }
 
 void ColumnScanState::NextInternal(idx_t count) {
