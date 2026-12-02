@@ -180,6 +180,17 @@ void ScanFilterInfo::MarkUnreadColumns(const vector<idx_t> &returned_columns) {
 	}
 }
 
+void ScanFilterInfo::MarkDroppedColumns(const vector<idx_t> &kept_columns) {
+	for (auto list : {&pruning_filter_list, &residual_filter_list}) {
+		for (auto &filter : *list) {
+			const auto column = filter.scan_column_index.GetIndex();
+			auto &state = filter.filter_state->Cast<ExpressionFilterState>();
+			state.values_dropped =
+			    state.values_unread && std::find(kept_columns.begin(), kept_columns.end(), column) == kept_columns.end();
+		}
+	}
+}
+
 void ScanFilterInfo::InitializeResidualFilterMetadata(ClientContext &context, TableFilterSet &filters,
                                                       const vector<StorageIndex> &column_ids) {
 	if (filters.HasFilters()) {

@@ -8,6 +8,10 @@
 #include "duckdb/storage/table/column_segment.hpp"
 #include "fsst.h"
 
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
+
 namespace duckdb {
 namespace dict_fsst {
 
@@ -432,50 +436,127 @@ bool CompressedStringScanState::TryFilterCompressed(ExpressionFilterState &filte
 		return false;
 	}
 	LoadStringLengths();
-	bool row_matches[STANDARD_VECTOR_SIZE];
-	const bool *matches;
-	optional_ptr<const SelectionVector> match_sel;
 	if (layout.mode == DictFSSTMode::FSST_ONLY) {
 		// row i is dictionary entry start + i + 1, and the rows are never NULL
 		D_ASSERT(scan_count <= STANDARD_VECTOR_SIZE);
 		const auto first_entry = start + 1;
 		const auto offset = GetStringOffset(first_entry, true);
 		const auto codes = layout.dictionary.GetBytes(offset, SumStringLengths(first_entry, first_entry + scan_count));
+		bool row_matches[STANDARD_VECTOR_SIZE];
 		compressed_matcher->Match(codes.data(), string_lengths.data() + first_entry, scan_count, row_matches);
-		matches = row_matches;
-	} else {
-		if (!filter_result) {
-			// every dictionary entry is matched once; entry zero is NULL, whose result the filter itself decides
-			filter_result = make_unsafe_uniq_array<bool>(layout.dict_count);
-			const auto codes = layout.dictionary.GetBytes(0, SumStringLengths(0, layout.dict_count));
-			compressed_matcher->Match(codes.data(), string_lengths.data() + 1, layout.dict_count - 1,
-			                          filter_result.get() + 1);
-			Vector null_value(Value(LogicalType::VARCHAR), count_t(1));
-			SelectionVector null_sel;
-			idx_t null_count = 1;
-			ColumnSegment::FilterSelection(null_sel, null_value, filter_state, 1, null_count);
-			filter_result[0] = null_count == 1;
+		if (!matching_rows.IsSet()) {
+			matching_rows.Initialize(STANDARD_VECTOR_SIZE);
 		}
-		matches = filter_result.get();
-		match_sel = &GetSelVec(start, scan_count);
+		const auto result = matching_rows.data();
+		idx_t approved_count = 0;
+		if (!sel.IsSet()) {
+			approved_count = SelectionVector::SelectFromBoolean(row_matches, nullptr, sel_count,
+			                                                    array_ptr<sel_t>(result, STANDARD_VECTOR_SIZE));
+		} else {
+			for (idx_t i = 0; i < sel_count; i++) {
+				const auto row = sel.get_index(i);
+				result[approved_count] = UnsafeNumericCast<sel_t>(row);
+				approved_count += row_matches[row];
+			}
+		}
+		if (approved_count < scan_count) {
+			sel.Initialize(matching_rows);
+		}
+		sel_count = approved_count;
+		return true;
 	}
-	SelectionVector new_sel(sel_count);
+	if (!filter_result) {
+		// every dictionary entry is matched once; entry zero is NULL, whose result SelectDictionaryMatches decides
+		filter_result = make_unsafe_uniq_array<bool>(layout.dict_count);
+		const auto codes = layout.dictionary.GetBytes(0, SumStringLengths(0, layout.dict_count));
+		compressed_matcher->Match(codes.data(), string_lengths.data() + 1, layout.dict_count - 1,
+		                          filter_result.get() + 1);
+	}
+	SelectDictionaryMatches(filter_state, start, scan_count, sel, sel_count);
+	return true;
+}
+
+void CompressedStringScanState::SelectDictionaryMatches(TableFilterState &filter_state, idx_t start, idx_t scan_count,
+                                                        SelectionVector &sel, idx_t &sel_count) {
+	D_ASSERT(filter_result && layout.mode != DictFSSTMode::FSST_ONLY);
+	if (!null_filter_result_initialized) {
+		// entry zero is NULL: the filter decides its result once, as for any other entry
+		Vector null_value(Value(LogicalType::VARCHAR), count_t(1));
+		SelectionVector null_sel;
+		idx_t null_count = 1;
+		ColumnSegment::FilterSelection(null_sel, null_value, filter_state, 1, null_count);
+		filter_result[0] = null_count == 1;
+		null_filter_result_initialized = true;
+	}
+	if (!matching_rows.IsSet()) {
+		matching_rows.Initialize(STANDARD_VECTOR_SIZE);
+	}
+	const auto matches = filter_result.get();
+	const auto result = matching_rows.data();
+	const auto group_size = BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
+	const auto width = layout.dictionary_indices_width;
 	idx_t approved_count = 0;
-	if (!sel.IsSet()) {
-		approved_count = SelectionVector::SelectFromBoolean(matches, match_sel, sel_count,
-		                                                    array_ptr<sel_t>(new_sel.data(), new_sel.Capacity()));
-	} else {
+	if (sel.IsSet() && sel_count * 4 <= scan_count && width > 0) {
+		// a row's dictionary index lies at its own bits of the packed indices
+		const auto group_bytes = group_size * idx_t(width) / 8;
+		const auto indices = layout.dictionary_indices.data();
+		bool has_invalid_index = false;
 		for (idx_t i = 0; i < sel_count; i++) {
 			const auto row = sel.get_index(i);
-			new_sel.set_index(approved_count, row);
-			approved_count += matches[match_sel ? match_sel->get_index(row) : row];
+			const auto index = start + row;
+			const auto entry = BitpackingPrimitives::PackedValue<uint32_t>(indices + (index / group_size) * group_bytes,
+			                                                               width, index % group_size);
+			has_invalid_index |= entry >= layout.dict_count;
+			result[approved_count] = UnsafeNumericCast<sel_t>(row);
+			approved_count += matches[MinValue<idx_t>(entry, layout.dict_count - 1)];
 		}
+		if (has_invalid_index) {
+			ThrowDictionaryIndexOutOfBounds();
+		}
+	} else if (sel.IsSet()) {
+		auto &entries = GetSelVec(start, scan_count);
+		for (idx_t i = 0; i < sel_count; i++) {
+			const auto row = sel.get_index(i);
+			result[approved_count] = UnsafeNumericCast<sel_t>(row);
+			approved_count += matches[entries.get_index(row)];
+		}
+	} else {
+		approved_count = SelectAllDictionaryMatches(start, scan_count, array_ptr<sel_t>(result, STANDARD_VECTOR_SIZE));
 	}
 	if (approved_count < scan_count) {
-		sel.Initialize(new_sel);
+		sel.Initialize(matching_rows);
 	}
 	sel_count = approved_count;
-	return true;
+}
+
+idx_t CompressedStringScanState::SelectAllDictionaryMatches(idx_t start, idx_t scan_count, array_ptr<sel_t> result) {
+	const auto matches = filter_result.get();
+	auto &entries = GetSelVec(start, scan_count);
+#if defined(__aarch64__) && defined(__ARM_NEON)
+	if (layout.dict_count <= 16) {
+		// one table lookup maps sixteen dictionary indices, which GetSelVec checked, to their results laid out by row
+		uint8_t table_bytes[16] = {};
+		for (idx_t entry = 0; entry < layout.dict_count; entry++) {
+			table_bytes[entry] = matches[entry];
+		}
+		const auto table = vld1q_u8(table_bytes);
+		// GetSelVec unpacks whole groups of 32 indices, so the last lookup reads unpacked indices past the range;
+		// their results land past it too, and nothing reads them
+		const auto lookup_rows = AlignValue<idx_t, 16>(scan_count);
+		D_ASSERT(sel_vec_size >= lookup_rows && lookup_rows <= STANDARD_VECTOR_SIZE);
+		const auto indices = entries.data();
+		bool row_matches[STANDARD_VECTOR_SIZE];
+		for (idx_t row = 0; row < lookup_rows; row += 16) {
+			const auto low = vcombine_u16(vmovn_u32(vld1q_u32(indices + row)), vmovn_u32(vld1q_u32(indices + row + 4)));
+			const auto high =
+			    vcombine_u16(vmovn_u32(vld1q_u32(indices + row + 8)), vmovn_u32(vld1q_u32(indices + row + 12)));
+			vst1q_u8(reinterpret_cast<uint8_t *>(row_matches + row),
+			         vqtbl1q_u8(table, vcombine_u8(vmovn_u16(low), vmovn_u16(high))));
+		}
+		return SelectionVector::SelectFromBoolean(row_matches, nullptr, scan_count, result);
+	}
+#endif
+	return SelectionVector::SelectFromBoolean(matches, &entries, scan_count, result);
 }
 
 bool CompressedStringScanState::AllowDictionaryScan(idx_t scan_count) {

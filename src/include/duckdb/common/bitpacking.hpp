@@ -154,6 +154,30 @@ public:
 		return FindMinimumBitWidth<T, is_signed, BYTE_ALIGNED>(minimum, maximum);
 	}
 
+	//! The packed value at `group_offset` of an algorithm group of `width`-bit values, without unpacking the group
+	template <class T>
+	static T PackedValue(const_data_ptr_t algorithm_group_ptr, bitpacking_width_t width, idx_t group_offset) {
+		static_assert(sizeof(T) <= sizeof(uint64_t), "random bitpacking access requires a machine-word value");
+		D_ASSERT(width > 0);
+		D_ASSERT(width <= sizeof(T) * 8);
+		D_ASSERT(group_offset < BITPACKING_ALGORITHM_GROUP_SIZE);
+
+		// a value spans at most three of the group's width words; an index past the last word reads the last word
+		// again, whose bits then lie above the value
+		const idx_t bit_offset = group_offset * width;
+		const idx_t word_idx = bit_offset / 32;
+		const idx_t word_offset = bit_offset % 32;
+		const idx_t last_word = width - 1U;
+		const auto word = [&](idx_t idx) {
+			return static_cast<uint64_t>(
+			    Load<uint32_t>(algorithm_group_ptr + MinValue<idx_t>(idx, last_word) * sizeof(uint32_t)));
+		};
+		const uint64_t low = (word(word_idx) | (word(word_idx + 1) << 32U)) >> word_offset;
+		// the third word starts at bit 64 - word_offset: two shifts keep a zero offset defined
+		const uint64_t high = (word(word_idx + 2) << 1U) << (63U - word_offset);
+		return static_cast<T>((low | high) & (NumericLimits<uint64_t>::Maximum() >> (64U - width)));
+	}
+
 	inline static idx_t GetRequiredSize(idx_t count, bitpacking_width_t width) {
 		count = RoundUpToAlgorithmGroupSize(count);
 		return ((count * width) / 8);

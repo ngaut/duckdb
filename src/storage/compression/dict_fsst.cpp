@@ -178,8 +178,10 @@ static void DictFSSTFilter(ColumnSegment &segment, ColumnScanState &state, idx_t
 	auto &expression_state = filter_state.Cast<ExpressionFilterState>();
 	if (expression_state.values_unread &&
 	    scan_state.TryFilterCompressed(expression_state, start, vector_count, sel, sel_count)) {
-		// the scan does not return the column, so its strings stay compressed
-		ConstantVector::SetNull(result, count_t(vector_count));
+		// the scan does not return the column, so its strings stay compressed; a dropped column keeps no vector
+		if (!expression_state.values_dropped) {
+			ConstantVector::SetNull(result, count_t(vector_count));
+		}
 		return;
 	}
 	if (scan_state.AllowDictionaryScan(vector_count)) {
@@ -205,6 +207,10 @@ static void DictFSSTFilter(ColumnSegment &segment, ColumnScanState &state, idx_t
 			}
 		}
 		// Till now, we have a filter result for all non-NULL values.
+		if (expression_state.values_dropped) {
+			scan_state.SelectDictionaryMatches(filter_state, start, vector_count, sel, sel_count);
+			return;
+		}
 		auto &dict_sel = scan_state.GetSelVec(start, vector_count);
 		SelectionVector new_sel(sel_count);
 		idx_t approved_tuple_count = 0;

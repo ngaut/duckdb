@@ -1391,9 +1391,18 @@ void RowGroup::ProcessPreparedScan(ScanOptions options, CollectionScanState &sta
 		};
 		if (has_filters && !selection_is_identity) {
 			for (auto &table_filter : filter_info.GetResidualFilterList()) {
-				if (!table_filter.IsAlwaysTrue()) {
-					keep_selected_rows(table_filter.scan_column_index);
+				if (table_filter.IsAlwaysTrue()) {
+					continue;
 				}
+				// the scan drops a column whose filter left its vector flat: its values stay unread, and a flat
+				// vector takes any row count
+				auto &filtered = result.data[table_filter.scan_column_index];
+				if (table_filter.filter_state->Cast<ExpressionFilterState>().values_dropped &&
+				    (filtered.GetVectorType() == VectorType::FLAT_VECTOR ||
+				     filtered.GetVectorType() == VectorType::CONSTANT_VECTOR)) {
+					continue;
+				}
+				keep_selected_rows(table_filter.scan_column_index);
 			}
 		}
 		if (approved_tuple_count == 0) {

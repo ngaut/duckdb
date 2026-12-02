@@ -165,6 +165,8 @@ public:
 	unique_ptr<TableFilterKernelState> kernel;
 	//! The scan does not return the filtered column: its values are read only to evaluate this filter
 	bool values_unread = false;
+	//! The scan keeps no vector of the filtered column either: the filter only selects rows, and writes no values
+	bool values_dropped = false;
 	bool fast_string_equality_filter_initialized = false;
 	bool fast_string_equality_filter_supported = false;
 	vector<string> fast_string_equality_constants;

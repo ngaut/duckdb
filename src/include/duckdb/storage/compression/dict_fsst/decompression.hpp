@@ -62,8 +62,14 @@ public:
 	//! returns false when the kernel needs the strings decompressed
 	bool TryFilterCompressed(ExpressionFilterState &filter_state, idx_t start, idx_t scan_count, SelectionVector &sel,
 	                         idx_t &sel_count);
+	//! Selects the rows whose dictionary entry passes the filter (filter_result), for a column whose values the scan
+	//! drops: a few selected rows read their own dictionary indices, more decode the indices of the whole range
+	void SelectDictionaryMatches(TableFilterState &filter_state, idx_t start, idx_t scan_count, SelectionVector &sel,
+	                             idx_t &sel_count);
 
 private:
+	//! The rows of the whole range whose dictionary entry passes the filter
+	idx_t SelectAllDictionaryMatches(idx_t start, idx_t scan_count, array_ptr<sel_t> result);
 	static SegmentLayout ReadLayout(const BufferHandle &handle, const ColumnSegment &segment);
 	//! Decompressed strings, and with COPY_STRINGS every string, are owned by the result's string buffer instead of
 	//! pointing into the block
@@ -107,6 +113,8 @@ public:
 
 	unsafe_unique_array<bool> filter_result;
 	bool null_filter_result_initialized = false;
+	//! The rows SelectDictionaryMatches keeps
+	SelectionVector matching_rows;
 	//! Matches the segment's compressed strings for the filter of the scan, when its kernel provides a matcher
 	unique_ptr<CompressedStringMatcher> compressed_matcher;
 	bool compressed_matcher_requested = false;

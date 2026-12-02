@@ -373,6 +373,11 @@ private:
 		}
 		if (!gstate.execution_source_contract.return_source_contract_input) {
 			execution_source_contract_scan_state.filters.MarkUnreadColumns(gstate.execution_source_config.read_columns);
+			if (gstate.execution_source_contract.can_remove_filter_columns) {
+				// the scan references only the projected columns of each vector it reads
+				execution_source_contract_scan_state.filters.MarkDroppedColumns(
+				    gstate.execution_source_contract.projection_ids);
+			}
 		}
 		execution_source_contract_scan_state.options.force_fetch_row =
 		    Settings::Get<DebugForceFetchRowSetting>(context.client);
