@@ -21,9 +21,11 @@ constexpr uint32_t BitstreamLaneBits(uint32_t width) {
 	return BitstreamFitsLane(width, 32) ? 32 : BitstreamFitsLane(width, 64) ? 64 : 0;
 }
 
+//! Whether LANE unpacks the width: byte outputs in 16-bit lanes, wider outputs in the narrowest of 32 and 64 bits
 template <class LANE>
 constexpr bool BitstreamLaneWidth(uint32_t width) {
-	return BitstreamLaneBits(width) == sizeof(LANE) * 8;
+	return sizeof(LANE) == sizeof(uint16_t) ? BitstreamFitsLane(width, 16)
+	                                        : BitstreamLaneBits(width) == sizeof(LANE) * 8;
 }
 
 struct BitstreamLaneTable {
@@ -40,10 +42,10 @@ constexpr BitstreamLaneTable MakeBitstreamLaneTable() {
 
 constexpr BitstreamLaneTable BITSTREAM_LANES = MakeBitstreamLaneTable();
 
-//! Eight values fill width bytes, so a block of eight values repeats one pattern of vectors over the bitstream: two
-//! vectors of four 32-bit lanes, or four vectors of two 64-bit lanes. A vector loads a vector of bytes at its offset
-//! into the block; lane l takes the bytes starting at the byte that holds the first bit of its value and shifts right
-//! by that bit's position in the byte.
+//! Eight values fill width bytes, so a block of eight values repeats one pattern of vectors over the bitstream: one
+//! vector of eight 16-bit lanes, two vectors of four 32-bit lanes, or four vectors of two 64-bit lanes. A vector loads
+//! a vector of bytes at its offset into the block; lane l takes the bytes starting at the byte that holds the first bit
+//! of its value and shifts right by that bit's position in the byte.
 template <class LANE>
 struct BitstreamVector {
 	static constexpr idx_t LANES = BITSTREAM_LOAD_SIZE / sizeof(LANE);
@@ -142,6 +144,21 @@ template <class LANE>
 struct BitstreamLane;
 
 template <>
+struct BitstreamLane<uint16_t> {
+	using vector_t = uint16x8_t;
+	using shift_t = int16x8_t;
+	static shift_t LoadShift(const int16_t *shift) {
+		return vld1q_s16(shift);
+	}
+	static vector_t Mask(bitpacking_width_t width) {
+		return vdupq_n_u16(static_cast<uint16_t>(NumericLimits<uint16_t>::Maximum() >> (16 - width)));
+	}
+	static vector_t Extract(uint8x16_t bytes, shift_t shift, vector_t mask) {
+		return vandq_u16(vshlq_u16(vreinterpretq_u16_u8(bytes), shift), mask);
+	}
+};
+
+template <>
 struct BitstreamLane<uint32_t> {
 	using vector_t = uint32x4_t;
 	using shift_t = int32x4_t;
@@ -174,6 +191,17 @@ struct BitstreamLane<uint64_t> {
 //! Adds the frame to the values of a vector of lanes and stores them as T
 template <class LANE, class T>
 struct BitstreamOutput;
+
+template <>
+struct BitstreamOutput<uint16_t, uint8_t> {
+	using frame_t = uint8x8_t;
+	static frame_t Frame(uint8_t frame) {
+		return vdup_n_u8(frame);
+	}
+	static void Store(data_ptr_t dst, uint16x8_t values, frame_t frame) {
+		vst1_u8(dst, vadd_u8(vmovn_u16(values), frame));
+	}
+};
 
 template <>
 struct BitstreamOutput<uint32_t, uint32_t> {
@@ -333,6 +361,16 @@ uint64_t DeltaPrefixSum::Decode(uint64_t *values, idx_t count, uint64_t previous
 		last = *value += last;
 	}
 	return last;
+}
+
+bool BitstreamUnpacker::Unpack(data_ptr_t dst, const_data_ptr_t src, idx_t groups, bitpacking_width_t width,
+                               uint8_t frame) {
+	D_ASSERT(groups * BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE * width / 8 >= BITSTREAM_LOAD_SIZE);
+	if (!BitstreamLaneWidth<uint16_t>(width)) {
+		return false;
+	}
+	UnpackBitstream<uint16_t, uint8_t>(dst, src, groups, width, frame);
+	return true;
 }
 
 bool BitstreamUnpacker::Unpack(data_ptr_t dst, const_data_ptr_t src, idx_t groups, bitpacking_width_t width,

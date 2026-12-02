@@ -93,6 +93,8 @@ TEST_CASE("Delta prefix sums decode every count", "[bitpacking]") {
 }
 
 TEST_CASE("Bitpacked groups of every width unpack exactly", "[bitpacking]") {
+	TestUnpackEveryWidth<uint8_t>();
+	TestUnpackEveryWidth<int8_t>();
 	TestUnpackEveryWidth<uint32_t>();
 	TestUnpackEveryWidth<int32_t>();
 	TestUnpackEveryWidth<uint64_t>();

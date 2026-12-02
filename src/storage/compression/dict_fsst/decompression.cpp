@@ -531,31 +531,45 @@ void CompressedStringScanState::SelectDictionaryMatches(TableFilterState &filter
 
 idx_t CompressedStringScanState::SelectAllDictionaryMatches(idx_t start, idx_t scan_count, array_ptr<sel_t> result) {
 	const auto matches = filter_result.get();
-	auto &entries = GetSelVec(start, scan_count);
 #if defined(__aarch64__) && defined(__ARM_NEON)
 	if (layout.dict_count <= 16) {
-		// one table lookup maps sixteen dictionary indices, which GetSelVec checked, to their results laid out by row
+		// the indices unpack as bytes, and one table lookup maps sixteen of them to their results laid out by row
+		const auto group_size = BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
+		const auto width = layout.dictionary_indices_width;
+		const auto start_offset = start % group_size;
+		const auto unpack_count = BitpackingPrimitives::RoundUpToAlgorithmGroupSize(start_offset + scan_count);
+		const auto packed =
+		    layout.dictionary_indices.SubArray((start / group_size) * (group_size * idx_t(width) / 8),
+		                                       BitpackingPrimitives::GetRequiredSize(unpack_count, width));
+		uint8_t index_bytes[STANDARD_VECTOR_SIZE + 2 * group_size + 16];
+		BitpackingPrimitives::UnPackBuffer<uint8_t>(index_bytes, packed.data(), unpack_count, width);
+		// the last lookup reads up to fifteen bytes past the unpacked indices
+		memset(index_bytes + unpack_count, 0, 16);
 		uint8_t table_bytes[16] = {};
 		for (idx_t entry = 0; entry < layout.dict_count; entry++) {
 			table_bytes[entry] = matches[entry];
 		}
 		const auto table = vld1q_u8(table_bytes);
-		// GetSelVec unpacks whole groups of 32 indices, so the last lookup reads unpacked indices past the range;
-		// their results land past it too, and nothing reads them
-		const auto lookup_rows = AlignValue<idx_t, 16>(scan_count);
-		D_ASSERT(sel_vec_size >= lookup_rows && lookup_rows <= STANDARD_VECTOR_SIZE);
-		const auto indices = entries.data();
+		const auto lanes = vcombine_u8(vcreate_u8(0x0706050403020100), vcreate_u8(0x0f0e0d0c0b0a0908));
+		const auto entries = vdupq_n_u8(static_cast<uint8_t>(layout.dict_count));
+		auto invalid = vdupq_n_u8(0);
+		// the last lookup's lanes past the range are not checked, and nothing reads their results
 		bool row_matches[STANDARD_VECTOR_SIZE];
-		for (idx_t row = 0; row < lookup_rows; row += 16) {
-			const auto low = vcombine_u16(vmovn_u32(vld1q_u32(indices + row)), vmovn_u32(vld1q_u32(indices + row + 4)));
-			const auto high =
-			    vcombine_u16(vmovn_u32(vld1q_u32(indices + row + 8)), vmovn_u32(vld1q_u32(indices + row + 12)));
-			vst1q_u8(reinterpret_cast<uint8_t *>(row_matches + row),
-			         vqtbl1q_u8(table, vcombine_u8(vmovn_u16(low), vmovn_u16(high))));
+		const auto indices = index_bytes + start_offset;
+		for (idx_t row = 0; row < scan_count; row += 16) {
+			const auto index = vld1q_u8(indices + row);
+			const auto in_range =
+			    vcltq_u8(lanes, vdupq_n_u8(static_cast<uint8_t>(MinValue<idx_t>(scan_count - row, 16))));
+			invalid = vorrq_u8(invalid, vandq_u8(vcgeq_u8(index, entries), in_range));
+			vst1q_u8(reinterpret_cast<uint8_t *>(row_matches + row), vqtbl1q_u8(table, index));
+		}
+		if (vmaxvq_u8(invalid)) {
+			ThrowDictionaryIndexOutOfBounds();
 		}
 		return SelectionVector::SelectFromBoolean(row_matches, nullptr, scan_count, result);
 	}
 #endif
+	auto &entries = GetSelVec(start, scan_count);
 	return SelectionVector::SelectFromBoolean(matches, &entries, scan_count, result);
 }
 

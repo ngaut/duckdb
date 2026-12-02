@@ -37,8 +37,9 @@ struct BitstreamUnpacker {
 	//! The bytes one vector load reads: the packed groups must hold at least this many. Fewer, a group of a width below
 	//! 4 or up to three of width 1, unpack as fast in scalar code as the vectors take to set up.
 	static constexpr idx_t LOAD_SIZE = 16;
-	//! Unpacks the groups, or returns false without unpacking for widths 0, 59 and 61-63, whose values can start too
-	//! late in their first byte for a 64-bit lane
+	//! Unpacks the groups into values of the frame's type, or returns false without unpacking for width 0 and, into
+	//! 64-bit values, widths 59 and 61-63, whose values can start too late in their first byte for a 64-bit lane
+	static bool Unpack(data_ptr_t dst, const_data_ptr_t src, idx_t groups, bitpacking_width_t width, uint8_t frame);
 	static bool Unpack(data_ptr_t dst, const_data_ptr_t src, idx_t groups, bitpacking_width_t width, uint32_t frame);
 	static bool Unpack(data_ptr_t dst, const_data_ptr_t src, idx_t groups, bitpacking_width_t width, uint64_t frame);
 };
@@ -208,11 +209,14 @@ private:
 	static bool TryUnpackBitstream(data_ptr_t dst, const_data_ptr_t src, idx_t groups, bitpacking_width_t width,
 	                               T frame_of_reference) {
 		if constexpr (BitstreamUnpacker::AVAILABLE && std::is_integral<T>::value &&
-		              (sizeof(T) == sizeof(uint32_t) || sizeof(T) == sizeof(uint64_t))) {
+		              (sizeof(T) == sizeof(uint8_t) || sizeof(T) == sizeof(uint32_t) ||
+		               sizeof(T) == sizeof(uint64_t))) {
 			if (groups * BITPACKING_ALGORITHM_GROUP_SIZE * width / 8 < BitstreamUnpacker::LOAD_SIZE) {
 				return false;
 			}
-			using T_LANE = typename std::conditional<sizeof(T) == sizeof(uint32_t), uint32_t, uint64_t>::type;
+			using T_LANE = typename std::conditional<
+			    sizeof(T) == sizeof(uint8_t), uint8_t,
+			    typename std::conditional<sizeof(T) == sizeof(uint32_t), uint32_t, uint64_t>::type>::type;
 			return BitstreamUnpacker::Unpack(dst, src, groups, width, static_cast<T_LANE>(frame_of_reference));
 		} else {
 			return false;
