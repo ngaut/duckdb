@@ -19,6 +19,11 @@ static constexpr const char *JIT_HASH_JOIN_PROBE_EXECUTABLE_REASON = "generated 
 static constexpr const char *JIT_HASH_JOIN_BUILD_PROTOCOL_REASON =
     "hash_join_build_native<execution=primitive-protocol-build";
 
+//! The ATTACH option for row groups of one vector each, the smallest a database allows at any vector size
+static string OneVectorRowGroups() {
+	return "ROW_GROUP_SIZE " + to_string(STANDARD_VECTOR_SIZE);
+}
+
 //! Compares two results cell by cell through their string renderings. Rows are materialized once per result: a
 //! collection's own GetValue materializes every row on each call.
 static void RequireSameResultValues(QueryResult &result, QueryResult &reference) {

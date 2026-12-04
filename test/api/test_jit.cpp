@@ -2373,7 +2373,7 @@ TEST_CASE("JIT projected source grouped aggregate handles sparse projected group
 
 TEST_CASE("JIT CBO weighs startup once per thread sharing the saved work", "[api][jit]") {
 	PhysicalRunnerCostInput input;
-	input.estimated_cardinality = STANDARD_VECTOR_SIZE * 2000;
+	input.estimated_cardinality = DuckDBCostModel::COSTED_BATCH_ROWS * 2000;
 	input.expression_cost = 199;
 	input.generated_stage_count = 1;
 	input.full_pipeline = true;
@@ -2622,7 +2622,7 @@ TEST_CASE("JIT CBO trusts padded finalized dynamic-filter estimates", "[api][jit
 	REQUIRE(profile.saved_work_per_batch > 0);
 	REQUIRE(profile.SelectedAcceleratedRunner());
 
-	input.estimated_cardinality = STANDARD_VECTOR_SIZE * 2;
+	input.estimated_cardinality = DuckDBCostModel::COSTED_BATCH_ROWS * 2;
 	input.generated_grouped_aggregate_stage_count = 0;
 	input.native_grouped_state_address_lookup_count = 0;
 	input.native_join_stage_count = 2;
@@ -2641,7 +2641,7 @@ TEST_CASE("JIT CBO trusts padded finalized dynamic-filter estimates", "[api][jit
 	REQUIRE(profile.native_operator_work == 2 * int64_t(parameters.compiled_vectorized.native_operator_stage_benefit));
 	REQUIRE(profile.SelectedAcceleratedRunner());
 
-	input.estimated_cardinality = STANDARD_VECTOR_SIZE * 4;
+	input.estimated_cardinality = DuckDBCostModel::COSTED_BATCH_ROWS * 4;
 	input.native_aggregate_stage_count = 0;
 	input.generated_stage_count = 2;
 	input.generated_backend_stage_count = 2;
@@ -2673,7 +2673,7 @@ TEST_CASE("JIT CBO trusts padded finalized dynamic-filter estimates", "[api][jit
 	REQUIRE(profile.SelectedAcceleratedRunner());
 	parameters.compiled_vectorized.startup_base_cost = 10000;
 
-	input.estimated_cardinality = STANDARD_VECTOR_SIZE * 4;
+	input.estimated_cardinality = DuckDBCostModel::COSTED_BATCH_ROWS * 4;
 	profile = DuckDBCostModel::SelectPhysicalRunner(input, parameters);
 	REQUIRE(profile.generated_backend_stage_work == 0);
 	REQUIRE(profile.native_operator_work == 0);
@@ -3046,7 +3046,7 @@ TEST_CASE("JIT CBO admits generated work beside a native grouped aggregate witho
 
 TEST_CASE("JIT CBO charges selected hash-join generated filter materialization", "[api][jit]") {
 	PhysicalRunnerCostInput input;
-	input.estimated_cardinality = STANDARD_VECTOR_SIZE * 10;
+	input.estimated_cardinality = DuckDBCostModel::COSTED_BATCH_ROWS * 10;
 	input.generated_stage_count = 1;
 	input.generated_backend_stage_count = 1;
 	input.selected_hash_join_filter_materialization_count = 1;
@@ -3404,7 +3404,7 @@ TEST_CASE("SLJIT direct FLOAT materialization crosses row group boundaries", "[a
 	auto db_path = TestCreatePath("jit_direct_append_rollover.db");
 	TestDeleteFile(db_path);
 	TestDeleteFile(db_path + ".wal");
-	REQUIRE_NO_FAIL(con.Query("ATTACH " + SQLString(db_path) + " AS rg (ROW_GROUP_SIZE 2048)"));
+	REQUIRE_NO_FAIL(con.Query("ATTACH " + SQLString(db_path) + " AS rg (" + OneVectorRowGroups() + ")"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE rg.jit_direct_append_rollover_input AS "
 	                          "SELECT i::FLOAT AS x, (i * 0.5)::FLOAT AS y FROM range(10000) tbl(i)"));
 
@@ -3918,7 +3918,7 @@ TEST_CASE("SLJIT direct fixed-width materialization handles INTEGER BIGINT DECIM
 	auto db_path = TestCreatePath("jit_direct_fixed_append.db");
 	TestDeleteFile(db_path);
 	TestDeleteFile(db_path + ".wal");
-	REQUIRE_NO_FAIL(con.Query("ATTACH " + SQLString(db_path) + " AS rg (ROW_GROUP_SIZE 2048)"));
+	REQUIRE_NO_FAIL(con.Query("ATTACH " + SQLString(db_path) + " AS rg (" + OneVectorRowGroups() + ")"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE rg.jit_direct_fixed_input AS "
 	                          "SELECT (i % 1000)::INTEGER AS a, "
 	                          "i::BIGINT AS b, "
@@ -3970,7 +3970,7 @@ TEST_CASE("SLJIT direct append source-appends VARCHAR with fixed projections", "
 	auto db_path = TestCreatePath("jit_direct_varchar_append.db");
 	TestDeleteFile(db_path);
 	TestDeleteFile(db_path + ".wal");
-	REQUIRE_NO_FAIL(con.Query("ATTACH " + SQLString(db_path) + " AS rg (ROW_GROUP_SIZE 2048)"));
+	REQUIRE_NO_FAIL(con.Query("ATTACH " + SQLString(db_path) + " AS rg (" + OneVectorRowGroups() + ")"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE rg.jit_direct_varchar_input AS "
 	                          "SELECT i::INTEGER AS id, "
 	                          "(i % 1000)::INTEGER AS a, "
@@ -4359,7 +4359,7 @@ TEST_CASE("JIT exact dynamic filters compose with bitpacked storage scans", "[ap
 	auto db_path = TestCreatePath("jit_bitpacked_exact_dynamic_filter.db");
 	TestDeleteFile(db_path);
 	TestDeleteFile(db_path + ".wal");
-	REQUIRE_NO_FAIL(con.Query("ATTACH " + SQLString(db_path) + " AS packed (ROW_GROUP_SIZE 2048)"));
+	REQUIRE_NO_FAIL(con.Query("ATTACH " + SQLString(db_path) + " AS packed (" + OneVectorRowGroups() + ")"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE packed.fact AS "
 	                          "SELECT (i % 50000)::INTEGER AS k, i::BIGINT AS payload, "
 	                          "       CASE WHEN i % 7 = 0 THEN 'keep' ELSE 'drop' END AS tag "
@@ -4417,7 +4417,7 @@ TEST_CASE("JIT Bloom dynamic filters preserve bitpacked scan semantics", "[api][
 	auto db_path = TestCreatePath("jit_bitpacked_bloom_dynamic_filter.db");
 	TestDeleteFile(db_path);
 	TestDeleteFile(db_path + ".wal");
-	REQUIRE_NO_FAIL(con.Query("ATTACH " + SQLString(db_path) + " AS packed (ROW_GROUP_SIZE 2048)"));
+	REQUIRE_NO_FAIL(con.Query("ATTACH " + SQLString(db_path) + " AS packed (" + OneVectorRowGroups() + ")"));
 	// The trailing 1572864 (the largest dim key) makes the probe keys span the dim keys. Otherwise join statistics
 	// clamp the build scan to the probe range, shrinking the build key range enough to make this a perfect hash join.
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE packed.fact_big AS "

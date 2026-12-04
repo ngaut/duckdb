@@ -1973,7 +1973,7 @@ TEST_CASE("JIT probes selected BIGINT keys through proven INTEGER narrowing", "[
 	auto db_path = TestCreatePath("jit_unchecked_narrowing_probe.db");
 	TestDeleteFile(db_path);
 	TestDeleteFile(db_path + ".wal");
-	REQUIRE_NO_FAIL(con.Query("ATTACH " + SQLString(db_path) + " AS narrowing (ROW_GROUP_SIZE 2048)"));
+	REQUIRE_NO_FAIL(con.Query("ATTACH " + SQLString(db_path) + " AS narrowing (" + OneVectorRowGroups() + ")"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE narrowing.jit_narrowing_build AS "
 	                          "SELECT (i * 5)::BIGINT AS orderkey, "
 	                          "CASE i % 5 WHEN 0 THEN '1-URGENT' WHEN 1 THEN '2-HIGH' "

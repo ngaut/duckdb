@@ -17,6 +17,7 @@ static constexpr int64_t NATIVE_JOIN_PROTOCOL_PENALTY = 720;
 static constexpr int64_t NATIVE_HASH_JOIN_BUILD_SINK_PROTOCOL_PENALTY = 720;
 static constexpr int64_t MATERIALIZING_NATIVE_PROTOCOL_STAGE_MULTIPLIER = 2;
 static constexpr idx_t LARGE_UNKNOWN_OUTPUT_LOOKUP_SOURCE_ROWS = 4 * 1024 * 1024;
+static constexpr int64_t COSTED_BATCH_ROWS = DuckDBCostModel::COSTED_BATCH_ROWS;
 //! Planning and compiling a region costs a few hundred microseconds, more than generated code saves on a source of
 //! fewer batches: filtered scans into grouped and ungrouped aggregates break even near 50-200K rows
 static constexpr int64_t MIN_COSTED_SOURCE_BATCHES = 32;
@@ -153,7 +154,7 @@ static int64_t PhysicalRunnerRows(const PhysicalRunnerCostInput &input) {
 }
 
 static int64_t PhysicalRunnerBatches(int64_t rows) {
-	return AddCost(rows, STANDARD_VECTOR_SIZE - 1) / STANDARD_VECTOR_SIZE;
+	return AddCost(rows, COSTED_BATCH_ROWS - 1) / COSTED_BATCH_ROWS;
 }
 
 //! A source too small to repay a startup cost; a free startup admits any size
@@ -255,8 +256,7 @@ static bool PhysicalRunnerMaterializationElisionBenefitCanPay(const PhysicalRunn
 
 static bool PhysicalRunnerSmallFinalizedDynamicNativeAggregateTail(const PhysicalRunnerCostInput &input) {
 	return input.finalized_dynamic_filter_cardinality_estimate && input.native_aggregate_stage_count > 0 &&
-	       input.generated_grouped_aggregate_stage_count == 0 &&
-	       input.estimated_cardinality <= STANDARD_VECTOR_SIZE * 2;
+	       input.generated_grouped_aggregate_stage_count == 0 && input.estimated_cardinality <= COSTED_BATCH_ROWS * 2;
 }
 
 static bool PhysicalRunnerSmallFinalizedDynamicJoinOnlyTail(const PhysicalRunnerCostInput &input,
@@ -264,7 +264,7 @@ static bool PhysicalRunnerSmallFinalizedDynamicJoinOnlyTail(const PhysicalRunner
 	return axis.startup_base_cost > 0 && input.finalized_dynamic_filter_cardinality_estimate &&
 	       input.expression_cost == 0 && input.generated_backend_stage_count > 0 && input.native_join_stage_count > 0 &&
 	       input.native_hash_join_build_sink_count == 0 && input.native_aggregate_stage_count == 0 &&
-	       input.native_sort_stage_count == 0 && input.estimated_cardinality <= STANDARD_VECTOR_SIZE * 4;
+	       input.native_sort_stage_count == 0 && input.estimated_cardinality <= COSTED_BATCH_ROWS * 4;
 }
 
 static bool PhysicalRunnerGeneratedBackendStageBenefitCanPay(const PhysicalRunnerCostInput &input,

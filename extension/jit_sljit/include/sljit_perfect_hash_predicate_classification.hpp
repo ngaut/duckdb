@@ -80,7 +80,9 @@ public:
 			state->observed_probe_rows = 0;
 			started_dictionary_epoch = true;
 		}
-		const auto activation_probe_rows = MaxValue<idx_t>(STANDARD_VECTOR_SIZE * 64, dictionary->data.size());
+		// building the classifier pays once its tasks probed 64 vectors of DuckDB's default size, and a dictionary's
+		// worth of rows: rows, not vectors, whatever vector size DuckDB was built with
+		const auto activation_probe_rows = MaxValue<idx_t>(DEFAULT_STANDARD_VECTOR_SIZE * 64, dictionary->data.size());
 		if (state->observed_probe_rows < activation_probe_rows) {
 			const auto remaining_probe_rows = activation_probe_rows - state->observed_probe_rows;
 			if (count < remaining_probe_rows) {

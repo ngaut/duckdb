@@ -8,6 +8,7 @@
 #pragma once
 
 #include "duckdb/common/common.hpp"
+#include "duckdb/common/vector_size.hpp"
 #include "duckdb/execution/execution_region_common.hpp"
 
 namespace duckdb {
@@ -221,6 +222,11 @@ void ForEachPhysicalRunnerCostWorkField(A &a, B &b, FN &&fn) {
 
 class DuckDBCostModel {
 public:
+	//! The rows of a costed batch. The cost parameters price the work of a batch of DuckDB's default vector size, so
+	//! costing counts batches of that many rows whatever vector size DuckDB was built with: a query's decision does not
+	//! change with it
+	static constexpr idx_t COSTED_BATCH_ROWS = DEFAULT_STANDARD_VECTOR_SIZE;
+
 	//! ExpressionHeuristics::Cost, with compressed-materialization string (de)compression priced as free.
 	static idx_t ExpressionCost(const Expression &expr);
 

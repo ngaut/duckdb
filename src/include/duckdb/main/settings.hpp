@@ -1863,7 +1863,7 @@ struct GpuCboFullPipelineBenefitSetting {
 	using RETURN_TYPE = idx_t;
 	static constexpr const char *Name = "gpu_cbo_full_pipeline_benefit";
 	static constexpr const char *Description =
-	    "Per-vector benefit for full-pipeline ownership used by the GPU CBO physical-runner decision";
+	    "Benefit per batch of 2048 rows for full-pipeline ownership used by the GPU CBO physical-runner decision";
 	static constexpr const char *InputType = "UBIGINT";
 	static constexpr bool IsDebug = false;
 	static constexpr bool IsDeprecated = false;
@@ -1876,7 +1876,7 @@ struct GpuCboGeneratedStageBenefitSetting {
 	using RETURN_TYPE = idx_t;
 	static constexpr const char *Name = "gpu_cbo_generated_stage_benefit";
 	static constexpr const char *Description =
-	    "Per-vector benefit per generated stage used by the GPU CBO physical-runner decision";
+	    "Benefit per batch of 2048 rows per generated stage used by the GPU CBO physical-runner decision";
 	static constexpr const char *InputType = "UBIGINT";
 	static constexpr bool IsDebug = false;
 	static constexpr bool IsDeprecated = false;
@@ -1888,8 +1888,8 @@ struct GpuCboGeneratedStageBenefitSetting {
 struct GpuCboMaterializationElisionBenefitSetting {
 	using RETURN_TYPE = idx_t;
 	static constexpr const char *Name = "gpu_cbo_materialization_elision_benefit";
-	static constexpr const char *Description = "Per-vector benefit per eliminated vector materialization boundary used "
-	                                           "by the GPU CBO physical-runner decision";
+	static constexpr const char *Description = "Benefit per batch of 2048 rows per eliminated vector materialization "
+	                                           "boundary used by the GPU CBO physical-runner decision";
 	static constexpr const char *InputType = "UBIGINT";
 	static constexpr bool IsDebug = false;
 	static constexpr bool IsDeprecated = false;
@@ -1901,8 +1901,8 @@ struct GpuCboMaterializationElisionBenefitSetting {
 struct GpuCboNativeOperatorStageBenefitSetting {
 	using RETURN_TYPE = idx_t;
 	static constexpr const char *Name = "gpu_cbo_native_operator_stage_benefit";
-	static constexpr const char *Description =
-	    "Per-vector benefit per native operator protocol stage used by the GPU CBO physical-runner decision";
+	static constexpr const char *Description = "Benefit per batch of 2048 rows per native operator protocol stage used "
+	                                           "by the GPU CBO physical-runner decision";
 	static constexpr const char *InputType = "UBIGINT";
 	static constexpr bool IsDebug = false;
 	static constexpr bool IsDeprecated = false;
@@ -2154,7 +2154,7 @@ struct JitCboFullPipelineBenefitSetting {
 	using RETURN_TYPE = idx_t;
 	static constexpr const char *Name = "jit_cbo_full_pipeline_benefit";
 	static constexpr const char *Description =
-	    "Per-vector benefit for full-pipeline ownership used by the JIT CBO physical-runner decision";
+	    "Benefit per batch of 2048 rows for full-pipeline ownership used by the JIT CBO physical-runner decision";
 	static constexpr const char *InputType = "UBIGINT";
 	static constexpr bool IsDebug = false;
 	static constexpr bool IsDeprecated = false;
@@ -2167,7 +2167,7 @@ struct JitCboGeneratedStageBenefitSetting {
 	using RETURN_TYPE = idx_t;
 	static constexpr const char *Name = "jit_cbo_generated_stage_benefit";
 	static constexpr const char *Description =
-	    "Per-vector benefit per generated stage used by the JIT CBO physical-runner decision";
+	    "Benefit per batch of 2048 rows per generated stage used by the JIT CBO physical-runner decision";
 	static constexpr const char *InputType = "UBIGINT";
 	static constexpr bool IsDebug = false;
 	static constexpr bool IsDeprecated = false;
@@ -2179,8 +2179,8 @@ struct JitCboGeneratedStageBenefitSetting {
 struct JitCboMaterializationElisionBenefitSetting {
 	using RETURN_TYPE = idx_t;
 	static constexpr const char *Name = "jit_cbo_materialization_elision_benefit";
-	static constexpr const char *Description = "Per-vector benefit per eliminated vector materialization boundary used "
-	                                           "by the JIT CBO physical-runner decision";
+	static constexpr const char *Description = "Benefit per batch of 2048 rows per eliminated vector materialization "
+	                                           "boundary used by the JIT CBO physical-runner decision";
 	static constexpr const char *InputType = "UBIGINT";
 	static constexpr bool IsDebug = false;
 	static constexpr bool IsDeprecated = false;
@@ -2192,8 +2192,8 @@ struct JitCboMaterializationElisionBenefitSetting {
 struct JitCboNativeOperatorStageBenefitSetting {
 	using RETURN_TYPE = idx_t;
 	static constexpr const char *Name = "jit_cbo_native_operator_stage_benefit";
-	static constexpr const char *Description =
-	    "Per-vector benefit per native operator protocol stage used by the JIT CBO physical-runner decision";
+	static constexpr const char *Description = "Benefit per batch of 2048 rows per native operator protocol stage used "
+	                                           "by the JIT CBO physical-runner decision";
 	static constexpr const char *InputType = "UBIGINT";
 	static constexpr bool IsDebug = false;
 	static constexpr bool IsDeprecated = false;

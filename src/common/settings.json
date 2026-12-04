@@ -1074,28 +1074,28 @@
     },
     {
         "name": "gpu_cbo_full_pipeline_benefit",
-        "description": "Per-vector benefit for full-pipeline ownership used by the GPU CBO physical-runner decision",
+        "description": "Benefit per batch of 2048 rows for full-pipeline ownership used by the GPU CBO physical-runner decision",
         "type": "UBIGINT",
         "default_scope": "local",
         "default_value": "0"
     },
     {
         "name": "gpu_cbo_generated_stage_benefit",
-        "description": "Per-vector benefit per generated stage used by the GPU CBO physical-runner decision",
+        "description": "Benefit per batch of 2048 rows per generated stage used by the GPU CBO physical-runner decision",
         "type": "UBIGINT",
         "default_scope": "local",
         "default_value": "0"
     },
     {
         "name": "gpu_cbo_materialization_elision_benefit",
-        "description": "Per-vector benefit per eliminated vector materialization boundary used by the GPU CBO physical-runner decision",
+        "description": "Benefit per batch of 2048 rows per eliminated vector materialization boundary used by the GPU CBO physical-runner decision",
         "type": "UBIGINT",
         "default_scope": "local",
         "default_value": "0"
     },
     {
         "name": "gpu_cbo_native_operator_stage_benefit",
-        "description": "Per-vector benefit per native operator protocol stage used by the GPU CBO physical-runner decision",
+        "description": "Benefit per batch of 2048 rows per native operator protocol stage used by the GPU CBO physical-runner decision",
         "type": "UBIGINT",
         "default_scope": "local",
         "default_value": "0"
@@ -1249,28 +1249,28 @@
     },
     {
         "name": "jit_cbo_full_pipeline_benefit",
-        "description": "Per-vector benefit for full-pipeline ownership used by the JIT CBO physical-runner decision",
+        "description": "Benefit per batch of 2048 rows for full-pipeline ownership used by the JIT CBO physical-runner decision",
         "type": "UBIGINT",
         "default_scope": "local",
         "default_value": "4096"
     },
     {
         "name": "jit_cbo_generated_stage_benefit",
-        "description": "Per-vector benefit per generated stage used by the JIT CBO physical-runner decision",
+        "description": "Benefit per batch of 2048 rows per generated stage used by the JIT CBO physical-runner decision",
         "type": "UBIGINT",
         "default_scope": "local",
         "default_value": "4096"
     },
     {
         "name": "jit_cbo_materialization_elision_benefit",
-        "description": "Per-vector benefit per eliminated vector materialization boundary used by the JIT CBO physical-runner decision",
+        "description": "Benefit per batch of 2048 rows per eliminated vector materialization boundary used by the JIT CBO physical-runner decision",
         "type": "UBIGINT",
         "default_scope": "local",
         "default_value": "4096"
     },
     {
         "name": "jit_cbo_native_operator_stage_benefit",
-        "description": "Per-vector benefit per native operator protocol stage used by the JIT CBO physical-runner decision",
+        "description": "Benefit per batch of 2048 rows per native operator protocol stage used by the JIT CBO physical-runner decision",
         "type": "UBIGINT",
         "default_scope": "local",
         "default_value": "3072"

@@ -16,7 +16,8 @@
 
 namespace duckdb {
 
-static constexpr idx_t SLJIT_FLAT_NULLABLE_FAST_PATH_MIN_CARDINALITY = STANDARD_VECTOR_SIZE * 4;
+//! The rows below which a region skips the flat nullable fast path, calibrated as four vectors of DuckDB's default size
+static constexpr idx_t SLJIT_FLAT_NULLABLE_FAST_PATH_MIN_CARDINALITY = DEFAULT_STANDARD_VECTOR_SIZE * 4;
 static bool SljitPredicateHasLowCardinalityStringLike(const SljitNativePredicate &predicate,
                                                       const vector<idx_t> &input_distinct_counts,
                                                       idx_t &distinct_count) {

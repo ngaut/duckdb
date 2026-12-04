@@ -2025,10 +2025,16 @@ TEST_CASE("JIT sorted grouped sums preserve compact runs across scheduler yields
 	ConfigureSljitForCoverage(con, true, true, 10000);
 	REQUIRE_NO_FAIL(con.Query("PRAGMA threads=1"));
 	REQUIRE_NO_FAIL(con.Query("SET perfect_ht_threshold=0"));
+	// more vectors than a task runs before it yields (Pipeline::PARTIAL_CHUNK_COUNT); the last group's values are NULL
+	const idx_t rows = 64 * STANDARD_VECTOR_SIZE;
+	const idx_t null_group = (rows - 1) / 3;
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_sorted_grouped_sum AS "
 	                          "SELECT (i // 3)::BIGINT AS group_id, "
-	                          "       CASE WHEN i >= 131070 THEN NULL ELSE (i % 97)::INTEGER END AS value "
-	                          "FROM range(131072) tbl(i)"));
+	                          "       CASE WHEN i >= " +
+	                          to_string(null_group * 3) +
+	                          " THEN NULL ELSE (i % 97)::INTEGER END AS value "
+	                          "FROM range(" +
+	                          to_string(rows) + ") tbl(i)"));
 
 	const string query = "SELECT group_id, sum(value) AS value_sum "
 	                     "FROM jit_sorted_grouped_sum GROUP BY group_id";
@@ -2048,7 +2054,8 @@ TEST_CASE("JIT sorted grouped sums preserve compact runs across scheduler yields
 	REQUIRE_NO_FAIL(*difference);
 	REQUIRE(difference->Collection().GetValue(0, 0).ToString() == "0");
 	auto null_tail = con.Query("SELECT count(*) FROM jit_sorted_grouped_sum_output "
-	                           "WHERE group_id=43690 AND value_sum IS NULL");
+	                           "WHERE group_id=" +
+	                           to_string(null_group) + " AND value_sum IS NULL");
 	REQUIRE_NO_FAIL(*null_tail);
 	REQUIRE(null_tail->Collection().GetValue(0, 0).ToString() == "1");
 	string observed_runtime_paths;
@@ -2107,8 +2114,8 @@ TEST_CASE("JIT sorted grouped sums preserve compact runs across scheduler yields
 	// The scheduler yielded: the executor re-entered the step that kept the runs
 	REQUIRE(chunk_step_entries > 1);
 	REQUIRE(lazy_codegen_code_size > 0);
-	REQUIRE(generated_rows == 131072);
-	REQUIRE(flushed_rows == 131072);
+	REQUIRE(generated_rows == rows);
+	REQUIRE(flushed_rows == rows);
 	REQUIRE(generated_state_initializations > 0);
 	REQUIRE(proven_unique_append_enabled);
 	REQUIRE(producer_order_proof);
@@ -2494,9 +2501,12 @@ TEST_CASE("JIT generated grouped runs hand a one-row final chunk to the generic 
 	ConfigureSljitForCoverage(con, true, true, 10000);
 	REQUIRE_NO_FAIL(con.Query("PRAGMA threads=1"));
 	REQUIRE_NO_FAIL(con.Query("SET perfect_ht_threshold=0"));
+	// three full vectors and a one-row final chunk
+	const idx_t full_rows = 3 * STANDARD_VECTOR_SIZE;
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_generated_run_tail AS "
 	                          "SELECT (i // 5)::BIGINT AS group_id, (i % 17)::INTEGER AS value "
-	                          "FROM range(6145) tbl(i)"));
+	                          "FROM range(" +
+	                          to_string(full_rows + 1) + ") tbl(i)"));
 	const string query = "SELECT group_id, sum(value) AS value_sum "
 	                     "FROM jit_generated_run_tail GROUP BY group_id";
 
@@ -2536,7 +2546,7 @@ TEST_CASE("JIT generated grouped runs hand a one-row final chunk to the generic 
 			}
 		}
 	}
-	REQUIRE(generated_rows == 6144);
+	REQUIRE(generated_rows == full_rows);
 	REQUIRE(shape_miss_rows == 1);
 	REQUIRE(final_combine_required);
 }
@@ -3777,7 +3787,7 @@ TEST_CASE("JIT perfect hash keeps payload and group vector shapes independent", 
 	auto db_path = TestCreatePath("jit_perfect_hash_independent_vector_shapes.db");
 	TestDeleteFile(db_path);
 	TestDeleteFile(db_path + ".wal");
-	REQUIRE_NO_FAIL(con.Query("ATTACH " + SQLString(db_path) + " AS shape_test (ROW_GROUP_SIZE 2048)"));
+	REQUIRE_NO_FAIL(con.Query("ATTACH " + SQLString(db_path) + " AS shape_test (" + OneVectorRowGroups() + ")"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE shape_test.payload AS "
 	                          "SELECT CASE i % 3 WHEN 0 THEN 'A' WHEN 1 THEN 'N' ELSE 'R' END AS group_flag, "
 	                          "       CASE i % 2 WHEN 0 THEN 'F' ELSE 'O' END AS group_status, "
