@@ -4,6 +4,13 @@ project(JitMetalExtension)
 
 if(APPLE)
   enable_language(OBJCXX)
+  # metal_backend.mm is C++ compiled into DuckDB, so it takes DuckDB's C++
+  # flags: their definitions, such as STANDARD_VECTOR_SIZE, set the sizes and
+  # layouts of the types it shares with the rest of DuckDB
+  set(CMAKE_OBJCXX_FLAGS "${CMAKE_CXX_FLAGS}")
+  foreach(config DEBUG RELEASE RELWITHDEBINFO MINSIZEREL)
+    set(CMAKE_OBJCXX_FLAGS_${config} "${CMAKE_CXX_FLAGS_${config}}")
+  endforeach()
 
   include_directories(include)
 
