@@ -258,13 +258,17 @@ static void SljitTryUseDenseHashAggregateSink(SljitNativeAggregateUpdatePlan &pl
 	                                            min_values[group.input_index], max_values[group.input_index], domain)) {
 		return;
 	}
-	// a perfect hash aggregate stores key v at v - minimum + 1, and NULL at 0
+	// a perfect hash aggregate stores key v at v - minimum + 1, and NULL at 0: the domain's keys and NULL take slots
+	// the memory budget bounds, which a wider domain (up to 2^64 keys) would overflow
+	const auto slot_bytes = AlignValue(aggregate.primitive_update_state_size) + 2 * sizeof(bool);
+	if (domain.max_key - domain.min_key >= SLJIT_DENSE_AGGREGATE_MEMORY_BUDGET / slot_bytes) {
+		return;
+	}
 	idx_t bits = 0;
 	for (auto range = domain.max_key - domain.min_key + 2; range > 0; range >>= 1) {
 		bits++;
 	}
 	const auto slots = idx_t(1) << bits;
-	const auto slot_bytes = AlignValue(aggregate.primitive_update_state_size) + 2 * sizeof(bool);
 	if (estimated_input_count < 2 * slots || slots * slot_bytes > SLJIT_DENSE_AGGREGATE_MEMORY_BUDGET) {
 		return;
 	}

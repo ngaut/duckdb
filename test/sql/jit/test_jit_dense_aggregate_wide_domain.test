@@ -1,0 +1,26 @@
+# name: test/sql/jit/test_jit_dense_aggregate_wide_domain.test
+# description: A counted UBIGINT key whose statistics span nearly the whole 64-bit range keeps DuckDB's hash table: its domain fits no perfect hash table
+# group: [jit]
+
+require jit_sljit
+
+statement ok
+SET threads=4
+
+statement ok
+CREATE TABLE u AS
+SELECT CASE i % 19 WHEN 0 THEN 18446744073709551615::UBIGINT WHEN 1 THEN 9223372036854775808::UBIGINT
+            ELSE (2000006 + i % 1000)::UBIGINT END AS k, i % 7 AS f
+FROM range(500000) t(i)
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+query II
+SELECT count(*), sum(c) FROM (SELECT k, count(*) AS c FROM u WHERE f < 5 GROUP BY k)
+----
+1002	357144
+
+endloop
