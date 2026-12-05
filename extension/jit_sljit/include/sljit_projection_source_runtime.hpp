@@ -487,11 +487,36 @@ static bool SljitProjectionIsSingleSourceReferenceLike(const SljitNativeRegionEx
 	       plan.return_type == plan.expression_tree->return_type;
 }
 
+//! Whether a projection passes one source column through as it is, and which: a reference, or a typed tree whose root
+//! is a reference of the tree's type, all of whose sources (and input slots) are that column
 static bool SljitTryGetSingleSourceReferenceProjectionIndex(const SljitExecutableRegionExpression &source,
                                                             idx_t &source_index) {
-	SljitExecutableRegionExpression remapped_expr;
-	return SljitTryBuildSingleSourceProjectionExpression(source, remapped_expr, source_index) &&
-	       SljitProjectionIsSingleSourceReferenceLike(remapped_expr.plan);
+	auto &plan = source.plan;
+	auto &tree_sources = plan.expression_tree_source_indices;
+	switch (plan.kind) {
+	case SljitNativeRegionExpressionKind::REFERENCE:
+		source_index = plan.source_index;
+		break;
+	case SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE:
+		if (!plan.expression_tree || plan.expression_tree->kind != ExecutionExpressionIRKind::REFERENCE ||
+		    plan.expression_tree->ref_index != 0 || tree_sources.size() != 1 ||
+		    plan.return_type != plan.expression_tree->return_type) {
+			return false;
+		}
+		source_index = tree_sources[0];
+		break;
+	default:
+		return false;
+	}
+	for (auto tree_source : tree_sources) {
+		if (tree_source != source_index) {
+			return false;
+		}
+	}
+	if (!source.input_source_indices.empty()) {
+		return source.input_source_indices.size() == 1 && source.input_source_indices[0] == source_index;
+	}
+	return source_index != DConstants::INVALID_INDEX;
 }
 
 } // namespace duckdb
