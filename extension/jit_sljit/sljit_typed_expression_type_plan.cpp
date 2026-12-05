@@ -44,6 +44,21 @@ bool SljitTypedExpressionTreeIsInt64Node(const ExecutionExpressionIR &node) {
 	return node.return_type.IsIntegral() && node.physical_type == PhysicalType::INT64;
 }
 
+bool SljitTypedExpressionTreeIsTemporalInt64Node(const ExecutionExpressionIR &node) {
+	switch (node.return_type.id()) {
+	case LogicalTypeId::TIMESTAMP:
+	case LogicalTypeId::TIMESTAMP_SEC:
+	case LogicalTypeId::TIMESTAMP_MS:
+	case LogicalTypeId::TIMESTAMP_NS:
+	case LogicalTypeId::TIMESTAMP_TZ:
+	case LogicalTypeId::TIME:
+	case LogicalTypeId::TIME_NS:
+		return node.physical_type == PhysicalType::INT64;
+	default:
+		return false;
+	}
+}
+
 bool SljitTypedExpressionTreeIsDecimal64Node(const ExecutionExpressionIR &node) {
 	return node.return_type.id() == LogicalTypeId::DECIMAL && node.physical_type == PhysicalType::INT64;
 }
@@ -180,7 +195,8 @@ bool SljitTypedExpressionTreeIsValueNode(const ExecutionExpressionIR &node) {
 	       SljitTypedExpressionTreeIsBoolNode(node) || SljitTypedExpressionTreeIsDecimal64Node(node) ||
 	       SljitTypedExpressionTreeIsUInt8Node(node) || SljitTypedExpressionTreeIsUInt16Node(node) ||
 	       SljitTypedExpressionTreeIsUInt32Node(node) || SljitTypedExpressionTreeIsUInt64Node(node) ||
-	       SljitTypedExpressionTreeIsNarrowDecimal128Node(node) || SljitTypedExpressionTreeIsDoubleNode(node);
+	       SljitTypedExpressionTreeIsNarrowDecimal128Node(node) || SljitTypedExpressionTreeIsDoubleNode(node) ||
+	       SljitTypedExpressionTreeIsTemporalInt64Node(node);
 }
 
 bool SljitTypedExpressionTreeIsIntegralValueNode(const ExecutionExpressionIR &node) {
@@ -205,7 +221,13 @@ bool SljitTypedExpressionTreeSameValueKind(const ExecutionExpressionIR &left, co
 	       (SljitTypedExpressionTreeIsDecimal64Node(left) && SljitTypedExpressionTreeIsDecimal64Node(right)) ||
 	       (SljitTypedExpressionTreeIsNarrowDecimal128Node(left) &&
 	        SljitTypedExpressionTreeIsNarrowDecimal128Node(right)) ||
-	       (SljitTypedExpressionTreeIsDoubleNode(left) && SljitTypedExpressionTreeIsDoubleNode(right));
+	       (SljitTypedExpressionTreeIsDoubleNode(left) && SljitTypedExpressionTreeIsDoubleNode(right)) ||
+	       SljitTypedExpressionTreeSameTemporalKind(left, right);
+}
+
+bool SljitTypedExpressionTreeSameTemporalKind(const ExecutionExpressionIR &left, const ExecutionExpressionIR &right) {
+	return SljitTypedExpressionTreeIsTemporalInt64Node(left) && SljitTypedExpressionTreeIsTemporalInt64Node(right) &&
+	       left.return_type == right.return_type;
 }
 
 static bool TryGetSljitTypedExpressionTreeIntegerKind(const ExecutionExpressionIR &node, SljitNativeIntegerKind &kind) {
@@ -243,7 +265,7 @@ static bool TryGetSljitTypedExpressionTreeIntegerKind(const ExecutionExpressionI
 	}
 	// a DOUBLE's bits load, move and store as one machine word
 	if (SljitTypedExpressionTreeIsInt64Node(node) || SljitTypedExpressionTreeIsNarrowDecimal128Node(node) ||
-	    SljitTypedExpressionTreeIsDoubleNode(node)) {
+	    SljitTypedExpressionTreeIsDoubleNode(node) || SljitTypedExpressionTreeIsTemporalInt64Node(node)) {
 		kind = SljitNativeIntegerKind::INT64;
 		return true;
 	}

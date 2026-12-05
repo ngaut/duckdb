@@ -183,7 +183,7 @@ bool SljitTypedExpressionTreeReadsTable(const ExecutionExpressionIR &node) {
 	}
 	auto &column = *node.children[0];
 	return (SljitTypedExpressionTreeIsInt32Node(node) || SljitTypedExpressionTreeIsInt64Node(node) ||
-	        SljitTypedExpressionTreeIsDoubleNode(node)) &&
+	        SljitTypedExpressionTreeIsDoubleNode(node) || SljitTypedExpressionTreeIsTemporalInt64Node(node)) &&
 	       column.kind == ExecutionExpressionIRKind::REFERENCE &&
 	       (SljitTypedExpressionTreeIsInt32Node(column) || SljitTypedExpressionTreeIsInt64Node(column)) &&
 	       SljitTypedExpressionTreeIsSupported(column);
@@ -370,7 +370,8 @@ bool SljitTypedExpressionTreeIsSupported(const ExecutionExpressionIR &node) {
 		}
 		if (SljitTypedExpressionTreeComparisonSupported(node.binary_op)) {
 			return SljitTypedExpressionTreeIsBoolNode(node) &&
-			       SljitTypedExpressionTreeSameArithmeticKind(*node.left, *node.right) &&
+			       (SljitTypedExpressionTreeSameArithmeticKind(*node.left, *node.right) ||
+			        SljitTypedExpressionTreeSameTemporalKind(*node.left, *node.right)) &&
 			       SljitTypedExpressionTreeDecimalBinaryHasRawSemantics(node) &&
 			       SljitTypedExpressionTreeIsSupported(*node.left) && SljitTypedExpressionTreeIsSupported(*node.right);
 		}

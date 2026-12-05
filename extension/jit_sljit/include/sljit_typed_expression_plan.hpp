@@ -39,6 +39,9 @@ struct SljitTypedExpressionTreePlan {
 bool SljitExpressionTreeBinaryOpSupported(ExecutionExpressionBinaryOp op);
 bool SljitTypedExpressionTreeComparisonSupported(ExecutionExpressionBinaryOp op);
 bool SljitTypedExpressionTreeIsInt64Node(const ExecutionExpressionIR &node);
+//! A TIMESTAMP or TIME of any precision or zone: it stores a signed 64-bit integer that orders and compares as its
+//! value, and a tree only reads, compares, selects and stores it (no arithmetic or cast produces or consumes one)
+bool SljitTypedExpressionTreeIsTemporalInt64Node(const ExecutionExpressionIR &node);
 bool SljitTypedExpressionTreeIsDecimal64Node(const ExecutionExpressionIR &node);
 //! The widest DECIMAL whose every raw value is exact as a double (10^15 - 1 < 2^53)
 static constexpr uint8_t SLJIT_EXACT_DOUBLE_DECIMAL_WIDTH = 15;
@@ -65,6 +68,7 @@ bool SljitTypedExpressionTreeIsNarrowSignedReference(const ExecutionExpressionIR
 bool SljitTypedExpressionTreeIsNarrowSourceWideningCast(const ExecutionExpressionIR &node);
 bool SljitTypedExpressionTreeSameIntegerKind(const ExecutionExpressionIR &left, const ExecutionExpressionIR &right);
 bool SljitTypedExpressionTreeSameValueKind(const ExecutionExpressionIR &left, const ExecutionExpressionIR &right);
+bool SljitTypedExpressionTreeSameTemporalKind(const ExecutionExpressionIR &left, const ExecutionExpressionIR &right);
 bool TryReadSljitTypedExpressionTreeStringPrefixConstant(const ExecutionExpressionIR &node, idx_t &source_index,
                                                          string &prefix);
 bool TryReadSljitTypedExpressionTreeStringCompareConstant(const ExecutionExpressionIR &node, idx_t &source_index,

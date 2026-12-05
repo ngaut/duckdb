@@ -1,0 +1,125 @@
+# name: test/sql/jit/test_jit_timestamp_values.test
+# description: TIMESTAMP and TIME values are signed 64-bit integers the generated code reads, compares, selects and stores, and a function of a DATE with a TIMESTAMP result reads its values from a table
+# group: [jit]
+
+# No arithmetic or cast produces or consumes one in generated code: DuckDB evaluates CAST(DATE AS TIMESTAMP), whose
+# value is no widened day count. A hash aggregate whose generated key projection finds no group runs keeps the
+# projection generated and hands its batches to DuckDB's sink.
+
+require jit_sljit
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_event_log_size=10000
+
+statement ok
+SET jit_dump_ir=true
+
+statement ok
+SET jit_trace_runtime=true
+
+statement ok
+CREATE TABLE t AS
+SELECT i % 17 AS g,
+       CASE WHEN i % 11 = 0 THEN NULL ELSE DATE '1992-01-01' + ((i * 7919) % 2600)::INTEGER END AS d,
+       CASE WHEN i % 13 = 0 THEN NULL
+            WHEN i = 5 THEN 'infinity'::TIMESTAMP
+            WHEN i = 6 THEN '-infinity'::TIMESTAMP
+            ELSE TIMESTAMP '1995-06-01 12:00:00' + INTERVAL (((i * 104729) % 100000000) - 50000000) SECOND END AS ts,
+       TIMESTAMP '1995-06-01 12:00:00' + INTERVAL (((i * 7) % 1000000) - 500000) SECOND AS ts2,
+       TIME '00:00:00' + INTERVAL ((i * 31) % 86400) SECOND AS tm,
+       ((i * 17) % 1000)::DECIMAL(9, 2) AS price
+FROM range(300000) t(i)
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE TEMP TABLE month_groups_{policy} AS
+SELECT date_trunc('month', d), count(*), sum(price) FROM t GROUP BY ALL
+
+statement ok
+CREATE TEMP TABLE month_filter_{policy} AS
+SELECT g, count(*), sum(price) FROM t WHERE date_trunc('month', d) >= TIMESTAMP '1996-03-01' GROUP BY g
+
+statement ok
+CREATE TEMP TABLE compare_{policy} AS
+SELECT g, count(*), sum(price) FROM t WHERE ts < ts2 AND tm >= TIME '06:00:00' GROUP BY g
+
+statement ok
+CREATE TEMP TABLE infinite_{policy} AS
+SELECT g, count(*) FILTER (WHERE ts > TIMESTAMP '2000-01-01'), count(*) FILTER (WHERE ts <= TIMESTAMP '1990-01-01')
+FROM t GROUP BY g
+
+statement ok
+CREATE TEMP TABLE select_{policy} AS
+SELECT g, max(CASE WHEN price > 500 THEN ts ELSE ts2 END), min(coalesce(ts, ts2)), count(ts IS NULL OR NULL) FROM t
+GROUP BY g
+
+statement ok
+CREATE TEMP TABLE cast_{policy} AS SELECT g, count(*) FROM t WHERE d::TIMESTAMP < ts2 GROUP BY g
+
+endloop
+
+foreach result month_groups month_filter compare infinite select cast
+
+query I
+SELECT count(*) FROM ((SELECT * FROM {result}_off EXCEPT ALL SELECT * FROM {result}_auto)
+                      UNION ALL (SELECT * FROM {result}_auto EXCEPT ALL SELECT * FROM {result}_off))
+----
+0
+
+endloop
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE status = 'compiled' AND ir LIKE '%tabulated:TIMESTAMP[date_trunc(''month'', d)]@table%'
+----
+true
+
+# a generated date_trunc projection feeding a hash aggregate without group runs stays generated
+statement ok
+SET threads=1
+
+statement ok
+CREATE TABLE dates AS
+SELECT DATE '1992-01-01' + ((i * 7919) % 2600)::INTEGER AS d, ((i * 17) % 1000)::DECIMAL(9, 2) AS price
+FROM range(300000) t(i)
+
+statement ok
+SET jit_policy='off'
+
+statement ok
+CREATE TEMP TABLE dates_off AS SELECT date_trunc('month', d), count(*), sum(price) FROM dates GROUP BY ALL
+
+statement ok
+SET jit_policy='auto'
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+CREATE TEMP TABLE dates_auto AS SELECT date_trunc('month', d), count(*), sum(price) FROM dates GROUP BY ALL
+
+query I
+SELECT count(*) FROM ((SELECT * FROM dates_off EXCEPT ALL SELECT * FROM dates_auto)
+                      UNION ALL (SELECT * FROM dates_auto EXCEPT ALL SELECT * FROM dates_off))
+----
+0
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%no_group_runs_native_pipeline=%'
+  AND jit_runtime_path_counts NOT LIKE '%source.native_continuation=%'
+----
+true

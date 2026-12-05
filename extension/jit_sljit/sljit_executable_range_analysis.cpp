@@ -230,7 +230,7 @@ bool SljitExecutableExpressionTreeRange(const ExecutionExpressionIR &node, const
 	}
 }
 
-bool SljitExecutableRangeValue(const LogicalType &type, const hugeint_t &input, Value &result) {
+static bool SljitExecutableRangeNumericValue(const LogicalType &type, const hugeint_t &input, Value &result) {
 	if (type.id() == LogicalTypeId::DATE) {
 		int32_t value;
 		if (!Hugeint::TryCast(input, value)) {
@@ -288,6 +288,10 @@ bool SljitExecutableRangeValue(const LogicalType &type, const hugeint_t &input, 
 	default:
 		return false;
 	}
+}
+
+bool SljitExecutableRangeValue(const LogicalType &type, const hugeint_t &input, Value &result) {
+	return SljitExecutableRangeNumericValue(type, input, result) && result.type() == type;
 }
 
 } // namespace duckdb
