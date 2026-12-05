@@ -379,17 +379,28 @@ public:
 	struct DeferredVector {
 		optional_ptr<RowGroup> row_group;
 		idx_t vector_index = 0;
+		//! The rows of the vector in storage
+		idx_t vector_count = 0;
+		//! The rows of the chunk the scan returned: the vector's rows, or the ones `rows` selects
 		idx_t count = 0;
+		//! The vector's rows the scan's own filters and deletes kept, when it kept fewer than all
+		SelectionVector rows;
+		bool selects_rows = false;
+		//! The vector's rows a consumer reads: its selection of the chunk's rows through `rows`
+		SelectionVector read_rows;
 		vector<idx_t> columns;
 	} deferred;
 	//! Receives the selected rows of the deferred columns before they move to the rows' positions
 	DataChunk deferred_selection;
 	//! Per column: whether reading only a consumer's selected rows costs less than reading the vector whole. The
-	//! cost depends on the column's encoding, so the first reads time both ways in turn
+	//! cost depends on the column's encoding, so the first reads time both ways in turn. A column whose whole read
+	//! comes out as a dictionary is no longer deferred: its consumers work per dictionary entry rather than per row,
+	//! which no read of single rows keeps
 	struct DeferredColumnReads {
 		idx_t timed = 0;
 		int64_t selected_nanos = 0;
 		int64_t whole_nanos = 0;
+		bool reads_dictionary = false;
 
 		static constexpr idx_t TIMED_READS = 16;
 

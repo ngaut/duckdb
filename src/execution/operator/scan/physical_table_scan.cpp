@@ -87,9 +87,9 @@ BuildTableScanExecutionSourceConfig(const PhysicalTableScan &op, optional_ptr<Ta
 	}
 	if (open_request.UsesStaticPruningOnly()) {
 		result.filter_execution_mode = TableFilterExecutionMode::PRUNE_ONLY;
-		if (result.return_source_contract_input) {
-			result.deferred_columns = open_request.deferrable_source_columns;
-		}
+	}
+	if (open_request.FiltersAfterScan() && result.return_source_contract_input) {
+		result.deferred_columns = open_request.deferrable_source_columns;
 	}
 	if (!result.use_source_contract || !result.filters || !open_request.table_filter_kernel_provider ||
 	    !op.table_filters || open_request.scan_filter_mode != ExecutionRegionScanFilterMode::ALL) {

@@ -57,11 +57,7 @@ public:
 		    [&](const SljitExecutableNativeContinuation &plan) { return executor.HandsOverToNative(input, plan); },
 		    [&]() { return executor.PendingHandover(); },
 		    [&]() { return SljitChunkStepResult(executor.FlushChunks(), result) == SinkResultType::FINISHED; },
-		    [&]() {
-			    if (proof.deferred_columns) {
-				    proof.deferred_columns->ReadAll(input);
-			    }
-		    });
+		    proof.deferred_columns);
 	}
 
 	bool TimesSourceChunks() const override {

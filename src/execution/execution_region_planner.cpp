@@ -491,7 +491,7 @@ static void AccumulateExecutionRegionOpenRequest(ExecutionRegionPlan &plan, cons
 		plan_contract.source_contract_input_types =
 		    native_fused_source_owner ? lowering_plan.SourceContractInputTypes() : vector<LogicalType>();
 		plan_contract.deferrable_source_columns =
-		    plan_contract.UsesStaticPruningOnly() && plan_contract.UsesSourceContractInputLayout()
+		    plan_contract.FiltersAfterScan() && plan_contract.UsesSourceContractInputLayout()
 		        ? lowering_plan.DeferrableSourceColumns()
 		        : vector<idx_t>();
 		plan_contract.read_source_columns = table_scan_contract.read_columns;

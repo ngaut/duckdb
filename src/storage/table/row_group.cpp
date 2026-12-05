@@ -1102,17 +1102,30 @@ bool RowGroup::ReadsProbedRowsOnly(const vector<StorageIndex> &column_ids, const
 	return true;
 }
 
-//! Whether the scan leaves a column of a vector it reads whole to its consumer: a plain fixed-width column without
-//! updates, which merge by their position in the vector
+//! Whether the scan leaves a column of a vector it reads whole to its consumer: a plain fixed-width or string column
+//! without updates, which merge by their position in the vector
 static bool DefersColumn(CollectionScanState &state, idx_t column_idx, ColumnData &column, const Vector &result) {
 	auto &deferred_columns = state.GetOptions().deferred_columns;
 	if (column_idx >= deferred_columns.size() || !deferred_columns[column_idx]) {
 		return false;
 	}
+	if (column_idx < state.deferred_reads.size() && state.deferred_reads[column_idx].reads_dictionary) {
+		return false;
+	}
 	auto &storage_index = state.GetColumnIds()[column_idx];
+	const auto type = result.GetType().InternalType();
 	return !storage_index.IsRowIdColumn() && !storage_index.IsRowNumberColumn() && !storage_index.IsPushdownExtract() &&
-	       storage_index.ChildIndexCount() == 0 && TypeIsConstantSize(result.GetType().InternalType()) &&
+	       storage_index.ChildIndexCount() == 0 && (TypeIsConstantSize(type) || type == PhysicalType::VARCHAR) &&
 	       !column.HasUpdates();
+}
+
+//! Leaves a column of the chunk's `count` rows unread for its consumer. An unread string column holds empty strings, so
+//! the chunk stays a valid chunk
+static void DeferColumn(CollectionScanState &state, idx_t column_idx, Vector &result, idx_t count) {
+	state.deferred.columns.push_back(column_idx);
+	if (result.GetType().InternalType() == PhysicalType::VARCHAR) {
+		memset(FlatVector::GetDataMutable(result), 0, count * sizeof(string_t));
+	}
 }
 
 void RowGroup::SkipDeferredColumns(CollectionScanState &state) {
@@ -1120,7 +1133,7 @@ void RowGroup::SkipDeferredColumns(CollectionScanState &state) {
 	D_ASSERT(deferred.row_group.get() == this);
 	const auto &column_ids = state.GetColumnIds();
 	for (auto col : deferred.columns) {
-		GetColumn(column_ids[col]).Skip(state.column_scans[col], deferred.count);
+		GetColumn(column_ids[col]).Skip(state.column_scans[col], deferred.vector_count);
 	}
 	deferred.row_group = nullptr;
 	deferred.columns.clear();
@@ -1134,10 +1147,12 @@ static void ScatterSelectedValues(const UnifiedVectorFormat &format, data_ptr_t 
 	}
 }
 
-//! Moves each selected row's value of a column, read densely, to the row's position
+//! Moves each selected row's value of a column, read densely, to the row's position. A string keeps its bytes where
+//! the dense read put them, in a heap the target shares
 static void ScatterSelectedRows(Vector &selected, Vector &target, const SelectionVector &sel, idx_t count) {
 	UnifiedVectorFormat format;
 	selected.ToUnifiedFormat(format);
+	target.AddHeapReference(selected);
 	auto target_data = FlatVector::GetDataMutable(target);
 	switch (GetTypeIdSize(target.GetType().InternalType())) {
 	case 1:
@@ -1175,23 +1190,47 @@ void RowGroup::ReadDeferredColumns(CollectionScanState &state, TransactionData t
 	D_ASSERT(deferred.row_group.get() == this);
 	D_ASSERT(chunk.size() == deferred.count);
 	const auto &column_ids = state.GetColumnIds();
-	// at most half of the rows can cost less read one by one than decoded with the whole vector
+	// at most half of the rows can cost less read one by one than decoded with the chunk's rows
 	const bool few_selected = sel && 2 * count <= deferred.count;
+	// the vector's rows the consumer reads: its rows of the chunk, through the scan's own selection when it kept fewer
+	SelectionVector vector_rows;
+	state.deferred_reads.resize(chunk.ColumnCount());
 	if (few_selected) {
 		if (state.deferred_selection.ColumnCount() == 0) {
 			auto deferrable = state.GetOptions().deferred_columns;
 			deferrable.resize(chunk.ColumnCount(), false);
 			state.deferred_selection.Initialize(Allocator::DefaultAllocator(), chunk.GetTypes(), deferrable);
-			state.deferred_reads.resize(chunk.ColumnCount());
 		}
 		state.deferred_selection.Reset();
+		if (deferred.selects_rows) {
+			if (!deferred.read_rows.IsSet()) {
+				deferred.read_rows.Initialize(STANDARD_VECTOR_SIZE);
+			}
+			for (idx_t i = 0; i < count; i++) {
+				deferred.read_rows.set_index(i, deferred.rows.get_index(sel->get_index(i)));
+			}
+			vector_rows.Initialize(deferred.read_rows);
+		} else {
+			vector_rows.Initialize(*sel);
+		}
 	}
+	auto read_chunk_rows = [&](idx_t col, ColumnData &col_data, ColumnScanState &column_scan, Vector &target) {
+		if (deferred.selects_rows) {
+			SelectionVector rows(deferred.rows);
+			col_data.Select(transaction, deferred.vector_index, column_scan, target, rows, deferred.count);
+		} else {
+			col_data.Scan(transaction, deferred.vector_index, column_scan, target, deferred.vector_count);
+		}
+		if (target.GetVectorType() == VectorType::DICTIONARY_VECTOR) {
+			state.deferred_reads[col].reads_dictionary = true;
+		}
+	};
 	for (auto col : deferred.columns) {
 		auto &col_data = GetColumn(column_ids[col]);
 		auto &column_scan = state.column_scans[col];
 		auto &target = chunk.data[col];
 		if (!few_selected) {
-			col_data.Scan(transaction, deferred.vector_index, column_scan, target, deferred.count);
+			read_chunk_rows(col, col_data, column_scan, target);
 			continue;
 		}
 		auto &reads = state.deferred_reads[col];
@@ -1200,11 +1239,11 @@ void RowGroup::ReadDeferredColumns(CollectionScanState &state, TransactionData t
 		const auto start = timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
 		if (reads_selected) {
 			auto &selected = state.deferred_selection.data[col];
-			SelectionVector rows(*sel);
+			SelectionVector rows(vector_rows);
 			col_data.Select(transaction, deferred.vector_index, column_scan, selected, rows, count);
 			ScatterSelectedRows(selected, target, *sel, count);
 		} else {
-			col_data.Scan(transaction, deferred.vector_index, column_scan, target, deferred.count);
+			read_chunk_rows(col, col_data, column_scan, target);
 		}
 		if (timed) {
 			const auto nanos =
@@ -1278,7 +1317,7 @@ void RowGroup::ProcessPreparedScan(ScanOptions options, CollectionScanState &sta
 				auto &column_scan = state.column_scans[i];
 				column_scan.update_scan_type = options.update_type;
 				if (!reads_probed_rows && !has_sample_selection && DefersColumn(state, i, col_data, result.data[i])) {
-					state.deferred.columns.push_back(i);
+					DeferColumn(state, i, result.data[i], max_count);
 				} else if (!reads_probed_rows) {
 					// pass max_count explicitly, concurrent inserts can grow the column past the count captured at
 					// scan init
@@ -1306,7 +1345,9 @@ void RowGroup::ProcessPreparedScan(ScanOptions options, CollectionScanState &sta
 		if (!state.deferred.columns.empty()) {
 			state.deferred.row_group = this;
 			state.deferred.vector_index = state.vector_index;
+			state.deferred.vector_count = max_count;
 			state.deferred.count = max_count;
+			state.deferred.selects_rows = false;
 		}
 	} else {
 		// partial scan: we have deletions or table filters
@@ -1437,7 +1478,9 @@ void RowGroup::ProcessPreparedScan(ScanOptions options, CollectionScanState &sta
 			auto &column = column_ids[i];
 			auto &col_data = GetColumn(column);
 			state.column_scans[i].update_scan_type = options.update_type;
-			if (selection_is_identity) {
+			if (DefersColumn(state, i, col_data, result.data[i])) {
+				DeferColumn(state, i, result.data[i], approved_tuple_count);
+			} else if (selection_is_identity) {
 				col_data.Scan(transaction, state.vector_index, state.column_scans[i], result.data[i], max_count);
 			} else {
 				col_data.Select(transaction, state.vector_index, state.column_scans[i], result.data[i], sel,
@@ -1445,6 +1488,23 @@ void RowGroup::ProcessPreparedScan(ScanOptions options, CollectionScanState &sta
 			}
 		}
 		filter_info.EndFilter(filter_state);
+		if (!state.deferred.columns.empty()) {
+			auto &deferred = state.deferred;
+			deferred.row_group = this;
+			deferred.vector_index = state.vector_index;
+			deferred.vector_count = max_count;
+			deferred.count = approved_tuple_count;
+			deferred.selects_rows = !selection_is_identity;
+			if (deferred.selects_rows) {
+				// the filters' selection lives in buffers the next vector's filters reuse
+				if (!deferred.rows.IsSet()) {
+					deferred.rows.Initialize(STANDARD_VECTOR_SIZE);
+				}
+				for (idx_t row = 0; row < approved_tuple_count; row++) {
+					deferred.rows.set_index(row, sel.get_index(row));
+				}
+			}
+		}
 
 		D_ASSERT(approved_tuple_count > 0);
 		count = approved_tuple_count;

@@ -5,7 +5,7 @@
 # Every way a chunk can reach a consumer must read the deferred columns first: the source filter's kept rows (a few
 # read one by one, most read whole), zone maps that prove the filter, chunks the source or the step batches, DuckDB's
 # operators after a hand-over, grouping on a deferred column, projections, NULLs, updated columns and rows only the
-# transaction sees.
+# transaction sees. Long strings, distinct or repeating, defer like fixed-width columns, also behind a join's filter.
 
 require jit_sljit
 
@@ -26,8 +26,13 @@ SELECT i AS id,
        CASE WHEN i % 13 = 0 THEN NULL ELSE i % 1009 END AS nullable,
        (i % 11)::INTEGER AS g,
        CASE i % 3 WHEN 0 THEN 'AIR' WHEN 1 THEN 'MAIL' ELSE 'SHIP' END AS mode,
-       (i // 200000)::INTEGER AS block
+       (i // 200000)::INTEGER AS block,
+       CASE WHEN i % 17 = 0 THEN NULL ELSE 'note-' || md5(i::VARCHAR) END AS note,
+       'category-' || (i % 50)::VARCHAR || '-with-a-long-suffix' AS cat
 FROM range(1200000) t(i)
+
+statement ok
+CREATE TABLE dim AS SELECT g, 'label-of-group-' || g::VARCHAR AS label FROM range(0, 11, 2) t(g)
 
 # A narrowed vector the scan copies into a chunk of its own, then the table's last vector, short of a full one but
 # passed whole with its deferred column: the step batches both
@@ -81,6 +86,16 @@ statement ok
 CREATE MACRO deferred_p() AS TABLE
 SELECT id, t64 + g AS w, nullable, mode FROM facts WHERE day = 17 AND amount < 400
 
+statement ok
+CREATE MACRO deferred_s() AS TABLE
+SELECT 'payload' AS q, g::VARCHAR AS k, max(note) AS a, min(cat) AS b, count(note) AS c FROM facts WHERE amount < 100 GROUP BY g
+UNION ALL
+SELECT 'key', cat, max(note), min(note), count(*) FROM facts WHERE amount < 120 GROUP BY cat
+UNION ALL
+SELECT 'join', label, max(note), min(cat), count(note) FROM facts JOIN dim USING (g) WHERE amount < 300 GROUP BY label
+UNION ALL
+SELECT 'rows', id::VARCHAR, note, cat, t64 FROM facts WHERE day = 33 AND amount < 500
+
 foreach legs true false
 
 statement ok
@@ -108,7 +123,16 @@ CREATE OR REPLACE TEMP TABLE p_{policy} AS FROM deferred_p()
 statement ok
 CREATE OR REPLACE TEMP TABLE t_{policy} AS FROM deferred_t()
 
+statement ok
+CREATE OR REPLACE TEMP TABLE s_{policy} AS FROM deferred_s()
+
 endloop
+
+query I
+SELECT count(*) FROM ((SELECT * FROM s_off EXCEPT ALL SELECT * FROM s_auto)
+                      UNION ALL (SELECT * FROM s_auto EXCEPT ALL SELECT * FROM s_off))
+----
+0
 
 query I
 SELECT count(*) FROM (SELECT * FROM t_off EXCEPT ALL SELECT * FROM t_auto)
@@ -145,11 +169,15 @@ statement ok
 UPDATE facts SET t64 = -t64, id = id + 1 WHERE id % 1000 = 5
 
 statement ok
+UPDATE facts SET note = 'updated-' || note WHERE id % 1000 = 7
+
+statement ok
 DELETE FROM facts WHERE id BETWEEN 600000 AND 600100
 
 statement ok
 INSERT INTO facts SELECT 2000000 + i, (i % 730)::INTEGER, (i % 1000)::INTEGER, 1, 2, i, 3, 0.5, 1.25,
-                         DATE '2001-01-01', NULL, (i % 11)::INTEGER, 'AIR', 9 FROM range(50000) t(i)
+                         DATE '2001-01-01', NULL, (i % 11)::INTEGER, 'AIR', 9, 'local-note-' || md5(i::VARCHAR),
+                         'local-category-' || (i % 7)::VARCHAR FROM range(50000) t(i)
 
 foreach threads 1 4
 
@@ -173,7 +201,16 @@ CREATE OR REPLACE TEMP TABLE p_{policy} AS FROM deferred_p()
 statement ok
 CREATE OR REPLACE TEMP TABLE t_{policy} AS FROM deferred_t()
 
+statement ok
+CREATE OR REPLACE TEMP TABLE s_{policy} AS FROM deferred_s()
+
 endloop
+
+query I
+SELECT count(*) FROM ((SELECT * FROM s_off EXCEPT ALL SELECT * FROM s_auto)
+                      UNION ALL (SELECT * FROM s_auto EXCEPT ALL SELECT * FROM s_off))
+----
+0
 
 query I
 SELECT count(*) FROM (SELECT * FROM t_off EXCEPT ALL SELECT * FROM t_auto)

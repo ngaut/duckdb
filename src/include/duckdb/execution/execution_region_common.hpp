@@ -343,6 +343,11 @@ struct ExecutionRegionOpenRequest {
 		return scan_filter_mode == ExecutionRegionScanFilterMode::DYNAMIC_FILTERS_WITH_STATIC_PRUNING;
 	}
 
+	//! Whether the region evaluates the table's static filters on the rows the scan returns
+	bool FiltersAfterScan() const {
+		return UsesStaticPruningOnly() || UsesDynamicFiltersWithStaticPruning();
+	}
+
 	bool UsesSourceContractInputLayout() const {
 		return UsesSourceContract() && !source_contract_input_types.empty();
 	}

@@ -92,8 +92,11 @@ public:
 		}
 	}
 
-	//! A chunk whose zone maps prove the source's filters for every row passes them unfiltered
-	DataChunk &Prepare(ExecutionRegionRuntime &runtime, DataChunk &input, bool source_filters_hold) {
+	//! A chunk whose zone maps prove the source's filters for every row passes them unfiltered. The columns the scan
+	//! deferred are read for the rows the source's filter keeps, as no source filter reads them, or whole before any
+	//! other op
+	DataChunk &Prepare(ExecutionRegionRuntime &runtime, DataChunk &input, bool source_filters_hold,
+	                   optional_ptr<ExecutionDeferredColumns> deferred_columns) {
 		const auto source_rows = input.size();
 		reference<DataChunk> current(input);
 		for (idx_t op_idx = 0; op_idx < ops.size(); op_idx++) {
@@ -105,6 +108,10 @@ public:
 				const auto count = current.get().size();
 				const auto selected =
 				    SljitSelectFilter(op, current.get(), selection, adapters[op_idx][0], nullptr, count, &runtime);
+				if (deferred_columns) {
+					deferred_columns->Read(current.get(), selected == count ? nullptr : &selection, selected);
+					deferred_columns = nullptr;
+				}
 				if (selected == count) {
 					continue;
 				}
@@ -120,10 +127,17 @@ public:
 				continue;
 			}
 			D_ASSERT(op.Kind() == SljitNativeRegionOpKind::PROJECTION);
+			if (deferred_columns) {
+				deferred_columns->ReadAll(current.get());
+				deferred_columns = nullptr;
+			}
 			auto &output = Output(runtime, op_idx);
 			output.Reset();
 			SljitExecuteProjection(runtime, *this, op_idx, op, current.get(), output);
 			current = output;
+		}
+		if (deferred_columns) {
+			deferred_columns->ReadAll(current.get());
 		}
 		if (runtime.TraceRuntime()) {
 			runtime.RecordJitRuntimePath("source.native_continuation", current.get().size());
@@ -218,11 +232,11 @@ public:
 	//! HANDS_OVER decides an unmeasured step on its first chunk; when it leaves the decision PENDING, PENDING_HANDOVER
 	//! reports the step's own decision before each later chunk. FLUSH sinks the rows the step holds before DuckDB's
 	//! operators take a chunk, and returns whether that finished the pipeline: the chunk then is not handed over.
-	//! READ_INPUT reads every column of a chunk that DuckDB's operators take, or that HANDS_OVER looks at
-	template <class HANDS_OVER, class PENDING_HANDOVER, class FLUSH, class READ_INPUT>
+	//! HANDS_OVER looks at every column of the chunk; DuckDB's operators get the columns the scan deferred read
+	template <class HANDS_OVER, class PENDING_HANDOVER, class FLUSH>
 	optional_ptr<DataChunk> ContinuesNatively(DataChunk &input, bool source_filters_hold, int64_t source_nanos,
 	                                          HANDS_OVER &&hands_over, PENDING_HANDOVER &&pending_handover,
-	                                          FLUSH &&flush, READ_INPUT &&read_input) {
+	                                          FLUSH &&flush, optional_ptr<ExecutionDeferredColumns> deferred_columns) {
 		if (!continuation) {
 			return nullptr;
 		}
@@ -235,7 +249,10 @@ public:
 					}
 				} else {
 					asked = true;
-					read_input();
+					if (deferred_columns) {
+						deferred_columns->ReadAll(input);
+						deferred_columns = nullptr;
+					}
 					handover = hands_over(continuation->Plan());
 				}
 			}
@@ -248,8 +265,7 @@ public:
 			case SljitNativeHandover::NATIVE:
 				break;
 			}
-			read_input();
-			return &continuation->Prepare(runtime, input, source_filters_hold);
+			return &continuation->Prepare(runtime, input, source_filters_hold, deferred_columns);
 		}
 		const bool native = TakesNativeMeasured(input.size(), source_filters_hold, source_nanos);
 		const bool hands_over_now = native && !previous_native;
@@ -260,8 +276,7 @@ public:
 		if (!native) {
 			return nullptr;
 		}
-		read_input();
-		return &continuation->Prepare(runtime, input, source_filters_hold);
+		return &continuation->Prepare(runtime, input, source_filters_hold, deferred_columns);
 	}
 
 private:
