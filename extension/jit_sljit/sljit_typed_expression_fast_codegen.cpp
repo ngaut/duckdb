@@ -367,19 +367,24 @@ static void EmitSljitTypedExpressionTreeFastCastReg(struct sljit_compiler *compi
 	}
 }
 
+//! Children after the first that cannot throw are evaluated whatever the ones before decided and fold in without a
+//! branch, which mispredicts on outcomes that vary at random; one that may throw runs only where it decides
+static bool SljitTypedExpressionTreeConjunctionFolds(const ExecutionExpressionIR &node) {
+	for (idx_t child_idx = 1; child_idx < node.children.size(); child_idx++) {
+		if (!SljitExpressionIRCannotThrow(*node.children[child_idx])) {
+			return false;
+		}
+	}
+	return true;
+}
+
 static void
 EmitSljitTypedExpressionTreeFastConjunctionReg(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
                                                idx_t &spill_index, vector<SljitArithmeticOverflowSite> &overflows,
                                                SljitTypedExpressionTreeFastIndexMode index_mode,
                                                const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists) {
 	const bool is_and = node.conjunction_op == ExecutionExpressionConjunctionOp::AND;
-	// Children after the first that cannot throw are evaluated whatever the ones before decided and fold in without a
-	// branch, which mispredicts on outcomes that vary at random; one that may throw runs only where it decides
-	bool folds = true;
-	for (idx_t child_idx = 1; child_idx < node.children.size(); child_idx++) {
-		folds = folds && SljitExpressionIRCannotThrow(*node.children[child_idx]);
-	}
-	if (folds) {
+	if (SljitTypedExpressionTreeConjunctionFolds(node)) {
 		const auto outcome_offset = NumericCast<sljit_sw>(spill_index++ * sizeof(sljit_sw));
 		EmitSljitTypedExpressionTreeFastValueRegInternal(compiler, *node.children[0], spill_index, overflows,
 		                                                 index_mode, data_hoists);
@@ -530,7 +535,7 @@ EmitSljitTypedExpressionTreeFastValueRegInternal(struct sljit_compiler *compiler
 		if (SljitTypedExpressionTreeReadsTable(node)) {
 			EmitSljitTypedExpressionTreeFastValueRegInternal(compiler, *node.children[0], spill_index, overflows,
 			                                                 index_mode, data_hoists);
-			EmitSljitLookupTableValue(compiler, *node.table, SLJIT_R2, overflows);
+			EmitSljitLookupTableValue(compiler, *node.table, SLJIT_R2);
 			return;
 		}
 		if (node.intrinsic == ExecutionExpressionIntrinsicKind::INTEGRAL_COMPRESS) {
@@ -892,7 +897,7 @@ static void EmitSljitTypedExpressionTreeNullableValueRegInternal(struct sljit_co
 		if (SljitTypedExpressionTreeReadsTable(node)) {
 			EmitSljitTypedExpressionTreeNullableValueRegInternal(compiler, *node.children[0], spill_index, overflows,
 			                                                     row, null_exits);
-			EmitSljitLookupTableValue(compiler, *node.table, SLJIT_R2, overflows);
+			EmitSljitLookupTableValue(compiler, *node.table, SLJIT_R2);
 			return;
 		}
 		if (node.intrinsic == ExecutionExpressionIntrinsicKind::DATE_YEAR) {
@@ -1070,6 +1075,23 @@ vector<sljit_jump *> EmitSljitTypedExpressionTreeJumps(struct sljit_compiler *co
 	}
 	auto outcome = EmitSljitTypedExpressionTreeNullableBool(compiler, node, spill_index, overflows, row, true, !when);
 	return std::move(when ? outcome.true_jumps : outcome.false_jumps);
+}
+
+bool SljitTypedExpressionTreeFoldsConjunction(const ExecutionExpressionIR &node) {
+	return node.kind == ExecutionExpressionIRKind::CONJUNCTION && node.children.size() > 1 &&
+	       SljitTypedExpressionTreeFastPathSupported(node) && SljitTypedExpressionTreeConjunctionFolds(node);
+}
+
+vector<sljit_jump *> EmitSljitTypedExpressionTreeFoldedJumps(struct sljit_compiler *compiler,
+                                                             const ExecutionExpressionIR &node, bool when,
+                                                             idx_t &spill_index,
+                                                             vector<SljitArithmeticOverflowSite> &overflows,
+                                                             const SljitTreeRowAccess &row) {
+	if (row.nullable || !SljitTypedExpressionTreeFoldsConjunction(node)) {
+		return EmitSljitTypedExpressionTreeJumps(compiler, node, when, spill_index, overflows, row);
+	}
+	EmitSljitTypedExpressionTreeFastConjunctionReg(compiler, node, spill_index, overflows, row.index_mode, row.hoists);
+	return {sljit_emit_cmp(compiler, when ? SLJIT_NOT_EQUAL : SLJIT_EQUAL, SLJIT_R2, 0, SLJIT_IMM, 0)};
 }
 
 void EmitSljitTypedExpressionTreeFastGuardReg(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,

@@ -315,7 +315,7 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 	local_size += NumericCast<sljit_sw>(sizeof(sljit_sw));
 	const auto guard_probe_offset = local_size;
 	if (guard_predicate) {
-		local_size += NumericCast<sljit_sw>(3 * sizeof(sljit_sw));
+		local_size += NumericCast<sljit_sw>(4 * sizeof(sljit_sw));
 	}
 	const auto hoists = data_hoists.empty() ? nullptr : &data_hoists;
 	// The loops that call no helper keep each payload's running sum in a frame register past the five every emitter
@@ -733,6 +733,24 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 	// a row's updates by the predicate's outcome in R2: the row count adds it, each sum its value masked by it
 	if (guard_predicate && row_accumulators.fits) {
 		loops.guard_probe_offset = guard_probe_offset;
+		// counting the outcome costs what branching on it does: a kernel that only counts runs every row guarded
+		// (a packed loop runs where the sample chooses branching)
+		// a guarded sum of a column costs a load, a mask and an add: it pays against a branch a sixteenth of the rows
+		// mispredict
+		loops.guards_every_batch = !simd_plan.supported;
+		bool reference_payloads = true;
+		for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
+			auto kind = codegen_plan.payload_descriptors[payload_idx].primitive_kind;
+			if (kind == AggregatePrimitiveUpdateKind::COUNT_STAR || kind == AggregatePrimitiveUpdateKind::COUNT) {
+				continue;
+			}
+			loops.guards_every_batch = false;
+			auto &tree = payloads[payload_idx].expression_tree;
+			reference_payloads = reference_payloads && tree && tree->kind == ExecutionExpressionIRKind::REFERENCE;
+		}
+		if (reference_payloads) {
+			loops.guard_rare_shift = 4;
+		}
 		loops.emit_guarded_row = [&](SljitRowShape, const SljitTreeRowAccess &row) {
 			D_ASSERT(accumulators.get() == &row_accumulators);
 			auto &count = row_accumulators.row_count;

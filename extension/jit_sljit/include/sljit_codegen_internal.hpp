@@ -28,9 +28,6 @@ struct SljitArithmeticOverflowSite {
 	sljit_s32 right_reg = 0;
 	sljit_s32 result_reg = 0;
 	bool negation = false;
-	//! A table lookup whose index (in left_reg) left the table: its column's value is outside the statistics the
-	//! table was built over
-	const ExecutionExpressionTable *lookup_table = nullptr;
 	vector<sljit_jump *> jumps;
 };
 
@@ -247,9 +244,11 @@ struct sljit_label *EmitSljitLoopHeadLabel(struct sljit_compiler *compiler);
 //! cache miss per rejected row
 static constexpr sljit_sw SLJIT_PREDICATE_SAMPLE_ROWS = 32;
 //! The jumps taken where the predicate kept `kept` of the `sampled` rows (a register other than R1 and R2) rarely or
-//! almost always, so its rows branch on it; through R1 and R2
+//! almost always, so its rows branch on it: under 1 in 2^rare_shift, or over all but 1 in 2^rare_shift; through R1
+//! and R2. A row whose guarded update costs about what a mispredicted branch does takes rare_shift 2 (a quarter)
 vector<struct sljit_jump *> EmitSljitPredicateSampleBranchJumps(struct sljit_compiler *compiler, sljit_s32 kept,
-                                                                sljit_sw kept_w, sljit_s32 sampled);
+                                                                sljit_sw kept_w, sljit_s32 sampled,
+                                                                sljit_sw rare_shift = 2);
 //! The latch of a loop EmitSljitRowLoopHead began: steps the row and repeats from the head's label while rows remain,
 //! so each row takes one branch, and adds its exit
 void EmitSljitRowLoopLatch(struct sljit_compiler *compiler, struct sljit_label *loop,
@@ -289,9 +288,10 @@ void EmitLoadSljitExpressionTreeSourceIndex(struct sljit_compiler *compiler, idx
 sljit_jump *EmitJumpIfSljitExpressionTreeSourceNull(struct sljit_compiler *compiler, idx_t source_index);
 sljit_jump *EmitJumpIfSljitExpressionTreeFlatSourceNull(struct sljit_compiler *compiler, idx_t source_index);
 //! Replaces the column value in value_reg (sign-extended) with the table's value for it, sign-extended (a DOUBLE's
-//! bits); a value outside the table jumps to an error stub. Uses one of R0 and R1 for the table's address.
+//! bits). The statistics the table covers bound every value of the column: any other bits (a NULL row's, an unread
+//! row's) read some entry, so the lookup is safe wherever a fixed-width value is. Uses one of R0 and R1.
 void EmitSljitLookupTableValue(struct sljit_compiler *compiler, const ExecutionExpressionTable &table,
-                               sljit_s32 value_reg, vector<SljitArithmeticOverflowSite> &overflows);
+                               sljit_s32 value_reg);
 //! Emits one error stub per site, which records the error in the input; returns the stubs' exit jumps.
 vector<sljit_jump *> EmitSljitArithmeticOverflowStubs(struct sljit_compiler *compiler,
                                                       const vector<SljitArithmeticOverflowSite> &overflows);
@@ -354,6 +354,17 @@ vector<sljit_jump *> EmitSljitTypedExpressionTreeJumps(struct sljit_compiler *co
                                                        const ExecutionExpressionIR &node, bool when, idx_t &spill_index,
                                                        vector<SljitArithmeticOverflowSite> &overflows,
                                                        const SljitTreeRowAccess &row);
+//! Whether the tree is a conjunction whose children after the first cannot throw: its children may all run at every
+//! row and fold into one outcome
+bool SljitTypedExpressionTreeFoldsConjunction(const ExecutionExpressionIR &node);
+//! As EmitSljitTypedExpressionTreeJumps, but a conjunction that folds (on a row without NULLs) evaluates every child
+//! and jumps once on the outcome: a child true at random mispredicts its short-circuit branch, the folded outcome
+//! only as often as the conjunction's own outcome varies
+vector<sljit_jump *> EmitSljitTypedExpressionTreeFoldedJumps(struct sljit_compiler *compiler,
+                                                             const ExecutionExpressionIR &node, bool when,
+                                                             idx_t &spill_index,
+                                                             vector<SljitArithmeticOverflowSite> &overflows,
+                                                             const SljitTreeRowAccess &row);
 //! The guard c of a SljitTypedExpressionTreeIsFastGuardedValue node into R2 as 0 or 1
 void EmitSljitTypedExpressionTreeFastGuardReg(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
                                               idx_t &spill_index, vector<SljitArithmeticOverflowSite> &overflows,

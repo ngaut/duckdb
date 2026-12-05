@@ -75,8 +75,14 @@ struct SljitRowShapeLoops {
 	//! it, with guard_probe_offset; its predicate must take the fast path. The loops of the shapes without NULLs run a
 	//! batch's rows guarded or branching as its sample decides (SLJIT_PREDICATE_SAMPLE_ROWS)
 	std::function<void(SljitRowShape, const SljitTreeRowAccess &)> emit_guarded_row;
-	//! the three stack words the guarded loops sample a batch's first rows in
+	//! the four stack words the guarded loops sample a batch's first rows in
 	sljit_sw guard_probe_offset = -1;
+	//! whether a guarded row costs no more than the branch it replaces (it reads no value, only counts the outcome):
+	//! every batch then runs guarded, unsampled
+	bool guards_every_batch = false;
+	//! the sample's rare outcome, 1 in 2^guard_rare_shift (EmitSljitPredicateSampleBranchJumps): a cheaper guarded row
+	//! pays against rarer mispredictions
+	sljit_sw guard_rare_shift = 2;
 	//! a row's first code, after its row index is loaded and before the predicate
 	std::function<void(SljitRowShape)> row_start;
 	//! before a shape's loop; after its loop, the loop's exits become what end_shape returns
@@ -109,6 +115,11 @@ struct SljitRowShapeLoops {
 private:
 	//! the jumps taken where the predicate rejects the row (none without a predicate)
 	vector<sljit_jump *> EmitRejectJumps(const SljitTreeRowAccess &row);
+	//! the jumps taken where the predicate's outcome is `when`, folding the conjunction when folding
+	vector<sljit_jump *> EmitPredicateJumps(bool when, idx_t &spill_index, const SljitTreeRowAccess &row);
+	//! whether the sample also counts the outcomes of the predicate's first conjunct, which decide whether branching
+	//! rows fold the conjunction
+	bool SamplesFirstConjunct(SljitRowShape shape) const;
 	bool GuardsRow(const SljitTreeRowAccess &row) const;
 	bool SamplesGuard(SljitRowShape shape) const;
 	bool SamplesPrelude(SljitRowShape shape) const;
@@ -127,6 +138,9 @@ private:
 
 	//! whether the rows without NULLs being emitted run guarded, or only count the predicate's outcomes
 	bool guarding = false;
+	//! whether the branching rows being emitted fold the predicate's conjunction
+	//! (EmitSljitTypedExpressionTreeFoldedJumps)
+	bool folding = false;
 	bool sampling = false;
 };
 

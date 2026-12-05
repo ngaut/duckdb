@@ -1,0 +1,58 @@
+# name: test/sql/jit/test_jit_random_conjunctions.test
+# description: Filters whose terms keep rows at random fold into one outcome per row, and a term that may raise an error still runs only where the terms before it keep the row
+# group: [jit]
+
+require jit_sljit
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+CREATE TABLE t AS
+SELECT (hash(i) % 1000)::INTEGER AS k, (hash(i * 3) % 100000)::INTEGER AS j,
+       ((hash(i * 7) % 2001)::INTEGER - 1000) AS c,
+       CASE WHEN i = 77 THEN -9223372036854775808 ELSE (hash(i * 11) % 1000000)::BIGINT END AS big,
+       ((hash(i * 13) % 100000) / 100.0)::DECIMAL(15, 2) AS price
+FROM range(300000) t(i)
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE TEMP TABLE r_{policy} AS
+SELECT 'mod' AS q, count(*) AS n, sum(price) AS s FROM t WHERE j % 12 = 6 AND k < 500
+UNION ALL SELECT 'div', count(*), sum(price) FROM t WHERE j // 7 % 3 = 1 AND k < 500
+UNION ALL SELECT 'negative', count(*), sum(price) FROM t WHERE c % 7 = -3 AND c // 7 > -50
+UNION ALL SELECT 'or', count(*), sum(price) FROM t WHERE j % 12 = 6 OR k < 20
+UNION ALL SELECT 'count', count(*), NULL FROM t WHERE j % 12 = 6
+UNION ALL SELECT 'rare_sum', count(*), sum(price) FROM t WHERE j % 13 = 5
+UNION ALL SELECT 'zero_divisor', count(*), sum(price) FROM t WHERE c <> 0 AND 1000 // c > 3 AND k < 500
+
+endloop
+
+query I
+SELECT count(*) FROM ((SELECT * FROM r_off EXCEPT ALL SELECT * FROM r_auto)
+                      UNION ALL (SELECT * FROM r_auto EXCEPT ALL SELECT * FROM r_off))
+----
+0
+
+# a quotient by -1 overflows at the smallest BIGINT: the term is not folded and raises DuckDB's error
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+statement error
+SELECT count(*) FROM t WHERE k < 1000 AND big // -1 > 0
+----
+<REGEX>:.*Overflow.*
+
+endloop

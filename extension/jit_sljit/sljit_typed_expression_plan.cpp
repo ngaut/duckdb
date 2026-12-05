@@ -608,6 +608,12 @@ bool SljitTypedExpressionTreeEvaluatesAnyBits(const ExecutionExpressionIR &node)
 		return node.return_type.InternalType() != PhysicalType::VARCHAR;
 	case ExecutionExpressionIRKind::CONJUNCTION:
 		break;
+	case ExecutionExpressionIRKind::INTRINSIC:
+		// a table lookup reads some entry for any bits
+		if (!SljitTypedExpressionTreeReadsTable(node)) {
+			return false;
+		}
+		break;
 	case ExecutionExpressionIRKind::UNARY:
 		if (node.unary_op == ExecutionExpressionUnaryOp::NEGATE && node.arithmetic_overflow_check) {
 			return false;

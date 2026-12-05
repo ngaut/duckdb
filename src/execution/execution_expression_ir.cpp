@@ -732,6 +732,22 @@ static bool ExecutionExpressionIsIEEEArithmetic(const ExecutionExpressionIR &nod
 	}
 }
 
+//! An integer // or % by a constant other than 0 and -1: no dividend divides by zero or overflows the quotient
+static bool ExecutionExpressionIsSafeIntegerDivision(const ExecutionExpressionIR &node) {
+	if ((node.binary_op != ExecutionExpressionBinaryOp::INTEGER_DIVIDE &&
+	     node.binary_op != ExecutionExpressionBinaryOp::MODULO) ||
+	    !node.return_type.IsIntegral() || !node.right || node.right->kind != ExecutionExpressionIRKind::CONSTANT ||
+	    node.right->constant.IsNull() || !node.right->return_type.IsIntegral()) {
+		return false;
+	}
+	Value divisor = node.right->constant;
+	if (!divisor.DefaultTryCastAs(LogicalType::HUGEINT)) {
+		return false;
+	}
+	const auto value = divisor.GetValue<hugeint_t>();
+	return value != hugeint_t(0) && value != hugeint_t(-1);
+}
+
 static ExecutionExpressionExceptionKind GetExecutionExpressionExceptionBehavior(const ExecutionExpressionIR &node) {
 	switch (node.kind) {
 	case ExecutionExpressionIRKind::CAST:
@@ -744,7 +760,7 @@ static ExecutionExpressionExceptionKind GetExecutionExpressionExceptionBehavior(
 		           : ExecutionExpressionExceptionKind::CAST;
 	case ExecutionExpressionIRKind::BINARY:
 		if (ExecutionExpressionIsComparisonOp(node.binary_op) || !node.arithmetic_overflow_check ||
-		    ExecutionExpressionIsIEEEArithmetic(node)) {
+		    ExecutionExpressionIsIEEEArithmetic(node) || ExecutionExpressionIsSafeIntegerDivision(node)) {
 			return ExecutionExpressionExceptionKind::NONE;
 		}
 		return ExecutionExpressionExceptionKind::ARITHMETIC;
