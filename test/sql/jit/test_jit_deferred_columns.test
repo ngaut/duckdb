@@ -239,3 +239,38 @@ endloop
 
 statement ok
 ROLLBACK
+
+# One-character keys the optimizer packs into integers let a grouped update fuse the source filter: the step stops
+# the deferring while the vector's key strings, uncompressed in memory, are still unread
+statement ok
+ATTACH ':memory:' AS mem
+
+statement ok
+CREATE TABLE mem.flags AS
+SELECT CASE WHEN i % 3 = 0 THEN 'A' WHEN i % 3 = 1 THEN 'N' ELSE 'R' END AS flag,
+       CASE WHEN i % 2 = 0 THEN 'F' ELSE 'O' END AS status,
+       DATE '1998-08-30' + CAST(i % 12 AS INTEGER) AS dt,
+       CAST(i % 8 AS DECIMAL(15,2)) AS tax,
+       CAST(100 + (i % 1000) AS DECIMAL(15,2)) AS gross
+FROM range(120003) t(i)
+
+statement ok
+SET threads=1
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE OR REPLACE TEMP TABLE f_{policy} AS
+SELECT flag, status, sum(gross), sum(tax), count(*) FROM mem.flags
+WHERE dt <= DATE '1998-09-02' AND tax <= 3.00 GROUP BY flag, status
+
+endloop
+
+query I
+SELECT count(*) FROM ((SELECT * FROM f_off EXCEPT ALL SELECT * FROM f_auto)
+                      UNION ALL (SELECT * FROM f_auto EXCEPT ALL SELECT * FROM f_off))
+----
+0

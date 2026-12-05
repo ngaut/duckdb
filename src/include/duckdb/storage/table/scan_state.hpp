@@ -388,10 +388,16 @@ public:
 		bool selects_rows = false;
 		//! The vector's rows a consumer reads: its selection of the chunk's rows through `rows`
 		SelectionVector read_rows;
+		//! Per chunk row, the dense entry a string column read for a consumer's rows shows (see ReadDeferredColumns)
+		SelectionVector string_rows;
 		vector<idx_t> columns;
 	} deferred;
 	//! Receives the selected rows of the deferred columns before they move to the rows' positions
 	DataChunk deferred_selection;
+	//! Receives the deferred string columns read whole; the consumer's chunk references them
+	DataChunk deferred_whole;
+	//! Per deferred string column, a vector of empty strings an unread column references (see DeferColumn)
+	vector<unique_ptr<Vector>> unread_strings;
 	//! Per column: whether reading only a consumer's selected rows costs less than reading the vector whole. The
 	//! cost depends on the column's encoding, so the first reads time both ways in turn. A column whose whole read
 	//! comes out as a dictionary is no longer deferred: its consumers work per dictionary entry rather than per row,

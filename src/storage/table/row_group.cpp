@@ -1119,13 +1119,23 @@ static bool DefersColumn(CollectionScanState &state, idx_t column_idx, ColumnDat
 	       !column.HasUpdates();
 }
 
-//! Leaves a column of the chunk's `count` rows unread for its consumer. An unread string column holds empty strings, so
-//! the chunk stays a valid chunk
-static void DeferColumn(CollectionScanState &state, idx_t column_idx, Vector &result, idx_t count) {
+//! Leaves a column unread for its consumer. A string value points at bytes, so an unread string column references a
+//! vector of empty strings the scan zeroes once: the chunk stays a valid chunk at no cost per vector
+static void DeferColumn(CollectionScanState &state, idx_t column_idx, Vector &result) {
 	state.deferred.columns.push_back(column_idx);
-	if (result.GetType().InternalType() == PhysicalType::VARCHAR) {
-		memset(FlatVector::GetDataMutable(result), 0, count * sizeof(string_t));
+	if (result.GetType().InternalType() != PhysicalType::VARCHAR) {
+		return;
 	}
+	auto &unread_strings = state.unread_strings;
+	if (unread_strings.size() <= column_idx) {
+		unread_strings.resize(column_idx + 1);
+	}
+	auto &unread = unread_strings[column_idx];
+	if (!unread) {
+		unread = make_uniq<Vector>(result.GetType());
+		memset(FlatVector::GetDataMutable(*unread), 0, STANDARD_VECTOR_SIZE * sizeof(string_t));
+	}
+	result.Reference(*unread);
 }
 
 void RowGroup::SkipDeferredColumns(CollectionScanState &state) {
@@ -1147,12 +1157,10 @@ static void ScatterSelectedValues(const UnifiedVectorFormat &format, data_ptr_t 
 	}
 }
 
-//! Moves each selected row's value of a column, read densely, to the row's position. A string keeps its bytes where
-//! the dense read put them, in a heap the target shares
+//! Moves each selected row's value of a fixed-width column, read densely, to the row's position
 static void ScatterSelectedRows(Vector &selected, Vector &target, const SelectionVector &sel, idx_t count) {
 	UnifiedVectorFormat format;
 	selected.ToUnifiedFormat(format);
-	target.AddHeapReference(selected);
 	auto target_data = FlatVector::GetDataMutable(target);
 	switch (GetTypeIdSize(target.GetType().InternalType())) {
 	case 1:
@@ -1184,6 +1192,18 @@ static void ScatterSelectedRows(Vector &selected, Vector &target, const Selectio
 	}
 }
 
+//! Gives each row of a chunk of `row_count` rows the dense entry of the `count` rows `sel` selected; the rows nobody
+//! selected show the first entry, so every row is a value of the column
+static void SelectDenseRows(const SelectionVector &sel, idx_t count, idx_t row_count, SelectionVector &rows) {
+	if (!rows.IsSet()) {
+		rows.Initialize(STANDARD_VECTOR_SIZE);
+	}
+	memset(rows.data(), 0, row_count * sizeof(sel_t));
+	for (idx_t i = 0; i < count; i++) {
+		rows.set_index(sel.get_index(i), i);
+	}
+}
+
 void RowGroup::ReadDeferredColumns(CollectionScanState &state, TransactionData transaction, DataChunk &chunk,
                                    optional_ptr<const SelectionVector> sel, idx_t count) {
 	auto &deferred = state.deferred;
@@ -1192,16 +1212,26 @@ void RowGroup::ReadDeferredColumns(CollectionScanState &state, TransactionData t
 	const auto &column_ids = state.GetColumnIds();
 	// at most half of the rows can cost less read one by one than decoded with the chunk's rows
 	const bool few_selected = sel && 2 * count <= deferred.count;
+	if (state.deferred_selection.ColumnCount() == 0) {
+		// a consumer may stop deferring (clearing the option) while a vector's columns are still deferred
+		auto deferrable = state.GetOptions().deferred_columns;
+		deferrable.resize(chunk.ColumnCount(), false);
+		for (auto col : deferred.columns) {
+			deferrable[col] = true;
+		}
+		state.deferred_selection.Initialize(Allocator::DefaultAllocator(), chunk.GetTypes(), deferrable);
+		auto types = chunk.GetTypes();
+		for (idx_t col = 0; col < types.size(); col++) {
+			deferrable[col] = deferrable[col] && types[col].InternalType() == PhysicalType::VARCHAR;
+		}
+		state.deferred_whole.Initialize(Allocator::DefaultAllocator(), types, deferrable);
+		state.deferred_reads.resize(chunk.ColumnCount());
+	}
+	state.deferred_selection.Reset();
+	state.deferred_whole.Reset();
 	// the vector's rows the consumer reads: its rows of the chunk, through the scan's own selection when it kept fewer
 	SelectionVector vector_rows;
-	state.deferred_reads.resize(chunk.ColumnCount());
 	if (few_selected) {
-		if (state.deferred_selection.ColumnCount() == 0) {
-			auto deferrable = state.GetOptions().deferred_columns;
-			deferrable.resize(chunk.ColumnCount(), false);
-			state.deferred_selection.Initialize(Allocator::DefaultAllocator(), chunk.GetTypes(), deferrable);
-		}
-		state.deferred_selection.Reset();
 		if (deferred.selects_rows) {
 			if (!deferred.read_rows.IsSet()) {
 				deferred.read_rows.Initialize(STANDARD_VECTOR_SIZE);
@@ -1214,15 +1244,22 @@ void RowGroup::ReadDeferredColumns(CollectionScanState &state, TransactionData t
 			vector_rows.Initialize(*sel);
 		}
 	}
+	// A string column the read leaves in the scan's vectors, which the consumer's chunk references: the chunk's own
+	// vector may be the unread empty strings every chunk shares
 	auto read_chunk_rows = [&](idx_t col, ColumnData &col_data, ColumnScanState &column_scan, Vector &target) {
+		const bool strings = target.GetType().InternalType() == PhysicalType::VARCHAR;
+		auto &read = strings ? state.deferred_whole.data[col] : target;
 		if (deferred.selects_rows) {
 			SelectionVector rows(deferred.rows);
-			col_data.Select(transaction, deferred.vector_index, column_scan, target, rows, deferred.count);
+			col_data.Select(transaction, deferred.vector_index, column_scan, read, rows, deferred.count);
 		} else {
-			col_data.Scan(transaction, deferred.vector_index, column_scan, target, deferred.vector_count);
+			col_data.Scan(transaction, deferred.vector_index, column_scan, read, deferred.vector_count);
 		}
-		if (target.GetVectorType() == VectorType::DICTIONARY_VECTOR) {
+		if (read.GetVectorType() == VectorType::DICTIONARY_VECTOR) {
 			state.deferred_reads[col].reads_dictionary = true;
+		}
+		if (strings) {
+			target.Reference(read);
 		}
 	};
 	for (auto col : deferred.columns) {
@@ -1241,7 +1278,13 @@ void RowGroup::ReadDeferredColumns(CollectionScanState &state, TransactionData t
 			auto &selected = state.deferred_selection.data[col];
 			SelectionVector rows(vector_rows);
 			col_data.Select(transaction, deferred.vector_index, column_scan, selected, rows, count);
-			ScatterSelectedRows(selected, target, *sel, count);
+			if (target.GetType().InternalType() == PhysicalType::VARCHAR) {
+				// the rows show the dense strings where they are
+				SelectDenseRows(*sel, count, deferred.count, deferred.string_rows);
+				target.Slice(selected, deferred.string_rows, deferred.count);
+			} else {
+				ScatterSelectedRows(selected, target, *sel, count);
+			}
 		} else {
 			read_chunk_rows(col, col_data, column_scan, target);
 		}
@@ -1317,7 +1360,7 @@ void RowGroup::ProcessPreparedScan(ScanOptions options, CollectionScanState &sta
 				auto &column_scan = state.column_scans[i];
 				column_scan.update_scan_type = options.update_type;
 				if (!reads_probed_rows && !has_sample_selection && DefersColumn(state, i, col_data, result.data[i])) {
-					DeferColumn(state, i, result.data[i], max_count);
+					DeferColumn(state, i, result.data[i]);
 				} else if (!reads_probed_rows) {
 					// pass max_count explicitly, concurrent inserts can grow the column past the count captured at
 					// scan init
@@ -1479,7 +1522,7 @@ void RowGroup::ProcessPreparedScan(ScanOptions options, CollectionScanState &sta
 			auto &col_data = GetColumn(column);
 			state.column_scans[i].update_scan_type = options.update_type;
 			if (DefersColumn(state, i, col_data, result.data[i])) {
-				DeferColumn(state, i, result.data[i], approved_tuple_count);
+				DeferColumn(state, i, result.data[i]);
 			} else if (selection_is_identity) {
 				col_data.Scan(transaction, state.vector_index, state.column_scans[i], result.data[i], max_count);
 			} else {
