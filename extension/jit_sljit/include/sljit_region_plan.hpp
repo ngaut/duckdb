@@ -418,8 +418,10 @@ struct SljitRegionBackendPlan : public ExecutionRegionBackendPlan {
 
 	unique_ptr<SljitNativeRegionPlan> native_region;
 };
+//! context: where DuckDB computes the tables TABULATED expressions read; without one they have none
 ExecutionRegionLoweringPlan BuildSljitRegionPlan(const ExecutionRegionIR &region_ir,
                                                  const ExecutionRegionCandidate &candidate,
-                                                 bool render_diagnostics = false);
+                                                 bool render_diagnostics = false,
+                                                 optional_ptr<ClientContext> context = nullptr);
 
 } // namespace duckdb

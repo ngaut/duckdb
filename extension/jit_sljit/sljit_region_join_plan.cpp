@@ -206,7 +206,8 @@ static bool TryPlanSljitHashJoinProbeKeyProjection(const ExecutionRegionNode &no
 		projection_node.output_types.push_back(key.type);
 		projection_node.projections.push_back(make_uniq<ExecutionExpressionFragment>(key.expression));
 	}
-	key_projection = PlanSljitProjectionNode(projection_node, input_types, render_diagnostics);
+	key_projection =
+	    PlanSljitProjectionNode(projection_node, input_types, SljitExpressionTableBinding(), render_diagnostics);
 	return key_projection.kind == ExecutionRegionLoweringKind::NATIVE && SljitRegionNodeHasNativeOps(key_projection);
 }
 

@@ -527,6 +527,12 @@ EmitSljitTypedExpressionTreeFastValueRegInternal(struct sljit_compiler *compiler
 		EmitSljitTypedExpressionTreeFastCaseReg(compiler, node, spill_index, overflows, index_mode, data_hoists);
 		return;
 	case ExecutionExpressionIRKind::INTRINSIC:
+		if (SljitTypedExpressionTreeReadsTable(node)) {
+			EmitSljitTypedExpressionTreeFastValueRegInternal(compiler, *node.children[0], spill_index, overflows,
+			                                                 index_mode, data_hoists);
+			EmitSljitLookupTableValue(compiler, *node.table, SLJIT_R2, overflows);
+			return;
+		}
 		if (node.intrinsic == ExecutionExpressionIntrinsicKind::INTEGRAL_COMPRESS) {
 			EmitSljitTypedExpressionTreeFastIntegralCompressReg(compiler, node, spill_index, overflows, index_mode,
 			                                                    data_hoists);
@@ -883,6 +889,12 @@ static void EmitSljitTypedExpressionTreeNullableValueRegInternal(struct sljit_co
 		}
 		break;
 	case ExecutionExpressionIRKind::INTRINSIC:
+		if (SljitTypedExpressionTreeReadsTable(node)) {
+			EmitSljitTypedExpressionTreeNullableValueRegInternal(compiler, *node.children[0], spill_index, overflows,
+			                                                     row, null_exits);
+			EmitSljitLookupTableValue(compiler, *node.table, SLJIT_R2, overflows);
+			return;
+		}
 		if (node.intrinsic == ExecutionExpressionIntrinsicKind::DATE_YEAR) {
 			// NULL at a NULL date and at an infinite one
 			EmitSljitTypedExpressionTreeNullableSourceChecks(compiler, node, row, null_exits);

@@ -1,0 +1,130 @@
+# name: test/sql/jit/test_jit_tabulated_functions.test
+# description: A function of one integer or DATE column reads its values from a table DuckDB computes over the column's statistics
+# group: [jit]
+
+# Group keys, projections, payloads, filters after the scan and filters the scan evaluates read the table; NULL rows
+# stay NULL. A column without a small finite range (infinite dates, a wide range) or a function that raises an error
+# somewhere in the range gets no table and runs as DuckDB does.
+
+require jit_sljit
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_event_log_size=10000
+
+statement ok
+SET jit_dump_ir=true
+
+statement ok
+SET threads=4
+
+statement ok
+CREATE TABLE t AS
+SELECT i % 41 AS g,
+       CASE WHEN i % 13 = 0 THEN NULL ELSE DATE '1992-01-01' + ((i * 7919) % 2600)::INTEGER END AS d,
+       ((i * 31) % 1001 - 500)::INTEGER AS c,
+       ((i * 17) % 1000)::DECIMAL(9, 2) AS price,
+       (i % 3)::BIGINT AS z
+FROM range(300000) t(i)
+
+statement ok
+CREATE TABLE inf AS
+SELECT CASE WHEN i = 7 THEN 'infinity'::DATE WHEN i = 9 THEN '-infinity'::DATE
+            ELSE DATE '2000-01-01' + (i % 400)::INTEGER END AS d, i % 5 AS g
+FROM range(100000) t(i)
+
+statement ok
+CREATE TABLE wide AS SELECT ((i * 104729) % 2000000000)::INTEGER AS w, i % 3 AS g FROM range(100000) t(i)
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE TEMP TABLE groups_{policy} AS
+SELECT year(d), month(d), count(*), sum(price) FROM t GROUP BY ALL
+
+statement ok
+CREATE TEMP TABLE scan_filter_{policy} AS
+SELECT count(*), sum(price) FROM t WHERE dayofweek(d) IN (0, 6)
+
+statement ok
+CREATE TEMP TABLE filter_groups_{policy} AS
+SELECT month(d), g, count(*) FROM t WHERE quarter(d) = 2 AND c > 0 GROUP BY ALL
+
+statement ok
+CREATE TEMP TABLE payloads_{policy} AS
+SELECT g, sum(month(d)), sum(dayofmonth(d)), sum(gcd(c, 12)), sum(year(d)) FROM t GROUP BY g
+
+statement ok
+CREATE TEMP TABLE infinite_{policy} AS SELECT year(d), month(d), count(*) FROM inf GROUP BY ALL
+
+statement ok
+CREATE TEMP TABLE wide_{policy} AS SELECT g, sum(gcd(w, 30)) FROM wide GROUP BY g
+
+statement ok
+CREATE TEMP TABLE error_range_{policy} AS SELECT g, sum(lcm(z, 9223372036854775807)) FROM t WHERE z < 2 GROUP BY g
+
+endloop
+
+foreach result groups scan_filter filter_groups payloads infinite wide error_range
+
+query I
+SELECT count(*) FROM ((SELECT * FROM {result}_off EXCEPT ALL SELECT * FROM {result}_auto)
+                      UNION ALL (SELECT * FROM {result}_auto EXCEPT ALL SELECT * FROM {result}_off))
+----
+0
+
+endloop
+
+# month, year, dayofweek, quarter, dayofmonth and gcd read tables over their column's range
+foreach function "month" "year" dayofweek "quarter" dayofmonth gcd
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE status = 'compiled' AND ir SIMILAR TO '.*(tabulated|date_year):[A-Z]+\[{function}\(.*@table.*'
+----
+true
+
+endloop
+
+# an infinite date leaves the column without a finite range, a wide range has no table, and lcm overflows at z = 2
+query I
+SELECT count(*) FROM duckdb_jit_events() WHERE ir SIMILAR TO '.*\[(gcd\(CAST\(w|lcm\()[^\]]*\]@table.*'
+----
+0
+
+# rows a transaction inserts or updates widen the statistics the tables cover
+statement ok
+SET jit_policy='auto'
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO t SELECT 1, DATE '2030-06-15' + (i % 3)::INTEGER, 0, 1.00, 0 FROM range(5000) t(i)
+
+query III
+SELECT year(d), month(d), count(*) FROM t WHERE d > DATE '2029-01-01' GROUP BY ALL
+----
+2030	6	5000
+
+statement ok
+COMMIT
+
+statement ok
+UPDATE t SET d = DATE '1950-03-03' WHERE g = 3 AND d < DATE '1992-02-01'
+
+query III
+SELECT year(d), month(d), count(*) > 0 FROM t WHERE d < DATE '1960-01-01' GROUP BY ALL
+----
+1950	3	true

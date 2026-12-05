@@ -176,6 +176,19 @@ static bool SljitTypedExpressionTreeDateYearSupported(const ExecutionExpressionI
 	       SljitTypedExpressionTreeIsSupported(*node.children[0]);
 }
 
+bool SljitTypedExpressionTreeReadsTable(const ExecutionExpressionIR &node) {
+	if (node.kind != ExecutionExpressionIRKind::INTRINSIC || !node.table ||
+	    node.table->value_type != node.physical_type || node.children.size() != 1 || !node.children[0]) {
+		return false;
+	}
+	auto &column = *node.children[0];
+	return (SljitTypedExpressionTreeIsInt32Node(node) || SljitTypedExpressionTreeIsInt64Node(node) ||
+	        SljitTypedExpressionTreeIsDoubleNode(node)) &&
+	       column.kind == ExecutionExpressionIRKind::REFERENCE &&
+	       (SljitTypedExpressionTreeIsInt32Node(column) || SljitTypedExpressionTreeIsInt64Node(column)) &&
+	       SljitTypedExpressionTreeIsSupported(column);
+}
+
 static bool SljitTypedExpressionTreeIntegralCompressSupported(const ExecutionExpressionIR &node) {
 	if (node.kind != ExecutionExpressionIRKind::INTRINSIC ||
 	    node.intrinsic != ExecutionExpressionIntrinsicKind::INTEGRAL_COMPRESS ||
@@ -415,7 +428,7 @@ bool SljitTypedExpressionTreeIsSupported(const ExecutionExpressionIR &node) {
 		string prefix;
 		return TryReadSljitTypedExpressionTreeStringPrefixConstant(node, source_index, prefix) ||
 		       SljitTypedExpressionTreeDateYearSupported(node) ||
-		       SljitTypedExpressionTreeIntegralCompressSupported(node);
+		       SljitTypedExpressionTreeIntegralCompressSupported(node) || SljitTypedExpressionTreeReadsTable(node);
 	}
 	default:
 		return false;
@@ -428,6 +441,9 @@ bool SljitTypedExpressionTreeInt64CastSupported(const ExecutionExpressionIR &nod
 
 bool SljitTypedExpressionTreeFastPathSupported(const ExecutionExpressionIR &node) {
 	if (node.kind == ExecutionExpressionIRKind::INTRINSIC) {
+		if (SljitTypedExpressionTreeReadsTable(node)) {
+			return SljitTypedExpressionTreeFastPathSupported(*node.children[0]);
+		}
 		idx_t source_index;
 		string prefix;
 		if (TryReadSljitTypedExpressionTreeStringPrefixConstant(node, source_index, prefix)) {
@@ -562,9 +578,9 @@ bool SljitTypedExpressionTreeIsNullStrict(const ExecutionExpressionIR &node) {
 		}
 		break;
 	case ExecutionExpressionIRKind::INTRINSIC:
-		// year() of an infinite date is NULL, its source valid
+		// year() of an infinite date is NULL, its source valid; a table holds no NULL
 		if (node.intrinsic == ExecutionExpressionIntrinsicKind::ERROR ||
-		    node.intrinsic == ExecutionExpressionIntrinsicKind::DATE_YEAR) {
+		    (node.intrinsic == ExecutionExpressionIntrinsicKind::DATE_YEAR && !node.table)) {
 			return false;
 		}
 		break;

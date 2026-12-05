@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include "duckdb/execution/execution_expression_table.hpp"
 #include "duckdb/execution/execution_region_common.hpp"
 
 #include "duckdb/common/query_location.hpp"
@@ -41,6 +42,9 @@ struct ExecutionExpressionIR {
 	bool not_between = false;
 	bool lower_inclusive = true;
 	bool upper_inclusive = true;
+	//! A TABULATED intrinsic's function of its child column, and the table a backend bound for the column's range
+	shared_ptr<const ExecutionExpressionTabulation> tabulation;
+	shared_ptr<const ExecutionExpressionTable> table;
 	unique_ptr<ExecutionExpressionIR> left;
 	unique_ptr<ExecutionExpressionIR> right;
 	unique_ptr<ExecutionExpressionIR> else_node;

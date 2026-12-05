@@ -66,9 +66,13 @@ static bool RewriteSljitSourceFilterExpressionReferences(ExecutionExpressionIR &
 	return true;
 }
 
+//! The filter's expression reading its column as source_index; its tabulations read tables over the column's
+//! statistics when there is a context to compute them in
 static bool TryBuildSljitGeneratedSourceFilterExpression(const ExecutionRegionSourceFilter &filter,
+                                                         const ExecutionRegionTableScanContract &contract,
                                                          unique_ptr<ExecutionExpressionIR> &expression,
-                                                         idx_t source_index, string &error) {
+                                                         idx_t source_index, optional_ptr<ClientContext> context,
+                                                         string &error) {
 	if (!filter.generated_source_stage_candidate || !filter.expression || !filter.expression->root) {
 		error = "source filter has no generated expression contract";
 		return false;
@@ -77,6 +81,15 @@ static bool TryBuildSljitGeneratedSourceFilterExpression(const ExecutionRegionSo
 	if (!RewriteSljitSourceFilterExpressionReferences(*fragment.root, source_index)) {
 		error = "source filter expression references are not local to the filtered scan column";
 		return false;
+	}
+	if (context && SljitExpressionTreeHasTabulation(*fragment.root) &&
+	    filter.scan_column_index < contract.source_contract_input_min_values.size() &&
+	    filter.scan_column_index < contract.source_contract_input_max_values.size()) {
+		vector<Value> min_values(source_index + 1);
+		vector<Value> max_values(source_index + 1);
+		min_values[source_index] = contract.source_contract_input_min_values[filter.scan_column_index];
+		max_values[source_index] = contract.source_contract_input_max_values[filter.scan_column_index];
+		BindSljitExpressionTreeTables(*fragment.root, *context, min_values, max_values);
 	}
 	expression = std::move(fragment.root);
 	return true;
@@ -333,13 +346,14 @@ static bool TryPlanSljitGeneratedSourceFilter(const ExecutionRegionNode &node,
                                               const ExecutionRegionTableScanContract &contract,
                                               const vector<LogicalType> &source_input_types,
                                               SljitNativeRegionOpPlan &native_op, string &error,
-                                              bool render_diagnostics) {
+                                              optional_ptr<ClientContext> context, bool render_diagnostics) {
 	vector<unique_ptr<ExecutionExpressionIR>> predicates;
 	predicates.reserve(node.source->filters.size());
 	auto ordered_filters = SljitOrderGeneratedSourceFilters(node, contract);
 	for (auto filter : ordered_filters) {
 		unique_ptr<ExecutionExpressionIR> predicate;
-		if (!TryBuildSljitGeneratedSourceFilterExpression(*filter, predicate, filter->scan_column_index, error)) {
+		if (!TryBuildSljitGeneratedSourceFilterExpression(*filter, contract, predicate, filter->scan_column_index,
+		                                                  context, error)) {
 			return false;
 		}
 		predicates.push_back(std::move(predicate));
@@ -424,7 +438,7 @@ static bool TryPlanSljitSourceProjectionRepair(const ExecutionRegionNode &node,
 
 bool TryPlanSljitGeneratedSourceFilters(const ExecutionRegionNode &node, SljitSourceContractPlan &contract_plan,
                                         vector<SljitNativeRegionOpPlan> &native_ops, string &error,
-                                        bool render_diagnostics) {
+                                        optional_ptr<ClientContext> context, bool render_diagnostics) {
 	if (!node.source || node.source->filters.empty()) {
 		return false;
 	}
@@ -438,7 +452,7 @@ bool TryPlanSljitGeneratedSourceFilters(const ExecutionRegionNode &node, SljitSo
 	native_ops.clear();
 	native_ops.reserve(2);
 	SljitNativeRegionOpPlan filter_op;
-	if (!TryPlanSljitGeneratedSourceFilter(node, table_scan_contract, source_input_types, filter_op, error,
+	if (!TryPlanSljitGeneratedSourceFilter(node, table_scan_contract, source_input_types, filter_op, error, context,
 	                                       render_diagnostics)) {
 		return false;
 	}
@@ -495,12 +509,12 @@ bool SljitSourceFilterMatchesCompressedStrings(const ExecutionRegionTableScanCon
 	unique_ptr<ExecutionExpressionIR> expression;
 	unique_ptr<SljitNativePredicate> predicate;
 	string error;
-	return TryBuildSljitGeneratedSourceFilterExpression(filter, expression, 0, error) &&
+	return TryBuildSljitGeneratedSourceFilterExpression(filter, contract, expression, 0, nullptr, error) &&
 	       TryBuildNativePredicate(*expression, predicate) && SljitStringPatternAutomatonSupports(*predicate);
 }
 
 void PlanSljitStorageScanFilters(const ExecutionRegionNode &node, vector<SljitNativeScanFilterPlan> &scan_filters,
-                                 bool render_diagnostics) {
+                                 optional_ptr<ClientContext> context, bool render_diagnostics) {
 	scan_filters.clear();
 	if (!node.source || !node.source->table_scan_contract.present) {
 		return;
@@ -527,7 +541,7 @@ void PlanSljitStorageScanFilters(const ExecutionRegionNode &node, vector<SljitNa
 		}
 		unique_ptr<ExecutionExpressionIR> predicate;
 		string error;
-		if (!TryBuildSljitGeneratedSourceFilterExpression(source_filter, predicate, 0, error)) {
+		if (!TryBuildSljitGeneratedSourceFilterExpression(source_filter, contract, predicate, 0, context, error)) {
 			continue;
 		}
 		ExecutionExpressionFragment fragment;

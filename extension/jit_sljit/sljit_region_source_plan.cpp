@@ -57,10 +57,11 @@ static SljitRegionNodePlan SljitNativeSourceNode(string reason, const ExecutionR
 }
 
 static SljitRegionNodePlan SljitStorageFilteredSourceNode(string reason, const ExecutionRegionNode &node,
+                                                          optional_ptr<ClientContext> context,
                                                           bool render_diagnostics) {
 	auto result =
 	    SljitNativeSourceNode(std::move(reason), node, render_diagnostics, SljitDuckDBScanFilteredSourceContractPlan());
-	PlanSljitStorageScanFilters(node, result.scan_filters, render_diagnostics);
+	PlanSljitStorageScanFilters(node, result.scan_filters, context, render_diagnostics);
 	if (render_diagnostics) {
 		result.reason += ";compiled_storage_filter_count=" + std::to_string(result.scan_filters.size());
 	}
@@ -284,7 +285,8 @@ static SljitRegionNodePlan SljitSourceBoundaryRequiresContract(const ExecutionRe
 }
 
 static SljitRegionNodePlan PlanSljitSourceContractNode(const ExecutionRegionNode &node, bool render_diagnostics,
-                                                       ExecutionRegionSinkKind sink_kind) {
+                                                       ExecutionRegionSinkKind sink_kind,
+                                                       optional_ptr<ClientContext> context) {
 	D_ASSERT(node.source);
 	auto &table_scan_contract = node.source->table_scan_contract;
 	if (!table_scan_contract.present) {
@@ -297,7 +299,7 @@ static SljitRegionNodePlan PlanSljitSourceContractNode(const ExecutionRegionNode
 			AppendSljitSourceFilterFacts(reason, node, table_scan_contract, false);
 			reason += ";source_contract_filter_pushdown=true";
 			reason += ";source_contract_dynamic_filters=true";
-			return SljitStorageFilteredSourceNode(std::move(reason), node, render_diagnostics);
+			return SljitStorageFilteredSourceNode(std::move(reason), node, context, render_diagnostics);
 		}
 		return SljitNativeSourceNode(SljitSourceContractName(node), node, render_diagnostics);
 	}
@@ -305,14 +307,14 @@ static SljitRegionNodePlan PlanSljitSourceContractNode(const ExecutionRegionNode
 	SljitSourceContractPlan generated_filter_contract;
 	string generated_filter_error;
 	const bool generated_filters_ready = TryPlanSljitGeneratedSourceFilters(
-	    node, generated_filter_contract, generated_filter_ops, generated_filter_error, render_diagnostics);
+	    node, generated_filter_contract, generated_filter_ops, generated_filter_error, context, render_diagnostics);
 	if (sink_kind == ExecutionRegionSinkKind::HASH_JOIN_BUILD && table_scan_contract.filter_pushdown &&
 	    SljitSourceHasOnlyDirectBuildStorageFilters(node)) {
 		string reason = "vectorized " + string(SljitSourceKindName(node)) +
 		                " filters before direct hash build;source-strategy=duckdb-scan-filtered-source-contract";
 		AppendSljitSourceFilterFacts(reason, node, table_scan_contract, false);
 		reason += ";source_contract_filter_pushdown=true";
-		return SljitStorageFilteredSourceNode(std::move(reason), node, render_diagnostics);
+		return SljitStorageFilteredSourceNode(std::move(reason), node, context, render_diagnostics);
 	}
 	if (table_scan_contract.dynamic_filters && table_scan_contract.filter_pushdown) {
 		if (generated_filters_ready) {
@@ -325,7 +327,7 @@ static SljitRegionNodePlan PlanSljitSourceContractNode(const ExecutionRegionNode
 				                            : ";source_strategy_reason=storage-filters-before-payload-reads";
 				reason += ";source_contract_filter_pushdown=true";
 				reason += ";source_contract_dynamic_filters=true";
-				return SljitStorageFilteredSourceNode(std::move(reason), node, render_diagnostics);
+				return SljitStorageFilteredSourceNode(std::move(reason), node, context, render_diagnostics);
 			}
 			generated_filter_contract.scan_filter_mode =
 			    ExecutionRegionScanFilterMode::DYNAMIC_FILTERS_WITH_STATIC_PRUNING;
@@ -350,7 +352,7 @@ static SljitRegionNodePlan PlanSljitSourceContractNode(const ExecutionRegionNode
 		if (!generated_filter_error.empty()) {
 			reason += ";generated-source-filter-blocker:" + generated_filter_error;
 		}
-		return SljitStorageFilteredSourceNode(std::move(reason), node, render_diagnostics);
+		return SljitStorageFilteredSourceNode(std::move(reason), node, context, render_diagnostics);
 	}
 	if (generated_filters_ready && table_scan_contract.filter_pushdown &&
 	    SljitPreferStorageFilters(node, table_scan_contract, generated_filter_ops)) {
@@ -359,7 +361,7 @@ static SljitRegionNodePlan PlanSljitSourceContractNode(const ExecutionRegionNode
 		AppendSljitSourceFilterFacts(reason, node, table_scan_contract, false);
 		reason += ";source_strategy_reason=storage-sensitive-filter";
 		reason += ";source_contract_filter_pushdown=true";
-		return SljitStorageFilteredSourceNode(std::move(reason), node, render_diagnostics);
+		return SljitStorageFilteredSourceNode(std::move(reason), node, context, render_diagnostics);
 	}
 
 	if (generated_filters_ready) {
@@ -389,7 +391,7 @@ static SljitRegionNodePlan PlanSljitSourceContractNode(const ExecutionRegionNode
 		AppendSljitSourceFilterFacts(reason, node, table_scan_contract, false);
 		reason += ";generated-source-filter-blocker:" + generated_filter_error;
 		reason += ";source_contract_filter_pushdown=true";
-		return SljitStorageFilteredSourceNode(std::move(reason), node, render_diagnostics);
+		return SljitStorageFilteredSourceNode(std::move(reason), node, context, render_diagnostics);
 	}
 
 	return SljitRegionBoundaryNode(string(SljitSourceKindName(node)) +
@@ -436,7 +438,7 @@ static SljitRegionNodePlan PlanSljitNativeStatefulSourceNode(const ExecutionRegi
 }
 
 SljitRegionNodePlan PlanSljitSourceNode(const ExecutionRegionNode &node, ExecutionRegionSinkKind sink_kind,
-                                        bool render_diagnostics) {
+                                        optional_ptr<ClientContext> context, bool render_diagnostics) {
 	if (!node.source) {
 		return SljitRegionBoundaryNode("source boundary requires typed source IR");
 	}
@@ -463,7 +465,7 @@ SljitRegionNodePlan PlanSljitSourceNode(const ExecutionRegionNode &node, Executi
 			}
 			return PlanSljitNativeStatefulSourceNode(node, render_diagnostics);
 		}
-		return PlanSljitSourceContractNode(node, render_diagnostics, sink_kind);
+		return PlanSljitSourceContractNode(node, render_diagnostics, sink_kind, context);
 	}
 	if (node.operator_kind == ExecutionRegionOperatorKind::TABLE_SCAN && !node.source->table_scan_contract.present) {
 		return SljitRegionBoundaryNode("table scan source boundary requires typed table scan contract IR");

@@ -31,7 +31,7 @@ static string AttachCoreRegionIR(string backend_ir, const ExecutionRegionIR &reg
 
 ExecutionRegionLoweringPlan AnalyzeSljitRegion(const ExecutionRegionCompilationInput &input) {
 	return BuildSljitRegionPlan(input.region_ir, input.candidate,
-	                            ExecutionRegionSettings::ShouldRecordDetailedTelemetry(input.context));
+	                            ExecutionRegionSettings::ShouldRecordDetailedTelemetry(input.context), input.context);
 }
 
 ExecutionRegionCompileResult CompileSljitRegion(const string &backend_name,

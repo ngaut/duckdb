@@ -184,12 +184,13 @@ static vector<Value> BuildSljitSourceMaxValuesForContractPlan(const ExecutionReg
 }
 
 static SljitRegionNodePlan PlanSljitRegionNode(const ExecutionRegionNode &node, const vector<LogicalType> &input_types,
-                                               const vector<bool> &input_not_null, bool render_diagnostics) {
+                                               const vector<bool> &input_not_null,
+                                               const SljitExpressionTableBinding &tables, bool render_diagnostics) {
 	switch (node.kind) {
 	case ExecutionRegionNodeKind::FILTER:
-		return PlanSljitFilterNode(node, render_diagnostics);
+		return PlanSljitFilterNode(node, tables, render_diagnostics);
 	case ExecutionRegionNodeKind::PROJECTION:
-		return PlanSljitProjectionNode(node, input_types, render_diagnostics);
+		return PlanSljitProjectionNode(node, input_types, tables, render_diagnostics);
 	case ExecutionRegionNodeKind::OPERATOR:
 		if (node.operator_info && node.operator_info->Kind() == ExecutionRegionOperatorContractKind::HASH_JOIN_PROBE) {
 			return PlanSljitHashJoinProbeOperatorNode(node, input_types, input_not_null, render_diagnostics);
@@ -323,7 +324,8 @@ static void AddSljitLoweredNode(ExecutionRegionLoweringPlan &lowering_plan, cons
 }
 
 struct SljitRegionLoweringCursor {
-	explicit SljitRegionLoweringCursor(SljitNativeRegionPlan &native_region) : native_region(native_region) {
+	SljitRegionLoweringCursor(SljitNativeRegionPlan &native_region, optional_ptr<ClientContext> context)
+	    : native_region(native_region), context(context) {
 	}
 
 	const vector<LogicalType> &InputTypes() const {
@@ -332,6 +334,15 @@ struct SljitRegionLoweringCursor {
 
 	const vector<bool> &InputNotNull() const {
 		return current_not_null;
+	}
+
+	//! What the tabulations of a node's expressions read their tables over: its input columns' value ranges
+	SljitExpressionTableBinding InputTables() const {
+		SljitExpressionTableBinding result;
+		result.context = context;
+		result.min_values = &current_min_values;
+		result.max_values = &current_max_values;
+		return result;
 	}
 
 	void ApplyExactFilterProof(SljitRegionNodePlan &node_plan) const {
@@ -355,6 +366,8 @@ struct SljitRegionLoweringCursor {
 		operator_layout = false;
 		current_types = boundary_output_types;
 		current_not_null.assign(current_types.size(), false);
+		current_min_values.assign(current_types.size(), Value());
+		current_max_values.assign(current_types.size(), Value());
 		current_exact_filter_identities.assign(current_types.size(), nullptr);
 	}
 
@@ -393,8 +406,13 @@ struct SljitRegionLoweringCursor {
 		if (source_not_null.size() != source_output_types.size()) {
 			source_not_null.assign(source_output_types.size(), false);
 		}
+		current_min_values = native_region.source_min_values;
+		current_max_values = native_region.source_max_values;
+		current_min_values.resize(source_output_types.size());
+		current_max_values.resize(source_output_types.size());
 		for (auto &op : node_plan.native_ops) {
 			SljitUpdateExecutableCurrentNotNull(op, source_not_null);
+			SljitUpdateExecutableCurrentRanges(op, current_min_values, current_max_values);
 			UpdateExactFilterProofs(op);
 		}
 		auto output_types = SljitRegionNodeHasNativeOps(node_plan) ? SljitRegionNodeLastNativeOp(node_plan).output_types
@@ -438,6 +456,7 @@ struct SljitRegionLoweringCursor {
 		operator_layout = operator_layout || node.kind == ExecutionRegionNodeKind::PROJECTION;
 		for (auto &op : node_plan.native_ops) {
 			SljitUpdateExecutableCurrentNotNull(op, current_not_null);
+			SljitUpdateExecutableCurrentRanges(op, current_min_values, current_max_values);
 			UpdateExactFilterProofs(op);
 		}
 		auto output_types = SljitRegionNodeLastNativeOp(node_plan).output_types;
@@ -475,8 +494,12 @@ private:
 
 	vector<LogicalType> current_types;
 	vector<bool> current_not_null;
+	//! the statistics' bounds of each current column, a NULL value where none bounds it
+	vector<Value> current_min_values;
+	vector<Value> current_max_values;
 	vector<shared_ptr<ExecutionRuntimeFilterIdentity>> current_exact_filter_identities;
 	SljitNativeRegionPlan &native_region;
+	optional_ptr<ClientContext> context;
 	bool can_fuse = true;
 	//! The ops so far produce exactly what DuckDB's last accepted operator produces
 	bool operator_layout = false;
@@ -621,7 +644,8 @@ static void SljitJoinSourceFilterWithNextFilter(SljitNativeRegionPlan &region, b
 }
 
 ExecutionRegionLoweringPlan BuildSljitRegionPlan(const ExecutionRegionIR &region_ir,
-                                                 const ExecutionRegionCandidate &candidate, bool render_diagnostics) {
+                                                 const ExecutionRegionCandidate &candidate, bool render_diagnostics,
+                                                 optional_ptr<ClientContext> context) {
 	ExecutionRegionLoweringPlan lowering_plan;
 	lowering_plan.SetRecordDetailedNodes(render_diagnostics);
 	lowering_plan.SetCompiledExecutionMode(ExecutionRegionExecutionMode::UNSUPPORTED);
@@ -629,11 +653,11 @@ ExecutionRegionLoweringPlan BuildSljitRegionPlan(const ExecutionRegionIR &region
 		lowering_plan.SetOperatorStageIR(candidate.stage_plan.ir);
 	}
 	SljitNativeRegionPlan native_region;
-	SljitRegionLoweringCursor cursor(native_region);
+	SljitRegionLoweringCursor cursor(native_region, context);
 	for (idx_t node_idx = 0; node_idx < region_ir.nodes.size(); node_idx++) {
 		auto &node = region_ir.nodes[node_idx];
 		if (node.kind == ExecutionRegionNodeKind::SOURCE) {
-			auto node_plan = PlanSljitSourceNode(node, candidate.traits.sink_kind, render_diagnostics);
+			auto node_plan = PlanSljitSourceNode(node, candidate.traits.sink_kind, context, render_diagnostics);
 			AddSljitLoweredNode(lowering_plan, node, node_plan);
 			if (node_plan.kind == ExecutionRegionLoweringKind::NATIVE) {
 				SelectSljitSourceStages(candidate, node_idx, node_plan.source_contract, lowering_plan);
@@ -677,7 +701,8 @@ ExecutionRegionLoweringPlan BuildSljitRegionPlan(const ExecutionRegionIR &region
 			continue;
 		}
 		SljitRegionNodePlan node_plan;
-		node_plan = PlanSljitRegionNode(node, cursor.InputTypes(), cursor.InputNotNull(), render_diagnostics);
+		node_plan = PlanSljitRegionNode(node, cursor.InputTypes(), cursor.InputNotNull(), cursor.InputTables(),
+		                                render_diagnostics);
 		if (node_plan.kind == ExecutionRegionLoweringKind::NATIVE) {
 			cursor.ApplyExactFilterProof(node_plan);
 		}

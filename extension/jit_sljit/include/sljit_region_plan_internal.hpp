@@ -83,25 +83,46 @@ SljitNativeRegionExpressionPlan SljitNativeReferenceExpression(idx_t source_inde
                                                                bool references_region_input);
 SljitRegionNodePlan SljitBlockedContractBoundary(const string &blocker, const char *reason);
 
-SljitRegionNodePlan PlanSljitFilterNode(const ExecutionRegionNode &node, bool render_diagnostics);
+//! Whether some node of the tree has a tabulation (ExecutionExpressionIR::tabulation)
+bool SljitExpressionTreeHasTabulation(const ExecutionExpressionIR &node);
+//! Binds each tabulation's table over the value range of the column it reads (min_values/max_values by reference
+//! index); a column without a range leaves its tabulation without a table
+void BindSljitExpressionTreeTables(ExecutionExpressionIR &node, ClientContext &context, const vector<Value> &min_values,
+                                   const vector<Value> &max_values);
+
+//! The value ranges of a node's input columns, and the context DuckDB computes the tables of its expressions'
+//! tabulations in
+struct SljitExpressionTableBinding {
+	optional_ptr<ClientContext> context;
+	optional_ptr<const vector<Value>> min_values;
+	optional_ptr<const vector<Value>> max_values;
+
+	//! A copy of the fragment whose tabulations read the tables over their columns' ranges; nullptr for a fragment
+	//! without one
+	unique_ptr<ExecutionExpressionFragment> Bind(const ExecutionExpressionFragment &fragment) const;
+};
+
+SljitRegionNodePlan PlanSljitFilterNode(const ExecutionRegionNode &node, const SljitExpressionTableBinding &tables,
+                                        bool render_diagnostics);
 SljitRegionNodePlan PlanSljitProjectionNode(const ExecutionRegionNode &node, const vector<LogicalType> &input_types,
-                                            bool render_diagnostics);
+                                            const SljitExpressionTableBinding &tables, bool render_diagnostics);
 void AppendSljitSourceFilterFacts(string &reason, const ExecutionRegionNode &node,
                                   const ExecutionRegionTableScanContract &contract, bool include_input_columns);
 //! An optional filter the scan only prunes zones with lowers to TRUE: no row is evaluated against it
 bool SljitSourceFilterIsConstantTrue(const ExecutionRegionSourceFilter &filter);
 bool TryPlanSljitGeneratedSourceFilters(const ExecutionRegionNode &node, SljitSourceContractPlan &contract_plan,
                                         vector<SljitNativeRegionOpPlan> &native_ops, string &error,
-                                        bool render_diagnostics);
+                                        optional_ptr<ClientContext> context, bool render_diagnostics);
 //! Whether storage runs the filter on the compressed strings of its column: the pipeline never reads the column, the
 //! column does not repeat its values within a compressed segment (at most a row group; storage then filters each
 //! distinct entry once), and a byte automaton expresses the filter
 bool SljitSourceFilterMatchesCompressedStrings(const ExecutionRegionTableScanContract &contract,
                                                const ExecutionRegionSourceFilter &filter);
 void PlanSljitStorageScanFilters(const ExecutionRegionNode &node, vector<SljitNativeScanFilterPlan> &scan_filters,
-                                 bool render_diagnostics);
+                                 optional_ptr<ClientContext> context, bool render_diagnostics);
+//! context: where DuckDB computes the tables of the source filters' tabulations; without one they have none
 SljitRegionNodePlan PlanSljitSourceNode(const ExecutionRegionNode &node, ExecutionRegionSinkKind sink_kind,
-                                        bool render_diagnostics);
+                                        optional_ptr<ClientContext> context, bool render_diagnostics);
 SljitRegionNodePlan PlanSljitHashJoinProbeOperatorNode(const ExecutionRegionNode &node,
                                                        const vector<LogicalType> &input_types,
                                                        const vector<bool> &input_not_null, bool render_diagnostics);

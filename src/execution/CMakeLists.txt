@@ -30,6 +30,7 @@ add_library_unity(
   execution_aggregate_update_runtime.cpp
   execution_region_telemetry.cpp
   execution_expression_ir.cpp
+  execution_expression_table.cpp
   execution_contract.cpp
   execution_region_description.cpp
   execution_region_graph.cpp

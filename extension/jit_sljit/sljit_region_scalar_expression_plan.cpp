@@ -243,8 +243,9 @@ bool TryReadNativeScalarIntrinsicRegionExpression(const ExecutionExpressionIR &r
 		expr.constant = integral_decompress_minimum;
 		return true;
 	}
+	// a year() with a table reads it in a typed tree
 	if (root.kind == ExecutionExpressionIRKind::INTRINSIC &&
-	    root.intrinsic == ExecutionExpressionIntrinsicKind::DATE_YEAR &&
+	    root.intrinsic == ExecutionExpressionIntrinsicKind::DATE_YEAR && !root.table &&
 	    root.return_type.id() == LogicalTypeId::BIGINT && root.children.size() == 1 && root.children[0] &&
 	    root.children[0]->kind == ExecutionExpressionIRKind::REFERENCE &&
 	    root.children[0]->return_type.id() == LogicalTypeId::DATE) {

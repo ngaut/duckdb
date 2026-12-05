@@ -141,6 +141,15 @@ static void AppendSljitExpressionTreeSemanticKey(SljitArtifactKeyWriter &key, co
 	key.Field("not_between", node.not_between);
 	key.Field("lower_inclusive", node.lower_inclusive);
 	key.Field("upper_inclusive", node.upper_inclusive);
+	// the code reads its table's values: equal keys need equal tables
+	key.Field("tabulation", node.tabulation ? node.tabulation->ToString() : string());
+	key.Field("table", node.table != nullptr);
+	if (node.table) {
+		key.Field("table_minimum", node.table->minimum);
+		key.Field("table_count", node.table->count);
+		key.Field("table_type", static_cast<uint8_t>(node.table->value_type));
+		key.Field("table_hash", node.table->Hash());
+	}
 	AppendSljitExpressionTreeChild(key, "left", node.left);
 	AppendSljitExpressionTreeChild(key, "right", node.right);
 	AppendSljitExpressionTreeChild(key, "else", node.else_node);

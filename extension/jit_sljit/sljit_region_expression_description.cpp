@@ -32,7 +32,13 @@ static string DescribeSljitExpressionTreeNode(const ExecutionExpressionIR &node)
 	case ExecutionExpressionIRKind::CONSTANT:
 		return "const:" + node.return_type.ToString();
 	case ExecutionExpressionIRKind::INTRINSIC:
-		result = "intrinsic" + std::to_string(static_cast<uint8_t>(node.intrinsic)) + ":" + node.return_type.ToString();
+		result = string(ExecutionExpressionIntrinsicKindToString(node.intrinsic)) + ":" + node.return_type.ToString();
+		if (node.tabulation) {
+			result += "[" + node.tabulation->ToString() + "]";
+		}
+		if (node.table) {
+			result += "@table" + std::to_string(node.table->minimum) + "+" + std::to_string(node.table->count);
+		}
 		break;
 	case ExecutionExpressionIRKind::BINARY:
 		result = "binary" + std::to_string(static_cast<uint8_t>(node.binary_op)) + ":" + node.return_type.ToString();

@@ -708,6 +708,8 @@ const char *ExecutionExpressionIntrinsicKindToString(ExecutionExpressionIntrinsi
 		return "date_year";
 	case ExecutionExpressionIntrinsicKind::ERROR:
 		return "error";
+	case ExecutionExpressionIntrinsicKind::TABULATED:
+		return "tabulated";
 	default:
 		return "unknown";
 	}
@@ -1326,6 +1328,8 @@ unique_ptr<ExecutionExpressionIR> ExecutionExpressionIR::Copy() const {
 	result->not_between = not_between;
 	result->lower_inclusive = lower_inclusive;
 	result->upper_inclusive = upper_inclusive;
+	result->tabulation = tabulation;
+	result->table = table;
 	if (left) {
 		result->left = left->Copy();
 	}

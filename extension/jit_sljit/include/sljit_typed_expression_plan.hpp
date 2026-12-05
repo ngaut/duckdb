@@ -55,6 +55,8 @@ bool TryGetSljitTypedExpressionTreeNarrowDecimal128Bound(const ExecutionExpressi
 bool SljitTypedExpressionTreeIsNarrowDecimal128Node(const ExecutionExpressionIR &node);
 bool SljitTypedExpressionTreeIsValueNode(const ExecutionExpressionIR &node);
 bool SljitTypedExpressionTreeIsIntegerNode(const ExecutionExpressionIR &node);
+//! A function of an INTEGER/BIGINT/DATE column read from the table the planner bound over the column's statistics
+bool SljitTypedExpressionTreeReadsTable(const ExecutionExpressionIR &node);
 //! An integer node or an unsigned one (UTINYINT, USMALLINT, UINTEGER)
 bool SljitTypedExpressionTreeIsIntegralValueNode(const ExecutionExpressionIR &node);
 //! A signed integer column narrower than the tree's arithmetic: read only through a cast that widens it

@@ -81,6 +81,58 @@ static void RunNativeNegationCheck(SljitNativeIntegerKind kind, int64_t operand)
 	}
 }
 
+static void SLJIT_FUNC SljitNativeLookupTableOutOfRange(SljitNativeVectorInput *input, sljit_sw index,
+                                                        sljit_sw minimum) {
+	try {
+		throw DataCorruptionException("Execution region lookup table: value %lld lies outside the column statistics it "
+		                              "was built over (minimum %lld)",
+		                              static_cast<long long>(minimum) + static_cast<long long>(index),
+		                              static_cast<long long>(minimum));
+	} catch (...) {
+		input->has_error = true;
+		input->error = std::current_exception();
+	}
+}
+
+void EmitSljitLookupTableValue(struct sljit_compiler *compiler, const ExecutionExpressionTable &table,
+                               sljit_s32 value_reg, vector<SljitArithmeticOverflowSite> &overflows) {
+	SljitArithmeticOverflowSite site;
+	site.lookup_table = &table;
+	site.left_reg = value_reg;
+	if (table.minimum != 0) {
+		sljit_emit_op2(compiler, SLJIT_SUB, value_reg, 0, value_reg, 0, SLJIT_IMM,
+		               NumericCast<sljit_sw>(table.minimum));
+	}
+	site.jumps.push_back(
+	    sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, value_reg, 0, SLJIT_IMM, NumericCast<sljit_sw>(table.count)));
+	overflows.push_back(std::move(site));
+	sljit_s32 load_op;
+	sljit_sw scale;
+	switch (GetTypeIdSize(table.value_type)) {
+	case 1:
+		load_op = SLJIT_MOV_S8;
+		scale = 0;
+		break;
+	case 2:
+		load_op = SLJIT_MOV_S16;
+		scale = 1;
+		break;
+	case 4:
+		load_op = SLJIT_MOV_S32;
+		scale = 2;
+		break;
+	case 8:
+		load_op = SLJIT_MOV;
+		scale = 3;
+		break;
+	default:
+		throw InternalException("SLJIT lookup table of an unsupported value width");
+	}
+	const auto table_reg = value_reg == SLJIT_R1 ? SLJIT_R0 : SLJIT_R1;
+	sljit_emit_op1(compiler, SLJIT_MOV_P, table_reg, 0, SLJIT_IMM, reinterpret_cast<sljit_sw>(table.values.data()));
+	sljit_emit_op1(compiler, load_op, value_reg, 0, SLJIT_MEM2(table_reg, value_reg), scale);
+}
+
 //! Re-runs the operation that overflowed through DuckDB's own operator, which raises the error native execution
 //! raises. An operator that accepts the operands means the generated check disagrees with DuckDB.
 static void SLJIT_FUNC SljitNativeArithmeticOverflow(SljitNativeVectorInput *input, sljit_sw operation) {
@@ -178,6 +230,16 @@ vector<sljit_jump *> EmitSljitArithmeticOverflowStubs(struct sljit_compiler *com
 	vector<sljit_jump *> stub_exits;
 	for (auto &site : overflows) {
 		SetSljitJumpLabels(site.jumps, sljit_emit_label(compiler));
+		if (site.lookup_table) {
+			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R1, 0, site.left_reg, 0);
+			sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_S0, 0);
+			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM,
+			               NumericCast<sljit_sw>(site.lookup_table->minimum));
+			sljit_emit_icall(compiler, SLJIT_CALL, SLJIT_ARGS3V(P, W, W), SLJIT_IMM,
+			                 SLJIT_FUNC_ADDR(SljitNativeLookupTableOutOfRange));
+			stub_exits.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
+			continue;
+		}
 		// an operand the (possibly wrapped) result overwrote comes back by inverting the sum or difference
 		const auto add = NativeIntegerBinaryOp(site.kind, SljitNativeIntegerBinaryOp::ADD);
 		const auto subtract = NativeIntegerBinaryOp(site.kind, SljitNativeIntegerBinaryOp::SUBTRACT);

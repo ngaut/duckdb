@@ -4,6 +4,7 @@
 #include "duckdb/function/scalar/compressed_materialization_utils.hpp"
 #include "duckdb/planner/cost_model.hpp"
 #include "duckdb/planner/expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/expression/bound_between_expression.hpp"
 #include "duckdb/planner/expression/bound_case_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
@@ -390,6 +391,13 @@ string DescribeExecutionExpressionIR(const ExecutionExpressionIR &node) {
 		break;
 	case ExecutionExpressionIRKind::INTRINSIC:
 		result += "." + string(ExecutionExpressionIntrinsicKindToString(node.intrinsic)) + "(";
+		if (node.tabulation) {
+			result += node.tabulation->ToString() + ";";
+			if (node.table) {
+				result +=
+				    "table=" + std::to_string(node.table->minimum) + "+" + std::to_string(node.table->count) + ";";
+			}
+		}
 		for (idx_t i = 0; i < node.children.size(); i++) {
 			if (i > 0) {
 				result += ",";
@@ -422,6 +430,11 @@ bool ExecutionExpressionIREquals(const ExecutionExpressionIR &left, const Execut
 	    left.value_preserving_cast != right.value_preserving_cast || left.not_in != right.not_in ||
 	    left.not_between != right.not_between || left.lower_inclusive != right.lower_inclusive ||
 	    left.upper_inclusive != right.upper_inclusive || left.children.size() != right.children.size()) {
+		return false;
+	}
+	if ((left.tabulation == nullptr) != (right.tabulation == nullptr) ||
+	    (left.tabulation && !left.tabulation->Equals(*right.tabulation)) ||
+	    (left.table == nullptr) != (right.table == nullptr) || (left.table && !left.table->Equals(*right.table))) {
 		return false;
 	}
 	// constants compare as written: -0.0 and 0.0 compare equal as values but are different constants
@@ -907,6 +920,8 @@ static bool TryGetExecutionExpressionComparisonOp(ExpressionType type, Execution
 }
 
 static unique_ptr<ExecutionExpressionIR> TryBuildExecutionExpressionIR(const Expression &expression);
+static shared_ptr<const ExecutionExpressionTabulation>
+TryBuildExecutionExpressionTabulation(const Expression &expression, idx_t &column);
 
 static unique_ptr<ExecutionExpressionIR> BuildExecutionExpressionBooleanConstant(bool value) {
 	auto node = make_uniq<ExecutionExpressionIR>();
@@ -1224,6 +1239,11 @@ static unique_ptr<ExecutionExpressionIR> TryBuildExecutionExpressionDateYearIR(c
 	node->kind = ExecutionExpressionIRKind::INTRINSIC;
 	node->return_type = return_type;
 	node->intrinsic = ExecutionExpressionIntrinsicKind::DATE_YEAR;
+	// year() of a date column also reads from a table over the column's statistics
+	idx_t column;
+	if (child->kind == ExecutionExpressionIRKind::REFERENCE) {
+		node->tabulation = TryBuildExecutionExpressionTabulation(function, column);
+	}
 	node->children.push_back(std::move(child));
 	return node;
 }
@@ -1342,7 +1362,7 @@ static unique_ptr<ExecutionExpressionIR> TryBuildExecutionCastIR(const Expressio
 	return node;
 }
 
-static unique_ptr<ExecutionExpressionIR> TryBuildExecutionExpressionIR(const Expression &expression) {
+static unique_ptr<ExecutionExpressionIR> TryBuildDirectExecutionExpressionIR(const Expression &expression) {
 	if (expression.HasParameter()) {
 		return nullptr;
 	}
@@ -1623,6 +1643,117 @@ static unique_ptr<ExecutionExpressionIR> TryBuildExecutionExpressionIR(const Exp
 	default:
 		return nullptr;
 	}
+}
+
+//! Whether the expression's leaves are constants and references to one column of a fixed-width integer type: that
+//! column's index, or INVALID_INDEX
+static idx_t ExecutionExpressionSingleIntegerColumn(const Expression &expression) {
+	idx_t column = DConstants::INVALID_INDEX;
+	bool single = true;
+	std::function<void(const Expression &)> visit = [&](const Expression &node) {
+		if (!single) {
+			return;
+		}
+		switch (node.GetExpressionClass()) {
+		case ExpressionClass::BOUND_REF: {
+			auto index = node.Cast<BoundReferenceExpression>().Index();
+			switch (node.GetReturnType().InternalType()) {
+			case PhysicalType::INT8:
+			case PhysicalType::INT16:
+			case PhysicalType::INT32:
+			case PhysicalType::INT64:
+				break;
+			default:
+				single = false;
+				return;
+			}
+			if (column != DConstants::INVALID_INDEX && column != index) {
+				single = false;
+				return;
+			}
+			column = index;
+			return;
+		}
+		case ExpressionClass::BOUND_CONSTANT:
+			return;
+		case ExpressionClass::BOUND_FUNCTION:
+		case ExpressionClass::BOUND_OPERATOR:
+		case ExpressionClass::BOUND_CASE:
+		case ExpressionClass::BOUND_CONJUNCTION:
+			ExpressionIterator::EnumerateChildren(node, visit);
+			return;
+		default:
+			single = false;
+			return;
+		}
+	};
+	visit(expression);
+	return single ? column : DConstants::INVALID_INDEX;
+}
+
+//! The table a backend may read a deterministic function of one integer column from (ExecutionExpressionTabulation);
+//! nullptr for any other expression. column receives the column's index
+static shared_ptr<const ExecutionExpressionTabulation>
+TryBuildExecutionExpressionTabulation(const Expression &expression, idx_t &column) {
+	if (expression.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION || BoundCastExpression::IsCast(expression) ||
+	    expression.IsVolatile() || !expression.IsConsistent() || expression.HasParameter()) {
+		return nullptr;
+	}
+	auto &return_type = expression.GetReturnType();
+	switch (return_type.InternalType()) {
+	case PhysicalType::INT8:
+	case PhysicalType::INT16:
+	case PhysicalType::INT32:
+	case PhysicalType::INT64:
+	case PhysicalType::DOUBLE:
+		break;
+	default:
+		return nullptr;
+	}
+	if (!ExecutionExpressionIsScalarType(return_type)) {
+		return nullptr;
+	}
+	column = ExecutionExpressionSingleIntegerColumn(expression);
+	if (column == DConstants::INVALID_INDEX) {
+		return nullptr;
+	}
+	LogicalType input_type;
+	auto tabulated = expression.Copy();
+	ExpressionIterator::VisitExpressionMutable<BoundReferenceExpression>(
+	    tabulated, [&](BoundReferenceExpression &reference, unique_ptr<Expression> &) {
+		    input_type = reference.GetReturnType();
+		    reference.IndexMutable() = 0;
+	    });
+	return make_shared_ptr<ExecutionExpressionTabulation>(std::move(tabulated), input_type);
+}
+
+//! A deterministic function of one integer column that has no lowering of its own: the backend may read its values
+//! from a table it builds over the column's statistics
+static unique_ptr<ExecutionExpressionIR> TryBuildExecutionExpressionTabulatedIR(const Expression &expression) {
+	idx_t column;
+	auto tabulation = TryBuildExecutionExpressionTabulation(expression, column);
+	if (!tabulation) {
+		return nullptr;
+	}
+	auto child = make_uniq<ExecutionExpressionIR>();
+	child->kind = ExecutionExpressionIRKind::REFERENCE;
+	child->return_type = tabulation->InputType();
+	child->ref_index = column;
+	auto node = make_uniq<ExecutionExpressionIR>();
+	node->kind = ExecutionExpressionIRKind::INTRINSIC;
+	node->return_type = expression.GetReturnType();
+	node->intrinsic = ExecutionExpressionIntrinsicKind::TABULATED;
+	node->tabulation = std::move(tabulation);
+	node->children.push_back(std::move(child));
+	return node;
+}
+
+static unique_ptr<ExecutionExpressionIR> TryBuildExecutionExpressionIR(const Expression &expression) {
+	auto result = TryBuildDirectExecutionExpressionIR(expression);
+	if (!result) {
+		result = TryBuildExecutionExpressionTabulatedIR(expression);
+	}
+	return result;
 }
 
 static string ExecutionExpressionBool(bool value) {

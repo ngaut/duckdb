@@ -28,6 +28,9 @@ struct SljitArithmeticOverflowSite {
 	sljit_s32 right_reg = 0;
 	sljit_s32 result_reg = 0;
 	bool negation = false;
+	//! A table lookup whose index (in left_reg) left the table: its column's value is outside the statistics the
+	//! table was built over
+	const ExecutionExpressionTable *lookup_table = nullptr;
 	vector<sljit_jump *> jumps;
 };
 
@@ -285,6 +288,10 @@ void EmitLoadSljitExpressionTreeLogicalIndex(struct sljit_compiler *compiler);
 void EmitLoadSljitExpressionTreeSourceIndex(struct sljit_compiler *compiler, idx_t source_index, sljit_s32 target);
 sljit_jump *EmitJumpIfSljitExpressionTreeSourceNull(struct sljit_compiler *compiler, idx_t source_index);
 sljit_jump *EmitJumpIfSljitExpressionTreeFlatSourceNull(struct sljit_compiler *compiler, idx_t source_index);
+//! Replaces the column value in value_reg (sign-extended) with the table's value for it, sign-extended (a DOUBLE's
+//! bits); a value outside the table jumps to an error stub. Uses one of R0 and R1 for the table's address.
+void EmitSljitLookupTableValue(struct sljit_compiler *compiler, const ExecutionExpressionTable &table,
+                               sljit_s32 value_reg, vector<SljitArithmeticOverflowSite> &overflows);
 //! Emits one error stub per site, which records the error in the input; returns the stubs' exit jumps.
 vector<sljit_jump *> EmitSljitArithmeticOverflowStubs(struct sljit_compiler *compiler,
                                                       const vector<SljitArithmeticOverflowSite> &overflows);

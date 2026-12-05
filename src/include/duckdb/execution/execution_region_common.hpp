@@ -269,7 +269,9 @@ enum class ExecutionExpressionIntrinsicKind : uint8_t {
 	INTEGRAL_COMPRESS,
 	INTEGRAL_DECOMPRESS,
 	DATE_YEAR,
-	ERROR
+	ERROR,
+	//! A function of one integer column whose values a table over the column's statistics holds
+	TABULATED
 };
 enum class ExecutionExpressionUnaryOp : uint8_t { NOT, IS_NULL, IS_NOT_NULL, NEGATE };
 enum class ExecutionExpressionBinaryOp : uint8_t {
