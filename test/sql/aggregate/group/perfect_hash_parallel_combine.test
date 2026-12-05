@@ -1,0 +1,67 @@
+# name: test/sql/aggregate/group/perfect_hash_parallel_combine.test
+# description: Threads combine their perfect hash tables stripe by stripe into one; results match the hash aggregate
+# group: [group]
+
+statement ok
+SET threads=8;
+
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
+
+# 18-bit keys (16 combine stripes) over 8 row groups, so 8 threads each fill a table; every group has a NULL row
+statement ok
+CREATE TABLE t AS
+SELECT (i * 7919) % 200000 AS k, i AS v, CASE WHEN i % 5 = 0 THEN NULL ELSE 's' || (i % 1000) END AS s
+FROM range(1000000) r(i);
+
+statement ok
+INSERT INTO t VALUES (NULL, 1, 'n'), (NULL, 2, NULL);
+
+statement ok
+SET perfect_ht_threshold=20;
+
+query II
+EXPLAIN SELECT k, count(*), sum(v), min(s), max(s), list(v) FROM t GROUP BY k
+----
+physical_plan	<REGEX>:.*PERFECT_HASH_GROUP_BY.*
+
+statement ok
+CREATE TABLE perfect AS
+SELECT k, count(*) c, count(s) cs, sum(v) sv, min(s) mn, max(s) mx, list_sort(list(v)) l FROM t GROUP BY k;
+
+statement ok
+CREATE TABLE empty_perfect AS SELECT k, count(*) c, list(v) l FROM t WHERE v < 0 GROUP BY k;
+
+statement ok
+SET perfect_ht_threshold=0;
+
+statement ok
+CREATE TABLE hashed AS
+SELECT k, count(*) c, count(s) cs, sum(v) sv, min(s) mn, max(s) mx, list_sort(list(v)) l FROM t GROUP BY k;
+
+query I
+SELECT count(*) FROM perfect
+----
+200001
+
+query I
+SELECT count(*)
+FROM perfect p FULL OUTER JOIN hashed h ON p.k IS NOT DISTINCT FROM h.k
+WHERE p.c IS DISTINCT FROM h.c OR p.cs IS DISTINCT FROM h.cs OR p.sv IS DISTINCT FROM h.sv
+   OR p.mn IS DISTINCT FROM h.mn OR p.mx IS DISTINCT FROM h.mx OR p.l IS DISTINCT FROM h.l
+----
+0
+
+query I
+SELECT count(*) FROM empty_perfect
+----
+0
+
+# the finalized group count feeds later operators
+statement ok
+SET perfect_ht_threshold=20;
+
+query II
+SELECT count(*), sum(c) FROM (SELECT k, count(*) c FROM t GROUP BY k)
+----
+200001	1000002

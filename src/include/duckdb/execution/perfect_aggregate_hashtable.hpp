@@ -44,15 +44,18 @@ public:
 	void ResolveStateAddresses(DataChunk &groups, Vector &addresses_out, idx_t state_offset);
 	idx_t OccupiedCount() const;
 
-	//! Combines the target perfect aggregate HT into this one
-	void Combine(PerfectAggregateHashTable &other);
+	//! Sets every group the generated updates' deferred marks prove touched; a table that is done adding calls it
+	//! before others read its groups
+	void ResolveDeferredGroupMarks();
+	//! Combines the groups [begin, end) of other into this table and returns how many of them this table did not
+	//! hold. Allocations go to other's arena, so threads can combine disjoint ranges into one table at once
+	idx_t CombineRange(PerfectAggregateHashTable &other, idx_t begin, idx_t end);
+	//! Takes over the arena of a table whose groups were combined into this one, and counts its new groups
+	void FinishCombine(PerfectAggregateHashTable &other, idx_t new_group_count);
 
-	idx_t Capacity() const {
-		return total_groups;
-	}
-
-	//! Scan the HT starting from the scan_position
-	void Scan(idx_t &scan_position, DataChunk &result);
+	//! Scans up to a vector of the groups in [scan_position, scan_end) into result; threads scan disjoint ranges at
+	//! once
+	void Scan(idx_t &scan_position, idx_t scan_end, DataChunk &result, ArenaAllocator &allocator) const;
 
 protected:
 	Vector addresses;
@@ -97,8 +100,6 @@ private:
 	uintptr_t *ComputeGroupLocationIds(DataChunk &groups, Vector &addresses_out);
 	//! Validate raw group ids, mark occupied groups, and rewrite them to state addresses
 	idx_t ResolveGroupStateAddresses(uintptr_t *address_data, idx_t count, idx_t state_offset);
-	//! Set every group the deferred marks prove touched
-	void ResolveDeferredGroupMarks();
 	//! Try adding a chunk using the clustered aggregation path. Returns false if not applicable.
 	bool AddChunkClustered(uintptr_t *address_data, DataChunk &payload);
 	//! Destroy the perfect aggregate HT (called automatically by the destructor)

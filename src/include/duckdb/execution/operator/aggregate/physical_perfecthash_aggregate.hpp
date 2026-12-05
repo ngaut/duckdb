@@ -35,9 +35,10 @@ public:
 public:
 	// Source interface
 	unique_ptr<GlobalSourceState> GetGlobalSourceState(ClientContext &context) const override;
+	unique_ptr<LocalSourceState> GetLocalSourceState(ExecutionContext &context,
+	                                                 GlobalSourceState &gstate) const override;
 	bool SupportsExecutionSourceContract(const ExecutionRegionOpenRequest &open_request) const override;
 	ProgressData GetProgress(ClientContext &context, GlobalSourceState &gstate) const override;
-	void SourceFinished(ClientContext &context, GlobalSourceState &gstate) const override;
 	SourceResultType GetDataInternal(ExecutionContext &context, DataChunk &chunk,
 	                                 OperatorSourceInput &input) const override;
 	SourceResultType GetExecutionSourceContractDataInternal(ExecutionContext &context, DataChunk &chunk,
@@ -94,6 +95,8 @@ public:
 	vector<Value> group_minima;
 	//! The number of bits we need to completely cover each of the groups
 	vector<idx_t> required_bits;
+	//! The slots of a table: one per combination of the groups' values
+	idx_t total_groups;
 
 	//! The payload column of each distinct filter and the input column it is read from
 	unordered_map<idx_t, idx_t> filter_columns;

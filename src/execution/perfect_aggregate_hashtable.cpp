@@ -287,28 +287,25 @@ void PerfectAggregateHashTable::ResolveDeferredGroupMarks() {
 	}
 }
 
-void PerfectAggregateHashTable::Combine(PerfectAggregateHashTable &other) {
+idx_t PerfectAggregateHashTable::CombineRange(PerfectAggregateHashTable &other, idx_t begin, idx_t end) {
 	D_ASSERT(total_groups == other.total_groups);
 	D_ASSERT(tuple_size == other.tuple_size);
-	other.ResolveDeferredGroupMarks();
+	D_ASSERT(begin <= end && end <= total_groups);
 
 	Vector source_addresses(LogicalType::POINTER);
 	Vector target_addresses(LogicalType::POINTER);
 	auto source_addresses_ptr = FlatVector::GetDataMutable<data_ptr_t>(source_addresses);
 	auto target_addresses_ptr = FlatVector::GetDataMutable<data_ptr_t>(target_addresses);
 
-	// iterate over all entries of both hash tables and call combine for all entries that can be combined
-	data_ptr_t source_ptr = other.data;
-	data_ptr_t target_ptr = data;
+	// combine every group the source holds
+	data_ptr_t source_ptr = other.data + begin * tuple_size;
+	data_ptr_t target_ptr = data + begin * tuple_size;
+	idx_t new_group_count = 0;
 	idx_t combine_count = 0;
-	RowOperationsState row_state(*aggregate_allocator);
-	for (idx_t i = 0; i < total_groups; i++) {
-		auto has_entry_source = other.group_is_set[i];
-		// we only have any work to do if the source has an entry for this group
-		if (has_entry_source) {
-			if (!group_is_set[i]) {
-				occupied_count++;
-			}
+	RowOperationsState row_state(*other.aggregate_allocator);
+	for (idx_t i = begin; i < end; i++) {
+		if (other.group_is_set[i]) {
+			new_group_count += !group_is_set[i];
 			group_is_set[i] = true;
 			source_addresses_ptr[combine_count] = source_ptr;
 			target_addresses_ptr[combine_count] = target_ptr;
@@ -326,7 +323,11 @@ void PerfectAggregateHashTable::Combine(PerfectAggregateHashTable &other) {
 	FlatVector::SetSize(source_addresses, combine_count);
 	FlatVector::SetSize(target_addresses, combine_count);
 	RowOperations::CombineStates(row_state, *layout_ptr, source_addresses, target_addresses);
+	return new_group_count;
+}
 
+void PerfectAggregateHashTable::FinishCombine(PerfectAggregateHashTable &other, idx_t new_group_count) {
+	occupied_count += new_group_count;
 	// FIXME: after moving the arena allocator, we currently have to ensure that the pointer is not nullptr, because the
 	// FIXME: Destroy()-function of the hash table expects an allocator in some cases (e.g., for sorted aggregates)
 	stored_allocators.push_back(std::move(other.aggregate_allocator));
@@ -334,7 +335,7 @@ void PerfectAggregateHashTable::Combine(PerfectAggregateHashTable &other) {
 }
 
 template <class T>
-static void ReconstructGroupVectorTemplated(uint32_t group_values[], Value &min, idx_t mask, idx_t shift,
+static void ReconstructGroupVectorTemplated(uint32_t group_values[], const Value &min, idx_t mask, idx_t shift,
                                             idx_t entry_count, Vector &result) {
 	auto data = FlatVector::Writer<T>(result, entry_count);
 	auto min_data = min.GetValueUnsafe<T>();
@@ -353,7 +354,7 @@ static void ReconstructGroupVectorTemplated(uint32_t group_values[], Value &min,
 	}
 }
 
-static void ReconstructGroupVector(uint32_t group_values[], Value &min, idx_t required_bits, idx_t shift,
+static void ReconstructGroupVector(uint32_t group_values[], const Value &min, idx_t required_bits, idx_t shift,
                                    idx_t entry_count, Vector &result) {
 	// construct the mask for this entry
 	idx_t mask = ((uint64_t)1 << required_bits) - 1;
@@ -387,28 +388,26 @@ static void ReconstructGroupVector(uint32_t group_values[], Value &min, idx_t re
 	}
 }
 
-void PerfectAggregateHashTable::Scan(idx_t &scan_position, DataChunk &result) {
-	auto data_pointers = FlatVector::GetDataMutable<data_ptr_t>(addresses);
+void PerfectAggregateHashTable::Scan(idx_t &scan_position, idx_t scan_end, DataChunk &result,
+                                     ArenaAllocator &allocator) const {
+	D_ASSERT(scan_end <= total_groups);
+	Vector scan_addresses(LogicalType::POINTER);
+	auto data_pointers = FlatVector::GetDataMutable<data_ptr_t>(scan_addresses);
 	uint32_t group_values[STANDARD_VECTOR_SIZE];
 
-	// iterate over the HT until we either have exhausted the entire HT, or
+	// collect up to a vector of the set groups before scan_end
 	idx_t entry_count = 0;
-	for (; scan_position < total_groups; scan_position++) {
+	for (; scan_position < scan_end && entry_count < STANDARD_VECTOR_SIZE; scan_position++) {
 		if (group_is_set[scan_position]) {
-			// this group is set: add it to the set of groups to extract
 			data_pointers[entry_count] = data + tuple_size * scan_position;
 			group_values[entry_count] = NumericCast<uint32_t>(scan_position);
 			entry_count++;
-			if (entry_count == STANDARD_VECTOR_SIZE) {
-				scan_position++;
-				break;
-			}
 		}
 	}
 	if (entry_count == 0) {
-		// no entries found
 		return;
 	}
+	FlatVector::SetSize(scan_addresses, entry_count);
 	// first reconstruct the groups from the group index
 	idx_t shift = total_required_bits;
 	for (idx_t i = 0; i < grouping_columns; i++) {
@@ -416,8 +415,8 @@ void PerfectAggregateHashTable::Scan(idx_t &scan_position, DataChunk &result) {
 		ReconstructGroupVector(group_values, group_minima[i], required_bits[i], shift, entry_count, result.data[i]);
 	}
 	// then construct the payloads
-	RowOperationsState row_state(*aggregate_allocator);
-	RowOperations::FinalizeStates(row_state, *layout_ptr, addresses, result, grouping_columns);
+	RowOperationsState row_state(allocator);
+	RowOperations::FinalizeStates(row_state, *layout_ptr, scan_addresses, result, grouping_columns);
 }
 
 void PerfectAggregateHashTable::Destroy() {

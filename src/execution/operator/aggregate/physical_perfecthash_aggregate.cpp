@@ -8,6 +8,7 @@
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/parallel/task_scheduler.hpp"
 
 namespace duckdb {
 
@@ -21,6 +22,11 @@ PhysicalPerfectHashAggregate::PhysicalPerfectHashAggregate(PhysicalPlan &physica
                        estimated_cardinality),
       groups(std::move(groups_p)), aggregates(std::move(aggregates_p)), required_bits(std::move(required_bits_p)) {
 	D_ASSERT(groups.size() == group_stats.size());
+	idx_t total_bits = 0;
+	for (auto bits : required_bits) {
+		total_bits += bits;
+	}
+	total_groups = idx_t(1) << total_bits;
 	group_minima.reserve(group_stats.size());
 	for (auto &stats : group_stats) {
 		D_ASSERT(stats);
@@ -59,16 +65,31 @@ unique_ptr<PerfectAggregateHashTable> PhysicalPerfectHashAggregate::CreateHT(All
 //===--------------------------------------------------------------------===//
 // Sink
 //===--------------------------------------------------------------------===//
+//! Threads combine their tables into the global one stripe by stripe, each starting at a different stripe, so threads
+//! that finish together combine at the same time
 class PerfectHashAggregateGlobalState : public GlobalSinkState {
 public:
+	//! The groups one stripe lock covers
+	static constexpr idx_t STRIPE_GROUPS = 16384;
+
 	PerfectHashAggregateGlobalState(const PhysicalPerfectHashAggregate &op, ClientContext &context)
-	    : ht(op.CreateHT(BufferAllocator::Get(context), context)) {
+	    : ht(op.CreateHT(BufferAllocator::Get(context), context)), total_groups(op.total_groups) {
+		stripe_count = (total_groups + STRIPE_GROUPS - 1) / STRIPE_GROUPS;
+		stripe_locks = make_uniq_array<mutex>(stripe_count);
+		const auto threads = NumericCast<idx_t>(TaskScheduler::GetScheduler(context).NumberOfThreads());
+		start_spread = MaxValue<idx_t>(stripe_count / MaxValue<idx_t>(threads, 1), 1);
 	}
 
-	//! The lock for updating the global aggregate state
+	//! Guards the global table's group count and arenas
 	mutex lock;
 	//! The global aggregate hash table
 	unique_ptr<PerfectAggregateHashTable> ht;
+	idx_t total_groups;
+	idx_t stripe_count;
+	unique_array<mutex> stripe_locks;
+	//! The distance between the stripes consecutive combining threads start at
+	idx_t start_spread;
+	atomic<idx_t> combine_count {0};
 };
 
 class PerfectHashAggregateLocalState : public LocalSinkState {
@@ -263,43 +284,84 @@ SinkCombineResultType PhysicalPerfectHashAggregate::Combine(ExecutionContext &co
                                                             OperatorSinkCombineInput &input) const {
 	auto &lstate = input.local_state.Cast<PerfectHashAggregateLocalState>();
 	auto &gstate = input.global_state.Cast<PerfectHashAggregateGlobalState>();
+	auto &local_ht = *lstate.ht;
+	auto &global_ht = *gstate.ht;
+	local_ht.ResolveDeferredGroupMarks();
 
-	lock_guard<mutex> l(gstate.lock);
-	gstate.ht->Combine(*lstate.ht);
-
+	const auto start = gstate.combine_count++ * gstate.start_spread;
+	idx_t new_group_count = 0;
+	for (idx_t i = 0; i < gstate.stripe_count; i++) {
+		const auto stripe = (start + i) % gstate.stripe_count;
+		const auto begin = stripe * PerfectHashAggregateGlobalState::STRIPE_GROUPS;
+		const auto end = MinValue(begin + PerfectHashAggregateGlobalState::STRIPE_GROUPS, gstate.total_groups);
+		lock_guard<mutex> stripe_guard(gstate.stripe_locks[stripe]);
+		new_group_count += global_ht.CombineRange(local_ht, begin, end);
+	}
+	lock_guard<mutex> guard(gstate.lock);
+	global_ht.FinishCombine(local_ht, new_group_count);
 	return SinkCombineResultType::FINISHED;
 }
 
 //===--------------------------------------------------------------------===//
 // Source
 //===--------------------------------------------------------------------===//
+//! Threads claim ranges of slots and scan them; every claim past the last slot ends the scan
 class PerfectHashAggregateState : public GlobalSourceState {
 public:
-	PerfectHashAggregateState() : ht_scan_position(0) {
+	//! The slots a thread claims at a time
+	static constexpr idx_t SCAN_SLOTS = 65536;
+
+	explicit PerfectHashAggregateState(idx_t capacity_p) : capacity(capacity_p) {
 	}
 
-	//! The current position to scan the HT for output tuples
-	idx_t ht_scan_position;
-	atomic<idx_t> scanned_slots {0};
+	idx_t MaxThreads() override {
+		return (capacity + SCAN_SLOTS - 1) / SCAN_SLOTS;
+	}
+
+	const idx_t capacity;
+	//! The first slot no thread has claimed
+	atomic<idx_t> next_slot {0};
+};
+
+class PerfectHashAggregateLocalSourceState : public LocalSourceState {
+public:
+	explicit PerfectHashAggregateLocalSourceState(ClientContext &context) : allocator(BufferAllocator::Get(context)) {
+	}
+
+	//! The claimed slots this thread has not scanned yet
+	idx_t position = 0;
+	idx_t end = 0;
+	//! Takes what finalizing the aggregate states allocates
+	ArenaAllocator allocator;
 };
 
 static SourceResultType ScanPerfectHashAggregateState(DataChunk &chunk, OperatorSourceInput &input,
                                                       const PhysicalPerfectHashAggregate &op) {
 	auto &state = input.global_state.Cast<PerfectHashAggregateState>();
+	auto &lstate = input.local_state.Cast<PerfectHashAggregateLocalSourceState>();
 	auto &gstate = op.sink_state->Cast<PerfectHashAggregateGlobalState>();
-
-	{
-		ExecutionOperatorStageTimer timer(input.stage_recorder,
-		                                  "source_contract.perfect_hash_aggregate_state_scan.scan");
-		gstate.ht->Scan(state.ht_scan_position, chunk);
+	ExecutionOperatorStageTimer timer(input.stage_recorder, "source_contract.perfect_hash_aggregate_state_scan.scan");
+	while (chunk.size() == 0) {
+		if (lstate.position == lstate.end) {
+			const auto begin = state.next_slot.fetch_add(PerfectHashAggregateState::SCAN_SLOTS);
+			if (begin >= state.capacity) {
+				return SourceResultType::FINISHED;
+			}
+			lstate.position = begin;
+			lstate.end = MinValue(begin + PerfectHashAggregateState::SCAN_SLOTS, state.capacity);
+		}
+		gstate.ht->Scan(lstate.position, lstate.end, chunk, lstate.allocator);
 	}
-	state.scanned_slots.store(state.ht_scan_position, std::memory_order_relaxed);
-
-	return chunk.size() > 0 ? SourceResultType::HAVE_MORE_OUTPUT : SourceResultType::FINISHED;
+	return SourceResultType::HAVE_MORE_OUTPUT;
 }
 
 unique_ptr<GlobalSourceState> PhysicalPerfectHashAggregate::GetGlobalSourceState(ClientContext &context) const {
-	return make_uniq<PerfectHashAggregateState>();
+	return make_uniq<PerfectHashAggregateState>(total_groups);
+}
+
+unique_ptr<LocalSourceState> PhysicalPerfectHashAggregate::GetLocalSourceState(ExecutionContext &context,
+                                                                               GlobalSourceState &gstate) const {
+	return make_uniq<PerfectHashAggregateLocalSourceState>(context.client);
 }
 
 optional_idx PhysicalPerfectHashAggregate::FinalizedSourceCardinality() const {
@@ -317,14 +379,7 @@ bool PhysicalPerfectHashAggregate::SupportsExecutionSourceContract(
 
 ProgressData PhysicalPerfectHashAggregate::GetProgress(ClientContext &context, GlobalSourceState &gstate_p) const {
 	auto &state = gstate_p.Cast<PerfectHashAggregateState>();
-	auto &gstate = sink_state->Cast<PerfectHashAggregateGlobalState>();
-	return ProgressData {double(state.scanned_slots.load()), double(gstate.ht->Capacity()), false};
-}
-
-void PhysicalPerfectHashAggregate::SourceFinished(ClientContext &context, GlobalSourceState &gstate_p) const {
-	auto &state = gstate_p.Cast<PerfectHashAggregateState>();
-	auto &gstate = sink_state->Cast<PerfectHashAggregateGlobalState>();
-	state.scanned_slots = gstate.ht->Capacity();
+	return ProgressData {double(MinValue(state.next_slot.load(), state.capacity)), double(state.capacity), false};
 }
 
 SourceResultType PhysicalPerfectHashAggregate::GetDataInternal(ExecutionContext &context, DataChunk &chunk,
