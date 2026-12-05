@@ -265,14 +265,17 @@ struct MetalExpressionBuilder {
     string statements;
 };
 
-static bool BuildMetalExpressionSource(const ExecutionExpressionIR &expression, const vector<LogicalType> &input_types,
-                                       const vector<MetalScalarType> &input_metal_types,
-                                       MetalExpressionBuilder &builder, string &result, MetalScalarType &result_type,
-                                       string &error) {
-    if (!TryGetMetalScalarType(expression.return_type, result_type, error)) {
-        error = "Metal projection expression result is unsupported: " + error;
-        return false;
-    }
+//! A built subexpression: the source of its value and its type
+struct MetalOperand {
+    string source;
+    MetalScalarType type;
+};
+
+//! Builds one node of the result type from the operands its children left on top of the operand stack
+static bool BuildMetalExpressionNode(const ExecutionExpressionIR &expression, const vector<LogicalType> &input_types,
+                                     const vector<MetalScalarType> &input_metal_types,
+                                     MetalExpressionBuilder &builder, vector<MetalOperand> &operands,
+                                     const MetalScalarType &result_type, string &result, string &error) {
     switch (expression.kind) {
     case ExecutionExpressionIRKind::REFERENCE:
         if (expression.ref_index >= input_types.size()) {
@@ -289,20 +292,12 @@ static bool BuildMetalExpressionSource(const ExecutionExpressionIR &expression, 
         return TryGetMetalConstantSource(expression.constant, expression.return_type, result_type, result, error);
     }
     case ExecutionExpressionIRKind::BINARY: {
-        if (!expression.left || !expression.right) {
-            error = "Metal projection binary expression is missing a child";
-            return false;
-        }
-        string left;
-        string right;
-        MetalScalarType left_type;
-        MetalScalarType right_type;
-        if (!BuildMetalExpressionSource(*expression.left, input_types, input_metal_types, builder, left, left_type,
-                                        error) ||
-            !BuildMetalExpressionSource(*expression.right, input_types, input_metal_types, builder, right, right_type,
-                                        error)) {
-            return false;
-        }
+        auto right = std::move(operands.back().source);
+        const auto right_type = operands.back().type;
+        operands.pop_back();
+        auto left = std::move(operands.back().source);
+        const auto left_type = operands.back().type;
+        operands.pop_back();
         const char *op = nullptr;
         switch (expression.binary_op) {
         case ExecutionExpressionBinaryOp::ADD:
@@ -362,15 +357,9 @@ static bool BuildMetalExpressionSource(const ExecutionExpressionIR &expression, 
         return true;
     }
     case ExecutionExpressionIRKind::CAST: {
-        if (!expression.left || expression.try_cast) {
-            error = "Metal projection only supports non-try casts";
-            return false;
-        }
-        MetalScalarType child_type;
-        if (!BuildMetalExpressionSource(*expression.left, input_types, input_metal_types, builder, result, child_type,
-                                        error)) {
-            return false;
-        }
+        result = std::move(operands.back().source);
+        const auto child_type = operands.back().type;
+        operands.pop_back();
         if (child_type.kind == MetalScalarKind::DECIMAL64 || result_type.kind == MetalScalarKind::DECIMAL64) {
             if (!MetalScalarTypesEquivalent(child_type, result_type)) {
                 error = "Metal projection only supports type-preserving DECIMAL casts";
@@ -387,6 +376,58 @@ static bool BuildMetalExpressionSource(const ExecutionExpressionIR &expression, 
         error = "Metal projection expression kind is unsupported";
         return false;
     }
+}
+
+//! Walks the tree with explicit stacks, children before their parent: a deep expression would overflow the stack of
+//! the worker thread that compiles it
+static bool BuildMetalExpressionSource(const ExecutionExpressionIR &root, const vector<LogicalType> &input_types,
+                                       const vector<MetalScalarType> &input_metal_types,
+                                       MetalExpressionBuilder &builder, string &result, MetalScalarType &result_type,
+                                       string &error) {
+    struct PendingNode {
+        const ExecutionExpressionIR *expression;
+        bool children_built;
+    };
+    vector<PendingNode> pending {{&root, false}};
+    vector<MetalOperand> operands;
+    while (!pending.empty()) {
+        const auto node = pending.back();
+        pending.pop_back();
+        auto &expression = *node.expression;
+        MetalOperand operand;
+        if (!TryGetMetalScalarType(expression.return_type, operand.type, error)) {
+            error = "Metal projection expression result is unsupported: " + error;
+            return false;
+        }
+        if (!node.children_built && expression.kind == ExecutionExpressionIRKind::BINARY) {
+            if (!expression.left || !expression.right) {
+                error = "Metal projection binary expression is missing a child";
+                return false;
+            }
+            pending.push_back({&expression, true});
+            pending.push_back({expression.right.get(), false});
+            pending.push_back({expression.left.get(), false});
+            continue;
+        }
+        if (!node.children_built && expression.kind == ExecutionExpressionIRKind::CAST) {
+            if (!expression.left || expression.try_cast) {
+                error = "Metal projection only supports non-try casts";
+                return false;
+            }
+            pending.push_back({&expression, true});
+            pending.push_back({expression.left.get(), false});
+            continue;
+        }
+        if (!BuildMetalExpressionNode(expression, input_types, input_metal_types, builder, operands, operand.type,
+                                      operand.source, error)) {
+            return false;
+        }
+        operands.push_back(std::move(operand));
+    }
+    D_ASSERT(operands.size() == 1);
+    result = std::move(operands.back().source);
+    result_type = operands.back().type;
+    return true;
 }
 
 struct MetalProjectionStage {
