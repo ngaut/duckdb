@@ -47,6 +47,7 @@ void AdaptiveFilter::InitializeSwaps() {
 		for (idx_t right = left + 1; right < permutation.size(); right++) {
 			swaps.emplace_back(left, right);
 			swap_likeliness.push_back(100);
+			swap_wins.push_back(0);
 		}
 	}
 	right_random_border = 100 * swaps.size();
@@ -150,22 +151,26 @@ bool AdaptiveFilter::AdaptRuntimeStatistics(double duration) {
 	}
 	bool kept = false;
 	if (observe && runtimes.size() == observe_interval) {
-		// keep the swap only if it saves more than the timings of a busy host vary, a sixteenth: keeping noise would
-		// reset the swap's likeliness and swap back and forth between orders that cost the same
+		// keep the swap if it saves more than the timings of a busy host vary, a sixteenth, or if it was faster in each
+		// of the last few trials: keeping noise would reset the swap's likeliness and swap back and forth between
+		// orders that cost the same, while a saving below the margin keeps winning
+		static constexpr idx_t CONSISTENT_WINS = 3;
 		const auto trial_runtime = TypicalRuntime(runtimes);
+		swap_wins[swap_idx] = trial_runtime < prev_runtime ? swap_wins[swap_idx] + 1 : 0;
 		const char *action;
-		if (trial_runtime >= prev_runtime * 15 / 16) {
+		if (trial_runtime >= prev_runtime * 15 / 16 && swap_wins[swap_idx] < CONSISTENT_WINS) {
 			// reverse swap because runtime didn't decrease
 			std::swap(permutation[swaps[swap_idx].first], permutation[swaps[swap_idx].second]);
 
-			// decrease swap likeliness, but make sure there is always a small likeliness left
-			if (swap_likeliness[swap_idx] > 1) {
+			// a swap that was slower is tried less often, but there is always a small likeliness left
+			if (swap_wins[swap_idx] == 0 && swap_likeliness[swap_idx] > 1) {
 				swap_likeliness[swap_idx] /= 2;
 			}
 			action = "reverted";
 		} else {
 			// keep swap because runtime decreased, reset likeliness
 			swap_likeliness[swap_idx] = 100;
+			swap_wins[swap_idx] = 0;
 			action = "kept";
 			kept = true;
 		}

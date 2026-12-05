@@ -63,6 +63,8 @@ private:
 	//! The pairs of positions a trial swaps, and how likely each is tried
 	vector<pair<idx_t, idx_t>> swaps;
 	vector<idx_t> swap_likeliness;
+	//! The trials in a row in which a swap was faster, though not by the margin
+	vector<idx_t> swap_wins;
 	bool disable_permutations = false;
 	vector<idx_t> filter_global_pos;
 	//! used for adaptive expression reordering
