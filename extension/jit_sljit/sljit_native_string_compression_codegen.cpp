@@ -137,70 +137,80 @@ static void EmitSljitNativeMiniStringCompress(struct sljit_compiler *compiler) {
 	sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_MEM1(SLJIT_S4), 0, SLJIT_R2, 0);
 }
 
-static void EmitSljitNativeInlineStringCompress(struct sljit_compiler *compiler, idx_t target_size) {
-	static constexpr sljit_sw STRING_INLINE_PREFIX_OFFSET = sizeof(uint32_t);
-
-	for (idx_t result_byte = 0; result_byte < target_size; result_byte++) {
-		auto source_byte = target_size - result_byte - 1;
-		sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_S3),
-		               STRING_INLINE_PREFIX_OFFSET + NumericCast<sljit_sw>(source_byte));
-		sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_MEM1(SLJIT_S4), NumericCast<sljit_sw>(result_byte), SLJIT_R2, 0);
-	}
-	sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_MEM1(SLJIT_S4), 0, SLJIT_S5, 0);
+//! A string of at most `target_size - 1` bytes compresses to its length in the low byte and its bytes reversed in the
+//! high bytes, as DuckDB's string compression lays them out. Inlined strings are zero-padded, so whole words of their
+//! inlined bytes, byte-reversed, give the high bytes at once
+static void EmitSljitNativeStringCompressLength(struct sljit_compiler *compiler, sljit_s32 value) {
+	sljit_emit_op2(compiler, SLJIT_AND, value, 0, value, 0, SLJIT_IMM, ~sljit_sw(0xFF));
+	sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R3, 0, SLJIT_S5, 0, SLJIT_IMM, 0xFF);
+	sljit_emit_op2(compiler, SLJIT_OR, value, 0, value, 0, SLJIT_R3, 0);
 }
 
-static void EmitSljitNativeHugeStringCompress(struct sljit_compiler *compiler, idx_t target_size) {
+static void EmitSljitNativeInlineStringCompress(struct sljit_compiler *compiler, idx_t target_size) {
+	static constexpr sljit_sw STRING_INLINE_PREFIX_OFFSET = sizeof(uint32_t);
+	sljit_s32 load;
+	sljit_s32 reverse;
+	switch (target_size) {
+	case 2:
+		load = SLJIT_MOV_U16;
+		reverse = SLJIT_REV_U16;
+		break;
+	case 4:
+		load = SLJIT_MOV_U32;
+		reverse = SLJIT_REV_U32;
+		break;
+	case 8:
+		load = SLJIT_MOV;
+		reverse = SLJIT_REV;
+		break;
+	default:
+		throw InternalException("Unsupported SLJIT native inline string compression target size");
+	}
+	sljit_emit_op1(compiler, load, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_S3), STRING_INLINE_PREFIX_OFFSET);
+	sljit_emit_op1(compiler, reverse, SLJIT_R2, 0, SLJIT_R2, 0);
+	EmitSljitNativeStringCompressLength(compiler, SLJIT_R2);
+	sljit_emit_op1(compiler, load, SLJIT_MEM1(SLJIT_S4), 0, SLJIT_R2, 0);
+}
+
+static void EmitSljitNativeHugeStringCompress(struct sljit_compiler *compiler) {
 	static constexpr sljit_sw STRING_INLINE_PREFIX_OFFSET = sizeof(uint32_t);
 	static constexpr sljit_sw STRING_POINTER_OFFSET = sizeof(uint32_t) + string_t::PREFIX_BYTES;
-	auto inline_remainder = target_size - string_t::INLINE_LENGTH;
+	static constexpr sljit_sw HIGH_WORD_OFFSET = sizeof(uint64_t);
+	static constexpr sljit_sw TARGET_SIZE = sizeof(uhugeint_t);
 
 	auto non_inlined =
 	    sljit_emit_cmp(compiler, SLJIT_GREATER, SLJIT_S5, 0, SLJIT_IMM, NumericCast<sljit_sw>(string_t::INLINE_LENGTH));
-
-	for (idx_t result_byte = 0; result_byte < inline_remainder; result_byte++) {
-		sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_MEM1(SLJIT_S4), NumericCast<sljit_sw>(result_byte), SLJIT_IMM, 0);
-	}
-	for (idx_t result_byte = 0; result_byte < string_t::INLINE_LENGTH; result_byte++) {
-		auto source_byte = string_t::INLINE_LENGTH - result_byte - 1;
-		sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_S3),
-		               STRING_INLINE_PREFIX_OFFSET + NumericCast<sljit_sw>(source_byte));
-		sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_MEM1(SLJIT_S4),
-		               NumericCast<sljit_sw>(inline_remainder + result_byte), SLJIT_R2, 0);
-	}
-	sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_MEM1(SLJIT_S4), 0, SLJIT_S5, 0);
+	// inlined: bytes 0-7 reversed are the high word, bytes 8-11 reversed sit above the length in the low word
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_S3), STRING_INLINE_PREFIX_OFFSET);
+	sljit_emit_op1(compiler, SLJIT_REV, SLJIT_R2, 0, SLJIT_R2, 0);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_S4), HIGH_WORD_OFFSET, SLJIT_R2, 0);
+	sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_S3),
+	               STRING_INLINE_PREFIX_OFFSET + NumericCast<sljit_sw>(sizeof(uint64_t)));
+	sljit_emit_op1(compiler, SLJIT_REV_U32, SLJIT_R2, 0, SLJIT_R2, 0);
+	sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_IMM, 32);
+	EmitSljitNativeStringCompressLength(compiler, SLJIT_R2);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_S4), 0, SLJIT_R2, 0);
 	auto have_result = sljit_emit_jump(compiler, SLJIT_JUMP);
 
+	// not inlined: more than 8 bytes, so the first 8 and the last 8 of at most 16 are two whole words; the last ones
+	// reversed and shifted above the length fill the low word's bytes the string reaches
 	sljit_set_label(non_inlined, sljit_emit_label(compiler));
-	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_S3, 0, SLJIT_MEM1(SLJIT_S3), STRING_POINTER_OFFSET);
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R4, 0, SLJIT_S5, 0);
-	auto copy_count_fits =
-	    sljit_emit_cmp(compiler, SLJIT_LESS_EQUAL, SLJIT_R4, 0, SLJIT_IMM, NumericCast<sljit_sw>(target_size));
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R4, 0, SLJIT_IMM, NumericCast<sljit_sw>(target_size));
+	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R4, 0, SLJIT_MEM1(SLJIT_S3), STRING_POINTER_OFFSET);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_R4), 0);
+	sljit_emit_op1(compiler, SLJIT_REV, SLJIT_R2, 0, SLJIT_R2, 0);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_S4), HIGH_WORD_OFFSET, SLJIT_R2, 0);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_S5, 0);
+	auto copy_count_fits = sljit_emit_cmp(compiler, SLJIT_LESS_EQUAL, SLJIT_R0, 0, SLJIT_IMM, TARGET_SIZE);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_IMM, TARGET_SIZE);
 	sljit_set_label(copy_count_fits, sljit_emit_label(compiler));
-	sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R2, 0, SLJIT_IMM, NumericCast<sljit_sw>(target_size), SLJIT_R4, 0);
-
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R1, 0, SLJIT_IMM, 0);
-	auto zero_loop = sljit_emit_label(compiler);
-	auto zero_done = sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_R1, 0, SLJIT_R2, 0);
-	sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_MEM2(SLJIT_S4, SLJIT_R1), 0, SLJIT_IMM, 0);
-	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_IMM, 1);
-	auto repeat_zero = sljit_emit_jump(compiler, SLJIT_JUMP);
-	sljit_set_label(repeat_zero, zero_loop);
-	sljit_set_label(zero_done, sljit_emit_label(compiler));
-
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R1, 0, SLJIT_IMM, 0);
-	auto copy_loop = sljit_emit_label(compiler);
-	auto copy_done = sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_R1, 0, SLJIT_R4, 0);
-	sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R0, 0, SLJIT_R4, 0, SLJIT_IMM, 1);
-	sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_R1, 0);
-	sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R3, 0, SLJIT_MEM2(SLJIT_S3, SLJIT_R0), 0);
-	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, SLJIT_R2, 0, SLJIT_R1, 0);
-	sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_MEM2(SLJIT_S4, SLJIT_R0), 0, SLJIT_R3, 0);
-	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_IMM, 1);
-	auto repeat_copy = sljit_emit_jump(compiler, SLJIT_JUMP);
-	sljit_set_label(repeat_copy, copy_loop);
-	sljit_set_label(copy_done, sljit_emit_label(compiler));
-	sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_MEM1(SLJIT_S4), 0, SLJIT_S5, 0);
+	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R4, 0, SLJIT_R4, 0, SLJIT_R0, 0);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_R4), -NumericCast<sljit_sw>(sizeof(uint64_t)));
+	sljit_emit_op1(compiler, SLJIT_REV, SLJIT_R2, 0, SLJIT_R2, 0);
+	sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R0, 0, SLJIT_IMM, TARGET_SIZE, SLJIT_R0, 0);
+	sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_IMM, 3);
+	sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_R0, 0);
+	EmitSljitNativeStringCompressLength(compiler, SLJIT_R2);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_S4), 0, SLJIT_R2, 0);
 
 	sljit_set_label(have_result, sljit_emit_label(compiler));
 }
@@ -239,7 +249,8 @@ BuildSljitNativeStringCompress(idx_t target_size, SljitNativeVectorFunction &fun
 		    } else if (target_size <= string_t::INLINE_LENGTH) {
 			    EmitSljitNativeInlineStringCompress(compiler, target_size);
 		    } else {
-			    EmitSljitNativeHugeStringCompress(compiler, target_size);
+			    D_ASSERT(target_size == sizeof(uhugeint_t));
+			    EmitSljitNativeHugeStringCompress(compiler);
 		    }
 	    });
 	sljit_set_label(done, sljit_emit_label(compiler));

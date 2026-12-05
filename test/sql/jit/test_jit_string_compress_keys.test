@@ -1,0 +1,62 @@
+# name: test/sql/jit/test_jit_string_compress_keys.test
+# description: Short string group keys the optimizer packs into integers compress in generated code to the integers DuckDB computes
+# group: [jit]
+
+# Every packed width (1, 2, 4, 8 and 16 bytes), empty strings, NULLs, and 16-byte keys whose strings are too long to
+# be inlined (13 to 15 bytes) decompress back to the strings they came from.
+
+require jit_sljit
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+SET jit_event_log_size=1000
+
+statement ok
+SET jit_dump_ir=true
+
+statement ok
+CREATE TABLE facts AS SELECT i AS id, (i * 7919) % 5000 AS k, i % 1000 AS v, 'payload-' || md5(i::VARCHAR) AS p
+FROM range(300000) t(i)
+
+foreach width 1 3 7 12 15
+
+statement ok
+CREATE OR REPLACE TABLE keys_{width} AS
+SELECT i AS k, CASE WHEN i % 23 = 0 THEN NULL
+                    ELSE left(md5(i::VARCHAR) || 'xyzw', (i % ({width} + 1))::INTEGER) END AS s
+FROM range(5000) t(i)
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r_{policy} AS
+SELECT s, count(*) AS c, sum(v) AS total, max(p) AS m FROM facts JOIN keys_{width} USING (k) WHERE v < 300 GROUP BY s
+
+endloop
+
+query I
+SELECT count(*) FROM ((SELECT * FROM r_off EXCEPT ALL SELECT * FROM r_auto)
+                      UNION ALL (SELECT * FROM r_auto EXCEPT ALL SELECT * FROM r_off))
+----
+0
+
+query I
+SELECT count(*) > 0 FROM r_auto WHERE length(s) = {width}
+----
+true
+
+endloop
+
+query I
+SELECT count(DISTINCT regexp_extract(ir, 'native:string-compress:[0-9]+')) FROM duckdb_jit_events()
+WHERE ir LIKE '%native:string-compress:%'
+----
+4
