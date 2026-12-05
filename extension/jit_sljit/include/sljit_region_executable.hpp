@@ -701,8 +701,6 @@ struct SljitExecutableNativeContinuation {
 	//! The fetched chunk's column the hash aggregate's single group key derives from, sampled for group runs; invalid
 	//! when the key does not derive from one source column
 	idx_t group_key_source_column = DConstants::INVALID_INDEX;
-	//! The hash aggregate only counts rows: a single COUNT or COUNT(*)
-	bool counts_rows_only = false;
 	//! The region's chunks and DuckDB's may alternate into the sink: which is faster is measured, not decided
 	bool measured = false;
 };

@@ -153,13 +153,6 @@ public:
 		if (aggregate_update.plan.sink_info.Kind() != ExecutionRegionSinkKind::HASH_AGGREGATE_UPDATE) {
 			return SljitNativeHandover::GENERATED;
 		}
-		idx_t dense_range;
-		if (continuation.counts_rows_only &&
-		    SljitPendingDenseSingleLaneProfitable(scratch.AggregateParameters(aggregate_idx).estimated_input_count,
-		                                          runtime.MaxThreads(), aggregate_update.dense_group_domain,
-		                                          dense_range)) {
-			return SljitNativeHandover::GENERATED;
-		}
 		if (terminal_step.kind == SljitFullPipelinePrimitiveKind::GROUPED_AGGREGATE_UPDATE) {
 			switch (state.grouped_aggregate_update.SampleSourceGroupRuns(
 			    ops, terminal_step.grouped_aggregate_update, source_chunk, continuation.group_key_source_column)) {

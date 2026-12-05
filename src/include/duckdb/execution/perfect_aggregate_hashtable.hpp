@@ -56,6 +56,13 @@ public:
 	//! Scans up to a vector of the groups in [scan_position, scan_end) into result; threads scan disjoint ranges at
 	//! once
 	void Scan(idx_t &scan_position, idx_t scan_end, DataChunk &result, ArenaAllocator &allocator) const;
+	//! Scans up to a vector of the groups in [scan_position, scan_end), in key order: their keys into groups and the
+	//! addresses of their aggregate states into states
+	void ScanGroupStates(idx_t &scan_position, idx_t scan_end, DataChunk &groups, Vector &states) const;
+	//! The groups the table has room for
+	idx_t Capacity() const {
+		return total_groups;
+	}
 
 protected:
 	Vector addresses;

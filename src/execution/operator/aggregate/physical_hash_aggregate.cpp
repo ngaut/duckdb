@@ -8,7 +8,10 @@
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/execution/aggregate_hashtable.hpp"
 #include "duckdb/execution/execution_operator_runtime.hpp"
+#include "duckdb/execution/operator/aggregate/aggregate_object.hpp"
 #include "duckdb/execution/operator/aggregate/distinct_aggregate_data.hpp"
+#include "duckdb/execution/perfect_aggregate_hashtable.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/parallel/base_pipeline_event.hpp"
 #include "duckdb/parallel/interrupt.hpp"
@@ -193,6 +196,20 @@ public:
 	//! Whether or not the aggregate is finished
 	bool finished = false;
 
+	//! The groups one stripe lock of the dense table covers
+	static constexpr idx_t DENSE_STRIPE_GROUPS = 16384;
+	//! Guards the dense table and its arenas
+	mutex dense_lock;
+	//! The perfect hash table the threads of a compiled region aggregated into, when the group keys span a dense
+	//! domain: the first thread's table, which the others combine into stripe by stripe. Finalize hands its groups to
+	//! the radix tables
+	unique_ptr<PerfectAggregateHashTable> dense_table;
+	idx_t dense_stripe_count = 0;
+	unique_array<mutex> dense_stripe_locks;
+	//! The distance between the stripes consecutive combining threads start at
+	idx_t dense_start_spread = 1;
+	atomic<idx_t> dense_combine_count {0};
+
 	bool SupportsReuse() const override {
 		return true;
 	}
@@ -229,6 +246,10 @@ public:
 			table.ResetGlobalSinkState(context, table_state, scheduled_workers);
 		});
 		finished = false;
+		dense_table.reset();
+		dense_stripe_locks.reset();
+		dense_stripe_count = 0;
+		dense_combine_count = 0;
 		GlobalSinkState::Reset(context);
 	}
 
@@ -275,6 +296,9 @@ public:
 	DataChunk distinct_filter_chunk;
 	//! Holds the filtered group columns of a DISTINCT aggregate's hash table at their input index
 	DataChunk distinct_filtered_input;
+	//! The perfect hash table a compiled region aggregates this thread's rows into when the group keys span a dense
+	//! domain
+	unique_ptr<PerfectAggregateHashTable> dense_table;
 
 	bool SupportsReuse() const override {
 		return true;
@@ -286,6 +310,7 @@ public:
 		// Use Reset() rather than SetChildCardinality(0): the chunk may still hold non-flat (e.g. dictionary)
 		// references from a previous iteration that SetChildCardinality cannot resize.
 		aggregate_input_chunk.Reset();
+		dense_table.reset();
 		for (idx_t grouping_idx = 0; grouping_idx < op.groupings.size(); grouping_idx++) {
 			auto &grouping = op.groupings[grouping_idx];
 			auto &grouping_gstate = gstate.grouping_states[grouping_idx];
@@ -589,6 +614,93 @@ static string ValidateHashAggregateExecutionSink(const ExecutionRegionAggregateS
 	return string();
 }
 
+//! Resolves a chunk's groups to their states in a thread's dense table
+class HashAggregateDenseStateAddressState : public ExecutionGroupedAggregateStateAddressState {
+public:
+	HashAggregateDenseStateAddressState(const PhysicalHashAggregate &op_p, PerfectAggregateHashTable &table_p)
+	    : op(op_p), table(table_p) {
+		group_chunk.InitializeEmpty(op.grouped_aggregate_data.group_types);
+	}
+
+	void ResolveStateAddresses(DataChunk &input, Vector &addresses,
+	                           optional_ptr<ExecutionOperatorStageRecorder> recorder = nullptr) override {
+		(void)recorder;
+		auto &groups = op.grouped_aggregate_data.groups;
+		for (idx_t group_idx = 0; group_idx < groups.size(); group_idx++) {
+			auto &group = groups[group_idx]->Cast<BoundReferenceExpression>();
+			group_chunk.data[group_idx].Reference(input.data[group.Index()]);
+		}
+		group_chunk.SetChildCardinality(input.size());
+		table.ResolveStateAddresses(group_chunk, addresses, table.GetStateLayout().aggregate_state_offset);
+	}
+
+private:
+	const PhysicalHashAggregate &op;
+	PerfectAggregateHashTable &table;
+	DataChunk group_chunk;
+};
+
+//! A compiled region whose group keys span a dense domain aggregates each thread's rows into a perfect hash table
+//! instead of the radix table: the region states the domain as a perfect hash aggregate's bits and minima
+static bool BindHashAggregateDensePreaggregation(const PhysicalHashAggregate &op, ExecutionContext &context,
+                                                 OperatorSinkInput &sink_input,
+                                                 const ExecutionRegionAggregateSinkInfo &sink_info,
+                                                 ExecutionSinkBinding &binding) {
+	auto &contract = sink_info.contract;
+	auto &data = op.grouped_aggregate_data;
+	auto reject = [&](const char *blocker) {
+		binding.blocker = blocker;
+		binding.aggregate_update.blocker = blocker;
+		return false;
+	};
+	if (op.groupings.size() != 1 || op.distinct_collection_info || data.groups.empty() ||
+	    contract.perfect_required_bits.size() != data.groups.size() ||
+	    contract.perfect_group_minima.size() != data.groups.size() ||
+	    contract.native_state_update_contract.status != ExecutionRegionStateContractStatus::READY) {
+		return reject("hash-aggregate-dense-preaggregation-shape");
+	}
+	for (auto &binding_expression : data.bindings) {
+		if (binding_expression->Function().HasStateDestructorCallback()) {
+			return reject("hash-aggregate-dense-preaggregation-destructor");
+		}
+	}
+	auto blocker = ExecutionRegionAggregateNativeStateUpdateBlocker(contract, sink_info.aggregates, sink_info.groups);
+	if (!blocker.empty()) {
+		binding.blocker = blocker;
+		binding.aggregate_update.blocker = blocker;
+		return false;
+	}
+	auto &local_state = sink_input.local_state.Cast<HashAggregateLocalSinkState>();
+	if (!local_state.dense_table) {
+		local_state.dense_table = make_uniq<PerfectAggregateHashTable>(
+		    context.client, BufferAllocator::Get(context.client), data.group_types, data.payload_types,
+		    AggregateObject::CreateAggregateObjects(data.bindings), contract.perfect_group_minima,
+		    contract.perfect_required_bits);
+	}
+	auto &table = *local_state.dense_table;
+	binding.ready = true;
+	binding.aggregate_update.ready = true;
+	binding.aggregate_update.state = ExecutionOperatorSinkAggregateUpdate(context, op, sink_input);
+	binding.aggregate_update.grouped_state.ready = true;
+	binding.aggregate_update.grouped_state.state = make_shared_ptr<HashAggregateDenseStateAddressState>(op, table);
+	auto state_layout = table.GetStateLayout();
+	auto &perfect_hash_layout = binding.aggregate_update.grouped_state.perfect_hash_layout;
+	perfect_hash_layout.ready = true;
+	perfect_hash_layout.data = state_layout.data;
+	perfect_hash_layout.group_is_set = state_layout.group_is_set;
+	perfect_hash_layout.group_states_marked = state_layout.group_states_marked;
+	perfect_hash_layout.deferred_group_marks = state_layout.deferred_group_marks;
+	perfect_hash_layout.total_groups = state_layout.total_groups;
+	perfect_hash_layout.tuple_size = state_layout.tuple_size;
+	perfect_hash_layout.aggregate_state_offset = state_layout.aggregate_state_offset;
+	perfect_hash_layout.blocker = "none";
+	binding.aggregate_update.grouped_state.blocker.clear();
+	binding.aggregate_update.primitive = BuildHashAggregatePrimitiveUpdateBinding(op, sink_info);
+	binding.aggregate_update.blocker.clear();
+	binding.blocker.clear();
+	return true;
+}
+
 void PhysicalHashAggregate::SetMultiScan(GlobalSinkState &state) {
 	auto &gstate = state.Cast<HashAggregateGlobalSinkState>();
 	for (auto &grouping_state : gstate.grouping_states) {
@@ -735,6 +847,9 @@ bool PhysicalHashAggregate::BindExecutionSink(ExecutionContext &context, DataChu
 	(void)input;
 	binding = ExecutionSinkBinding();
 	binding.kind = sink_info.Kind();
+	if (sink_info.Kind() == ExecutionRegionSinkKind::PERFECT_HASH_AGGREGATE_UPDATE) {
+		return BindHashAggregateDensePreaggregation(*this, context, sink_input, sink_info, binding);
+	}
 	auto blocker = ValidateHashAggregateExecutionSink(sink_info);
 	if (!blocker.empty()) {
 		binding.blocker = blocker;
@@ -788,9 +903,47 @@ void PhysicalHashAggregate::CombineDistinct(ExecutionContext &context, OperatorS
 	}
 }
 
+//! The first thread to combine hands its dense table over; the others combine theirs into it stripe by stripe, each
+//! starting at a different stripe, so threads that finish together combine at the same time
+static void CombineHashAggregateDenseTable(ClientContext &context, HashAggregateGlobalSinkState &gstate,
+                                           HashAggregateLocalSinkState &lstate) {
+	if (!lstate.dense_table) {
+		return;
+	}
+	auto &local_table = *lstate.dense_table;
+	local_table.ResolveDeferredGroupMarks();
+	optional_ptr<PerfectAggregateHashTable> global_table;
+	{
+		lock_guard<mutex> guard(gstate.dense_lock);
+		if (!gstate.dense_table) {
+			const auto stripe_groups = HashAggregateGlobalSinkState::DENSE_STRIPE_GROUPS;
+			gstate.dense_stripe_count = (local_table.Capacity() + stripe_groups - 1) / stripe_groups;
+			gstate.dense_stripe_locks = make_uniq_array<mutex>(gstate.dense_stripe_count);
+			const auto threads = NumericCast<idx_t>(TaskScheduler::GetScheduler(context).NumberOfThreads());
+			gstate.dense_start_spread = MaxValue<idx_t>(gstate.dense_stripe_count / MaxValue<idx_t>(threads, 1), 1);
+			gstate.dense_table = std::move(lstate.dense_table);
+			return;
+		}
+		global_table = gstate.dense_table.get();
+	}
+	const auto start = gstate.dense_combine_count++ * gstate.dense_start_spread;
+	idx_t new_group_count = 0;
+	for (idx_t i = 0; i < gstate.dense_stripe_count; i++) {
+		const auto stripe = (start + i) % gstate.dense_stripe_count;
+		const auto begin = stripe * HashAggregateGlobalSinkState::DENSE_STRIPE_GROUPS;
+		const auto end = MinValue(begin + HashAggregateGlobalSinkState::DENSE_STRIPE_GROUPS, local_table.Capacity());
+		lock_guard<mutex> stripe_guard(gstate.dense_stripe_locks[stripe]);
+		new_group_count += global_table->CombineRange(local_table, begin, end);
+	}
+	lock_guard<mutex> guard(gstate.dense_lock);
+	global_table->FinishCombine(local_table, new_group_count);
+	lstate.dense_table.reset();
+}
+
 SinkCombineResultType PhysicalHashAggregate::Combine(ExecutionContext &context, OperatorSinkCombineInput &input) const {
 	auto &gstate = input.global_state.Cast<HashAggregateGlobalSinkState>();
 	auto &llstate = input.local_state.Cast<HashAggregateLocalSinkState>();
+	CombineHashAggregateDenseTable(context.client, gstate, llstate);
 
 	OperatorSinkCombineInput combine_distinct_input {gstate, llstate, input.interrupt_state};
 	CombineDistinct(context, combine_distinct_input);
@@ -865,6 +1018,119 @@ TaskExecutionResult HashAggregateFinalizeTask::ExecuteTask(TaskExecutionMode mod
 	op.FinalizeInternal(pipeline, *event, context, gstate, false);
 	D_ASSERT(!gstate.finished);
 	gstate.finished = true;
+	event->FinishTask();
+	return TaskExecutionResult::TASK_FINISHED;
+}
+
+//! Hands the dense table's groups to the radix tables: tasks claim ranges of slots, find or create their groups in a
+//! local radix state of their own and combine the dense states into them. The regular finalize follows
+class HashAggregateDenseFlushEvent : public BasePipelineEvent {
+public:
+	//! The slots a task claims at a time
+	static constexpr idx_t FLUSH_SLOTS = 65536;
+
+	HashAggregateDenseFlushEvent(ClientContext &context, Pipeline &pipeline_p, const PhysicalHashAggregate &op_p,
+	                             HashAggregateGlobalSinkState &gstate_p)
+	    : BasePipelineEvent(pipeline_p), context(context), op(op_p), gstate(gstate_p) {
+	}
+
+	void Schedule() override;
+	void FinishEvent() override;
+
+	ClientContext &context;
+	const PhysicalHashAggregate &op;
+	HashAggregateGlobalSinkState &gstate;
+	//! The first slot no task has claimed
+	atomic<idx_t> next_slot {0};
+};
+
+class HashAggregateDenseFlushTask : public ExecutorTask {
+public:
+	HashAggregateDenseFlushTask(Pipeline &pipeline_p, shared_ptr<Event> event_p, const PhysicalHashAggregate &op_p,
+	                            HashAggregateGlobalSinkState &gstate_p)
+	    : ExecutorTask(pipeline_p.executor, std::move(event_p)), pipeline(pipeline_p), op(op_p), gstate(gstate_p) {
+	}
+
+	TaskExecutionResult ExecuteTask(TaskExecutionMode mode) override;
+
+	string TaskType() const override {
+		return "HashAggregateDenseFlushTask";
+	}
+
+private:
+	Pipeline &pipeline;
+	const PhysicalHashAggregate &op;
+	HashAggregateGlobalSinkState &gstate;
+};
+
+void HashAggregateDenseFlushEvent::Schedule() {
+	const auto ranges = (gstate.dense_table->Capacity() + FLUSH_SLOTS - 1) / FLUSH_SLOTS;
+	const auto task_count =
+	    MinValue<idx_t>(ranges, NumericCast<idx_t>(TaskScheduler::GetScheduler(context).NumberOfThreads()));
+	vector<shared_ptr<Task>> tasks;
+	for (idx_t i = 0; i < MaxValue<idx_t>(task_count, 1); i++) {
+		tasks.push_back(make_uniq<HashAggregateDenseFlushTask>(*pipeline, shared_from_this(), op, gstate));
+	}
+	SetTasks(std::move(tasks));
+}
+
+void HashAggregateDenseFlushEvent::FinishEvent() {
+	gstate.dense_table.reset();
+	InsertEvent(make_shared_ptr<HashAggregateFinalizeEvent>(context, pipeline.get(), op, gstate));
+}
+
+//! The dense table lays a group's aggregate states out one after another, as a radix row does after its aggregate
+//! offset: combine them aggregate by aggregate
+static void CombineHashAggregateDenseStates(const TupleDataLayout &layout, Vector &sources, Vector &rows, idx_t count,
+                                            ArenaAllocator &allocator) {
+	VectorOperations::AddInPlace(rows, UnsafeNumericCast<int64_t>(layout.GetAggrOffset()));
+	for (auto &aggregate : layout.GetAggregates()) {
+		AggregateInputData input(aggregate, allocator, AggregateCombineType::ALLOW_DESTRUCTIVE);
+		aggregate.function.GetStateCombineCallback()(sources, rows, input, count);
+		VectorOperations::AddInPlace(sources, UnsafeNumericCast<int64_t>(aggregate.payload_size));
+		VectorOperations::AddInPlace(rows, UnsafeNumericCast<int64_t>(aggregate.payload_size));
+	}
+}
+
+TaskExecutionResult HashAggregateDenseFlushTask::ExecuteTask(TaskExecutionMode mode) {
+	auto &flush_event = event->Cast<HashAggregateDenseFlushEvent>();
+	auto &dense_table = *gstate.dense_table;
+	auto &grouping = op.groupings[0];
+	auto &grouping_state = gstate.grouping_states[0];
+
+	ThreadContext thread_context(executor.context);
+	ExecutionContext execution_context(executor.context, thread_context, &pipeline);
+	auto local_sink_state = grouping.table_data.GetLocalSinkState(execution_context);
+	InterruptState interrupt_state(shared_from_this());
+	OperatorSinkInput sink_input {*grouping_state.table_state, *local_sink_state, interrupt_state};
+
+	DataChunk groups;
+	groups.Initialize(executor.context, op.grouped_aggregate_data.group_types);
+	Vector sources(LogicalType::POINTER);
+	Vector rows(LogicalType::POINTER);
+	ArenaAllocator allocator(BufferAllocator::Get(executor.context));
+	auto &layout = grouping.table_data.GetLayout();
+	const auto capacity = dense_table.Capacity();
+	while (true) {
+		const auto begin = flush_event.next_slot.fetch_add(HashAggregateDenseFlushEvent::FLUSH_SLOTS);
+		if (begin >= capacity) {
+			break;
+		}
+		const auto end = MinValue(begin + HashAggregateDenseFlushEvent::FLUSH_SLOTS, capacity);
+		for (idx_t position = begin; position < end;) {
+			groups.Reset();
+			dense_table.ScanGroupStates(position, end, groups, sources);
+			const auto count = groups.size();
+			if (count == 0) {
+				continue;
+			}
+			grouping.table_data.ResolveGroupRows(execution_context, groups, sink_input, rows,
+			                                     GroupRowAddresses::PER_GROUP);
+			FlatVector::SetSize(rows, count);
+			CombineHashAggregateDenseStates(layout, sources, rows, count, allocator);
+		}
+	}
+	grouping.table_data.Combine(execution_context, *grouping_state.table_state, *local_sink_state);
 	event->FinishTask();
 	return TaskExecutionResult::TASK_FINISHED;
 }
@@ -1144,6 +1410,12 @@ SinkFinalizeType PhysicalHashAggregate::FinalizeInternal(Pipeline &pipeline, Eve
 
 SinkFinalizeType PhysicalHashAggregate::Finalize(Pipeline &pipeline, Event &event, ClientContext &context,
                                                  OperatorSinkFinalizeInput &input) const {
+	auto &gstate = input.global_state.Cast<HashAggregateGlobalSinkState>();
+	if (gstate.dense_table) {
+		// the dense table's groups go to the radix tables before they finalize
+		event.InsertEvent(make_shared_ptr<HashAggregateDenseFlushEvent>(context, pipeline, *this, gstate));
+		return SinkFinalizeType::READY;
+	}
 	return FinalizeInternal(pipeline, event, context, input.global_state, true);
 }
 

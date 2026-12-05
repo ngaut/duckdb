@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "sljit_region_plan.hpp"
+#include "sljit_dense_group_domain.hpp"
 #include "sljit_executable_stats.hpp"
 #include "sljit_region_plan_internal.hpp"
 #include "sljit_native_util.hpp"
@@ -219,6 +220,78 @@ static void ApplySljitAggregateUpdateInputEstimate(vector<SljitNativeRegionOpPla
 		    op.AggregateUpdate().sink_info.Kind() == ExecutionRegionSinkKind::HASH_AGGREGATE_UPDATE) {
 			op.estimated_input_count = MaxValue(op.estimated_input_count, estimated_input_count);
 		}
+	}
+}
+
+//! The memory one thread's dense table may take
+static constexpr idx_t SLJIT_DENSE_AGGREGATE_MEMORY_BUDGET = 32ULL * 1024ULL * 1024ULL;
+
+//! A hash aggregate counting the rows of one integer key whose statistics bound it to a domain the input covers takes
+//! a perfect hash table per thread instead: DuckDB's hash aggregate combines the threads' tables and hands the groups
+//! to its radix table once. The sink is then planned as the perfect hash aggregate whose key bits and minimum the
+//! domain gives
+static void SljitTryUseDenseHashAggregateSink(SljitNativeAggregateUpdatePlan &plan,
+                                              const vector<idx_t> &distinct_counts, const vector<Value> &min_values,
+                                              const vector<Value> &max_values, idx_t estimated_input_count) {
+	auto &sink = plan.sink_info;
+	auto &contract = sink.contract;
+	if (sink.Kind() != ExecutionRegionSinkKind::HASH_AGGREGATE_UPDATE || sink.groups.size() != 1 ||
+	    sink.aggregates.size() != 1 || !contract.grouped_state_layout_ready ||
+	    contract.grouped_state_offsets.size() != 1 ||
+	    contract.native_grouped_state_contract.status != ExecutionRegionStateContractStatus::READY) {
+		return;
+	}
+	auto &aggregate = sink.aggregates[0];
+	if (!aggregate.primitive_update_ready ||
+	    (aggregate.primitive_update_kind != AggregatePrimitiveUpdateKind::COUNT &&
+	     aggregate.primitive_update_kind != AggregatePrimitiveUpdateKind::COUNT_STAR)) {
+		return;
+	}
+	auto &group = sink.groups[0];
+	if (!group.supported_reference || group.input_index >= min_values.size() ||
+	    group.input_index >= max_values.size() || group.input_index >= distinct_counts.size()) {
+		return;
+	}
+	ExecutionDenseGroupDomain domain;
+	if (!SljitTryBuildDenseGroupDomainFromStats(group.type.InternalType(), distinct_counts[group.input_index],
+	                                            min_values[group.input_index], max_values[group.input_index], domain)) {
+		return;
+	}
+	// a perfect hash aggregate stores key v at v - minimum + 1, and NULL at 0
+	idx_t bits = 0;
+	for (auto range = domain.max_key - domain.min_key + 2; range > 0; range >>= 1) {
+		bits++;
+	}
+	const auto slots = idx_t(1) << bits;
+	const auto slot_bytes = AlignValue(aggregate.primitive_update_state_size) + 2 * sizeof(bool);
+	if (estimated_input_count < 2 * slots || slots * slot_bytes > SLJIT_DENSE_AGGREGATE_MEMORY_BUDGET) {
+		return;
+	}
+	auto minimum = min_values[group.input_index].DefaultTryCastAs(group.type);
+	if (!minimum) {
+		return;
+	}
+	contract.kind = ExecutionRegionAggregateOperatorKind::PERFECT_HASH;
+	contract.perfect_required_bits = {bits};
+	contract.perfect_required_bits_count = 1;
+	contract.perfect_required_bits_total = bits;
+	contract.perfect_group_minima = {*minimum};
+	contract.perfect_group_minima_count = 1;
+	// the perfect hash table lays the states out from its first one
+	contract.grouped_state_offsets = {0};
+}
+
+static void UseSljitDenseHashAggregateSinks(SljitNativeRegionPlan &region, idx_t estimated_input_count) {
+	auto current_distinct_counts = region.source_distinct_counts;
+	auto current_min_values = region.source_min_values;
+	auto current_max_values = region.source_max_values;
+	for (auto &op : region.ops) {
+		if (op.Kind() == SljitNativeRegionOpKind::AGGREGATE_UPDATE) {
+			SljitTryUseDenseHashAggregateSink(op.AggregateUpdate(), current_distinct_counts, current_min_values,
+			                                  current_max_values, estimated_input_count);
+		}
+		SljitUpdateExecutableCurrentDistinctCounts(op, current_distinct_counts, current_min_values, current_max_values);
+		SljitUpdateExecutableCurrentRanges(op, current_min_values, current_max_values);
 	}
 }
 
@@ -619,6 +692,7 @@ ExecutionRegionLoweringPlan BuildSljitRegionPlan(const ExecutionRegionIR &region
 	if (cursor.CanFuse() && !native_region.ops.empty()) {
 		SljitJoinSourceFilterWithNextFilter(native_region, render_diagnostics);
 		FuseAdjacentNativeProjections(native_region, render_diagnostics);
+		UseSljitDenseHashAggregateSinks(native_region, candidate.estimated_cardinality);
 		FusePrimitiveAggregateUpdates(native_region, native_region.source_output_types, render_diagnostics);
 		ApplySljitAggregateUpdateInputEstimate(native_region.ops, candidate.estimated_cardinality);
 		SpecializeSljitNativeRegionAggregatePayloadRanges(native_region);

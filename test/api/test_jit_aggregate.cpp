@@ -1812,55 +1812,6 @@ TEST_CASE("JIT pipeline without a recipe hands its hash aggregate to DuckDB's op
 	RequireNativeContinuation(manager);
 }
 
-TEST_CASE("JIT join-expanded unique group keys reserve input-vector aggregate groups", "[api][jit]") {
-	DuckDB db;
-	Connection con(db);
-	auto &manager = ExecutionRegionManager::Get(*con.context);
-
-	ConfigureSljitForCoverage(con, true, true, 10000);
-	REQUIRE_NO_FAIL(con.Query("PRAGMA threads=1"));
-	REQUIRE_NO_FAIL(con.Query("SET perfect_ht_threshold=0"));
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_join_group_reserve_lhs AS "
-	                          "SELECT i::INTEGER AS k FROM range(100000) tbl(i)"));
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_join_group_reserve_rhs AS "
-	                          "SELECT (i % 100000)::INTEGER AS k FROM range(400000) tbl(i)"));
-	REQUIRE_NO_FAIL(con.Query("VACUUM jit_join_group_reserve_lhs"));
-	REQUIRE_NO_FAIL(con.Query("VACUUM jit_join_group_reserve_rhs"));
-
-	// Every lhs key matches, so INNER JOIN keeps the join-expanded aggregate input without the LEFT JOIN
-	// owner-outer count pushdown pre-aggregating rhs below the join.
-	const string query = "SELECT lhs.k, count(rhs.k) "
-	                     "FROM jit_join_group_reserve_lhs lhs "
-	                     "JOIN jit_join_group_reserve_rhs rhs ON lhs.k = rhs.k "
-	                     "GROUP BY lhs.k ORDER BY lhs.k";
-	REQUIRE_NO_FAIL(con.Query("SET jit_policy='off'"));
-	auto reference = con.Query(query);
-	REQUIRE_NO_FAIL(*reference);
-	REQUIRE(reference->RowCount() == 100000);
-
-	ConfigureSljitForCoverageSettings(con, true, true, 10000);
-	ClearJitTrace(manager, true);
-	auto result = con.Query(query);
-	REQUIRE_NO_FAIL(*result);
-	RequireSameResultValues(*result, *reference);
-	RequireJitEvent(
-	    manager,
-	    [](const ExecutionRegionEvent &event) {
-		    if (EventPhase(event) != "runtime" || event.backend_name != "sljit") {
-			    return false;
-		    }
-		    auto runtime_paths = EventJitRuntimePathCounts(event);
-		    return StringUtil::Contains(runtime_paths, "aggregate_update.grouped_aggregate_reserve_target=") &&
-		           HasJitAggregateUpdatePath(event);
-	    },
-	    [](const ExecutionRegionEvent &event) {
-		    const auto runtime_paths = EventJitRuntimePathCounts(event);
-		    REQUIRE(StringUtil::Contains(runtime_paths, "aggregate_update.grouped_aggregate_reserve=1"));
-		    REQUIRE_FALSE(
-		        StringUtil::Contains(runtime_paths, "aggregate_update.grouped_aggregate_reserve_target=400000"));
-	    });
-}
-
 TEST_CASE("JIT count-star distribution aggregate uses dense preaggregated groups", "[api][jit]") {
 	DuckDB db;
 	Connection con(db);
@@ -1905,7 +1856,7 @@ TEST_CASE("JIT count-star distribution aggregate uses dense preaggregated groups
 	    [](const ExecutionRegionEvent &event) { RequireGeneratedAggregateUpdateRuntimeOwnership(event); });
 }
 
-TEST_CASE("JIT direct join aggregate accumulates dense count-one groups across batches", "[api][jit]") {
+TEST_CASE("JIT direct join aggregate counts dense keys in a perfect hash table", "[api][jit]") {
 	DuckDB db;
 	Connection con(db);
 	auto &manager = ExecutionRegionManager::Get(*con.context);
@@ -1962,58 +1913,55 @@ TEST_CASE("JIT direct join aggregate accumulates dense count-one groups across b
 		    }
 		    auto runtime_paths = EventJitRuntimePathCounts(event);
 		    return StringUtil::Contains(runtime_paths,
-		                                "aggregate_update.pending_dense_single_lane_grouped_update=1500000") &&
+		                                "aggregate_update.join_output_perfect_hash_payload_update=1500000") &&
 		           StringUtil::Contains(runtime_paths,
-		                                "aggregate_update.pending_dense_single_lane_grouped_update_flush=1500000");
+		                                "aggregate_update.fused_payload_update_owns_perfect_hash_group_lookup=1500000");
 	    },
 	    [](const ExecutionRegionEvent &event) { RequireGeneratedAggregateUpdateRuntimeOwnership(event); });
 }
 
-TEST_CASE("JIT dense count-one groups accumulate only where each thread's rows compress the key domain", "[api][jit]") {
+TEST_CASE("JIT dense keys count into perfect hash tables when the input covers the key domain", "[api][jit]") {
 	DuckDB db;
 	Connection con(db);
 	auto &manager = ExecutionRegionManager::Get(*con.context);
 
 	ConfigureSljitForCoverage(con, true, true, 10000);
 	REQUIRE_NO_FAIL(con.Query("SET perfect_ht_threshold=0"));
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_dense_thread_count_lhs AS "
-	                          "SELECT i::BIGINT AS id FROM range(1, 150001) tbl(i)"));
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_dense_thread_count_rhs AS "
-	                          "SELECT ((i * 7919) % 150000 + 1)::BIGINT AS id, i::BIGINT AS seq "
+	// 1.5M rows over keys 1..150000 (18 bits) cover twice the slots; over keys 1..1000000 (20 bits) they do not
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_dense_domain_rows AS "
+	                          "SELECT ((i * 7919) % 150000 + 1)::BIGINT AS narrow_id, "
+	                          "((i * 7919) % 1000000 + 1)::BIGINT AS wide_id, i::BIGINT AS seq "
 	                          "FROM range(1500000) tbl(i)"));
-	REQUIRE_NO_FAIL(con.Query("VACUUM jit_dense_thread_count_lhs"));
-	REQUIRE_NO_FAIL(con.Query("VACUUM jit_dense_thread_count_rhs"));
-	const string query = "SELECT lhs.id, count(rhs.seq) AS c "
-	                     "FROM jit_dense_thread_count_lhs lhs "
-	                     "JOIN jit_dense_thread_count_rhs rhs ON lhs.id = rhs.id "
-	                     "GROUP BY lhs.id";
-	REQUIRE_NO_FAIL(con.Query("SET jit_policy='off'"));
-	REQUIRE_NO_FAIL(con.Query("CREATE TEMP TABLE jit_dense_thread_count_reference AS " + query));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO jit_dense_domain_rows VALUES (NULL, NULL, 1), (NULL, NULL, NULL)"));
+	REQUIRE_NO_FAIL(con.Query("VACUUM jit_dense_domain_rows"));
 
-	// 1.5M rows over 150000 keys: each of four threads' shares (375000 rows) compresses the domain at least twofold,
-	// each of eight threads' shares (187500 rows) does not
-	for (idx_t threads : {idx_t(4), idx_t(8)}) {
-		INFO("threads " << threads);
-		ConfigureSljitForCoverageSettings(con, true, true, 10000, threads);
-		ClearJitTrace(manager, true);
-		REQUIRE_NO_FAIL(con.Query("CREATE OR REPLACE TEMP TABLE jit_dense_thread_count_output AS " + query));
-		auto difference = con.Query("SELECT count(*) FROM ("
-		                            "  (SELECT * FROM jit_dense_thread_count_output EXCEPT ALL "
-		                            "   SELECT * FROM jit_dense_thread_count_reference) UNION ALL "
-		                            "  (SELECT * FROM jit_dense_thread_count_reference EXCEPT ALL "
-		                            "   SELECT * FROM jit_dense_thread_count_output)"
-		                            ") differences");
-		REQUIRE_NO_FAIL(*difference);
-		REQUIRE(difference->Collection().GetValue(0, 0).ToString() == "0");
-		bool dense_counted = false;
-		for (auto &event : manager.GetEvents()) {
-			if (EventPhase(event) == "runtime" &&
-			    StringUtil::Contains(EventJitRuntimePathCounts(event),
-			                         "aggregate_update.pending_dense_single_lane_grouped_update=")) {
-				dense_counted = true;
+	for (auto &key : {string("narrow_id"), string("wide_id")}) {
+		const string query = "SELECT " + key + ", count(seq) AS c FROM jit_dense_domain_rows GROUP BY " + key;
+		REQUIRE_NO_FAIL(con.Query("SET jit_policy='off'"));
+		REQUIRE_NO_FAIL(con.Query("CREATE OR REPLACE TEMP TABLE jit_dense_domain_reference AS " + query));
+		for (idx_t threads : {idx_t(1), idx_t(4), idx_t(8)}) {
+			INFO("key " << key << " threads " << threads);
+			ConfigureSljitForCoverageSettings(con, true, true, 10000, threads);
+			ClearJitTrace(manager, true);
+			REQUIRE_NO_FAIL(con.Query("CREATE OR REPLACE TEMP TABLE jit_dense_domain_output AS " + query));
+			auto difference = con.Query("SELECT count(*) FROM ("
+			                            "  (SELECT * FROM jit_dense_domain_output EXCEPT ALL "
+			                            "   SELECT * FROM jit_dense_domain_reference) UNION ALL "
+			                            "  (SELECT * FROM jit_dense_domain_reference EXCEPT ALL "
+			                            "   SELECT * FROM jit_dense_domain_output)"
+			                            ") differences");
+			REQUIRE_NO_FAIL(*difference);
+			REQUIRE(difference->Collection().GetValue(0, 0).ToString() == "0");
+			bool dense_counted = false;
+			for (auto &event : manager.GetEvents()) {
+				if (EventPhase(event) == "runtime" &&
+				    StringUtil::Contains(EventJitRuntimePathCounts(event),
+				                         "aggregate_update.fused_payload_update_owns_perfect_hash_group_lookup=")) {
+					dense_counted = true;
+				}
 			}
+			REQUIRE(dense_counted == (key == "narrow_id"));
 		}
-		REQUIRE(dense_counted == (threads == 4));
 	}
 }
 

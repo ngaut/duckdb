@@ -341,10 +341,6 @@ static bool BuildSljitNativeContinuation(const SljitNativeRegionPlan &region, Sl
 	continuation->group_key_source_column = SljitTraceGroupKeySourceColumn(executable.ops, continuation->source_ops);
 	continuation->measured = SljitAggregateSinkAdmitsNativeChunks(sink_info) ||
 	                         (delegates_sink && SljitAggregateSinkTakesUnsortedChunks(sink_info));
-	auto &aggregates = sink_info.aggregates;
-	continuation->counts_rows_only =
-	    aggregates.size() == 1 && (aggregates[0].primitive_update_kind == AggregatePrimitiveUpdateKind::COUNT ||
-	                               aggregates[0].primitive_update_kind == AggregatePrimitiveUpdateKind::COUNT_STAR);
 	executable.native_continuation = std::move(continuation);
 	return true;
 }

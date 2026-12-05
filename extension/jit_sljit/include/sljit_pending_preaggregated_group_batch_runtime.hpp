@@ -34,12 +34,8 @@ struct SljitPendingPreaggregatedPrimitiveGroupBatch {
 		return count == 0;
 	}
 
-	bool DenseSingleLaneEmpty() const {
-		return dense_single_lane_represented_row_count == 0;
-	}
-
 	bool HasPending() const {
-		return !Empty() || !DenseSingleLaneEmpty();
+		return !Empty();
 	}
 
 	void Reset() {
@@ -140,33 +136,6 @@ struct SljitPendingPreaggregatedPrimitiveGroupBatch {
 		return true;
 	}
 
-	void ResetDenseSingleLane() {
-		dense_single_lane_initialized = false;
-		dense_single_lane_domain = ExecutionDenseGroupDomain();
-		dense_single_lane_group_type = LogicalType();
-		dense_single_lane_lane = nullptr;
-		dense_single_lane_deltas.clear();
-		dense_single_lane_wide_deltas.clear();
-		dense_single_lane_touched_offsets.clear();
-		dense_single_lane_represented_row_count = 0;
-	}
-
-	uint64_t DenseSingleLaneDelta(idx_t offset) const {
-		D_ASSERT(offset < dense_single_lane_deltas.size());
-		return dense_single_lane_wide_deltas.empty() ? dense_single_lane_deltas[offset]
-		                                             : dense_single_lane_wide_deltas[offset];
-	}
-
-	void PromoteDenseSingleLaneDeltas() {
-		if (!dense_single_lane_wide_deltas.empty()) {
-			return;
-		}
-		dense_single_lane_wide_deltas.assign(dense_single_lane_deltas.size(), 0);
-		for (auto touched_offset : dense_single_lane_touched_offsets) {
-			dense_single_lane_wide_deltas[touched_offset] = dense_single_lane_deltas[touched_offset];
-		}
-	}
-
 	SljitDataChunkBatch groups;
 	// Equivalence keys stay immutable. SQL-visible transformed keys are built in
 	// this separate batch only for publication, so a failed update is retry-safe.
@@ -178,19 +147,6 @@ struct SljitPendingPreaggregatedPrimitiveGroupBatch {
 	vector<SljitNativePrimitiveRunLaneInput> generated_run_lane_inputs;
 	idx_t represented_row_count = 0;
 	idx_t count = 0;
-
-	bool dense_single_lane_initialized = false;
-	ExecutionDenseGroupDomain dense_single_lane_domain;
-	LogicalType dense_single_lane_group_type;
-	const ExecutionPrimitiveAggregateUpdateLane *dense_single_lane_lane = nullptr;
-	vector<uint32_t> dense_single_lane_deltas;
-	vector<uint64_t> dense_single_lane_wide_deltas;
-	vector<idx_t> dense_single_lane_touched_offsets;
-	std::array<idx_t, STANDARD_VECTOR_SIZE> dense_single_lane_batch_offsets;
-	idx_t dense_single_lane_represented_row_count = 0;
-	SljitDataChunkBatch dense_single_lane_groups;
-	SljitPreaggregatedPrimitiveAggregateScratch dense_single_lane_scratch;
-	string dense_single_lane_blocker;
 
 	bool proven_unique_append_active = false;
 	bool proven_unique_append_failed = false;
@@ -271,224 +227,6 @@ static void SljitInvalidateProvenUniqueAppendContract(ExecutionRegionRuntime &ru
 	pending.proven_unique_append_failed = true;
 }
 
-static constexpr idx_t SLJIT_PENDING_DENSE_SINGLE_LANE_MEMORY_BUDGET = 32ULL * 1024ULL * 1024ULL;
-static constexpr idx_t SLJIT_PENDING_DENSE_SINGLE_LANE_BYTES_PER_GROUP = sizeof(uint32_t) + sizeof(idx_t);
-static constexpr idx_t SLJIT_PENDING_DENSE_SINGLE_LANE_MAX_RANGE =
-    SLJIT_PENDING_DENSE_SINGLE_LANE_MEMORY_BUDGET / SLJIT_PENDING_DENSE_SINGLE_LANE_BYTES_PER_GROUP;
-static constexpr idx_t SLJIT_PENDING_DENSE_SINGLE_LANE_MIN_COMPRESSION = 2;
-template <class TARGET_TYPE>
-static bool SljitPendingDenseSingleLaneKey(TARGET_TYPE value, idx_t &key) {
-	if constexpr (std::is_same<TARGET_TYPE, bool>::value) {
-		key = value ? 1 : 0;
-		return true;
-	} else {
-		if constexpr (std::is_signed<TARGET_TYPE>::value) {
-			if (value < 0) {
-				return false;
-			}
-		}
-		using UNSIGNED_TYPE = typename std::make_unsigned<TARGET_TYPE>::type;
-		const auto unsigned_value = static_cast<UNSIGNED_TYPE>(value);
-		if (unsigned_value > NumericLimits<idx_t>::Maximum()) {
-			return false;
-		}
-		key = static_cast<idx_t>(unsigned_value);
-		return true;
-	}
-}
-
-//! Each thread counts its share of the rows into an array over the whole key domain, then flushes the keys it touched:
-//! profitable when a thread's share is at least twice the domain
-static bool SljitPendingDenseSingleLaneProfitable(idx_t estimated_input_count, idx_t threads,
-                                                  const ExecutionDenseGroupDomain &dense_domain, idx_t &range) {
-	if (!dense_domain.ready || dense_domain.min_key > dense_domain.max_key ||
-	    dense_domain.max_key == NumericLimits<idx_t>::Maximum()) {
-		return false;
-	}
-	range = dense_domain.max_key - dense_domain.min_key + 1;
-	if (range == 0 || range > SLJIT_PENDING_DENSE_SINGLE_LANE_MAX_RANGE) {
-		return false;
-	}
-	const auto thread_input_count = estimated_input_count / MaxValue<idx_t>(threads, 1);
-	return thread_input_count / SLJIT_PENDING_DENSE_SINGLE_LANE_MIN_COMPRESSION >= range;
-}
-
-template <class TARGET_TYPE, class SOURCE_TYPE, bool CAST_KEY>
-static bool SljitAccumulatePendingDenseSingleLaneKeyData(DataChunk &input, UnifiedVectorFormat &group_format,
-                                                         const ExecutionDenseGroupDomain &dense_domain,
-                                                         SljitPendingPreaggregatedPrimitiveGroupBatch &pending) {
-	auto group_data = UnifiedVectorFormat::GetData<SOURCE_TYPE>(group_format);
-	auto group_sel = group_format.sel;
-	const bool can_have_null = group_format.validity.CanHaveNull();
-	if (pending.dense_single_lane_wide_deltas.empty() &&
-	    (pending.dense_single_lane_represented_row_count > NumericLimits<uint32_t>::Maximum() ||
-	     input.size() > NumericLimits<uint32_t>::Maximum() - pending.dense_single_lane_represented_row_count)) {
-		pending.PromoteDenseSingleLaneDeltas();
-	}
-	auto accumulate = [&](auto *deltas) {
-		using DELTA_TYPE = typename std::remove_pointer<decltype(deltas)>::type;
-		const auto touched_count_before_batch = pending.dense_single_lane_touched_offsets.size();
-		auto rollback = [&](idx_t row_count) {
-			for (idx_t rollback_idx = 0; rollback_idx < row_count; rollback_idx++) {
-				auto &delta = deltas[pending.dense_single_lane_batch_offsets[rollback_idx]];
-				D_ASSERT(delta > 0);
-				delta--;
-			}
-			pending.dense_single_lane_touched_offsets.resize(touched_count_before_batch);
-			pending.dense_single_lane_blocker = "key";
-			return false;
-		};
-		for (idx_t row_idx = 0; row_idx < input.size(); row_idx++) {
-			const auto source_idx = group_sel->get_index(row_idx);
-			if (can_have_null && !group_format.validity.RowIsValid(source_idx)) {
-				return rollback(row_idx);
-			}
-			TARGET_TYPE value;
-			if constexpr (CAST_KEY) {
-				value = static_cast<TARGET_TYPE>(group_data[source_idx]);
-			} else {
-				value = group_data[source_idx];
-			}
-			idx_t key;
-			if (!SljitPendingDenseSingleLaneKey(value, key) || key < dense_domain.min_key ||
-			    key > dense_domain.max_key) {
-				return rollback(row_idx);
-			}
-			const auto offset = key - dense_domain.min_key;
-			pending.dense_single_lane_batch_offsets[row_idx] = offset;
-			auto &delta = deltas[offset];
-			if (delta == 0) {
-				pending.dense_single_lane_touched_offsets.push_back(offset);
-			}
-			if constexpr (std::is_same<DELTA_TYPE, uint64_t>::value) {
-				if (delta == NumericLimits<int64_t>::Maximum()) {
-					throw OutOfRangeException("Dense pending grouped count overflow");
-				}
-			}
-			delta++;
-		}
-		pending.dense_single_lane_represented_row_count += input.size();
-		pending.dense_single_lane_blocker.clear();
-		return true;
-	};
-	if (pending.dense_single_lane_wide_deltas.empty()) {
-		return accumulate(pending.dense_single_lane_deltas.data());
-	}
-	return accumulate(pending.dense_single_lane_wide_deltas.data());
-}
-
-template <class TARGET_TYPE>
-struct SljitPendingDenseSingleLaneKeyDispatch {
-	DataChunk &input;
-	const ExecutionDenseGroupDomain &dense_domain;
-	SljitPendingPreaggregatedPrimitiveGroupBatch &pending;
-
-	template <class DISPATCH_TARGET_TYPE, class SOURCE_TYPE, bool CAST_KEY>
-	bool Execute(UnifiedVectorFormat &group_format) {
-		static_assert(std::is_same<TARGET_TYPE, DISPATCH_TARGET_TYPE>::value,
-		              "Dense single-lane key dispatch changed target type");
-		return SljitAccumulatePendingDenseSingleLaneKeyData<TARGET_TYPE, SOURCE_TYPE, CAST_KEY>(input, group_format,
-		                                                                                        dense_domain, pending);
-	}
-};
-
-template <class TARGET_TYPE>
-static bool SljitTryAccumulatePendingDenseSingleLaneGroupsTemplated(
-    SljitExecutableRegionOp &op, idx_t estimated_input_count, idx_t threads, DataChunk &input,
-    const vector<ExecutionRowPointerGroupKeySource> &group_sources,
-    const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
-    const ExecutionDenseGroupDomain &dense_domain, SljitPendingPreaggregatedPrimitiveGroupBatch &pending) {
-	auto reject = [&](const char *blocker) {
-		pending.dense_single_lane_blocker = blocker;
-		return false;
-	};
-	pending.dense_single_lane_blocker.clear();
-	if (pending.HasGroupOutputTransform() || input.size() == 0 || input.size() > STANDARD_VECTOR_SIZE ||
-	    group_sources.size() != 1 || payload_lanes.size() != 1 || !payload_lanes[0] || !pending.Empty()) {
-		return reject("shape");
-	}
-	auto &lane = *payload_lanes[0];
-	if (!lane.ready ||
-	    (lane.kind != AggregatePrimitiveUpdateKind::COUNT && lane.kind != AggregatePrimitiveUpdateKind::COUNT_STAR)) {
-		return reject("lane");
-	}
-	auto &sink_info = op.AggregateUpdate().plan.sink_info;
-	if (sink_info.groups.size() != 1 || sink_info.aggregates.size() != 1 ||
-	    sink_info.groups[0].type.InternalType() != dense_domain.physical_type ||
-	    group_sources[0].target_physical_type != dense_domain.physical_type) {
-		return reject("sink");
-	}
-	idx_t range;
-	if (!SljitPendingDenseSingleLaneProfitable(estimated_input_count, threads, dense_domain, range)) {
-		return reject("economics");
-	}
-	SljitPreaggregatedInputVectorGroupKeySource group_source;
-	if (!SljitPrepareReplayablePreaggregatedInputVectorGroupKeySource(input, group_sources[0], group_source)) {
-		return reject("source");
-	}
-	if (pending.dense_single_lane_initialized) {
-		if (pending.dense_single_lane_domain.physical_type != dense_domain.physical_type ||
-		    pending.dense_single_lane_domain.min_key != dense_domain.min_key ||
-		    pending.dense_single_lane_domain.max_key != dense_domain.max_key ||
-		    pending.dense_single_lane_group_type != sink_info.groups[0].type ||
-		    pending.dense_single_lane_lane != payload_lanes[0] || pending.dense_single_lane_deltas.size() != range ||
-		    (!pending.dense_single_lane_wide_deltas.empty() && pending.dense_single_lane_wide_deltas.size() != range)) {
-			return reject("state");
-		}
-	} else {
-		pending.dense_single_lane_initialized = true;
-		pending.dense_single_lane_domain = dense_domain;
-		pending.dense_single_lane_group_type = sink_info.groups[0].type;
-		pending.dense_single_lane_lane = payload_lanes[0];
-		pending.dense_single_lane_deltas.assign(range, 0);
-		pending.dense_single_lane_touched_offsets.clear();
-		pending.dense_single_lane_touched_offsets.reserve(MinValue(range, dense_domain.distinct_count));
-	}
-
-	SljitPendingDenseSingleLaneKeyDispatch<TARGET_TYPE> dispatch {input, dense_domain, pending};
-	if (!SljitDispatchPreaggregatedInputVectorGroupKeyCast<TARGET_TYPE>(group_source, dispatch)) {
-		if (pending.dense_single_lane_blocker.empty()) {
-			return reject("key_dispatch");
-		}
-		return false;
-	}
-	return true;
-}
-
-struct SljitPendingDenseSingleLaneTargetDispatch {
-	SljitExecutableRegionOp &op;
-	idx_t estimated_input_count;
-	idx_t threads;
-	DataChunk &input;
-	const vector<ExecutionRowPointerGroupKeySource> &group_sources;
-	const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes;
-	const ExecutionDenseGroupDomain &dense_domain;
-	SljitPendingPreaggregatedPrimitiveGroupBatch &pending;
-
-	template <class TARGET_TYPE>
-	bool Execute() {
-		if constexpr (std::is_integral<TARGET_TYPE>::value) {
-			return SljitTryAccumulatePendingDenseSingleLaneGroupsTemplated<TARGET_TYPE>(
-			    op, estimated_input_count, threads, input, group_sources, payload_lanes, dense_domain, pending);
-		}
-		return false;
-	}
-};
-
-static bool SljitTryAccumulatePendingDenseSingleLaneGroups(
-    SljitExecutableRegionOp &op, idx_t estimated_input_count, idx_t threads, DataChunk &input,
-    const vector<ExecutionRowPointerGroupKeySource> &group_sources,
-    const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
-    const ExecutionDenseGroupDomain &dense_domain, SljitPendingPreaggregatedPrimitiveGroupBatch &pending) {
-	SljitPendingDenseSingleLaneTargetDispatch dispatch {
-	    op, estimated_input_count, threads, input, group_sources, payload_lanes, dense_domain, pending};
-	const auto accumulated = SljitDispatchPreaggregatedInputVectorGroupTargetType(dense_domain.physical_type, dispatch);
-	if (!accumulated && pending.dense_single_lane_blocker.empty()) {
-		pending.dense_single_lane_blocker = "target_type";
-	}
-	return accumulated;
-}
-
 static bool SljitPreaggregatedPrimitiveSingleGroupKeysMatch(DataChunk &left, idx_t left_idx, DataChunk &right,
                                                             idx_t right_idx) {
 	if (left.ColumnCount() != 1 || right.ColumnCount() != 1 || left_idx >= left.size() || right_idx >= right.size() ||
@@ -565,119 +303,11 @@ SljitAppendPreaggregatedPrimitiveGroupRange(ExecutionRegionRuntime &runtime, Slj
 	return true;
 }
 
-template <class TARGET_TYPE>
-static bool
-SljitFlushPendingDenseSingleLaneGroupsTemplated(ExecutionRegionRuntime &runtime, SljitRegionExecutionScratch &scratch,
-                                                idx_t op_idx, SljitExecutableRegionOp &op,
-                                                SljitPendingPreaggregatedPrimitiveGroupBatch &pending,
-                                                ExecutionGroupedAggregateStateAddressBinding &grouped_state) {
-	if (pending.DenseSingleLaneEmpty()) {
-		return true;
-	}
-	if (!pending.dense_single_lane_initialized || !pending.dense_single_lane_lane ||
-	    pending.dense_single_lane_group_type.InternalType() != pending.dense_single_lane_domain.physical_type ||
-	    pending.dense_single_lane_touched_offsets.empty()) {
-		return false;
-	}
-	vector<const ExecutionPrimitiveAggregateUpdateLane *> lanes {pending.dense_single_lane_lane};
-	pending.dense_single_lane_groups.Ensure(runtime.GetAllocator(),
-	                                        vector<LogicalType> {pending.dense_single_lane_group_type});
-	auto &groups = pending.dense_single_lane_groups.chunk;
-	idx_t flushed_row_count = 0;
-	SljitTryReserveGroupedAggregateGroups(runtime, scratch, op_idx, op, grouped_state,
-	                                      pending.dense_single_lane_touched_offsets.size());
-	for (idx_t offset = 0; offset < pending.dense_single_lane_touched_offsets.size(); offset += STANDARD_VECTOR_SIZE) {
-		const auto group_count =
-		    MinValue<idx_t>(STANDARD_VECTOR_SIZE, pending.dense_single_lane_touched_offsets.size() - offset);
-		auto target_data = PrepareFlatPreaggregatedGroupTarget<TARGET_TYPE>(groups);
-		auto &preaggregate_scratch = pending.dense_single_lane_scratch;
-		preaggregate_scratch.Prepare(lanes, group_count);
-		idx_t represented_row_count = 0;
-		for (idx_t group_idx = 0; group_idx < group_count; group_idx++) {
-			const auto dense_offset = pending.dense_single_lane_touched_offsets[offset + group_idx];
-			const auto key = pending.dense_single_lane_domain.min_key + dense_offset;
-			target_data[group_idx] = static_cast<TARGET_TYPE>(key);
-			switch (pending.dense_single_lane_lane->kind) {
-			case AggregatePrimitiveUpdateKind::COUNT:
-			case AggregatePrimitiveUpdateKind::COUNT_STAR: {
-				const auto delta = pending.DenseSingleLaneDelta(dense_offset);
-				if (delta == 0 || delta > NumericLimits<int64_t>::Maximum() ||
-				    delta > NumericLimits<idx_t>::Maximum()) {
-					throw InternalException("SLJIT pending dense single-lane count delta is invalid");
-				}
-				const auto row_count = UnsafeNumericCast<idx_t>(delta);
-				preaggregate_scratch.group_row_counts.push_back(row_count);
-				preaggregate_scratch.payloads[0].int64_values.push_back(UnsafeNumericCast<int64_t>(delta));
-				represented_row_count += row_count;
-				break;
-			}
-			default:
-				throw InternalException("Unsupported SLJIT pending dense single-lane aggregate");
-			}
-		}
-		FinishFlatPreaggregatedGroupTarget(groups, group_count);
-		if (!TryExecutePreaggregatedGroupedPrimitiveAggregateUpdateBatches(runtime, scratch, op_idx, op, groups,
-		                                                                   preaggregate_scratch, lanes, grouped_state,
-		                                                                   represented_row_count, false)) {
-			throw InternalException("Validated SLJIT pending dense single-lane grouped update failed");
-		}
-		flushed_row_count += represented_row_count;
-	}
-	if (flushed_row_count != pending.dense_single_lane_represented_row_count) {
-		throw InternalException("SLJIT pending dense single-lane flush row count mismatch");
-	}
-	RecordSljitRegionMaterializationElision(runtime, op.Kind(), "pending_dense_single_lane_grouped_update_flush",
-	                                        pending.dense_single_lane_represented_row_count);
-	pending.ResetDenseSingleLane();
-	return true;
-}
-
-static bool SljitFlushPendingDenseSingleLaneGroups(ExecutionRegionRuntime &runtime,
-                                                   SljitRegionExecutionScratch &scratch, idx_t op_idx,
-                                                   SljitExecutableRegionOp &op,
-                                                   SljitPendingPreaggregatedPrimitiveGroupBatch &pending,
-                                                   ExecutionGroupedAggregateStateAddressBinding &grouped_state) {
-	switch (pending.dense_single_lane_domain.physical_type) {
-	case PhysicalType::BOOL:
-		return SljitFlushPendingDenseSingleLaneGroupsTemplated<bool>(runtime, scratch, op_idx, op, pending,
-		                                                             grouped_state);
-	case PhysicalType::INT8:
-		return SljitFlushPendingDenseSingleLaneGroupsTemplated<int8_t>(runtime, scratch, op_idx, op, pending,
-		                                                               grouped_state);
-	case PhysicalType::INT16:
-		return SljitFlushPendingDenseSingleLaneGroupsTemplated<int16_t>(runtime, scratch, op_idx, op, pending,
-		                                                                grouped_state);
-	case PhysicalType::INT32:
-		return SljitFlushPendingDenseSingleLaneGroupsTemplated<int32_t>(runtime, scratch, op_idx, op, pending,
-		                                                                grouped_state);
-	case PhysicalType::INT64:
-		return SljitFlushPendingDenseSingleLaneGroupsTemplated<int64_t>(runtime, scratch, op_idx, op, pending,
-		                                                                grouped_state);
-	case PhysicalType::UINT8:
-		return SljitFlushPendingDenseSingleLaneGroupsTemplated<uint8_t>(runtime, scratch, op_idx, op, pending,
-		                                                                grouped_state);
-	case PhysicalType::UINT16:
-		return SljitFlushPendingDenseSingleLaneGroupsTemplated<uint16_t>(runtime, scratch, op_idx, op, pending,
-		                                                                 grouped_state);
-	case PhysicalType::UINT32:
-		return SljitFlushPendingDenseSingleLaneGroupsTemplated<uint32_t>(runtime, scratch, op_idx, op, pending,
-		                                                                 grouped_state);
-	case PhysicalType::UINT64:
-		return SljitFlushPendingDenseSingleLaneGroupsTemplated<uint64_t>(runtime, scratch, op_idx, op, pending,
-		                                                                 grouped_state);
-	default:
-		return pending.DenseSingleLaneEmpty();
-	}
-}
-
 static bool SljitFlushPendingPreaggregatedPrimitiveGroups(ExecutionRegionRuntime &runtime,
                                                           SljitRegionExecutionScratch &scratch, idx_t op_idx,
                                                           SljitExecutableRegionOp &op,
                                                           SljitPendingPreaggregatedPrimitiveGroupBatch &pending,
                                                           ExecutionGroupedAggregateStateAddressBinding &grouped_state) {
-	if (!SljitFlushPendingDenseSingleLaneGroups(runtime, scratch, op_idx, op, pending, grouped_state)) {
-		return false;
-	}
 	if (pending.Empty()) {
 		return true;
 	}

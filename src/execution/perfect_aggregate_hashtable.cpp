@@ -419,6 +419,29 @@ void PerfectAggregateHashTable::Scan(idx_t &scan_position, idx_t scan_end, DataC
 	RowOperations::FinalizeStates(row_state, *layout_ptr, scan_addresses, result, grouping_columns);
 }
 
+void PerfectAggregateHashTable::ScanGroupStates(idx_t &scan_position, idx_t scan_end, DataChunk &groups,
+                                                Vector &states) const {
+	D_ASSERT(scan_end <= total_groups);
+	D_ASSERT(groups.ColumnCount() == grouping_columns);
+	auto state_pointers = FlatVector::GetDataMutable<data_ptr_t>(states);
+	uint32_t group_values[STANDARD_VECTOR_SIZE];
+	idx_t entry_count = 0;
+	for (; scan_position < scan_end && entry_count < STANDARD_VECTOR_SIZE; scan_position++) {
+		if (group_is_set[scan_position]) {
+			state_pointers[entry_count] = data + tuple_size * scan_position + layout_ptr->GetAggrOffset();
+			group_values[entry_count] = NumericCast<uint32_t>(scan_position);
+			entry_count++;
+		}
+	}
+	FlatVector::SetSize(states, entry_count);
+	idx_t shift = total_required_bits;
+	for (idx_t i = 0; i < grouping_columns; i++) {
+		shift -= required_bits[i];
+		ReconstructGroupVector(group_values, group_minima[i], required_bits[i], shift, entry_count, groups.data[i]);
+	}
+	groups.SetChildCardinality(entry_count);
+}
+
 void PerfectAggregateHashTable::Destroy() {
 	// check if there is any destructor to call
 	bool has_destructor = false;

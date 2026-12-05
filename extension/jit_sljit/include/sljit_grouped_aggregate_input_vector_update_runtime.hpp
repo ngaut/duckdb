@@ -282,27 +282,6 @@ static bool SljitTryExecuteInputVectorGroupedAggregateUpdate(
 	SljitPrimitiveCountOneUpdateState count_one_update {scratch.AggregateCountOneLane(op_idx).get()};
 	// The lane shape is bound once; whether this batch actually supplies ones remains a data-dependent fact.
 	const bool count_one_update_ready = count_one_payload && count_one_update.lane;
-	if (!has_group_output_transform && pending_preaggregated_groups && dense_domain && dense_domain->ready &&
-	    count_one_update_ready) {
-		auto dense_pending_start = SljitRegionStageStart(runtime);
-		if (SljitTryAccumulatePendingDenseSingleLaneGroups(
-		        op, scratch.AggregateParameters(op_idx).estimated_input_count, runtime.MaxThreads(), payload_input,
-		        group_sources, payload_lanes, *dense_domain, *pending_preaggregated_groups)) {
-			RecordSljitRegionStageRuntime(runtime, op_idx, op.Kind(), "pending_dense_single_lane_accumulate",
-			                              dense_pending_start);
-			RecordSljitRegionMaterializationElision(runtime, op.Kind(), "pending_dense_single_lane_grouped_update",
-			                                        payload_input.size());
-			if (finish && !SljitFlushPendingPreaggregatedPrimitiveGroups(
-			                  runtime, scratch, op_idx, op, *pending_preaggregated_groups, grouped_state)) {
-				record_unsupported("pending_dense_single_lane_flush");
-				return false;
-			}
-			return true;
-		}
-		auto &blocker = pending_preaggregated_groups->dense_single_lane_blocker;
-		RecordSljitRegionRuntimePath(runtime, op.Kind(), "pending_dense_single_lane_grouped_update_miss.",
-		                             blocker.empty() ? "unknown" : blocker.c_str(), payload_input.size());
-	}
 	if (pending_preaggregated_groups && payload_source_layout == SljitAggregatePayloadSourceLayout::FUSED_COMBINED) {
 		auto pending_preaggregate_start = SljitRegionStageStart(runtime);
 		if (SljitTryPreaggregateInputVectorFusedAffinePrimitiveGroupsIntoPending(
