@@ -94,6 +94,7 @@ class QueryGeneratorTest(unittest.TestCase):
         tree = generator.join_tree()
         expressions = [generator.boolean_expression(tree.columns()) for _ in range(200)]
         self.assertTrue(any(" AND " in e or " OR " in e for e in expressions))
+        self.assertTrue(any("(NULL)" in e for e in expressions))
         for expression in expressions:
             self.assertEqual(expression.count("("), expression.count(")"), expression)
 

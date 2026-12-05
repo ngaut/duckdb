@@ -1,0 +1,70 @@
+# name: test/sql/jit/test_jit_is_null_validity_only.test
+# description: A column read only by IS [NOT] NULL keeps its NULL rows in loops that take the other sources as valid, so every evaluator reads its validity bit
+# group: [jit]
+
+require jit_sljit
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+CREATE TABLE t AS
+SELECT CASE WHEN i % 13 = 0 THEN NULL ELSE i END AS x, i AS y, i % 17 AS g, (hash(i) % 100003)::INTEGER AS h,
+       ((i * 7) % 1000)::DECIMAL(9, 2) AS price
+FROM range(300000) t(i)
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE TEMP TABLE ungrouped_{policy} AS
+SELECT 'or' AS q, count(x IS NULL OR NULL) AS n FROM t
+UNION ALL SELECT 'not_null_or', count(x IS NOT NULL OR NULL) FROM t
+UNION ALL SELECT 'not_or', count(NOT (x IS NULL) OR NULL) FROM t
+UNION ALL SELECT 'and', count(x IS NULL AND NULL) FROM t
+UNION ALL SELECT 'not_null_and', count(x IS NOT NULL AND NULL) FROM t
+UNION ALL SELECT 'filtered', count(x IS NULL OR NULL) FROM t WHERE y > 10
+UNION ALL SELECT 'case', count(CASE WHEN x IS NULL OR NULL THEN 1 END) FROM t
+UNION ALL SELECT 'sum', sum(CASE WHEN x IS NULL OR NULL THEN y END) FROM t
+
+statement ok
+CREATE TEMP TABLE filters_{policy} AS
+SELECT 'or' AS q, count(*) AS n, sum(price) AS s FROM t WHERE x IS NULL OR NULL
+UNION ALL SELECT 'not_or', count(*), sum(price) FROM t WHERE NOT (x IS NOT NULL OR NULL)
+UNION ALL SELECT 'and', count(*), sum(price) FROM t WHERE (x IS NULL AND NULL) IS NULL
+UNION ALL SELECT 'compare', count(*), sum(price) FROM t WHERE x IS NULL OR y < 0 OR NULL
+
+statement ok
+CREATE TEMP TABLE groups_{policy} AS
+SELECT 'perfect' AS q, g AS k, count(x IS NULL OR NULL) AS n, sum(CASE WHEN x IS NOT NULL AND NULL IS NULL THEN y END) AS s
+FROM t GROUP BY g
+UNION ALL SELECT 'hash', h, count(x IS NULL OR NULL), sum(CASE WHEN x IS NULL OR NULL THEN y END) FROM t GROUP BY h
+
+statement ok
+CREATE TEMP TABLE projections_{policy} AS SELECT y, x IS NULL OR NULL AS a, x IS NOT NULL AND NULL AS b FROM t
+
+endloop
+
+foreach result ungrouped filters groups projections
+
+query I
+SELECT count(*) FROM ((SELECT * FROM {result}_off EXCEPT ALL SELECT * FROM {result}_auto)
+                      UNION ALL (SELECT * FROM {result}_auto EXCEPT ALL SELECT * FROM {result}_off))
+----
+0
+
+endloop
+
+query II
+SELECT q, n FROM ungrouped_auto WHERE q IN ('or', 'and') ORDER BY q
+----
+and	276923
+or	23077

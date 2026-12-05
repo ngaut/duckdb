@@ -1008,8 +1008,15 @@ EmitSljitTypedExpressionTreeNullableBoolOutcomes(struct sljit_compiler *compiler
 		    node.unary_op == ExecutionExpressionUnaryOp::IS_NOT_NULL) {
 			const bool is_null = node.unary_op == ExecutionExpressionUnaryOp::IS_NULL;
 			auto &on_null = outcome_jumps(is_null);
-			EmitSljitTypedExpressionTreeNullableValueRegInternal(compiler, *node.left, spill_index, overflows, row,
-			                                                     on_null);
+			if (node.left->kind == ExecutionExpressionIRKind::REFERENCE) {
+				// a source's validity bit, also on rows a loop takes as valid: a source read only here keeps them
+				// (CollectSljitTypedExpressionTreeValidityOnlySources)
+				on_null.push_back(EmitJumpIfSljitTypedExpressionTreeFastSourceNull(compiler, node.left->ref_index,
+				                                                                   row.index_mode, row.hoists));
+			} else {
+				EmitSljitTypedExpressionTreeNullableValueRegInternal(compiler, *node.left, spill_index, overflows, row,
+				                                                     on_null);
+			}
 			jump_unless_fallthrough(!is_null);
 			return result;
 		}

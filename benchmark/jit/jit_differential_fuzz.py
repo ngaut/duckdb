@@ -533,9 +533,12 @@ class QueryGenerator:
     def boolean_expression(self, columns: list[Column]) -> str:
         """A predicate used as a value -- a projection, group key or aggregate argument. Its terms read several columns
         in an order that need not match the input's, so the slots a compiled predicate reads its sources through differ
-        from the columns; AND, OR and NOT keep their three-valued results"""
+        from the columns; AND, OR and NOT keep their three-valued results, which a NULL term leaves NULL unless another
+        term decides them"""
         r = self.rng
         terms = [self.predicate(r.choice(columns)) for _ in range(r.randint(1, 3))]
+        if r.random() < 0.15:
+            terms.insert(r.randint(0, len(terms)), "NULL")
         combined = f" {r.choice(['AND', 'OR'])} ".join(f"({term})" for term in terms)
         return f"NOT ({combined})" if r.random() < 0.2 else f"({combined})"
 
