@@ -44,6 +44,9 @@ RUNTIME_WORK_FIELDS = (
     "jit_runtime_delegation_counts",
 )
 STAGE_WORK_PROOFS = ("accelerated_stage_work", "backend_owned_work", "generated_stage_work")
+# The aggregate's own work: a kernel whose update handed its rows to DuckDB's sink owes no proof of it, only of the
+# computing stages it kept in front of the sink
+AGGREGATE_WORK_PROOFS = ("backend_owned_work", "materialization_elision")
 
 
 def number(row: dict, field: str) -> int:
@@ -89,12 +92,19 @@ def has_undeclared_delegation(row: dict) -> bool:
     return any(count > handed_off for count in named_counts(row["jit_runtime_delegation_counts"]).values())
 
 
+def handed_aggregate_off(row: dict) -> bool:
+    return named_counts(row["jit_runtime_path_counts"]).get(NO_GROUP_RUNS_NATIVE_PIPELINE_PATH, 0) > 0
+
+
 def proof_failure(proof: str, runtime_rows: list[dict]) -> str:
     """Why the runtime rows of a kernel do not prove the work, or nothing when they do. A kernel that received no
-    work, or handed its pipeline to DuckDB's operators before its own saw a row, owes no proof of it."""
+    work, or handed its pipeline to DuckDB's operators before its own saw a row, owes no proof of it; one whose
+    aggregate handed its rows to DuckDB's sink owes none of the aggregate's work."""
     if all(has_proof(row, "native_continuation") for row in runtime_rows):
         return ""
     proved = any(has_proof(row, proof) for row in runtime_rows)
+    if proof in AGGREGATE_WORK_PROOFS:
+        proved = proved or all(handed_aggregate_off(row) for row in runtime_rows)
     idle = all(has_proof(row, "no_work") for row in runtime_rows)
     if proof in STAGE_WORK_PROOFS:
         compiled_nothing_else = all(

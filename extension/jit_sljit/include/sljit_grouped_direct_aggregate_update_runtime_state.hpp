@@ -29,6 +29,7 @@ class SljitGroupedDirectPrimitivePayloadUpdateRuntimeState {
 public:
 	bool Prepare(vector<SljitExecutableRegionOp> &ops, const SljitGroupedAggregateUpdatePrimitive &primitive) {
 		native_pipeline_takes_input = SljitNativeTailCanConsumeTail(ops, NativePipelineStart(primitive));
+		native_pipeline_follows_computing_ops = SljitOpsComputeBefore(ops, NativePipelineStart(primitive));
 		materialized_direct_descriptor_ready = false;
 		materialized_direct_group_sources.clear();
 		materialized_direct_payload_source_indices.clear();
@@ -139,6 +140,20 @@ public:
 		return native_pipeline_takes_input &&
 		       primitive.strategy == SljitGroupedAggregateUpdateStrategyKind::DIRECT_PRIMITIVE_PAYLOAD_UPDATE &&
 		       direct_preaggregated_batch.run_strategy == SljitPendingRunStrategy::UNDECIDED;
+	}
+
+	//! Decides, before the update saw a row, that its batches take DuckDB's operators, when they can
+	bool DelegateToNativePipeline(const SljitGroupedAggregateUpdatePrimitive &primitive) {
+		if (native_pipeline_takes_input &&
+		    primitive.strategy == SljitGroupedAggregateUpdateStrategyKind::DIRECT_PRIMITIVE_PAYLOAD_UPDATE) {
+			direct_preaggregated_batch.run_strategy = SljitPendingRunStrategy::BUFFERED;
+		}
+		return DelegatesToNativePipeline(primitive);
+	}
+
+	//! Whether generated ops that compute feed the operator DuckDB's operators take the batches at
+	bool NativePipelineFollowsComputingOps() const {
+		return native_pipeline_follows_computing_ops;
 	}
 
 	//! The operator the step's input batch feeds: the elided projection chain, or the aggregate itself
@@ -482,6 +497,7 @@ private:
 	SljitDataChunkBatch projected_direct_selected_input;
 	SljitPendingPreaggregatedPrimitiveGroupBatch direct_preaggregated_batch;
 	bool native_pipeline_takes_input = false;
+	bool native_pipeline_follows_computing_ops = false;
 	bool materialized_direct_descriptor_ready = false;
 	vector<ExecutionRowPointerGroupKeySource> materialized_direct_group_sources;
 	vector<idx_t> materialized_direct_payload_source_indices;

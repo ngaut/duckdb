@@ -51,6 +51,14 @@ struct SljitGroupedAggregateUpdateRuntimeState {
 		return direct_payload_update.DelegatesToNativePipeline(primitive);
 	}
 
+	bool NativePipelineFollowsComputingOps() const {
+		return direct_payload_update.NativePipelineFollowsComputingOps();
+	}
+
+	bool DelegateToNativePipeline(const SljitGroupedAggregateUpdatePrimitive &primitive) {
+		return direct_payload_update.DelegateToNativePipeline(primitive);
+	}
+
 	bool MayDelegateToNativePipeline(const SljitGroupedAggregateUpdatePrimitive &primitive) const {
 		return direct_payload_update.MayDelegateToNativePipeline(primitive);
 	}

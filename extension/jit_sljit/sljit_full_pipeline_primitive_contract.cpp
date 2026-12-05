@@ -325,6 +325,61 @@ bool SljitRegionRunsGeneratedCode(const vector<SljitExecutableRegionOp> &ops, co
 	return false;
 }
 
+static bool SljitExpressionMovesValue(const ExecutionExpressionIR &node) {
+	switch (node.kind) {
+	case ExecutionExpressionIRKind::REFERENCE:
+	case ExecutionExpressionIRKind::CONSTANT:
+		return true;
+	case ExecutionExpressionIRKind::CAST:
+		return node.left && node.return_type.IsIntegral() && node.left->return_type.IsIntegral() &&
+		       SljitExpressionMovesValue(*node.left);
+	case ExecutionExpressionIRKind::INTRINSIC:
+		return (node.intrinsic == ExecutionExpressionIntrinsicKind::INTEGRAL_COMPRESS ||
+		        node.intrinsic == ExecutionExpressionIntrinsicKind::INTEGRAL_DECOMPRESS) &&
+		       !node.children.empty() && node.children[0] && SljitExpressionMovesValue(*node.children[0]);
+	default:
+		return false;
+	}
+}
+
+static bool SljitProjectionMovesValue(const SljitNativeRegionExpressionPlan &plan) {
+	switch (plan.kind) {
+	case SljitNativeRegionExpressionKind::REFERENCE:
+	case SljitNativeRegionExpressionKind::CONSTANT:
+	case SljitNativeRegionExpressionKind::INTEGER_CAST:
+	case SljitNativeRegionExpressionKind::SIGNED_TO_UNSIGNED_INTEGER_CAST:
+	case SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS:
+	case SljitNativeRegionExpressionKind::INTEGRAL_DECOMPRESS:
+	case SljitNativeRegionExpressionKind::STRING_COMPRESS:
+	case SljitNativeRegionExpressionKind::STRING_DECOMPRESS:
+		return true;
+	case SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE:
+		return plan.expression_tree && SljitExpressionMovesValue(*plan.expression_tree);
+	default:
+		return false;
+	}
+}
+
+bool SljitOpsComputeBefore(const vector<SljitExecutableRegionOp> &ops, idx_t end_idx) {
+	bool computes = false;
+	for (idx_t op_idx = 0; op_idx < end_idx && op_idx < ops.size(); op_idx++) {
+		auto &op = ops[op_idx];
+		switch (op.Kind()) {
+		case SljitNativeRegionOpKind::FILTER:
+			computes = true;
+			break;
+		case SljitNativeRegionOpKind::PROJECTION:
+			for (auto &projection : op.Projections()) {
+				computes = computes || !SljitProjectionMovesValue(projection.plan);
+			}
+			break;
+		default:
+			return false;
+		}
+	}
+	return computes;
+}
+
 idx_t SljitNativeTailOperatorIndex(const vector<SljitExecutableRegionOp> &ops, idx_t tail_start_idx) {
 	return ops[tail_start_idx].operator_index;
 }

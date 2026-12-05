@@ -161,6 +161,25 @@ class SelectedRunnerTest(unittest.TestCase):
             with self.subTest(handed_off=handed_off):
                 self.assert_fails(rows(handed_off), "materialization-elision kernel delegated work")
 
+    def test_a_kernel_whose_aggregate_handed_its_rows_off_owes_only_its_stage_work(self) -> None:
+        handed_off = "aggregate_update.no_group_runs_native_pipeline=10"
+        delegations = "aggregate_update.native_tail_delegation=10"
+        proofs = "accelerated_stage_work|backend_owned_work|materialization_elision"
+
+        def rows(runtime_proofs: str, paths: str) -> list[dict]:
+            return [
+                selected_row(proofs),
+                runtime_row(runtime_proofs, jit_runtime_path_counts=paths, jit_runtime_delegation_counts=delegations),
+            ]
+
+        self.assert_holds(rows("accelerated_stage_work=20;delegated_runtime_work=10", handed_off))
+        self.assert_fails(rows("delegated_runtime_work=10", handed_off), "no runtime proof of accelerated_stage_work")
+        self.assert_fails(rows("accelerated_stage_work=20", ""), "no runtime proof of backend_owned_work")
+        self.assert_fails(
+            rows("accelerated_stage_work=20", "aggregate_update.no_group_runs_native_pipeline=9"),
+            "materialization-elision kernel delegated work",
+        )
+
     def test_materialization_elision_admits_no_materialization_work(self) -> None:
         self.assert_fails(
             [

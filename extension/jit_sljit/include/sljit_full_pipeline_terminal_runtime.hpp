@@ -130,8 +130,8 @@ public:
 		       state.grouped_aggregate_update.DelegatesToNativePipeline(terminal_step.grouped_aggregate_update);
 	}
 
-	//! A hash aggregate terminal leaves the whole pipeline to DuckDB's operators unless generated group runs update
-	//! it: decided on the first source chunk, before any step saw a row, so one writer owns the aggregate states.
+	//! A hash aggregate terminal hands its batches to DuckDB's operators unless generated group runs update it:
+	//! decided on the first source chunk, before any step saw a row, so one writer owns the aggregate states.
 	//! Counting rows into a dense key domain keeps the pipeline; otherwise the chunk's sample of the group key decides,
 	//! and a key it cannot sample leaves the decision pending on the update's own batches
 	SljitNativeHandover HandsOverToNative(ExecutionRegionRuntime &runtime, vector<SljitExecutableRegionOp> &ops,
@@ -157,7 +157,9 @@ public:
 			switch (state.grouped_aggregate_update.SampleSourceGroupRuns(
 			    ops, terminal_step.grouped_aggregate_update, source_chunk, continuation.group_key_source_column)) {
 			case SljitSourceGroupRuns::ABSENT:
-				return SljitNativeHandover::NATIVE;
+				return state.grouped_aggregate_update.DelegateToNativePipeline(terminal_step.grouped_aggregate_update)
+				           ? HandsOverDelegatedPipeline(runtime, ops, scratch, terminal_step)
+				           : SljitNativeHandover::NATIVE;
 			case SljitSourceGroupRuns::PRESENT:
 				return SljitNativeHandover::GENERATED;
 			case SljitSourceGroupRuns::UNKNOWN:
@@ -181,12 +183,24 @@ public:
 			return SljitNativeHandover::GENERATED;
 		}
 		if (DelegatesToNativePipeline(terminal_step)) {
-			BeginNativePipeline(runtime, ops, scratch, terminal_step);
-			return SljitNativeHandover::NATIVE;
+			return HandsOverDelegatedPipeline(runtime, ops, scratch, terminal_step);
 		}
 		return state.grouped_aggregate_update.MayDelegateToNativePipeline(terminal_step.grouped_aggregate_update)
 		           ? SljitNativeHandover::PENDING
 		           : SljitNativeHandover::GENERATED;
+	}
+
+	//! An update whose batches take DuckDB's operators: generated ops that compute keep their code and feed the
+	//! operator the batches start at, else the pipeline continues on DuckDB's operators from the source
+	SljitNativeHandover HandsOverDelegatedPipeline(ExecutionRegionRuntime &runtime,
+	                                               vector<SljitExecutableRegionOp> &ops,
+	                                               SljitRegionExecutionScratch &scratch,
+	                                               const SljitFullPipelinePrimitiveStep &terminal_step) {
+		if (state.grouped_aggregate_update.NativePipelineFollowsComputingOps()) {
+			return SljitNativeHandover::GENERATED;
+		}
+		BeginNativePipeline(runtime, ops, scratch, terminal_step);
+		return SljitNativeHandover::NATIVE;
 	}
 
 	bool ExecuteNativePipeline(ExecutionRegionRuntime &runtime, ExecutionRegionResult &result,
