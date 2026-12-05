@@ -403,18 +403,20 @@ public:
 	//! comes out as a dictionary is no longer deferred: its consumers work per dictionary entry rather than per row,
 	//! which no read of single rows keeps
 	struct DeferredColumnReads {
-		idx_t timed = 0;
-		int64_t selected_nanos = 0;
-		int64_t whole_nanos = 0;
-		bool reads_dictionary = false;
-
 		static constexpr idx_t TIMED_READS = 16;
+
+		idx_t timed = 0;
+		//! The time of each timed read: the selected reads at even positions, the whole ones at odd positions
+		int64_t nanos[TIMED_READS];
+		//! Once decided: whether the median selected read was faster than the median whole one
+		bool reads_selected = false;
+		bool reads_dictionary = false;
 
 		bool Decided() const {
 			return timed >= TIMED_READS;
 		}
 		bool ReadsSelected() const {
-			return Decided() ? selected_nanos < whole_nanos : timed % 2 == 0;
+			return Decided() ? reads_selected : timed % 2 == 0;
 		}
 	};
 	vector<DeferredColumnReads> deferred_reads;

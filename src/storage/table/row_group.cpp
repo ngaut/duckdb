@@ -37,6 +37,7 @@
 #include "duckdb/storage/table/row_number_column_data.hpp"
 #include "duckdb/storage/table/row_group_collection.hpp"
 #include "duckdb/main/settings.hpp"
+#include "duckdb/common/algorithm.hpp"
 
 #include "duckdb/common/storage_compatibility.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
@@ -1152,6 +1153,14 @@ void RowGroup::SkipDeferredColumns(CollectionScanState &state) {
 template <idx_t WIDTH>
 static void ScatterSelectedValues(const UnifiedVectorFormat &format, data_ptr_t target, const SelectionVector &sel,
                                   idx_t count) {
+	const auto rows = sel.data();
+	if (rows && !format.sel->IsSet()) {
+		// a flat read: the i-th value belongs to the i-th selected row
+		for (idx_t i = 0; i < count; i++) {
+			memcpy(target + rows[i] * WIDTH, format.data + i * WIDTH, WIDTH);
+		}
+		return;
+	}
 	for (idx_t i = 0; i < count; i++) {
 		memcpy(target + sel.get_index(i) * WIDTH, format.data + format.sel->get_index(i) * WIDTH, WIDTH);
 	}
@@ -1192,6 +1201,25 @@ static void ScatterSelectedRows(Vector &selected, Vector &target, const Selectio
 	}
 }
 
+//! Records a timed read of a deferred column. The last one decides on the median times of either way: the first read
+//! of a scan runs cold and a read can be preempted, which sway sums
+static void RecordDeferredRead(CollectionScanState::DeferredColumnReads &reads, int64_t nanos) {
+	static constexpr idx_t PER_WAY = CollectionScanState::DeferredColumnReads::TIMED_READS / 2;
+	reads.nanos[reads.timed++] = nanos;
+	if (!reads.Decided()) {
+		return;
+	}
+	int64_t selected[PER_WAY];
+	int64_t whole[PER_WAY];
+	for (idx_t i = 0; i < PER_WAY; i++) {
+		selected[i] = reads.nanos[2 * i];
+		whole[i] = reads.nanos[2 * i + 1];
+	}
+	std::nth_element(selected, selected + PER_WAY / 2, selected + PER_WAY);
+	std::nth_element(whole, whole + PER_WAY / 2, whole + PER_WAY);
+	reads.reads_selected = selected[PER_WAY / 2] < whole[PER_WAY / 2];
+}
+
 //! Gives each row of a chunk of `row_count` rows the dense entry of the `count` rows `sel` selected; the rows nobody
 //! selected show the first entry, so every row is a value of the column
 static void SelectDenseRows(const SelectionVector &sel, idx_t count, idx_t row_count, SelectionVector &rows) {
@@ -1227,11 +1255,16 @@ void RowGroup::ReadDeferredColumns(CollectionScanState &state, TransactionData t
 		state.deferred_whole.Initialize(Allocator::DefaultAllocator(), types, deferrable);
 		state.deferred_reads.resize(chunk.ColumnCount());
 	}
-	state.deferred_selection.Reset();
-	state.deferred_whole.Reset();
+	for (auto col : deferred.columns) {
+		if (chunk.data[col].GetType().InternalType() == PhysicalType::VARCHAR) {
+			state.deferred_whole.Reset();
+			break;
+		}
+	}
 	// the vector's rows the consumer reads: its rows of the chunk, through the scan's own selection when it kept fewer
 	SelectionVector vector_rows;
 	if (few_selected) {
+		state.deferred_selection.Reset();
 		if (deferred.selects_rows) {
 			if (!deferred.read_rows.IsSet()) {
 				deferred.read_rows.Initialize(STANDARD_VECTOR_SIZE);
@@ -1291,8 +1324,7 @@ void RowGroup::ReadDeferredColumns(CollectionScanState &state, TransactionData t
 		if (timed) {
 			const auto nanos =
 			    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
-			(reads_selected ? reads.selected_nanos : reads.whole_nanos) += nanos;
-			reads.timed++;
+			RecordDeferredRead(reads, nanos);
 		}
 	}
 	deferred.row_group = nullptr;
