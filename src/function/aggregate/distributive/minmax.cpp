@@ -318,6 +318,19 @@ static AggregateFunction GetMinMaxFunction(const LogicalType &type) {
 	return result;
 }
 
+//! A signed integer or DOUBLE min/max keeps the smaller or larger of two values in a MinMaxState: its primitive update
+template <class OP, class T>
+static AggregatePrimitiveUpdateABI MinMaxPrimitiveUpdateABI(PhysicalType input_type) {
+	AggregatePrimitiveUpdateABI abi;
+	abi.kind =
+	    std::is_same<OP, MinOperation>::value ? AggregatePrimitiveUpdateKind::MIN : AggregatePrimitiveUpdateKind::MAX;
+	abi.input_type = input_type;
+	abi.state_size = sizeof(MinMaxState<T>);
+	abi.state_value_offset = offsetof(MinMaxState<T>, value);
+	abi.state_is_set_offset = offsetof(MinMaxState<T>, is_set);
+	return abi;
+}
+
 template <class OP, class OP_STRING, class OP_VECTOR>
 static AggregateFunction GetMinMaxOperator(const LogicalType &type) {
 	auto internal_type = type.InternalType();
@@ -328,6 +341,21 @@ static AggregateFunction GetMinMaxOperator(const LogicalType &type) {
 	case PhysicalType::STRUCT:
 	case PhysicalType::ARRAY:
 		return GetMinMaxFunction<OP_VECTOR>(type);
+	case PhysicalType::INT32: {
+		auto function = GetUnaryAggregate<OP>(type);
+		function.SetPrimitiveUpdateABI(MinMaxPrimitiveUpdateABI<OP, int32_t>(internal_type));
+		return function;
+	}
+	case PhysicalType::INT64: {
+		auto function = GetUnaryAggregate<OP>(type);
+		function.SetPrimitiveUpdateABI(MinMaxPrimitiveUpdateABI<OP, int64_t>(internal_type));
+		return function;
+	}
+	case PhysicalType::DOUBLE: {
+		auto function = GetUnaryAggregate<OP>(type);
+		function.SetPrimitiveUpdateABI(MinMaxPrimitiveUpdateABI<OP, double>(internal_type));
+		return function;
+	}
 	default:
 		return GetUnaryAggregate<OP>(type);
 	}

@@ -480,7 +480,7 @@ TEST_CASE("JIT generated preaggregated state writer loops wide homogeneous lanes
 
 	auto make_lanes = [](AggregatePrimitiveUpdateKind kind, idx_t count) {
 		vector<ExecutionPrimitiveAggregateUpdateLane> lanes(count);
-		const auto value_size = AggregatePrimitiveUpdateStateValueSize(kind);
+		const auto value_size = AggregatePrimitiveUpdateStateValueSize(kind, PhysicalType::INT64);
 		const auto has_state_is_set = AggregatePrimitiveUpdateHasStateIsSet(kind);
 		const auto state_size = value_size + (has_state_is_set ? sizeof(uint64_t) : 0);
 		for (idx_t lane_idx = 0; lane_idx < count; lane_idx++) {

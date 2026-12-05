@@ -2173,8 +2173,9 @@ public:
 				return;
 			}
 			auto &abi = function.GetPrimitiveUpdateABI();
-			auto value_size = AggregatePrimitiveUpdateStateValueSize(abi.kind);
-			if (!AggregatePrimitiveUpdateKindIsSupported(abi.kind) || value_size == 0 ||
+			// the state combine adds accumulations
+			auto value_size = AggregatePrimitiveUpdateStateValueSize(abi.kind, abi.input_type);
+			if (!AggregatePrimitiveUpdateKindIsAccumulation(abi.kind) || value_size == 0 ||
 			    abi.state_value_offset + value_size > abi.state_size ||
 			    (AggregatePrimitiveUpdateHasStateIsSet(abi.kind) &&
 			     abi.state_is_set_offset + sizeof(bool) > abi.state_size)) {

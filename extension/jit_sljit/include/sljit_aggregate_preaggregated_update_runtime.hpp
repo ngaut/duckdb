@@ -159,7 +159,8 @@ SljitMakePreaggregatedPrimitiveUpdateState(const vector<const ExecutionPrimitive
 		    scratch.shared_valid_counts_are_row_counts ? &scratch.group_row_counts : &scratch.shared_valid_counts;
 		state.affine = affine.get();
 		if (!lanes.empty()) {
-			const auto state_value_size = AggregatePrimitiveUpdateStateValueSize(affine->primitive_kind);
+			const auto state_value_size =
+			    AggregatePrimitiveUpdateStateValueSize(affine->primitive_kind, affine->source_type);
 			const auto state_stride = state_value_size + sizeof(uint64_t);
 			const auto state_offset = lanes[0] ? lanes[0]->state_offset : 0;
 			state.shared_affine_canonical_states = true;

@@ -189,13 +189,15 @@ void EmitSljitGroupedAggregateAccumulateDoubleImmediate(struct sljit_compiler *c
                                                         idx_t state_offset, idx_t value_offset,
                                                         idx_t state_is_set_offset, sljit_s32 value_freg,
                                                         sljit_s32 one = SLJIT_IMM);
-//! Adds the value in value_reg (a DOUBLE's bits for a DOUBLE sum) to a SUM state at base_reg + state_offset and
-//! stores 1 into its set flag from set_flag (SLJIT_IMM, or a register holding 1). A set_flag of 0 leaves the flag to
-//! the group's first touch, which marks every state set (DOUBLE sums never leave it)
-void EmitSljitGroupedAggregateAccumulateSumImmediate(struct sljit_compiler *compiler, AggregatePrimitiveUpdateKind kind,
-                                                     sljit_s32 base_reg, idx_t state_offset, idx_t value_offset,
-                                                     idx_t state_is_set_offset, sljit_s32 value_reg,
-                                                     sljit_s32 set_flag = SLJIT_IMM);
+//! Updates the state at base_reg + state_offset with the value in value_reg (a DOUBLE's bits for a DOUBLE sum, an
+//! extremum's input sign-extended to a word): a SUM adds it, a MIN or MAX keeps it when the state holds none or a
+//! larger or smaller one. Stores 1 into the set flag from set_flag (SLJIT_IMM, or a register holding 1). A set_flag of
+//! 0 leaves the flag to the group's first touch, which marks every state set (DOUBLE sums and extremums never leave
+//! it)
+void EmitSljitGroupedAggregateUpdateValueImmediate(struct sljit_compiler *compiler, AggregatePrimitiveUpdateKind kind,
+                                                   PhysicalType input_type, sljit_s32 base_reg, idx_t state_offset,
+                                                   idx_t value_offset, idx_t state_is_set_offset, sljit_s32 value_reg,
+                                                   sljit_s32 set_flag = SLJIT_IMM);
 
 void EmitSljitLoadDoubleStateLocal(struct sljit_compiler *compiler, sljit_sw local_sum_offset);
 void EmitLoadSljitHugeintReference(struct sljit_compiler *compiler, sljit_sw source_data_offset,

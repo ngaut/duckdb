@@ -471,19 +471,21 @@ const StringUtil::EnumStringLiteral *GetAggregatePrimitiveUpdateKindValues() {
 		{ static_cast<uint32_t>(AggregatePrimitiveUpdateKind::SUM_HUGEINT), "SUM_HUGEINT" },
 		{ static_cast<uint32_t>(AggregatePrimitiveUpdateKind::SUM_DOUBLE), "SUM_DOUBLE" },
 		{ static_cast<uint32_t>(AggregatePrimitiveUpdateKind::COUNT), "COUNT" },
-		{ static_cast<uint32_t>(AggregatePrimitiveUpdateKind::COUNT_STAR), "COUNT_STAR" }
+		{ static_cast<uint32_t>(AggregatePrimitiveUpdateKind::COUNT_STAR), "COUNT_STAR" },
+		{ static_cast<uint32_t>(AggregatePrimitiveUpdateKind::MIN), "MIN" },
+		{ static_cast<uint32_t>(AggregatePrimitiveUpdateKind::MAX), "MAX" }
 	};
 	return values;
 }
 
 template<>
 const char* EnumUtil::ToChars<AggregatePrimitiveUpdateKind>(AggregatePrimitiveUpdateKind value) {
-	return StringUtil::EnumToString(GetAggregatePrimitiveUpdateKindValues(), 6, "AggregatePrimitiveUpdateKind", static_cast<uint32_t>(value));
+	return StringUtil::EnumToString(GetAggregatePrimitiveUpdateKindValues(), 8, "AggregatePrimitiveUpdateKind", static_cast<uint32_t>(value));
 }
 
 template<>
 AggregatePrimitiveUpdateKind EnumUtil::FromString<AggregatePrimitiveUpdateKind>(const char *value) {
-	return static_cast<AggregatePrimitiveUpdateKind>(StringUtil::StringToEnum(GetAggregatePrimitiveUpdateKindValues(), 6, "AggregatePrimitiveUpdateKind", value));
+	return static_cast<AggregatePrimitiveUpdateKind>(StringUtil::StringToEnum(GetAggregatePrimitiveUpdateKindValues(), 8, "AggregatePrimitiveUpdateKind", value));
 }
 
 const StringUtil::EnumStringLiteral *GetAggregateRewritePolicyValues() {

@@ -205,11 +205,68 @@ void EmitSljitGroupedAggregateAccumulateDoubleImmediate(struct sljit_compiler *c
 	EmitSljitGroupedAggregateSetStateIsSetImmediate(compiler, base_reg, state_offset, state_is_set_offset, one);
 }
 
-void EmitSljitGroupedAggregateAccumulateSumImmediate(struct sljit_compiler *compiler, AggregatePrimitiveUpdateKind kind,
-                                                     sljit_s32 base_reg, idx_t state_offset, idx_t value_offset,
-                                                     idx_t state_is_set_offset, sljit_s32 value_reg,
-                                                     sljit_s32 set_flag) {
+//! DuckDB orders a NaN above every other DOUBLE and lets a row replace a state it ties: a MIN takes the row when the
+//! state holds none or a NaN, or the row is at most the state's value; a MAX when the state holds none, the row is a
+//! NaN, or the row is at least the state's value
+static void EmitSljitGroupedAggregateDoubleExtremumImmediate(struct sljit_compiler *compiler, bool keep_smaller,
+                                                             sljit_s32 base_reg, sljit_sw value_offset,
+                                                             sljit_sw state_is_set_offset, sljit_s32 value_reg) {
+	D_ASSERT(base_reg != SLJIT_R3);
+	sljit_emit_fcopy(compiler, SLJIT_COPY_TO_F64, SLJIT_FR0, value_reg);
+	sljit_emit_fop1(compiler, SLJIT_MOV_F64, SLJIT_FR1, 0, SLJIT_MEM1(base_reg), value_offset);
+	sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R3, 0, SLJIT_MEM1(base_reg), state_is_set_offset);
+	sljit_emit_op2u(compiler, SLJIT_SUB | SLJIT_SET_Z, SLJIT_R3, 0, SLJIT_IMM, 0);
+	sljit_emit_op_flags(compiler, SLJIT_MOV, SLJIT_R3, 0, SLJIT_ZERO);
+	const auto nan_reg = keep_smaller ? SLJIT_FR1 : SLJIT_FR0;
+	sljit_emit_fop1(compiler, SLJIT_CMP_F64 | SLJIT_SET_UNORDERED, nan_reg, 0, nan_reg, 0);
+	sljit_emit_op_flags(compiler, SLJIT_OR, SLJIT_R3, 0, SLJIT_UNORDERED);
+	if (keep_smaller) {
+		sljit_emit_fop1(compiler, SLJIT_CMP_F64 | SLJIT_SET_ORDERED_LESS_EQUAL, SLJIT_FR0, 0, SLJIT_FR1, 0);
+		sljit_emit_op_flags(compiler, SLJIT_OR, SLJIT_R3, 0, SLJIT_ORDERED_LESS_EQUAL);
+	} else {
+		sljit_emit_fop1(compiler, SLJIT_CMP_F64 | SLJIT_SET_ORDERED_GREATER_EQUAL, SLJIT_FR0, 0, SLJIT_FR1, 0);
+		sljit_emit_op_flags(compiler, SLJIT_OR, SLJIT_R3, 0, SLJIT_ORDERED_GREATER_EQUAL);
+	}
+	sljit_emit_op2u(compiler, SLJIT_SUB | SLJIT_SET_Z, SLJIT_R3, 0, SLJIT_IMM, 0);
+	sljit_emit_fselect(compiler, SLJIT_NOT_ZERO, SLJIT_FR1, SLJIT_FR0, 0, SLJIT_FR1);
+	sljit_emit_fop1(compiler, SLJIT_MOV_F64, SLJIT_MEM1(base_reg), value_offset, SLJIT_FR1, 0);
+}
+
+//! A state without a value takes the row's: its current value reads as the row's, which either comparison keeps
+static void EmitSljitGroupedAggregateExtremumImmediate(struct sljit_compiler *compiler, bool keep_smaller,
+                                                       PhysicalType input_type, sljit_s32 base_reg,
+                                                       sljit_sw value_offset, sljit_sw state_is_set_offset,
+                                                       sljit_s32 value_reg) {
+	if (input_type == PhysicalType::DOUBLE) {
+		EmitSljitGroupedAggregateDoubleExtremumImmediate(compiler, keep_smaller, base_reg, value_offset,
+		                                                 state_is_set_offset, value_reg);
+		return;
+	}
+	D_ASSERT(input_type == PhysicalType::INT32 || input_type == PhysicalType::INT64);
+	D_ASSERT(value_reg != SLJIT_R3 && value_reg != SLJIT_R4 && base_reg != SLJIT_R3 && base_reg != SLJIT_R4);
+	const bool narrow = input_type == PhysicalType::INT32;
+	sljit_emit_op1(compiler, narrow ? SLJIT_MOV_S32 : SLJIT_MOV, SLJIT_R3, 0, SLJIT_MEM1(base_reg), value_offset);
+	sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R4, 0, SLJIT_MEM1(base_reg), state_is_set_offset);
+	sljit_emit_op2u(compiler, SLJIT_SUB | SLJIT_SET_Z, SLJIT_R4, 0, SLJIT_IMM, 0);
+	sljit_emit_select(compiler, SLJIT_ZERO, SLJIT_R3, value_reg, 0, SLJIT_R3);
+	sljit_emit_select(compiler, (keep_smaller ? SLJIT_SIG_LESS : SLJIT_SIG_GREATER) | SLJIT_COMPARE_SELECT, SLJIT_R3,
+	                  value_reg, 0, SLJIT_R3);
+	sljit_emit_op1(compiler, narrow ? SLJIT_MOV32 : SLJIT_MOV, SLJIT_MEM1(base_reg), value_offset, SLJIT_R3, 0);
+}
+
+void EmitSljitGroupedAggregateUpdateValueImmediate(struct sljit_compiler *compiler, AggregatePrimitiveUpdateKind kind,
+                                                   PhysicalType input_type, sljit_s32 base_reg, idx_t state_offset,
+                                                   idx_t value_offset, idx_t state_is_set_offset, sljit_s32 value_reg,
+                                                   sljit_s32 set_flag) {
 	switch (kind) {
+	case AggregatePrimitiveUpdateKind::MIN:
+	case AggregatePrimitiveUpdateKind::MAX:
+		D_ASSERT(set_flag);
+		EmitSljitGroupedAggregateExtremumImmediate(compiler, kind == AggregatePrimitiveUpdateKind::MIN, input_type,
+		                                           base_reg, NumericCast<sljit_sw>(state_offset + value_offset),
+		                                           NumericCast<sljit_sw>(state_offset + state_is_set_offset),
+		                                           value_reg);
+		break;
 	case AggregatePrimitiveUpdateKind::SUM_INT64:
 		EmitSljitGroupedAggregateAccumulateInt64ImmediateNoStateSet(compiler, base_reg, state_offset, value_offset,
 		                                                            value_reg);
@@ -225,7 +282,7 @@ void EmitSljitGroupedAggregateAccumulateSumImmediate(struct sljit_compiler *comp
 		                                                   state_is_set_offset, SLJIT_FR0, set_flag);
 		return;
 	default:
-		throw InternalException("SLJIT grouped aggregate update for an unsupported sum kind");
+		throw InternalException("SLJIT grouped aggregate update for an unsupported primitive kind");
 	}
 	if (set_flag) {
 		EmitSljitGroupedAggregateSetStateIsSetImmediate(compiler, base_reg, state_offset, state_is_set_offset,

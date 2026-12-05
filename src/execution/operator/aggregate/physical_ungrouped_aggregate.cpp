@@ -337,6 +337,11 @@ BuildUngroupedAggregatePrimitiveUpdateBinding(const PhysicalUngroupedAggregate &
 			result.blocker = "ungrouped-aggregate-" + result.blocker;
 			return result;
 		}
+		// the binding points the lanes at their accumulators
+		if (!AggregatePrimitiveUpdateKindIsAccumulation(lane.kind)) {
+			result.blocker = "ungrouped-aggregate-primitive-update-not-accumulation";
+			return result;
+		}
 		auto state_ptr = local_state.state.state.aggregate_data[aggregate_info.aggregate_index].get();
 		if (AggregatePrimitiveUpdateUsesInt64State(lane.kind)) {
 			lane.sum_int64_value = reinterpret_cast<int64_t *>(state_ptr + lane.state_value_offset);

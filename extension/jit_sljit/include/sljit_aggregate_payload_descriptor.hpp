@@ -137,6 +137,12 @@ static inline bool SljitTryBindAggregatePayloadDescriptor(const SljitNativeRegio
 		       descriptor.value_abi == SljitAggregatePayloadValueABI::SIGNED_DOUBLE_WORD;
 	case AggregatePrimitiveUpdateKind::SUM_DOUBLE:
 		return descriptor.value_abi == SljitAggregatePayloadValueABI::DOUBLE;
+	case AggregatePrimitiveUpdateKind::MIN:
+	case AggregatePrimitiveUpdateKind::MAX:
+		// an extremum compares and stores its input's own value: a 32-bit or 64-bit signed integer, or a DOUBLE
+		return descriptor.value_abi == SljitAggregatePayloadValueABI::DOUBLE ||
+		       (descriptor.IsMachineWord() &&
+		        (descriptor.input_type == PhysicalType::INT32 || descriptor.input_type == PhysicalType::INT64));
 	default:
 		return false;
 	}

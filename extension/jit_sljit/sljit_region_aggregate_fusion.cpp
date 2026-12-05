@@ -35,17 +35,28 @@ static bool TryUsePrimitiveReferenceAggregateUpdate(const vector<LogicalType> &i
 		return false;
 	}
 
+	// the payloads a state owner's kernels update: a perfect hash's generated lookup takes more than the native
+	// state addresses do
 	vector<SljitNativeRegionExpressionPlan> payloads;
-	payloads.reserve(sink.aggregates.size());
-	for (auto &aggregate : sink.aggregates) {
-		SljitNativeRegionExpressionPlan payload;
-		if (!TryBuildSljitPrimitiveReferencePayload(input_types, aggregate, payload, grouped_state,
-		                                            render_diagnostics)) {
-			return false;
+	auto build_payloads = [&](bool perfect_hash_state) {
+		payloads.clear();
+		payloads.reserve(sink.aggregates.size());
+		for (auto &aggregate : sink.aggregates) {
+			SljitNativeRegionExpressionPlan payload;
+			if (!TryBuildSljitPrimitiveReferencePayload(input_types, aggregate, payload, grouped_state,
+			                                            perfect_hash_state, render_diagnostics)) {
+				return false;
+			}
+			payloads.push_back(std::move(payload));
 		}
-		payloads.push_back(std::move(payload));
+		return true;
+	};
+	const bool perfect_hash_state = grouped_state && SljitAggregateUpdateUsesGeneratedPerfectHashLookup(sink);
+	const bool perfect_hash_group_lookup =
+	    perfect_hash_state && build_payloads(true) && SljitPerfectHashGroupLookupSupported(sink, payloads);
+	if (!perfect_hash_group_lookup && !build_payloads(false)) {
+		return false;
 	}
-	const bool perfect_hash_group_lookup = grouped_state && SljitPerfectHashGroupLookupSupported(sink, payloads);
 
 	aggregate_update.AggregateUpdate().input_types = input_types;
 	aggregate_update.AggregateUpdate().payloads = std::move(payloads);

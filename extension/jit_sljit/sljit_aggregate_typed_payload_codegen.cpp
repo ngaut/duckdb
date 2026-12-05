@@ -46,6 +46,24 @@ static bool BuildSljitFusedAggregatePayloadPlan(const SljitNativeRegionExpressio
 		payload_plan = BuildSljitTypedExpressionTreePlan(*payload.expression_tree);
 		return SljitAggregateTypedPayloadPlanSupported(payload_plan, descriptor);
 	}
+	// An extremum reads a column's value as its state's type, a DOUBLE's bits as a machine word
+	if (AggregatePrimitiveUpdateKindIsExtremum(descriptor.primitive_kind)) {
+		if (payload.kind != SljitNativeRegionExpressionKind::REFERENCE) {
+			return false;
+		}
+		if (descriptor.value_abi == SljitAggregatePayloadValueABI::DOUBLE) {
+			payload_plan.supported = payload.integer_kind == SljitNativeIntegerKind::INT64;
+			payload_plan.result_is_double = true;
+		} else {
+			SljitNativeIntegerKind state_kind;
+			payload_plan.supported =
+			    descriptor.TryGetTypedIntegerKind(state_kind) && payload.integer_kind == state_kind;
+			payload_plan.result_kind = payload.integer_kind;
+			payload_plan.result_is_int64 = true;
+		}
+		payload_plan.fast_path.fast_path_supported = true;
+		return payload_plan.supported;
+	}
 	if (descriptor.primitive_kind != AggregatePrimitiveUpdateKind::SUM_INT64 &&
 	    descriptor.primitive_kind != AggregatePrimitiveUpdateKind::SUM_HUGEINT) {
 		return false;

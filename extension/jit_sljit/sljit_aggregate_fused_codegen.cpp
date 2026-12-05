@@ -225,6 +225,9 @@ bool SljitPerfectHashAggregatePayloadSupported(const SljitNativeRegionExpression
 		// a perfect hash's states take a DOUBLE column's sum in the typed kernel too: it has no group runs to
 		// preaggregate
 		return reference || typed_tree;
+	case AggregatePrimitiveUpdateKind::MIN:
+	case AggregatePrimitiveUpdateKind::MAX:
+		return reference;
 	default:
 		return SljitFusedGroupedAggregatePayloadSupported(payload, aggregate, contract);
 	}

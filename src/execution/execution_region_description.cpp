@@ -483,6 +483,10 @@ static string DescribeExecutionRegionPrimitiveUpdateKind(AggregatePrimitiveUpdat
 		return "count";
 	case AggregatePrimitiveUpdateKind::COUNT_STAR:
 		return "count_star";
+	case AggregatePrimitiveUpdateKind::MIN:
+		return "min";
+	case AggregatePrimitiveUpdateKind::MAX:
+		return "max";
 	default:
 		return "unknown";
 	}

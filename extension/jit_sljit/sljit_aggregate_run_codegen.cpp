@@ -619,7 +619,7 @@ bool SljitPreaggregatedPrimitiveStateLayoutSupported(const ExecutionPrimitiveAgg
 	if (!SljitPreaggregatedPrimitiveUpdateKindSupported(lane.kind)) {
 		return false;
 	}
-	const auto value_size = AggregatePrimitiveUpdateStateValueSize(lane.kind);
+	const auto value_size = AggregatePrimitiveUpdateStateValueSize(lane.kind, lane.payload_type);
 	const auto has_state_is_set = AggregatePrimitiveUpdateHasStateIsSet(lane.kind);
 	const auto canonical_state_size = value_size + (has_state_is_set ? sizeof(uint64_t) : 0);
 	return value_size != 0 && lane.state_value_offset == 0 && lane.state_size == canonical_state_size &&

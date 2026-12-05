@@ -60,6 +60,19 @@ static bool SljitPrimitiveAggregatePayloadSupported(SljitNativeRegionExpressionP
 	if (descriptor.primitive_kind == AggregatePrimitiveUpdateKind::SUM_HUGEINT && descriptor.IsDoubleWord()) {
 		return payload.kind == SljitNativeRegionExpressionKind::REFERENCE;
 	}
+	// an extremum updates a column's states in the perfect-hash kernels, whose generated lookup owns them; a DOUBLE
+	// column's reference loads the value's bits as a machine word
+	if (AggregatePrimitiveUpdateKindIsExtremum(descriptor.primitive_kind)) {
+		if (!grouped_state || !perfect_hash_state || payload.kind != SljitNativeRegionExpressionKind::REFERENCE) {
+			return false;
+		}
+		if (descriptor.value_abi == SljitAggregatePayloadValueABI::DOUBLE) {
+			payload.double_source_kind = SljitNativeDoubleSourceKind::DOUBLE;
+			payload.integer_kind = SljitNativeIntegerKind::INT64;
+			return true;
+		}
+		return descriptor.TryGetTypedIntegerKind(payload.integer_kind);
+	}
 	SljitNativeIntegerKind aggregate_payload_kind;
 	if (!descriptor.TryGetTypedIntegerKind(aggregate_payload_kind)) {
 		return false;
@@ -314,10 +327,11 @@ static bool TryBuildSljitAggregatePayloadThroughProjection(const vector<SljitNat
 	return true;
 }
 
+//! perfect_hash_state as for SljitPrimitiveAggregatePayloadSupported
 static bool TryBuildSljitPrimitiveReferencePayload(const vector<LogicalType> &input_types,
                                                    const ExecutionRegionAggregateInput &aggregate,
                                                    SljitNativeRegionExpressionPlan &payload, bool grouped_state,
-                                                   bool render_diagnostics) {
+                                                   bool perfect_hash_state, bool render_diagnostics) {
 	if (aggregate.primitive_update_kind == AggregatePrimitiveUpdateKind::COUNT_STAR) {
 		if (aggregate.child_count != 0) {
 			return false;
@@ -331,7 +345,7 @@ static bool TryBuildSljitPrimitiveReferencePayload(const vector<LogicalType> &in
 	}
 	if (aggregate.has_filter) {
 		return TryLowerSljitFilteredAggregatePayload(aggregate, payload, render_diagnostics) &&
-		       SljitPrimitiveAggregatePayloadSupported(payload, aggregate, grouped_state);
+		       SljitPrimitiveAggregatePayloadSupported(payload, aggregate, grouped_state, perfect_hash_state);
 	}
 	if (aggregate.child_count != 1 || aggregate.payload_index >= input_types.size()) {
 		return false;
@@ -342,7 +356,7 @@ static bool TryBuildSljitPrimitiveReferencePayload(const vector<LogicalType> &in
 	if (render_diagnostics) {
 		payload.ir = "primitive-reference";
 	}
-	return SljitPrimitiveAggregatePayloadSupported(payload, aggregate, grouped_state);
+	return SljitPrimitiveAggregatePayloadSupported(payload, aggregate, grouped_state, perfect_hash_state);
 }
 
 static bool SljitPerfectHashGroupLookupSupported(

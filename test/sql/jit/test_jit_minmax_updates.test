@@ -1,0 +1,136 @@
+# name: test/sql/jit/test_jit_minmax_updates.test
+# description: MIN and MAX of 32-bit and 64-bit integer and DOUBLE columns update perfect-hash states in generated code exactly as DuckDB does
+# group: [jit]
+
+# Negative values, the 64-bit extremes, NULL rows, groups whose rows are all NULL, rows that arrive in descending
+# order (every row of a MIN replaces its state), selected rows behind a filter, two group keys and FILTER clauses.
+# DOUBLE: NaN orders above every value, infinities, and a zero of either sign replaces a state it ties.
+
+require jit_sljit
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_event_log_size=1000
+
+statement ok
+SET jit_dump_ir=true
+
+statement ok
+SET threads=4
+
+statement ok
+CREATE TABLE t AS
+SELECT i % 37 AS g, i % 5 AS g2,
+       CASE WHEN i % 11 = 0 OR i % 37 = 3 THEN NULL ELSE ((i * 7919) % 200003 - 100000)::INTEGER END AS i32,
+       CASE WHEN i % 13 = 0 THEN NULL WHEN i = 1000 THEN -9223372036854775808 WHEN i = 1037 THEN 9223372036854775807
+            ELSE (hash(i) % 2000000000000)::BIGINT - 1000000000000 END AS i64,
+       DATE '1990-01-01' + ((i * 31) % 15000)::INTEGER AS d,
+       TIMESTAMP '2000-01-01' + INTERVAL (((i * 17) % 900000)::BIGINT) SECOND AS ts,
+       (((i * 13) % 2000001) - 1000000)::DECIMAL(9, 2) / 100 AS dec9,
+       CASE WHEN i % 7 = 0 THEN NULL ELSE ((i * 101) % 100000007 - 50000000)::DECIMAL(18, 3) END AS dec18,
+       CASE WHEN i % 37 = 5 THEN 'NaN'::DOUBLE WHEN i % 37 = 6 AND i % 2 = 0 THEN 'NaN'::DOUBLE
+            WHEN i % 37 = 7 THEN CASE WHEN i % 2 = 0 THEN '-0.0'::DOUBLE ELSE 0.0::DOUBLE END
+            WHEN i % 37 = 8 THEN (CASE WHEN i % 3 = 0 THEN 'inf'::DOUBLE WHEN i % 3 = 1 THEN '-inf'::DOUBLE ELSE 1.5 END)
+            WHEN i % 17 = 0 THEN NULL
+            ELSE ((i * 7919) % 100003 - 50000) / 7.0 END AS dbl
+FROM range(300000) t(i)
+
+statement ok
+CREATE TABLE desc_rows AS SELECT i % 3 AS g, (300000 - i)::INTEGER AS v, (300000 - i)::BIGINT * 1000000 AS w
+FROM range(300000) t(i) ORDER BY i
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+# threads merge their states in any order, so which zero a tie leaves differs from run to run: adding 0.0 makes it +0.0
+statement ok
+CREATE TEMP TABLE all_{policy} AS
+SELECT g, min(i32), max(i32), min(i64), max(i64), min(d), max(d), min(ts), max(ts), min(dec9), max(dec9), min(dec18),
+       max(dec18), min(dbl) + 0.0 AS min_dbl, max(dbl) + 0.0 AS max_dbl, sum(i32), count(*)
+FROM t GROUP BY g
+
+statement ok
+CREATE TEMP TABLE filtered_{policy} AS
+SELECT g, g2, min(i32), max(i64), min(dec18), max(d), max(dbl) + 0.0 FROM t WHERE i32 > -50000 AND d < DATE '2020-01-01'
+GROUP BY g, g2
+
+statement ok
+CREATE TEMP TABLE clause_{policy} AS
+SELECT g, min(i32) FILTER (WHERE g2 = 1), max(i64) FILTER (WHERE i32 < 0), min(dec9) FROM t GROUP BY g
+
+statement ok
+CREATE TEMP TABLE descending_{policy} AS SELECT g, min(v), max(v), min(w), max(w) FROM desc_rows GROUP BY g
+
+# one thread updates each state in row order: the zero a tie leaves is the last row's
+statement ok
+SET threads=1
+
+statement ok
+CREATE TEMP TABLE zeros_{policy} AS SELECT g, 1 / min(dbl), 1 / max(dbl) FROM t WHERE g IN (7, 9) GROUP BY g
+
+statement ok
+SET threads=4
+
+endloop
+
+foreach result all filtered clause descending zeros
+
+query I
+SELECT count(*) FROM ((SELECT * FROM {result}_off EXCEPT ALL SELECT * FROM {result}_auto)
+                      UNION ALL (SELECT * FROM {result}_auto EXCEPT ALL SELECT * FROM {result}_off))
+----
+0
+
+endloop
+
+# the last row of group 7 holds -0.0
+query II
+SELECT "(1 / min(dbl))", "(1 / max(dbl))" FROM zeros_auto WHERE g = 7
+----
+-inf	-inf
+
+# a group whose rows are all NULL keeps a NULL extremum
+query II
+SELECT "min(i32)" IS NULL, "max(i32)" IS NULL FROM all_auto WHERE g = 3
+----
+true	true
+
+query II
+SELECT "min(i64)", "max(i64)" FROM all_auto WHERE g = 1000 % 37
+----
+-9223372036854775808	9223372036854775807
+
+# a NaN is the largest DOUBLE: an all-NaN group's extremums are NaN, a group with some NaNs keeps a number as its MIN
+query III
+SELECT g, min_dbl::VARCHAR, max_dbl::VARCHAR FROM all_auto WHERE g IN (5, 8) ORDER BY g
+----
+5	nan	nan
+8	-inf	inf
+
+query I
+SELECT max_dbl::VARCHAR FROM all_auto WHERE g = 6
+----
+nan
+
+# the generated perfect-hash kernels update both extremums of every input type
+foreach input_type INT32 INT64 DOUBLE
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE status = 'compiled' AND ir LIKE '%primitive_update_kind=min%' AND ir LIKE '%primitive_update_kind=max%'
+  AND ir LIKE '%primitive_update_input_type={input_type}%' AND ir LIKE '%payload_update=generated-primitive%'
+  AND ir LIKE '%grouped_state_lookup=generated-perfect-hash%'
+----
+true
+
+endloop

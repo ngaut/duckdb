@@ -34,8 +34,9 @@ static bool SljitPrimitiveAggregateStateKindsCanCombine(AggregatePrimitiveUpdate
 	}
 }
 
-static idx_t SljitPrimitiveAggregateStateSemanticBytes(AggregatePrimitiveUpdateKind kind) {
-	auto bytes = AggregatePrimitiveUpdateStateValueSize(kind);
+static idx_t SljitPrimitiveAggregateStateSemanticBytes(const ExecutionRegionPrimitiveAggregateStateLane &lane) {
+	const auto kind = lane.primitive_update_kind;
+	auto bytes = AggregatePrimitiveUpdateStateValueSize(kind, lane.return_type.InternalType());
 	if (AggregatePrimitiveUpdateHasStateIsSet(kind)) {
 		bytes += sizeof(uint64_t);
 	}
@@ -114,7 +115,7 @@ static bool SljitTryBindPrimitiveAggregateStateSource(const SljitNativeAggregate
 		}
 		for (auto &source_lane : source.state_scan_contract.primitive_aggregate_lanes) {
 			if (source_lane.aggregate_index == mapping.source_aggregate_index) {
-				semantic_state_bytes += SljitPrimitiveAggregateStateSemanticBytes(source_lane.primitive_update_kind);
+				semantic_state_bytes += SljitPrimitiveAggregateStateSemanticBytes(source_lane);
 				counted_source_aggregates.push_back(mapping.source_aggregate_index);
 				break;
 			}

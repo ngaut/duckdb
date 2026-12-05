@@ -299,7 +299,7 @@ template <class VALUE_TYPE>
 static inline void ExecutionInitializeFreshPrimitiveAggregateState(data_ptr_t state_base,
                                                                    const ExecutionPrimitiveAggregateUpdateLane &lane,
                                                                    const VALUE_TYPE &value, bool is_set = true) {
-	D_ASSERT(sizeof(VALUE_TYPE) == AggregatePrimitiveUpdateStateValueSize(lane.kind));
+	D_ASSERT(sizeof(VALUE_TYPE) == AggregatePrimitiveUpdateStateValueSize(lane.kind, lane.payload_type));
 	const auto has_is_set = AggregatePrimitiveUpdateHasStateIsSet(lane.kind);
 	const auto canonical_layout = lane.state_value_offset == 0 &&
 	                              lane.state_size == sizeof(VALUE_TYPE) + (has_is_set ? sizeof(uint64_t) : 0) &&

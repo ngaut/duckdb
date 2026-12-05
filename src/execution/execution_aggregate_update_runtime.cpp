@@ -50,14 +50,6 @@ bool ExecutionBindPrimitiveAggregateUpdateLane(const BoundAggregateExpression &a
 		blocker = "primitive-update-kind-unsupported";
 		return false;
 	}
-	// The contract's update may differ from the function's own (a filtered count(*) counts its CASE payload); the
-	// state it writes must be the function's
-	if (AggregatePrimitiveUpdateStateValueSize(kind) != AggregatePrimitiveUpdateStateValueSize(abi.kind) ||
-	    AggregatePrimitiveUpdateHasStateIsSet(kind) != AggregatePrimitiveUpdateHasStateIsSet(abi.kind) ||
-	    AggregatePrimitiveUpdateUsesInt64State(kind) != AggregatePrimitiveUpdateUsesInt64State(abi.kind)) {
-		blocker = "primitive-update-state-kind-mismatch";
-		return false;
-	}
 	const auto requires_payload = AggregatePrimitiveUpdateRequiresPayload(kind);
 	if (requires_payload) {
 		if (info.child_count != 1 || info.child_types.empty()) {
@@ -73,12 +65,22 @@ bool ExecutionBindPrimitiveAggregateUpdateLane(const BoundAggregateExpression &a
 		blocker = "primitive-update-requires-no-payload";
 		return false;
 	}
+	const auto payload_type = requires_payload ? info.child_types[0].InternalType() : PhysicalType::INVALID;
+	// The contract's update may differ from the function's own (a filtered count(*) counts its CASE payload); the
+	// state it writes must be the function's
+	const auto value_size = AggregatePrimitiveUpdateStateValueSize(kind, payload_type);
+	if (value_size != AggregatePrimitiveUpdateStateValueSize(abi.kind, abi.input_type) ||
+	    AggregatePrimitiveUpdateHasStateIsSet(kind) != AggregatePrimitiveUpdateHasStateIsSet(abi.kind) ||
+	    AggregatePrimitiveUpdateUsesInt64State(kind) != AggregatePrimitiveUpdateUsesInt64State(abi.kind) ||
+	    AggregatePrimitiveUpdateKindIsExtremum(kind) != AggregatePrimitiveUpdateKindIsExtremum(abi.kind)) {
+		blocker = "primitive-update-state-kind-mismatch";
+		return false;
+	}
 	AggregateStateInput state_input(function, aggregate.BindInfo().get());
 	if (function.HasStateSizeCallback() && function.GetStateSizeCallback()(state_input) != abi.state_size) {
 		blocker = "primitive-update-state-size-mismatch";
 		return false;
 	}
-	auto value_size = AggregatePrimitiveUpdateStateValueSize(kind);
 	if (value_size == 0 || abi.state_value_offset + value_size > abi.state_size ||
 	    (AggregatePrimitiveUpdateHasStateIsSet(kind) && abi.state_is_set_offset + sizeof(bool) > abi.state_size)) {
 		blocker = "primitive-update-state-layout-invalid";
@@ -88,7 +90,7 @@ bool ExecutionBindPrimitiveAggregateUpdateLane(const BoundAggregateExpression &a
 	lane.ready = true;
 	lane.kind = kind;
 	lane.aggregate_index = info.aggregate_index;
-	lane.payload_type = requires_payload ? info.child_types[0].InternalType() : PhysicalType::INVALID;
+	lane.payload_type = payload_type;
 	lane.state_size = abi.state_size;
 	lane.state_value_offset = abi.state_value_offset;
 	lane.state_is_set_offset = abi.state_is_set_offset;

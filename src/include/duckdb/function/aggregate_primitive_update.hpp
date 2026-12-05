@@ -14,9 +14,21 @@
 
 namespace duckdb {
 
-enum class AggregatePrimitiveUpdateKind : uint8_t { NONE, SUM_INT64, SUM_HUGEINT, SUM_DOUBLE, COUNT, COUNT_STAR };
+//! A primitive update is an accumulation (SUM and COUNT add each row to a zero-initialized state) or an extremum (MIN
+//! and MAX keep the smallest or largest row of a state whose set flag says whether it holds one). An extremum state
+//! holds a value of its input's physical type
+enum class AggregatePrimitiveUpdateKind : uint8_t {
+	NONE,
+	SUM_INT64,
+	SUM_HUGEINT,
+	SUM_DOUBLE,
+	COUNT,
+	COUNT_STAR,
+	MIN,
+	MAX
+};
 
-static inline bool AggregatePrimitiveUpdateKindIsSupported(AggregatePrimitiveUpdateKind kind) {
+static inline bool AggregatePrimitiveUpdateKindIsAccumulation(AggregatePrimitiveUpdateKind kind) {
 	switch (kind) {
 	case AggregatePrimitiveUpdateKind::SUM_INT64:
 	case AggregatePrimitiveUpdateKind::SUM_HUGEINT:
@@ -29,8 +41,18 @@ static inline bool AggregatePrimitiveUpdateKindIsSupported(AggregatePrimitiveUpd
 	}
 }
 
+static inline bool AggregatePrimitiveUpdateKindIsExtremum(AggregatePrimitiveUpdateKind kind) {
+	return kind == AggregatePrimitiveUpdateKind::MIN || kind == AggregatePrimitiveUpdateKind::MAX;
+}
+
+static inline bool AggregatePrimitiveUpdateKindIsSupported(AggregatePrimitiveUpdateKind kind) {
+	return AggregatePrimitiveUpdateKindIsAccumulation(kind) || AggregatePrimitiveUpdateKindIsExtremum(kind);
+}
+
 static inline bool AggregatePrimitiveUpdateRequiresPayload(AggregatePrimitiveUpdateKind kind) {
 	switch (kind) {
+	case AggregatePrimitiveUpdateKind::MIN:
+	case AggregatePrimitiveUpdateKind::MAX:
 	case AggregatePrimitiveUpdateKind::SUM_INT64:
 	case AggregatePrimitiveUpdateKind::SUM_HUGEINT:
 	case AggregatePrimitiveUpdateKind::SUM_DOUBLE:
@@ -43,6 +65,8 @@ static inline bool AggregatePrimitiveUpdateRequiresPayload(AggregatePrimitiveUpd
 
 static inline bool AggregatePrimitiveUpdateRequiresTypedPayload(AggregatePrimitiveUpdateKind kind) {
 	switch (kind) {
+	case AggregatePrimitiveUpdateKind::MIN:
+	case AggregatePrimitiveUpdateKind::MAX:
 	case AggregatePrimitiveUpdateKind::SUM_INT64:
 	case AggregatePrimitiveUpdateKind::SUM_HUGEINT:
 	case AggregatePrimitiveUpdateKind::SUM_DOUBLE:
@@ -54,6 +78,8 @@ static inline bool AggregatePrimitiveUpdateRequiresTypedPayload(AggregatePrimiti
 
 static inline bool AggregatePrimitiveUpdateHasStateIsSet(AggregatePrimitiveUpdateKind kind) {
 	switch (kind) {
+	case AggregatePrimitiveUpdateKind::MIN:
+	case AggregatePrimitiveUpdateKind::MAX:
 	case AggregatePrimitiveUpdateKind::SUM_INT64:
 	case AggregatePrimitiveUpdateKind::SUM_HUGEINT:
 	case AggregatePrimitiveUpdateKind::SUM_DOUBLE:
@@ -82,8 +108,12 @@ static inline bool AggregatePrimitiveUpdateUsesDoubleState(AggregatePrimitiveUpd
 	return kind == AggregatePrimitiveUpdateKind::SUM_DOUBLE;
 }
 
-static inline idx_t AggregatePrimitiveUpdateStateValueSize(AggregatePrimitiveUpdateKind kind) {
+//! The state value's size; an extremum's is its input's physical size
+static inline idx_t AggregatePrimitiveUpdateStateValueSize(AggregatePrimitiveUpdateKind kind, PhysicalType input_type) {
 	switch (kind) {
+	case AggregatePrimitiveUpdateKind::MIN:
+	case AggregatePrimitiveUpdateKind::MAX:
+		return input_type == PhysicalType::INVALID ? 0 : GetTypeIdSize(input_type);
 	case AggregatePrimitiveUpdateKind::SUM_INT64:
 	case AggregatePrimitiveUpdateKind::COUNT:
 	case AggregatePrimitiveUpdateKind::COUNT_STAR:
@@ -111,7 +141,7 @@ struct AggregatePrimitiveUpdateABI {
 		if (AggregatePrimitiveUpdateRequiresTypedPayload(kind) && input_type == PhysicalType::INVALID) {
 			return false;
 		}
-		return AggregatePrimitiveUpdateStateValueSize(kind) > 0;
+		return AggregatePrimitiveUpdateStateValueSize(kind, input_type) > 0;
 	}
 };
 
