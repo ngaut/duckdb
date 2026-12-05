@@ -72,7 +72,8 @@ bool ExecutionBindPrimitiveAggregateUpdateLane(const BoundAggregateExpression &a
 	if (value_size != AggregatePrimitiveUpdateStateValueSize(abi.kind, abi.input_type) ||
 	    AggregatePrimitiveUpdateHasStateIsSet(kind) != AggregatePrimitiveUpdateHasStateIsSet(abi.kind) ||
 	    AggregatePrimitiveUpdateUsesInt64State(kind) != AggregatePrimitiveUpdateUsesInt64State(abi.kind) ||
-	    AggregatePrimitiveUpdateKindIsExtremum(kind) != AggregatePrimitiveUpdateKindIsExtremum(abi.kind)) {
+	    AggregatePrimitiveUpdateKindIsExtremum(kind) != AggregatePrimitiveUpdateKindIsExtremum(abi.kind) ||
+	    AggregatePrimitiveUpdateKindIsAverage(kind) != AggregatePrimitiveUpdateKindIsAverage(abi.kind)) {
 		blocker = "primitive-update-state-kind-mismatch";
 		return false;
 	}
@@ -82,7 +83,8 @@ bool ExecutionBindPrimitiveAggregateUpdateLane(const BoundAggregateExpression &a
 		return false;
 	}
 	if (value_size == 0 || abi.state_value_offset + value_size > abi.state_size ||
-	    (AggregatePrimitiveUpdateHasStateIsSet(kind) && abi.state_is_set_offset + sizeof(bool) > abi.state_size)) {
+	    (AggregatePrimitiveUpdateHasStateIsSet(kind) && abi.state_is_set_offset + sizeof(bool) > abi.state_size) ||
+	    (AggregatePrimitiveUpdateKindIsAverage(kind) && abi.state_count_offset + sizeof(uint64_t) > abi.state_size)) {
 		blocker = "primitive-update-state-layout-invalid";
 		return false;
 	}
@@ -94,6 +96,7 @@ bool ExecutionBindPrimitiveAggregateUpdateLane(const BoundAggregateExpression &a
 	lane.state_size = abi.state_size;
 	lane.state_value_offset = abi.state_value_offset;
 	lane.state_is_set_offset = abi.state_is_set_offset;
+	lane.state_count_offset = abi.state_count_offset;
 	return true;
 }
 

@@ -19,6 +19,7 @@ static inline bool SljitAggregatePayloadDescriptorMatchesLane(const SljitAggrega
 	       descriptor.aggregate_index == lane.aggregate_index && descriptor.state_size == lane.state_size &&
 	       descriptor.state_value_offset == lane.state_value_offset &&
 	       descriptor.state_is_set_offset == lane.state_is_set_offset &&
+	       descriptor.state_count_offset == lane.state_count_offset &&
 	       (!descriptor.has_payload || descriptor.input_type == lane.payload_type);
 }
 

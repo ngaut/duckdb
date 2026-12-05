@@ -487,6 +487,10 @@ static string DescribeExecutionRegionPrimitiveUpdateKind(AggregatePrimitiveUpdat
 		return "min";
 	case AggregatePrimitiveUpdateKind::MAX:
 		return "max";
+	case AggregatePrimitiveUpdateKind::AVG_HUGEINT:
+		return "avg_hugeint";
+	case AggregatePrimitiveUpdateKind::AVG_DOUBLE:
+		return "avg_double";
 	default:
 		return "unknown";
 	}
@@ -526,6 +530,7 @@ static string DescribeExecutionRegionAggregateInput(const ExecutionRegionAggrega
 	result += ",primitive_update_state_size=" + std::to_string(aggregate.primitive_update_state_size);
 	result += ",primitive_update_state_value_offset=" + std::to_string(aggregate.primitive_update_state_value_offset);
 	result += ",primitive_update_state_is_set_offset=" + std::to_string(aggregate.primitive_update_state_is_set_offset);
+	result += ",primitive_update_state_count_offset=" + std::to_string(aggregate.primitive_update_state_count_offset);
 	if (!aggregate.primitive_update_blocker.empty()) {
 		result += ",primitive_update_blocker=" + aggregate.primitive_update_blocker;
 	}

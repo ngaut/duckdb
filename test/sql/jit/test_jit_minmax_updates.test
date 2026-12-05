@@ -34,7 +34,7 @@ SELECT i % 37 AS g, i % 5 AS g2,
             ELSE (hash(i) % 2000000000000)::BIGINT - 1000000000000 END AS i64,
        DATE '1990-01-01' + ((i * 31) % 15000)::INTEGER AS d,
        TIMESTAMP '2000-01-01' + INTERVAL (((i * 17) % 900000)::BIGINT) SECOND AS ts,
-       (((i * 13) % 2000001) - 1000000)::DECIMAL(9, 2) / 100 AS dec9,
+       ((((i * 13) % 2000001) - 1000000) * 0.01)::DECIMAL(9, 2) AS dec9,
        CASE WHEN i % 7 = 0 THEN NULL ELSE ((i * 101) % 100000007 - 50000000)::DECIMAL(18, 3) END AS dec18,
        CASE WHEN i % 37 = 5 THEN 'NaN'::DOUBLE WHEN i % 37 = 6 AND i % 2 = 0 THEN 'NaN'::DOUBLE
             WHEN i % 37 = 7 THEN CASE WHEN i % 2 = 0 THEN '-0.0'::DOUBLE ELSE 0.0::DOUBLE END

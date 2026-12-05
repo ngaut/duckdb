@@ -294,6 +294,7 @@ struct ExecutionRegionAggregateInput {
 	idx_t primitive_update_state_size = 0;
 	idx_t primitive_update_state_value_offset = 0;
 	idx_t primitive_update_state_is_set_offset = 0;
+	idx_t primitive_update_state_count_offset = 0;
 	string primitive_update_blocker;
 	bool supported_payload_references = false;
 	bool payload_expressions_ready = false;

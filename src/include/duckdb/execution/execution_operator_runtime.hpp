@@ -284,6 +284,7 @@ struct ExecutionPrimitiveAggregateUpdateLane {
 	idx_t state_offset = 0;
 	idx_t state_value_offset = 0;
 	idx_t state_is_set_offset = 0;
+	idx_t state_count_offset = 0;
 	int64_t *sum_int64_value = nullptr;
 	hugeint_t *sum_hugeint_value = nullptr;
 	double *sum_double_value = nullptr;

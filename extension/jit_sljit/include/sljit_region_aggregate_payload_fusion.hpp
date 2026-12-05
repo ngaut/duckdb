@@ -60,9 +60,9 @@ static bool SljitPrimitiveAggregatePayloadSupported(SljitNativeRegionExpressionP
 	if (descriptor.primitive_kind == AggregatePrimitiveUpdateKind::SUM_HUGEINT && descriptor.IsDoubleWord()) {
 		return payload.kind == SljitNativeRegionExpressionKind::REFERENCE;
 	}
-	// an extremum updates a column's states in the perfect-hash kernels, whose generated lookup owns them; a DOUBLE
-	// column's reference loads the value's bits as a machine word
-	if (AggregatePrimitiveUpdateKindIsExtremum(descriptor.primitive_kind)) {
+	// an update other than an accumulation (an extremum or an average) updates a column's states in the perfect-hash
+	// kernels, whose generated lookup owns them; a DOUBLE column's reference loads the value's bits as a machine word
+	if (!AggregatePrimitiveUpdateKindIsAccumulation(descriptor.primitive_kind)) {
 		if (!grouped_state || !perfect_hash_state || payload.kind != SljitNativeRegionExpressionKind::REFERENCE) {
 			return false;
 		}

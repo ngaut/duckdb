@@ -14,9 +14,10 @@
 
 namespace duckdb {
 
-//! A primitive update is an accumulation (SUM and COUNT add each row to a zero-initialized state) or an extremum (MIN
-//! and MAX keep the smallest or largest row of a state whose set flag says whether it holds one). An extremum state
-//! holds a value of its input's physical type
+//! A primitive update is an accumulation (SUM and COUNT add each row to a zero-initialized state), an extremum (MIN
+//! and MAX keep the smallest or largest row of a state whose set flag says whether it holds one) or an average (AVG
+//! counts each row and adds it to a HUGEINT or DOUBLE sum, both zero-initialized). An extremum state holds a value of
+//! its input's physical type
 enum class AggregatePrimitiveUpdateKind : uint8_t {
 	NONE,
 	SUM_INT64,
@@ -25,7 +26,9 @@ enum class AggregatePrimitiveUpdateKind : uint8_t {
 	COUNT,
 	COUNT_STAR,
 	MIN,
-	MAX
+	MAX,
+	AVG_HUGEINT,
+	AVG_DOUBLE
 };
 
 static inline bool AggregatePrimitiveUpdateKindIsAccumulation(AggregatePrimitiveUpdateKind kind) {
@@ -45,12 +48,19 @@ static inline bool AggregatePrimitiveUpdateKindIsExtremum(AggregatePrimitiveUpda
 	return kind == AggregatePrimitiveUpdateKind::MIN || kind == AggregatePrimitiveUpdateKind::MAX;
 }
 
+static inline bool AggregatePrimitiveUpdateKindIsAverage(AggregatePrimitiveUpdateKind kind) {
+	return kind == AggregatePrimitiveUpdateKind::AVG_HUGEINT || kind == AggregatePrimitiveUpdateKind::AVG_DOUBLE;
+}
+
 static inline bool AggregatePrimitiveUpdateKindIsSupported(AggregatePrimitiveUpdateKind kind) {
-	return AggregatePrimitiveUpdateKindIsAccumulation(kind) || AggregatePrimitiveUpdateKindIsExtremum(kind);
+	return AggregatePrimitiveUpdateKindIsAccumulation(kind) || AggregatePrimitiveUpdateKindIsExtremum(kind) ||
+	       AggregatePrimitiveUpdateKindIsAverage(kind);
 }
 
 static inline bool AggregatePrimitiveUpdateRequiresPayload(AggregatePrimitiveUpdateKind kind) {
 	switch (kind) {
+	case AggregatePrimitiveUpdateKind::AVG_HUGEINT:
+	case AggregatePrimitiveUpdateKind::AVG_DOUBLE:
 	case AggregatePrimitiveUpdateKind::MIN:
 	case AggregatePrimitiveUpdateKind::MAX:
 	case AggregatePrimitiveUpdateKind::SUM_INT64:
@@ -65,6 +75,8 @@ static inline bool AggregatePrimitiveUpdateRequiresPayload(AggregatePrimitiveUpd
 
 static inline bool AggregatePrimitiveUpdateRequiresTypedPayload(AggregatePrimitiveUpdateKind kind) {
 	switch (kind) {
+	case AggregatePrimitiveUpdateKind::AVG_HUGEINT:
+	case AggregatePrimitiveUpdateKind::AVG_DOUBLE:
 	case AggregatePrimitiveUpdateKind::MIN:
 	case AggregatePrimitiveUpdateKind::MAX:
 	case AggregatePrimitiveUpdateKind::SUM_INT64:
@@ -119,8 +131,10 @@ static inline idx_t AggregatePrimitiveUpdateStateValueSize(AggregatePrimitiveUpd
 	case AggregatePrimitiveUpdateKind::COUNT_STAR:
 		return sizeof(int64_t);
 	case AggregatePrimitiveUpdateKind::SUM_HUGEINT:
+	case AggregatePrimitiveUpdateKind::AVG_HUGEINT:
 		return sizeof(hugeint_t);
 	case AggregatePrimitiveUpdateKind::SUM_DOUBLE:
+	case AggregatePrimitiveUpdateKind::AVG_DOUBLE:
 		return sizeof(double);
 	default:
 		return 0;
@@ -133,6 +147,8 @@ struct AggregatePrimitiveUpdateABI {
 	idx_t state_size = 0;
 	idx_t state_value_offset = 0;
 	idx_t state_is_set_offset = 0;
+	//! an average's row count
+	idx_t state_count_offset = 0;
 
 	bool IsReady() const {
 		if (kind == AggregatePrimitiveUpdateKind::NONE || state_size == 0) {

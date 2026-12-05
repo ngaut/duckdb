@@ -227,6 +227,8 @@ bool SljitPerfectHashAggregatePayloadSupported(const SljitNativeRegionExpression
 		return reference || typed_tree;
 	case AggregatePrimitiveUpdateKind::MIN:
 	case AggregatePrimitiveUpdateKind::MAX:
+	case AggregatePrimitiveUpdateKind::AVG_HUGEINT:
+	case AggregatePrimitiveUpdateKind::AVG_DOUBLE:
 		return reference;
 	default:
 		return SljitFusedGroupedAggregatePayloadSupported(payload, aggregate, contract);

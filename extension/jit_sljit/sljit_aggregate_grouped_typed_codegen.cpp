@@ -147,9 +147,8 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeGroupedFusedTypedExpressio
 			if (!flat) {
 				sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_S3, 0, SLJIT_MEM1(SLJIT_SP), state_ptr_offset);
 			}
-			EmitSljitGroupedAggregateUpdateValueImmediate(
-			    compiler, descriptor.primitive_kind, descriptor.input_type, flat ? SLJIT_S4 : SLJIT_S3, state_offset,
-			    descriptor.state_value_offset, descriptor.state_is_set_offset, SLJIT_R2);
+			EmitSljitGroupedAggregateUpdateValueImmediate(compiler, descriptor, flat ? SLJIT_S4 : SLJIT_S3,
+			                                              state_offset, SLJIT_R2);
 			SetSljitJumpLabels(payload_null, sljit_emit_label(compiler));
 			if (!flat) {
 				sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S3, 0, SLJIT_MEM1(SLJIT_SP), logical_index_offset);

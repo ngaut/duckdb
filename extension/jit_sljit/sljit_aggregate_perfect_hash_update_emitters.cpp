@@ -523,9 +523,8 @@ void EmitSljitPerfectHashPayloadUpdates(const SljitPerfectHashFusedUpdateEmitCon
 				const auto set_flag = options.states_marked_on_first_touch
 				                          ? 0
 				                          : (context.table_registers.one ? context.table_registers.one : SLJIT_IMM);
-				EmitSljitGroupedAggregateUpdateValueImmediate(
-				    compiler, descriptor.primitive_kind, descriptor.input_type, context.state_pointer_reg, state_offset,
-				    descriptor.state_value_offset, descriptor.state_is_set_offset, value_reg, set_flag);
+				EmitSljitGroupedAggregateUpdateValueImmediate(compiler, descriptor, context.state_pointer_reg,
+				                                              state_offset, value_reg, set_flag);
 			} else {
 				EmitSljitGroupedAggregateIncrementInt64Immediate(compiler, context.state_pointer_reg, state_offset,
 				                                                 descriptor.state_value_offset);

@@ -35,7 +35,8 @@ SET jit_trace_runtime=true
 statement ok
 SET jit_event_log_size=10000
 
-# every double is a multiple of 0.25, so its sums are exact in any order
+# every double is a multiple of 0.25, so its sums are exact in any order. favg, arg_min, bit_or, bit_xor and fsum have
+# no primitive update: DuckDB's sink updates their states
 statement ok
 CREATE TABLE inputs AS
 SELECT i AS id, (i % 7)::INTEGER AS small_key, ((i * 2654435761) % 100003)::BIGINT AS wide_key,
@@ -58,11 +59,11 @@ statement ok
 SET jit_policy='{policy}'
 
 query IIIIII nosort bare
-SELECT {key}, avg(d), min(d), max(n), avg(m), avg(n) FROM inputs GROUP BY {key} ORDER BY 1
+SELECT {key}, favg(d), arg_min(d, id), bit_or(n), bit_xor(n), fsum(d) FROM inputs GROUP BY {key} ORDER BY 1
 ----
 
 query IIIIII nosort filtered
-SELECT {key}, avg(d), min(d), max(n), avg(m), avg(n) FROM inputs WHERE f < 10 GROUP BY {key} ORDER BY 1
+SELECT {key}, favg(d), arg_min(d, id), bit_or(n), bit_xor(n), fsum(d) FROM inputs WHERE f < 10 GROUP BY {key} ORDER BY 1
 ----
 
 # an aggregate with its own ORDER BY sorts in the native sink
@@ -89,20 +90,20 @@ statement ok
 SELECT * FROM duckdb_jit_clear_events()
 
 statement ok
-SELECT {key}, avg(d), min(d), max(n), avg(m), avg(n) FROM inputs GROUP BY {key} ORDER BY 1
+SELECT {key}, favg(d), arg_min(d, id), bit_or(n), bit_xor(n), fsum(d) FROM inputs GROUP BY {key} ORDER BY 1
 
 query I
 SELECT count(*) FROM duckdb_jit_events() WHERE phase = 'compile'
 ----
 0
 
-# a generated filter hands the rows it keeps to the native sink; avg depends on its input order only in the
+# a generated filter hands the rows it keeps to the native sink; an aggregate depends on its input order only in the
 # ungrouped sink, which promises it
 statement ok
 SELECT * FROM duckdb_jit_clear_events()
 
 statement ok
-SELECT {key}, avg(d), min(d), max(n), avg(m), avg(n) FROM inputs WHERE f < 10 GROUP BY {key} ORDER BY 1
+SELECT {key}, favg(d), arg_min(d, id), bit_or(n), bit_xor(n), fsum(d) FROM inputs WHERE f < 10 GROUP BY {key} ORDER BY 1
 
 query I
 SELECT count(*) FROM duckdb_jit_events()

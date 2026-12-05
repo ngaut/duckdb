@@ -459,6 +459,7 @@ static void AppendContractKey(SljitArtifactKeyWriter &key, const ExecutionRegion
 	key.Field("primitive_update_state_size", contract.primitive_update_state_size);
 	key.Field("primitive_update_state_value_offset", contract.primitive_update_state_value_offset);
 	key.Field("primitive_update_state_is_set_offset", contract.primitive_update_state_is_set_offset);
+	key.Field("primitive_update_state_count_offset", contract.primitive_update_state_count_offset);
 	key.Field("supported_payload_references", contract.supported_payload_references);
 	key.Field("payload_expressions_ready", contract.payload_expressions_ready);
 }

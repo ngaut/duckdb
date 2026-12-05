@@ -500,6 +500,20 @@ static AggregateFunction NameXParameter(AggregateFunction fun) {
 	return fun;
 }
 
+//! An average whose rows add to a HUGEINT or DOUBLE sum beside their count: its primitive update
+template <class T>
+static AggregateFunction WithAveragePrimitiveUpdate(AggregateFunction fun, PhysicalType input_type) {
+	AggregatePrimitiveUpdateABI abi;
+	abi.kind = std::is_same<T, double>::value ? AggregatePrimitiveUpdateKind::AVG_DOUBLE
+	                                          : AggregatePrimitiveUpdateKind::AVG_HUGEINT;
+	abi.input_type = input_type;
+	abi.state_size = sizeof(AvgState<T>);
+	abi.state_value_offset = offsetof(AvgState<T>, value);
+	abi.state_count_offset = offsetof(AvgState<T>, count);
+	fun.SetPrimitiveUpdateABI(abi);
+	return fun;
+}
+
 AggregateFunction GetAverageAggregate(PhysicalType type) {
 	switch (type) {
 	case PhysicalType::INT16: {
@@ -508,14 +522,18 @@ AggregateFunction GetAverageAggregate(PhysicalType type) {
 		        LogicalType::SMALLINT, LogicalType::DOUBLE));
 	}
 	case PhysicalType::INT32: {
-		return NameXParameter(
-		    AggregateFunction::UnaryAggregate<AvgState<hugeint_t>, int32_t, double, IntegerAverageOperationHugeint>(
-		        LogicalType::INTEGER, LogicalType::DOUBLE));
+		return WithAveragePrimitiveUpdate<hugeint_t>(
+		    NameXParameter(
+		        AggregateFunction::UnaryAggregate<AvgState<hugeint_t>, int32_t, double, IntegerAverageOperationHugeint>(
+		            LogicalType::INTEGER, LogicalType::DOUBLE)),
+		    type);
 	}
 	case PhysicalType::INT64: {
-		return NameXParameter(
-		    AggregateFunction::UnaryAggregate<AvgState<hugeint_t>, int64_t, double, IntegerAverageOperationHugeint>(
-		        LogicalType::BIGINT, LogicalType::DOUBLE));
+		return WithAveragePrimitiveUpdate<hugeint_t>(
+		    NameXParameter(
+		        AggregateFunction::UnaryAggregate<AvgState<hugeint_t>, int64_t, double, IntegerAverageOperationHugeint>(
+		            LogicalType::BIGINT, LogicalType::DOUBLE)),
+		    type);
 	}
 	case PhysicalType::INT128: {
 		auto function =
@@ -592,8 +610,10 @@ AggregateFunctionSet AvgFun::GetFunctions() {
 	avg.AddFunction(GetAverageAggregate(PhysicalType::INT64));
 	avg.AddFunction(GetAverageAggregate(PhysicalType::INT128));
 	avg.AddFunction(GetAverageAggregate(PhysicalType::INTERVAL));
-	auto numeric_avg = AggregateFunction::UnaryAggregate<AvgState<double>, double, double, NumericAverageOperation>(
-	    LogicalType::DOUBLE, LogicalType::DOUBLE);
+	auto numeric_avg = WithAveragePrimitiveUpdate<double>(
+	    AggregateFunction::UnaryAggregate<AvgState<double>, double, double, NumericAverageOperation>(
+	        LogicalType::DOUBLE, LogicalType::DOUBLE),
+	    PhysicalType::DOUBLE);
 	numeric_avg.GetSignature().GetParameter(0).SetName("x");
 	avg.AddFunction(numeric_avg);
 

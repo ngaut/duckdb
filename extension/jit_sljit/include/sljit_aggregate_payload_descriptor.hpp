@@ -28,6 +28,7 @@ struct SljitAggregatePayloadDescriptor {
 	idx_t state_size = 0;
 	idx_t state_value_offset = 0;
 	idx_t state_is_set_offset = 0;
+	idx_t state_count_offset = 0;
 	bool has_payload = false;
 
 	//! Whether the update reads the payload's value: COUNT(*) reads no payload, COUNT of a column only its validity
@@ -83,6 +84,7 @@ static inline bool SljitTryBindAggregatePayloadDescriptor(const SljitNativeRegio
 	descriptor.state_size = aggregate.primitive_update_state_size;
 	descriptor.state_value_offset = aggregate.primitive_update_state_value_offset;
 	descriptor.state_is_set_offset = aggregate.primitive_update_state_is_set_offset;
+	descriptor.state_count_offset = aggregate.primitive_update_state_count_offset;
 	descriptor.has_payload = AggregatePrimitiveUpdateRequiresPayload(descriptor.primitive_kind);
 	if (!descriptor.has_payload) {
 		return descriptor.primitive_kind == AggregatePrimitiveUpdateKind::COUNT_STAR && aggregate.child_count == 0 &&
@@ -136,7 +138,12 @@ static inline bool SljitTryBindAggregatePayloadDescriptor(const SljitNativeRegio
 		return descriptor.value_abi == SljitAggregatePayloadValueABI::SIGNED_MACHINE_WORD ||
 		       descriptor.value_abi == SljitAggregatePayloadValueABI::SIGNED_DOUBLE_WORD;
 	case AggregatePrimitiveUpdateKind::SUM_DOUBLE:
+	case AggregatePrimitiveUpdateKind::AVG_DOUBLE:
 		return descriptor.value_abi == SljitAggregatePayloadValueABI::DOUBLE;
+	case AggregatePrimitiveUpdateKind::AVG_HUGEINT:
+		// a 32-bit or 64-bit signed integer adds to the HUGEINT sum sign-extended from a machine word
+		return descriptor.IsMachineWord() &&
+		       (descriptor.input_type == PhysicalType::INT32 || descriptor.input_type == PhysicalType::INT64);
 	case AggregatePrimitiveUpdateKind::MIN:
 	case AggregatePrimitiveUpdateKind::MAX:
 		// an extremum compares and stores its input's own value: a 32-bit or 64-bit signed integer, or a DOUBLE

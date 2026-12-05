@@ -83,8 +83,8 @@ SELECT count(*) FROM ((SELECT * FROM r_off EXCEPT ALL SELECT * FROM r_auto)
 ----
 0
 
-# a grouped payload whose aggregate the region leaves to DuckDB's sink converts its decimal operand in the region's
-# projection: beyond 2^53 that conversion is DuckDB's exact one too
+# a grouped payload whose aggregate the region leaves to DuckDB's sink (a DECIMAL(38) average has no primitive update)
+# converts its decimal operand in the region's projection: beyond 2^53 that conversion is DuckDB's exact one too
 statement ok
 SET jit_trace_runtime=true
 
@@ -113,7 +113,7 @@ SET jit_policy='{policy}'
 
 statement ok
 CREATE OR REPLACE TABLE p_{policy} AS
-SELECT k AS a, sum(d64 * (1 - k::DOUBLE / 100)) AS b, avg(d64) AS c FROM d GROUP BY ALL
+SELECT k AS a, sum(d64 * (1 - k::DOUBLE / 100)) AS b, avg(d128) AS c FROM d GROUP BY ALL
 
 endloop
 

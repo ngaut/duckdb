@@ -2045,6 +2045,7 @@ BuildExecutionContractAggregateInput(idx_t aggregate_idx, const unique_ptr<Expre
 		result.primitive_update_state_size = abi.state_size;
 		result.primitive_update_state_value_offset = abi.state_value_offset;
 		result.primitive_update_state_is_set_offset = abi.state_is_set_offset;
+		result.primitive_update_state_count_offset = abi.state_count_offset;
 		if (!result.primitive_update_ready) {
 			result.primitive_update_blocker = "aggregate primitive update ABI is not ready";
 		}

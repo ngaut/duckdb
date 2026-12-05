@@ -46,8 +46,8 @@ static bool BuildSljitFusedAggregatePayloadPlan(const SljitNativeRegionExpressio
 		payload_plan = BuildSljitTypedExpressionTreePlan(*payload.expression_tree);
 		return SljitAggregateTypedPayloadPlanSupported(payload_plan, descriptor);
 	}
-	// An extremum reads a column's value as its state's type, a DOUBLE's bits as a machine word
-	if (AggregatePrimitiveUpdateKindIsExtremum(descriptor.primitive_kind)) {
+	// An extremum or an average reads a column's value as its type, a DOUBLE's bits as a machine word
+	if (!AggregatePrimitiveUpdateKindIsAccumulation(descriptor.primitive_kind)) {
 		if (payload.kind != SljitNativeRegionExpressionKind::REFERENCE) {
 			return false;
 		}

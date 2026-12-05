@@ -1,5 +1,7 @@
 #include "sljit_aggregate_primitive_codegen.hpp"
 
+#include "sljit_aggregate_payload_descriptor.hpp"
+
 #include "duckdb/common/types/hugeint.hpp"
 
 #include "sljitLir.h"
@@ -254,19 +256,38 @@ static void EmitSljitGroupedAggregateExtremumImmediate(struct sljit_compiler *co
 	sljit_emit_op1(compiler, narrow ? SLJIT_MOV32 : SLJIT_MOV, SLJIT_MEM1(base_reg), value_offset, SLJIT_R3, 0);
 }
 
-void EmitSljitGroupedAggregateUpdateValueImmediate(struct sljit_compiler *compiler, AggregatePrimitiveUpdateKind kind,
-                                                   PhysicalType input_type, sljit_s32 base_reg, idx_t state_offset,
-                                                   idx_t value_offset, idx_t state_is_set_offset, sljit_s32 value_reg,
+void EmitSljitGroupedAggregateUpdateValueImmediate(struct sljit_compiler *compiler,
+                                                   const SljitAggregatePayloadDescriptor &descriptor,
+                                                   sljit_s32 base_reg, idx_t state_offset, sljit_s32 value_reg,
                                                    sljit_s32 set_flag) {
+	const auto kind = descriptor.primitive_kind;
+	const auto value_offset = descriptor.state_value_offset;
+	const auto state_is_set_offset = descriptor.state_is_set_offset;
 	switch (kind) {
 	case AggregatePrimitiveUpdateKind::MIN:
 	case AggregatePrimitiveUpdateKind::MAX:
 		D_ASSERT(set_flag);
-		EmitSljitGroupedAggregateExtremumImmediate(compiler, kind == AggregatePrimitiveUpdateKind::MIN, input_type,
-		                                           base_reg, NumericCast<sljit_sw>(state_offset + value_offset),
-		                                           NumericCast<sljit_sw>(state_offset + state_is_set_offset),
-		                                           value_reg);
+		EmitSljitGroupedAggregateExtremumImmediate(
+		    compiler, kind == AggregatePrimitiveUpdateKind::MIN, descriptor.input_type, base_reg,
+		    NumericCast<sljit_sw>(state_offset + value_offset),
+		    NumericCast<sljit_sw>(state_offset + state_is_set_offset), value_reg);
 		break;
+	case AggregatePrimitiveUpdateKind::AVG_HUGEINT:
+		EmitSljitGroupedAggregateAccumulateHugeintImmediateNoStateSet(compiler, base_reg, state_offset, value_offset,
+		                                                              value_reg);
+		EmitSljitGroupedAggregateIncrementInt64Immediate(compiler, base_reg, state_offset,
+		                                                 descriptor.state_count_offset);
+		return;
+	case AggregatePrimitiveUpdateKind::AVG_DOUBLE:
+		sljit_emit_fcopy(compiler, SLJIT_COPY_TO_F64, SLJIT_FR0, value_reg);
+		EmitSljitGroupedAggregateValuePointerImmediate(compiler, base_reg, state_offset, value_offset);
+		sljit_emit_fmem(compiler, SLJIT_MOV_F64 | SLJIT_MEM_ALIGNED_32, SLJIT_FR1, SLJIT_MEM1(SLJIT_R0), 0);
+		sljit_emit_fop2(compiler, SLJIT_ADD_F64, SLJIT_FR1, 0, SLJIT_FR1, 0, SLJIT_FR0, 0);
+		sljit_emit_fmem(compiler, SLJIT_MOV_F64 | SLJIT_MEM_STORE | SLJIT_MEM_ALIGNED_32, SLJIT_FR1,
+		                SLJIT_MEM1(SLJIT_R0), 0);
+		EmitSljitGroupedAggregateIncrementInt64Immediate(compiler, base_reg, state_offset,
+		                                                 descriptor.state_count_offset);
+		return;
 	case AggregatePrimitiveUpdateKind::SUM_INT64:
 		EmitSljitGroupedAggregateAccumulateInt64ImmediateNoStateSet(compiler, base_reg, state_offset, value_offset,
 		                                                            value_reg);

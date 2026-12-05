@@ -1,0 +1,100 @@
+# name: test/sql/jit/test_jit_avg_updates.test
+# description: AVG of 32-bit and 64-bit integer, DECIMAL and DOUBLE columns updates perfect-hash states in generated code exactly as DuckDB does
+# group: [jit]
+
+# Integer averages count each row and add it to a HUGEINT sum: 64-bit values whose sums overflow 64 bits, negative
+# values, NULL rows, groups whose rows are all NULL, selected rows behind a filter, two group keys and FILTER clauses.
+# DOUBLE averages add each row in row order (one thread, so the comparison is exact), NaN and infinities included.
+
+require jit_sljit
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_event_log_size=1000
+
+statement ok
+SET jit_dump_ir=true
+
+statement ok
+CREATE TABLE t AS
+SELECT i % 37 AS g, i % 5 AS g2,
+       CASE WHEN i % 11 = 0 OR i % 37 = 3 THEN NULL ELSE ((i * 7919) % 200003 - 100000)::INTEGER END AS i32,
+       CASE WHEN i % 13 = 0 THEN NULL WHEN i % 37 = 4 THEN 9223372036854775000 - i
+            ELSE (hash(i) % 2000000000000)::BIGINT - 1000000000000 END AS i64,
+       ((((i * 13) % 2000001) - 1000000) * 0.01)::DECIMAL(9, 2) AS dec9,
+       CASE WHEN i % 7 = 0 THEN NULL ELSE ((i * 101) % 100000007 - 50000000)::DECIMAL(18, 3) END AS dec18,
+       CASE WHEN i % 37 = 5 AND i % 1000 = 5 THEN 'NaN'::DOUBLE WHEN i % 37 = 8 AND i % 1000 = 8 THEN 'inf'::DOUBLE
+            WHEN i % 17 = 0 THEN NULL ELSE ((i * 7919) % 100003 - 50000) / 7.0 END AS dbl
+FROM range(300000) t(i)
+
+foreach threads 1 4
+
+foreach policy off auto
+
+statement ok
+SET threads={threads}
+
+statement ok
+SET jit_policy='{policy}'
+
+# rows add to a DOUBLE sum in the order the threads merge them: compare multi-threaded DOUBLE averages rounded
+statement ok
+CREATE OR REPLACE TEMP TABLE all_{policy} AS
+SELECT g, avg(i32), avg(i64), avg(dec9), avg(dec18),
+       CASE WHEN {threads} = 1 THEN avg(dbl) ELSE round(avg(dbl), 6) END AS avg_dbl, count(*)
+FROM t GROUP BY g
+
+statement ok
+CREATE OR REPLACE TEMP TABLE filtered_{policy} AS
+SELECT g, g2, avg(i32), avg(i64), avg(dec18) FROM t WHERE i32 > -50000 AND dec9 < 5000 GROUP BY g, g2
+
+statement ok
+CREATE OR REPLACE TEMP TABLE clause_{policy} AS
+SELECT g, avg(i32) FILTER (WHERE g2 = 1), avg(i64) FILTER (WHERE i32 < 0), avg(dec9) FROM t GROUP BY g
+
+endloop
+
+foreach result all filtered clause
+
+query I
+SELECT count(*) FROM ((SELECT * FROM {result}_off EXCEPT ALL SELECT * FROM {result}_auto)
+                      UNION ALL (SELECT * FROM {result}_auto EXCEPT ALL SELECT * FROM {result}_off))
+----
+0
+
+endloop
+
+endloop
+
+# a group whose rows are all NULL averages to NULL; a sum past 64 bits averages exactly
+query III
+SELECT g, "avg(i32)" IS NULL, "avg(i64)" > 9.2e18 FROM all_auto WHERE g IN (3, 4) ORDER BY g
+----
+3	true	false
+4	false	true
+
+query II
+SELECT g, avg_dbl::VARCHAR FROM all_auto WHERE g IN (5, 8) ORDER BY g
+----
+5	nan
+8	inf
+
+# the generated perfect-hash kernels update both averages
+foreach kind avg_hugeint avg_double
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE status = 'compiled' AND ir LIKE '%primitive_update_kind={kind}%' AND ir LIKE '%payload_update=generated-primitive%'
+  AND ir LIKE '%grouped_state_lookup=generated-perfect-hash%'
+----
+true
+
+endloop
