@@ -16,7 +16,10 @@
 #include "duckdb/parser/expression_map.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
+#include "duckdb/planner/operator/logical_comparison_join.hpp"
+#include "duckdb/planner/operator/logical_filter.hpp"
 
 namespace duckdb {
 
@@ -133,12 +136,72 @@ bool PhysicalPlanGenerator::HasSingleValuePartitions(ClientContext &context,
 	return true;
 }
 
+//! The input column the expression passes on, through casts
+static bool ColumnOf(const Expression &expr, idx_t &column) {
+	if (BoundCastExpression::IsCast(expr)) {
+		return ColumnOf(BoundCastExpression::Child(expr.Cast<BoundFunctionExpression>()), column);
+	}
+	if (expr.GetExpressionClass() != ExpressionClass::BOUND_REF) {
+		return false;
+	}
+	column = expr.Cast<BoundReferenceExpression>().Index();
+	return true;
+}
+
+static idx_t MappedColumn(const vector<ProjectionIndex> &projection_map, idx_t column) {
+	return projection_map.empty() ? column : projection_map[column].GetIndex();
+}
+
+//! Whether a join below op compares the output column: the join keeps the groups the other side holds, so how densely
+//! they fill the key domain rests on the join's estimate. The trace follows the column through projections that pass
+//! it on, filters and joins, and stops at any operator that computes it
+static bool JoinComparesColumn(const LogicalOperator &op, idx_t column) {
+	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_PROJECTION: {
+		idx_t input_column;
+		return ColumnOf(*op.expressions[column], input_column) && JoinComparesColumn(*op.children[0], input_column);
+	}
+	case LogicalOperatorType::LOGICAL_FILTER:
+		return JoinComparesColumn(*op.children[0], MappedColumn(op.Cast<LogicalFilter>().projection_map, column));
+	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
+	case LogicalOperatorType::LOGICAL_DELIM_JOIN: {
+		auto &join = op.Cast<LogicalComparisonJoin>();
+		const auto left_columns =
+		    join.left_projection_map.empty() ? op.children[0]->types.size() : join.left_projection_map.size();
+		const bool left = column < left_columns;
+		const auto input_column = left ? MappedColumn(join.left_projection_map, column)
+		                               : MappedColumn(join.right_projection_map, column - left_columns);
+		for (auto &condition : join.conditions) {
+			idx_t compared;
+			if (condition.IsComparison() && ColumnOf(left ? condition.GetLHS() : condition.GetRHS(), compared) &&
+			    compared == input_column) {
+				return true;
+			}
+		}
+		return JoinComparesColumn(*op.children[left ? 0 : 1], input_column);
+	}
+	default:
+		return false;
+	}
+}
+
+static bool JoinComparesGroup(const LogicalAggregate &op) {
+	for (auto &group : op.groups) {
+		idx_t column;
+		if (ColumnOf(*group, column) && JoinComparesColumn(*op.children[0], column)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 //! A perfect hash table looks a group up by its key's offset instead of hashing and probing, which pays for every slot
 //! a thread clears, scans and combines once the input averages a few rows per slot. Bits the user sets bound the keys
 //! outright. Otherwise keys of up to 12 bits always take one, and wider keys, up to the default bits, while the
 //! estimated input covers the slots and every thread's table stays a small share of the memory limit (the tables live
-//! outside the buffer manager and cannot spill)
-static idx_t PerfectHashAggregateMaxBits(ClientContext &context, const LogicalAggregate &op) {
+//! outside the buffer manager and cannot spill). A join that compares a group key keeps only the groups the other side
+//! holds: the input estimate then says little about how many slots they fill, so such keys stay at 12 bits
+static idx_t PerfectHashAggregateMaxBits(ClientContext &context, const LogicalAggregate &op, bool join_compares_group) {
 	static constexpr idx_t UNCONDITIONAL_BITS = 12;
 	static constexpr idx_t MIN_ROWS_PER_SLOT = 2;
 	static constexpr idx_t MEMORY_LIMIT_SHARE = 16;
@@ -149,7 +212,7 @@ static idx_t PerfectHashAggregateMaxBits(ClientContext &context, const LogicalAg
 	const auto configured_bits = Settings::Get<PerfectHtThresholdSetting>(context);
 	auto max_bits = MinValue(configured_bits, UNCONDITIONAL_BITS);
 	auto &input = *op.children[0];
-	if (!input.has_estimated_cardinality) {
+	if (!input.has_estimated_cardinality || join_compares_group) {
 		return max_bits;
 	}
 	vector<BoundAggregateExpression *> bindings;
@@ -173,11 +236,12 @@ static idx_t PerfectHashAggregateMaxBits(ClientContext &context, const LogicalAg
 	return max_bits;
 }
 
-static bool CanUsePerfectHashAggregate(ClientContext &context, LogicalAggregate &op, vector<idx_t> &bits_per_group) {
+static bool CanUsePerfectHashAggregate(ClientContext &context, LogicalAggregate &op, bool join_compares_group,
+                                       vector<idx_t> &bits_per_group) {
 	if (op.grouping_sets.size() > 1 || !op.grouping_functions.empty()) {
 		return false;
 	}
-	const auto max_bits = PerfectHashAggregateMaxBits(context, op);
+	const auto max_bits = PerfectHashAggregateMaxBits(context, op, join_compares_group);
 	idx_t perfect_hash_bits = 0;
 	for (idx_t group_idx = 0; group_idx < op.groups.size(); group_idx++) {
 		auto &group = op.groups[group_idx];
@@ -295,6 +359,8 @@ static bool CanUsePerfectHashAggregate(ClientContext &context, LogicalAggregate 
 PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalAggregate &op) {
 	D_ASSERT(op.children.size() == 1);
 
+	// planning the input moves its expressions out
+	const bool join_compares_group = JoinComparesGroup(op);
 	reference<PhysicalOperator> plan = CreatePlan(*op.children[0]);
 	// the ungrouped aggregate evaluates its filters directly; grouped aggregates need them as payload columns
 	const bool ungrouped = op.groups.empty() && op.grouping_sets.size() <= 1;
@@ -343,7 +409,7 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalAggregate &op) {
 		return group_by;
 	}
 
-	if (CanUsePerfectHashAggregate(context, op, required_bits)) {
+	if (CanUsePerfectHashAggregate(context, op, join_compares_group, required_bits)) {
 		auto &group_by = Make<PhysicalPerfectHashAggregate>(context, op.types, std::move(op.expressions),
 		                                                    std::move(op.groups), std::move(op.group_stats),
 		                                                    std::move(required_bits), op.estimated_cardinality);

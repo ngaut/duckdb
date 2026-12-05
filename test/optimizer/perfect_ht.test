@@ -83,6 +83,20 @@ SELECT count(*) FROM (SELECT id % 50000 AS k, count(*) AS c FROM wide_keys GROUP
 ----
 50000
 
+# a join that compares the group key keeps only the groups the other side holds, so the key stays at 12 bits
+statement ok
+CREATE TABLE wider_keys AS SELECT i AS id FROM range(5000000) tbl(i);
+
+query II
+EXPLAIN SELECT k, count(*) FROM (SELECT id % 50000 AS k FROM wider_keys) WHERE k IN (SELECT id FROM few_wide_keys WHERE id % 1000 = 0) GROUP BY k;
+----
+physical_plan	<!REGEX>:.*PERFECT_HASH_GROUP_BY.*
+
+query II
+SELECT count(*), sum(c) FROM (SELECT k, count(*) AS c FROM (SELECT id % 50000 AS k FROM wider_keys) WHERE k IN (SELECT id FROM few_wide_keys WHERE id % 1000 = 0) GROUP BY k);
+----
+50	5000
+
 # every thread's table must fit a share of the memory limit
 statement ok
 SET memory_limit='16MB';
