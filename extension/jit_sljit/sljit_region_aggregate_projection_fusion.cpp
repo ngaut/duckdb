@@ -119,7 +119,7 @@ static bool SljitPerfectHashGroupExpressionCanEraseProjection(const vector<Logic
 		SljitNativeIntegerKind group_kind;
 		auto tree_plan = BuildSljitTypedExpressionTreePlan(*expr.expression_tree);
 		return tree_plan.supported && TryGetSljitPerfectHashGroupIntegerKind(group.type, group_kind) &&
-		       tree_plan.result_kind == group_kind;
+		       tree_plan.result.kind == group_kind;
 	}
 	default:
 		return false;

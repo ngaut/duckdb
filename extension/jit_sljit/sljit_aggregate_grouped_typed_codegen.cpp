@@ -44,8 +44,6 @@ static bool BuildSljitGroupedFusedTypedAggregateCodegenPlan(const vector<SljitNa
 		auto &payload_plan = codegen_plan.payloads[payload_idx];
 		if (payload.kind == SljitNativeRegionExpressionKind::REFERENCE) {
 			payload_plan.supported = true;
-			payload_plan.result_kind = payload.integer_kind;
-			payload_plan.result_is_int64 = true;
 			payload_plan.fast_path.fast_path_supported = true;
 			continue;
 		}

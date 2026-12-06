@@ -20,7 +20,9 @@ static unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeUngroupedSumTypedEx
 	// tree evaluates to the DOUBLE's bits.
 	const auto tree_plan = BuildSljitTypedExpressionTreePlan(root);
 	const bool double_state = state_kind == SljitNativeAggregateSumStateKind::DOUBLE;
-	if (!tree_plan.supported || tree_plan.result_is_bool || tree_plan.result_is_double != double_state) {
+	const auto result_class = tree_plan.result.value_class;
+	if (!tree_plan.supported || result_class == SljitTypedValueClass::BOOLEAN ||
+	    (result_class == SljitTypedValueClass::DOUBLE) != double_state) {
 		error = "SLJIT aggregate typed expression-tree reducer requires a tree of the sum's type";
 		return nullptr;
 	}

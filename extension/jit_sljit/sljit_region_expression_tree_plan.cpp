@@ -47,12 +47,11 @@ void AttachSljitNativeExpressionTree(const ExecutionExpressionIR &root, SljitNat
 
 bool TryBuildSljitNativeTypedExpressionTreePlan(const ExecutionExpressionIR &root,
                                                 SljitNativeRegionExpressionPlan &expr) {
-	SljitNativeIntegerKind result_kind;
-	if (!SljitTypedExpressionTreeIsSupported(root) || !TryGetSljitTypedExpressionTreeResultKind(root, result_kind)) {
+	if (!SljitTypedExpressionTreeIsSupported(root)) {
 		return false;
 	}
 	expr.kind = SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE;
-	expr.integer_kind = result_kind;
+	expr.integer_kind = SljitTypedExpressionTreeIntegerKind(root);
 	expr.return_type = root.return_type;
 	AttachSljitNativeExpressionTree(root, expr);
 	return true;

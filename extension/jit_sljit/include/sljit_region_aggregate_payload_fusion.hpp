@@ -85,14 +85,12 @@ static bool SljitPrimitiveAggregatePayloadSupported(SljitNativeRegionExpressionP
 		if (!payload.expression_tree) {
 			return false;
 		}
-		SljitNativeIntegerKind typed_tree_kind;
 		if (!SljitTypedExpressionTreeIsSupported(*payload.expression_tree) ||
-		    !TryGetSljitTypedExpressionTreeResultKind(*payload.expression_tree, typed_tree_kind) ||
-		    typed_tree_kind != aggregate_payload_kind) {
+		    SljitTypedExpressionTreeIntegerKind(*payload.expression_tree) != aggregate_payload_kind) {
 			return false;
 		}
 		payload.kind = SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE;
-		payload.integer_kind = typed_tree_kind;
+		payload.integer_kind = aggregate_payload_kind;
 		return true;
 	}
 	if (descriptor.primitive_kind != AggregatePrimitiveUpdateKind::SUM_INT64) {
@@ -106,12 +104,8 @@ static bool SljitPrimitiveAggregatePayloadSupported(SljitNativeRegionExpressionP
 	case SljitNativeRegionExpressionKind::INTEGER_BINARY_REFERENCES:
 		return payload.integer_kind == aggregate_payload_kind;
 	case SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE: {
-		if (!payload.expression_tree || !SljitTypedExpressionTreeIsSupported(*payload.expression_tree)) {
-			return false;
-		}
-		SljitNativeIntegerKind typed_tree_kind;
-		return TryGetSljitTypedExpressionTreeResultKind(*payload.expression_tree, typed_tree_kind) &&
-		       typed_tree_kind == aggregate_payload_kind;
+		return payload.expression_tree && SljitTypedExpressionTreeIsSupported(*payload.expression_tree) &&
+		       SljitTypedExpressionTreeIntegerKind(*payload.expression_tree) == aggregate_payload_kind;
 	}
 	default:
 		return false;

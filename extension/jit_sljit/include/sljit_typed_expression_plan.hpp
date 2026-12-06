@@ -26,49 +26,69 @@ struct SljitTypedExpressionTreeFastPathPlan {
 	}
 };
 
+//! What a typed tree may do with a node's value
+enum class SljitTypedValueClass : uint8_t {
+	//! no value a typed tree holds
+	NONE,
+	//! TRUE or FALSE
+	BOOLEAN,
+	//! an INTEGER or BIGINT: arithmetic, comparison, division by a constant and casts
+	INTEGER,
+	//! a TINYINT or an unsigned integer: value-preserving casts produce and consume it
+	MOVED_INTEGER,
+	//! a DECIMAL's raw integer in one 64-bit register: arithmetic and comparison under the scale rules
+	DECIMAL,
+	//! a DOUBLE: its bits move as a machine word, arithmetic runs in float registers
+	DOUBLE,
+	//! a DATE, TIMESTAMP or TIME: it compares with its own type as a signed integer; no arithmetic or cast produces or
+	//! consumes one (DuckDB's DATE arithmetic keeps infinite dates)
+	ORDERED,
+};
+
+//! Every class moves, selects, stores and tests for NULL its values
+struct SljitTypedValue {
+	SljitTypedValueClass value_class = SljitTypedValueClass::NONE;
+	//! how a register loads, moves and stores a value of a class other than NONE; a DOUBLE's bits move as INT64
+	SljitNativeIntegerKind kind = SljitNativeIntegerKind::INT64;
+};
+
 struct SljitTypedExpressionTreePlan {
 	bool supported = false;
-	SljitNativeIntegerKind result_kind = SljitNativeIntegerKind::INT64;
-	bool result_is_bool = false;
-	bool result_is_int64 = false;
-	bool result_is_double = false;
+	SljitTypedValue result;
 	idx_t node_count = 0;
 	SljitTypedExpressionTreeFastPathPlan fast_path;
+
+	//! an INTEGER sum's value: a BIGINT or a DECIMAL in a 64-bit register
+	bool ResultIsInt64() const {
+		return result.value_class == SljitTypedValueClass::DECIMAL ||
+		       (result.value_class == SljitTypedValueClass::INTEGER && result.kind == SljitNativeIntegerKind::INT64);
+	}
 };
 
 bool SljitExpressionTreeBinaryOpSupported(ExecutionExpressionBinaryOp op);
 bool SljitTypedExpressionTreeComparisonSupported(ExecutionExpressionBinaryOp op);
-bool SljitTypedExpressionTreeIsInt64Node(const ExecutionExpressionIR &node);
-//! A TIMESTAMP or TIME of any precision or zone: it stores a signed 64-bit integer that orders and compares as its
-//! value, and a tree only reads, compares, selects and stores it (no arithmetic or cast produces or consumes one)
-bool SljitTypedExpressionTreeIsTemporalInt64Node(const ExecutionExpressionIR &node);
-bool SljitTypedExpressionTreeIsDecimal64Node(const ExecutionExpressionIR &node);
+SljitTypedValue SljitTypedExpressionTreeValue(const ExecutionExpressionIR &node);
+SljitTypedValueClass SljitTypedExpressionTreeValueClass(const ExecutionExpressionIR &node);
+bool SljitTypedExpressionTreeIs(const ExecutionExpressionIR &node, SljitTypedValueClass value_class);
+//! Values a comparison, select or arithmetic combines: one class in one register kind, an ordered value of one type
+bool SljitTypedExpressionTreeSameValue(const ExecutionExpressionIR &left, const ExecutionExpressionIR &right);
+//! The register kind of a value of a class other than NONE
+SljitNativeIntegerKind SljitTypedExpressionTreeIntegerKind(const ExecutionExpressionIR &node);
 //! The widest DECIMAL whose every raw value is exact as a double (10^15 - 1 < 2^53)
 static constexpr uint8_t SLJIT_EXACT_DOUBLE_DECIMAL_WIDTH = 15;
-//! A DOUBLE value: the trees move its bits as a machine word and compute with them in float registers
-bool SljitTypedExpressionTreeIsDoubleNode(const ExecutionExpressionIR &node);
 bool TryGetSljitTypedExpressionTreeDecimal64Range(const LogicalType &type, int64_t &result_min, int64_t &result_max);
-bool SljitTypedExpressionTreeIsInt32Node(const ExecutionExpressionIR &node);
-bool SljitTypedExpressionTreeIsBoolNode(const ExecutionExpressionIR &node);
 bool SljitTypedExpressionTreeCastExceptionBehaviorIsSafe(const ExecutionExpressionIR &node);
 //! A narrow DECIMAL128 node is a DECIMAL node with physical INT128 whose magnitude is structurally bounded by
 //! INT64_MAX, so it is computed exactly in one 64-bit register (INT64 register semantics) and only sign-extended where
 //! the value leaves the tree. On success, `bound` is a conservative bound on |value|.
 bool TryGetSljitTypedExpressionTreeNarrowDecimal128Bound(const ExecutionExpressionIR &node, uint64_t &bound);
 bool SljitTypedExpressionTreeIsNarrowDecimal128Node(const ExecutionExpressionIR &node);
-bool SljitTypedExpressionTreeIsValueNode(const ExecutionExpressionIR &node);
-bool SljitTypedExpressionTreeIsIntegerNode(const ExecutionExpressionIR &node);
 //! A function of an INTEGER/BIGINT/DATE column read from the table the planner bound over the column's statistics
 bool SljitTypedExpressionTreeReadsTable(const ExecutionExpressionIR &node);
-//! An integer node or an unsigned one (UTINYINT, USMALLINT, UINTEGER)
-bool SljitTypedExpressionTreeIsIntegralValueNode(const ExecutionExpressionIR &node);
 //! A signed integer column narrower than the tree's arithmetic: read only through a cast that widens it
 bool SljitTypedExpressionTreeIsNarrowSignedReference(const ExecutionExpressionIR &node);
 //! A cast widening a narrow signed integer column to INT32 or INT64: a sign-extending load of the column
 bool SljitTypedExpressionTreeIsNarrowSourceWideningCast(const ExecutionExpressionIR &node);
-bool SljitTypedExpressionTreeSameIntegerKind(const ExecutionExpressionIR &left, const ExecutionExpressionIR &right);
-bool SljitTypedExpressionTreeSameValueKind(const ExecutionExpressionIR &left, const ExecutionExpressionIR &right);
-bool SljitTypedExpressionTreeSameTemporalKind(const ExecutionExpressionIR &left, const ExecutionExpressionIR &right);
 bool TryReadSljitTypedExpressionTreeStringPrefixConstant(const ExecutionExpressionIR &node, idx_t &source_index,
                                                          string &prefix);
 bool TryReadSljitTypedExpressionTreeStringCompareConstant(const ExecutionExpressionIR &node, idx_t &source_index,
@@ -84,7 +104,6 @@ struct SljitTypedExpressionTreeFloatCompare {
 bool TryReadSljitTypedExpressionTreeFloatCompareConstant(const ExecutionExpressionIR &node,
                                                          SljitTypedExpressionTreeFloatCompare &compare);
 bool SljitTypedExpressionTreeIsSupported(const ExecutionExpressionIR &node);
-bool SljitTypedExpressionTreeInt64CastSupported(const ExecutionExpressionIR &node);
 bool SljitTypedExpressionTreeValueCastSupported(const ExecutionExpressionIR &node);
 bool SljitTypedExpressionTreeConstantDivisorReductionSupported(const ExecutionExpressionIR &node);
 bool SljitTypedExpressionTreeFastPathSupported(const ExecutionExpressionIR &node);
@@ -109,7 +128,6 @@ bool SljitTypedExpressionTreeEvaluatesAnyBits(const ExecutionExpressionIR &node)
 //! can be decided as FALSE without changing which rows the predicate accepts (a NULL that a TRUE row reads is outvoted
 //! for every value it could take)
 bool SljitTypedExpressionTreeNullDecidesFalse(const ExecutionExpressionIR &predicate);
-SljitNativeIntegerKind SljitTypedExpressionTreeIntegerKind(const ExecutionExpressionIR &node);
 SljitNativeIntegerCompareOp SljitTypedExpressionTreeCompareOp(ExecutionExpressionBinaryOp op);
 idx_t CountSljitTypedExpressionTreeNodes(const ExecutionExpressionIR &node);
 bool SljitTypedExpressionTreeSourceKnownValid(const vector<idx_t> *known_valid_sources, idx_t source_index);
@@ -118,7 +136,6 @@ void CollectSljitTypedExpressionTreeReferences(const ExecutionExpressionIR &node
 SljitTypedExpressionTreeFastPathPlan BuildSljitTypedExpressionTreeFastPathPlan(const ExecutionExpressionIR &root);
 void CollectSljitTypedExpressionTreeTrueFacts(const ExecutionExpressionIR &node, vector<idx_t> &known_valid_sources);
 void CollectSljitTypedExpressionTreeNotTrueFacts(const ExecutionExpressionIR &node, vector<idx_t> &known_valid_sources);
-bool TryGetSljitTypedExpressionTreeResultKind(const ExecutionExpressionIR &root, SljitNativeIntegerKind &kind);
 SljitTypedExpressionTreePlan BuildSljitTypedExpressionTreePlan(const ExecutionExpressionIR &root);
 
 } // namespace duckdb

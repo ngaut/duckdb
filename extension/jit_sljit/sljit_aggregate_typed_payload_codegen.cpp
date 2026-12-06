@@ -36,7 +36,6 @@ static bool BuildSljitFusedAggregatePayloadPlan(const SljitNativeRegionExpressio
 	if (descriptor.primitive_kind == AggregatePrimitiveUpdateKind::SUM_DOUBLE) {
 		if (payload.kind == SljitNativeRegionExpressionKind::REFERENCE) {
 			payload_plan.supported = payload.integer_kind == SljitNativeIntegerKind::INT64;
-			payload_plan.result_is_double = true;
 			payload_plan.fast_path.fast_path_supported = true;
 			return payload_plan.supported;
 		}
@@ -53,13 +52,10 @@ static bool BuildSljitFusedAggregatePayloadPlan(const SljitNativeRegionExpressio
 		}
 		if (descriptor.value_abi == SljitAggregatePayloadValueABI::DOUBLE) {
 			payload_plan.supported = payload.integer_kind == SljitNativeIntegerKind::INT64;
-			payload_plan.result_is_double = true;
 		} else {
 			SljitNativeIntegerKind state_kind;
 			payload_plan.supported =
 			    descriptor.TryGetTypedIntegerKind(state_kind) && payload.integer_kind == state_kind;
-			payload_plan.result_kind = payload.integer_kind;
-			payload_plan.result_is_int64 = true;
 		}
 		payload_plan.fast_path.fast_path_supported = true;
 		return payload_plan.supported;
@@ -75,8 +71,6 @@ static bool BuildSljitFusedAggregatePayloadPlan(const SljitNativeRegionExpressio
 	}
 	if (payload.kind == SljitNativeRegionExpressionKind::REFERENCE) {
 		payload_plan.supported = true;
-		payload_plan.result_kind = payload.integer_kind;
-		payload_plan.result_is_int64 = true;
 		payload_plan.fast_path.fast_path_supported = true;
 		return true;
 	}
@@ -117,8 +111,8 @@ static bool TryBuildSljitConditionalSharedAggregatePlan(const vector<SljitNative
 		}
 		auto predicate_plan = BuildSljitTypedExpressionTreePlan(*conditional.children[0]);
 		auto value_plan = BuildSljitTypedExpressionTreePlan(shared);
-		if (!predicate_plan.supported || !predicate_plan.result_is_bool || !value_plan.supported ||
-		    !value_plan.result_is_int64) {
+		if (!predicate_plan.supported || predicate_plan.result.value_class != SljitTypedValueClass::BOOLEAN ||
+		    !value_plan.supported || !value_plan.ResultIsInt64()) {
 			return false;
 		}
 		codegen_plan.conditional_shared_payload = true;
@@ -147,7 +141,8 @@ static void TryBuildSljitSharedBinaryPayloadPlanForBase(const vector<SljitNative
                                                         SljitSharedBinaryPayloadPlan &result) {
 	// the shared lanes combine the base with integer operations
 	auto base_plan = BuildSljitTypedExpressionTreePlan(base);
-	if (!base_plan.supported || !base_plan.fast_path.fast_path_supported || base_plan.result_is_double) {
+	if (!base_plan.supported || !base_plan.fast_path.fast_path_supported ||
+	    base_plan.result.value_class == SljitTypedValueClass::DOUBLE) {
 		return;
 	}
 	SljitSharedBinaryPayloadPlan candidate;
@@ -196,7 +191,7 @@ static void TryBuildSljitSharedBinaryPayloadPlanForBase(const vector<SljitNative
 		auto other_plan = BuildSljitTypedExpressionTreePlan(*lane.other_value);
 		auto binary_kind = SljitTypedExpressionTreeIntegerKind(root);
 		if (!other_plan.supported || !other_plan.fast_path.fast_path_supported ||
-		    base_plan.result_kind != binary_kind || other_plan.result_kind != binary_kind) {
+		    base_plan.result.kind != binary_kind || other_plan.result.kind != binary_kind) {
 			lane.other_value = nullptr;
 			continue;
 		}

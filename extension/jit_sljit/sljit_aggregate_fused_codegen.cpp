@@ -143,11 +143,12 @@ bool SljitAggregateTypedPayloadPlanSupported(const SljitTypedExpressionTreePlan 
 		return false;
 	}
 	if (descriptor.typed_payload_kind == SljitAggregateTypedPayloadKind::DOUBLE) {
-		return descriptor.primitive_kind == AggregatePrimitiveUpdateKind::SUM_DOUBLE && payload_plan.result_is_double;
+		return descriptor.primitive_kind == AggregatePrimitiveUpdateKind::SUM_DOUBLE &&
+		       payload_plan.result.value_class == SljitTypedValueClass::DOUBLE;
 	}
 	SljitNativeIntegerKind aggregate_payload_kind;
 	return descriptor.TryGetTypedIntegerKind(aggregate_payload_kind) &&
-	       payload_plan.result_kind == aggregate_payload_kind;
+	       payload_plan.result.kind == aggregate_payload_kind;
 }
 
 bool SljitFusedGroupedPrimitiveAggregatePayloadSupported(const SljitNativeRegionExpressionPlan &payload,

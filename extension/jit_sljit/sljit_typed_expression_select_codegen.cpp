@@ -137,7 +137,12 @@ static bool TryPlanSljitCompareSelectLeaf(const ExecutionExpressionIR &node, Slj
 	}
 	if (node.kind != ExecutionExpressionIRKind::BINARY || node.return_type.id() != LogicalTypeId::BOOLEAN ||
 	    !node.left || !node.right || !SljitTypedExpressionTreeComparisonSupported(node.binary_op) ||
-	    !SljitTypedExpressionTreeSameIntegerKind(*node.left, *node.right)) {
+	    !SljitTypedExpressionTreeSameValue(*node.left, *node.right)) {
+		return false;
+	}
+	// a DECIMAL compares only under its scale rule
+	const auto compared = SljitTypedExpressionTreeValueClass(*node.left);
+	if (compared != SljitTypedValueClass::INTEGER && compared != SljitTypedValueClass::ORDERED) {
 		return false;
 	}
 	leaf.integer_kind = SljitTypedExpressionTreeIntegerKind(*node.left);
@@ -390,7 +395,7 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeTypedExpressionTreeSelect(
                                                                                 string &error,
                                                                                 bool emit_flat_nullable_fast_path) {
 	const auto tree_plan = BuildSljitTypedExpressionTreePlan(root);
-	if (!tree_plan.supported || !tree_plan.result_is_bool) {
+	if (!tree_plan.supported || tree_plan.result.value_class != SljitTypedValueClass::BOOLEAN) {
 		error = "SLJIT typed expression-tree select codegen only supports BOOLEAN typed expression-tree predicates";
 		return nullptr;
 	}

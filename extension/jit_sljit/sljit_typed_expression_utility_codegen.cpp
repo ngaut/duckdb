@@ -32,37 +32,40 @@ int64_t SljitTypedExpressionTreeConstantValue(const ExecutionExpressionIR &node)
 	if (node.constant.IsNull()) {
 		return 0;
 	}
-	if (SljitTypedExpressionTreeIsBoolNode(node)) {
+	const auto value = SljitTypedExpressionTreeValue(node);
+	switch (value.value_class) {
+	case SljitTypedValueClass::BOOLEAN:
 		return node.constant.GetValueUnsafe<bool>() ? 1 : 0;
-	}
-	if (node.return_type.id() == LogicalTypeId::UTINYINT && node.physical_type == PhysicalType::UINT8) {
-		return node.constant.GetValueUnsafe<uint8_t>();
-	}
-	if (node.return_type.id() == LogicalTypeId::USMALLINT && node.physical_type == PhysicalType::UINT16) {
-		return node.constant.GetValueUnsafe<uint16_t>();
-	}
-	if (node.return_type.id() == LogicalTypeId::UINTEGER && node.physical_type == PhysicalType::UINT32) {
-		return node.constant.GetValueUnsafe<uint32_t>();
-	}
-	if (node.return_type.id() == LogicalTypeId::UBIGINT && node.physical_type == PhysicalType::UINT64) {
-		// the register holds the value's bits
-		return static_cast<int64_t>(node.constant.GetValueUnsafe<uint64_t>());
-	}
-	if (SljitTypedExpressionTreeIsInt32Node(node)) {
-		return node.constant.GetValueUnsafe<int32_t>();
-	}
-	if (SljitTypedExpressionTreeIsDoubleNode(node)) {
+	case SljitTypedValueClass::DOUBLE:
 		return SljitDoubleBits(node.constant.GetValueUnsafe<double>());
+	default:
+		break;
 	}
 	if (SljitTypedExpressionTreeIsNarrowDecimal128Node(node)) {
 		// The narrow-DECIMAL128 plan proved |value| <= INT64_MAX, so the hugeint payload narrows exactly.
-		int64_t value;
-		if (!Hugeint::TryCast<int64_t>(node.constant.GetValueUnsafe<hugeint_t>(), value)) {
+		int64_t narrow;
+		if (!Hugeint::TryCast<int64_t>(node.constant.GetValueUnsafe<hugeint_t>(), narrow)) {
 			throw InternalException("SLJIT narrow DECIMAL128 constant does not fit INT64");
 		}
-		return value;
+		return narrow;
 	}
-	return node.constant.GetValueUnsafe<int64_t>();
+	switch (value.kind) {
+	case SljitNativeIntegerKind::INT8:
+		return node.constant.GetValueUnsafe<int8_t>();
+	case SljitNativeIntegerKind::UINT8:
+		return node.constant.GetValueUnsafe<uint8_t>();
+	case SljitNativeIntegerKind::UINT16:
+		return node.constant.GetValueUnsafe<uint16_t>();
+	case SljitNativeIntegerKind::UINT32:
+		return node.constant.GetValueUnsafe<uint32_t>();
+	case SljitNativeIntegerKind::UINT64:
+		// the register holds the value's bits
+		return static_cast<int64_t>(node.constant.GetValueUnsafe<uint64_t>());
+	case SljitNativeIntegerKind::INT32:
+		return node.constant.GetValueUnsafe<int32_t>();
+	default:
+		return node.constant.GetValueUnsafe<int64_t>();
+	}
 }
 
 SljitIntegerOverflowChecks SljitTypedExpressionTreeOverflowChecks(const ExecutionExpressionIR &node) {
@@ -70,7 +73,8 @@ SljitIntegerOverflowChecks SljitTypedExpressionTreeOverflowChecks(const Executio
 	if (node.kind == ExecutionExpressionIRKind::UNARY) {
 		D_ASSERT(node.unary_op == ExecutionExpressionUnaryOp::NEGATE);
 		// a DECIMAL's range is symmetric, so only an integer's minimum has no negation
-		checks.overflow = node.arithmetic_overflow_check && !SljitTypedExpressionTreeIsDecimal64Node(node);
+		checks.overflow =
+		    node.arithmetic_overflow_check && !SljitTypedExpressionTreeIs(node, SljitTypedValueClass::DECIMAL);
 		checks.negation = true;
 		return checks;
 	}
@@ -78,7 +82,7 @@ SljitIntegerOverflowChecks SljitTypedExpressionTreeOverflowChecks(const Executio
 		return checks;
 	}
 	checks.overflow = true;
-	if (SljitTypedExpressionTreeIsDecimal64Node(node)) {
+	if (SljitTypedExpressionTreeValue(node).kind == SljitNativeIntegerKind::DECIMAL64) {
 		checks.range = true;
 		if (!TryGetSljitTypedExpressionTreeDecimal64Range(node.return_type, checks.result_min, checks.result_max)) {
 			throw InternalException("SLJIT typed expression-tree binary node missing decimal64 result range");
@@ -90,7 +94,7 @@ SljitIntegerOverflowChecks SljitTypedExpressionTreeOverflowChecks(const Executio
 void EmitSljitTypedExpressionTreeConvertToDouble(struct sljit_compiler *compiler, const ExecutionExpressionIR &source,
                                                  sljit_s32 value_reg) {
 	sljit_emit_fop1(compiler, SLJIT_CONV_F64_FROM_SW, SLJIT_FR0, 0, value_reg, 0);
-	if (SljitTypedExpressionTreeIsDecimal64Node(source)) {
+	if (SljitTypedExpressionTreeValue(source).kind == SljitNativeIntegerKind::DECIMAL64) {
 		const auto scale = DecimalType::GetScale(source.return_type);
 		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R1, 0, SLJIT_IMM,
 		               static_cast<sljit_sw>(SljitDoubleBits(NumericHelper::DOUBLE_POWERS_OF_TEN[scale])));
@@ -124,7 +128,7 @@ void EmitSljitTypedExpressionTreeDoubleBinary(struct sljit_compiler *compiler, E
 
 void EmitSljitTypedExpressionTreeNegate(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
                                         sljit_s32 value_reg, vector<SljitArithmeticOverflowSite> &overflows) {
-	if (SljitTypedExpressionTreeIsDoubleNode(node)) {
+	if (SljitTypedExpressionTreeIs(node, SljitTypedValueClass::DOUBLE)) {
 		sljit_emit_op2(compiler, SLJIT_XOR, value_reg, 0, value_reg, 0, SLJIT_IMM,
 		               static_cast<sljit_sw>(NumericLimits<int64_t>::Minimum()));
 		return;

@@ -14,19 +14,21 @@
 
 namespace duckdb {
 
-static bool SljitTypedExpressionTreeIsRegisterDecimalNode(const ExecutionExpressionIR &node) {
-	return SljitTypedExpressionTreeIsDecimal64Node(node) || SljitTypedExpressionTreeIsNarrowDecimal128Node(node);
+static bool SljitTypedExpressionTreeIsDecimal64(const ExecutionExpressionIR &node) {
+	return SljitTypedExpressionTreeValue(node).kind == SljitNativeIntegerKind::DECIMAL64;
 }
 
+//! An integer or a DECIMAL's raw integer: adds, subtracts and multiplies in integer registers
 static bool SljitTypedExpressionTreeIsArithmeticNode(const ExecutionExpressionIR &node) {
-	return SljitTypedExpressionTreeIsIntegerNode(node) || SljitTypedExpressionTreeIsRegisterDecimalNode(node);
+	const auto value_class = SljitTypedExpressionTreeValueClass(node);
+	return value_class == SljitTypedValueClass::INTEGER || value_class == SljitTypedValueClass::DECIMAL;
 }
 
-//! A signed INTEGER/BIGINT or a DECIMAL stored in 64 bits, whose negation is the subtraction of its raw value from
-//! zero, or a DOUBLE, whose negation flips its sign
+//! An integer or a DECIMAL, whose negation is the subtraction of its raw value from zero, or a DOUBLE, whose negation
+//! flips its sign
 static bool SljitTypedExpressionTreeIsNegatableNode(const ExecutionExpressionIR &node) {
-	return (SljitTypedExpressionTreeIsIntegerNode(node) && node.return_type.IsIntegral()) ||
-	       SljitTypedExpressionTreeIsDecimal64Node(node) || SljitTypedExpressionTreeIsDoubleNode(node);
+	return SljitTypedExpressionTreeIsArithmeticNode(node) ||
+	       SljitTypedExpressionTreeIs(node, SljitTypedValueClass::DOUBLE);
 }
 
 //! DuckDB adds, subtracts and multiplies DOUBLEs with plain IEEE arithmetic that raises no error
@@ -39,24 +41,25 @@ static bool SljitTypedExpressionTreeDoubleArithmeticSupported(const ExecutionExp
 	default:
 		return false;
 	}
-	return SljitTypedExpressionTreeIsDoubleNode(node) && SljitTypedExpressionTreeIsDoubleNode(*node.left) &&
-	       SljitTypedExpressionTreeIsDoubleNode(*node.right);
+	return SljitTypedExpressionTreeIs(node, SljitTypedValueClass::DOUBLE) &&
+	       SljitTypedExpressionTreeIs(*node.left, SljitTypedValueClass::DOUBLE) &&
+	       SljitTypedExpressionTreeIs(*node.right, SljitTypedValueClass::DOUBLE);
 }
 
-static bool SljitTypedExpressionTreeSameArithmeticKind(const ExecutionExpressionIR &left,
-                                                       const ExecutionExpressionIR &right) {
-	return SljitTypedExpressionTreeSameIntegerKind(left, right) ||
-	       (SljitTypedExpressionTreeIsDecimal64Node(left) && SljitTypedExpressionTreeIsDecimal64Node(right)) ||
-	       (SljitTypedExpressionTreeIsNarrowDecimal128Node(left) &&
-	        SljitTypedExpressionTreeIsNarrowDecimal128Node(right));
+//! Values a comparison orders as signed integers of one register kind
+static bool SljitTypedExpressionTreeComparable(const ExecutionExpressionIR &left, const ExecutionExpressionIR &right) {
+	const auto value_class = SljitTypedExpressionTreeValueClass(left);
+	return (value_class == SljitTypedValueClass::INTEGER || value_class == SljitTypedValueClass::DECIMAL ||
+	        value_class == SljitTypedValueClass::ORDERED) &&
+	       SljitTypedExpressionTreeSameValue(left, right);
 }
 
 static bool SljitTypedExpressionTreeDecimalBinaryHasRawSemantics(const ExecutionExpressionIR &node) {
 	if (!node.left || !node.right) {
 		return false;
 	}
-	const auto left_decimal = SljitTypedExpressionTreeIsRegisterDecimalNode(*node.left);
-	const auto right_decimal = SljitTypedExpressionTreeIsRegisterDecimalNode(*node.right);
+	const auto left_decimal = SljitTypedExpressionTreeIs(*node.left, SljitTypedValueClass::DECIMAL);
+	const auto right_decimal = SljitTypedExpressionTreeIs(*node.right, SljitTypedValueClass::DECIMAL);
 	if (!left_decimal && !right_decimal) {
 		return true;
 	}
@@ -72,7 +75,7 @@ static bool SljitTypedExpressionTreeDecimalBinaryHasRawSemantics(const Execution
 		}
 		int64_t result_min;
 		int64_t result_max;
-		return SljitTypedExpressionTreeIsDecimal64Node(node) &&
+		return SljitTypedExpressionTreeIsDecimal64(node) &&
 		       DecimalType::GetScale(node.return_type) == DecimalType::GetScale(node.left->return_type) &&
 		       DecimalType::GetScale(node.return_type) == DecimalType::GetScale(node.right->return_type) &&
 		       TryGetSljitTypedExpressionTreeDecimal64Range(node.return_type, result_min, result_max);
@@ -80,7 +83,7 @@ static bool SljitTypedExpressionTreeDecimalBinaryHasRawSemantics(const Execution
 	case ExecutionExpressionBinaryOp::MULTIPLY: {
 		int64_t result_min;
 		int64_t result_max;
-		return SljitTypedExpressionTreeIsDecimal64Node(node) &&
+		return SljitTypedExpressionTreeIsDecimal64(node) &&
 		       DecimalType::GetScale(node.return_type) ==
 		           DecimalType::GetScale(node.left->return_type) + DecimalType::GetScale(node.right->return_type) &&
 		       TryGetSljitTypedExpressionTreeDecimal64Range(node.return_type, result_min, result_max);
@@ -91,7 +94,7 @@ static bool SljitTypedExpressionTreeDecimalBinaryHasRawSemantics(const Execution
 	case ExecutionExpressionBinaryOp::COMPARE_GREATERTHAN:
 	case ExecutionExpressionBinaryOp::COMPARE_LESSTHANOREQUALTO:
 	case ExecutionExpressionBinaryOp::COMPARE_GREATERTHANOREQUALTO:
-		return SljitTypedExpressionTreeIsBoolNode(node) &&
+		return SljitTypedExpressionTreeIs(node, SljitTypedValueClass::BOOLEAN) &&
 		       DecimalType::GetScale(node.left->return_type) == DecimalType::GetScale(node.right->return_type);
 	default:
 		return false;
@@ -139,7 +142,8 @@ bool TryReadSljitTypedExpressionTreeStringCompareConstant(const ExecutionExpress
 
 bool TryReadSljitTypedExpressionTreeFloatCompareConstant(const ExecutionExpressionIR &node,
                                                          SljitTypedExpressionTreeFloatCompare &compare) {
-	if (node.kind != ExecutionExpressionIRKind::BINARY || !SljitTypedExpressionTreeIsBoolNode(node) ||
+	if (node.kind != ExecutionExpressionIRKind::BINARY ||
+	    !SljitTypedExpressionTreeIs(node, SljitTypedValueClass::BOOLEAN) ||
 	    !SljitTypedExpressionTreeComparisonSupported(node.binary_op) || !node.left || !node.right) {
 		return false;
 	}
@@ -182,10 +186,13 @@ bool SljitTypedExpressionTreeReadsTable(const ExecutionExpressionIR &node) {
 		return false;
 	}
 	auto &column = *node.children[0];
-	return (SljitTypedExpressionTreeIsInt32Node(node) || SljitTypedExpressionTreeIsInt64Node(node) ||
-	        SljitTypedExpressionTreeIsDoubleNode(node) || SljitTypedExpressionTreeIsTemporalInt64Node(node)) &&
+	const auto value_class = SljitTypedExpressionTreeValueClass(node);
+	// the table's index is the column's value, over its integer or DATE statistics
+	return (value_class == SljitTypedValueClass::INTEGER || value_class == SljitTypedValueClass::DOUBLE ||
+	        value_class == SljitTypedValueClass::ORDERED) &&
 	       column.kind == ExecutionExpressionIRKind::REFERENCE &&
-	       (SljitTypedExpressionTreeIsInt32Node(column) || SljitTypedExpressionTreeIsInt64Node(column)) &&
+	       (SljitTypedExpressionTreeIs(column, SljitTypedValueClass::INTEGER) ||
+	        column.return_type.id() == LogicalTypeId::DATE) &&
 	       SljitTypedExpressionTreeIsSupported(column);
 }
 
@@ -198,27 +205,33 @@ static bool SljitTypedExpressionTreeIntegralCompressSupported(const ExecutionExp
 	}
 	auto &source = *node.children[0];
 	auto &minimum = *node.children[1];
-	return source.return_type.IsIntegral() && SljitTypedExpressionTreeIsIntegerNode(source) &&
+	return SljitTypedExpressionTreeIs(source, SljitTypedValueClass::INTEGER) &&
 	       SljitTypedExpressionTreeIsSupported(source) && minimum.kind == ExecutionExpressionIRKind::CONSTANT &&
-	       !minimum.constant.IsNull() && SljitTypedExpressionTreeSameIntegerKind(source, minimum);
+	       !minimum.constant.IsNull() && SljitTypedExpressionTreeSameValue(source, minimum);
 }
 
+//! An INTEGER to BIGINT: the source's register already holds the sign-extended value
 static bool SljitTypedExpressionTreeInt64CastLogic(const ExecutionExpressionIR &node) {
-	return node.kind == ExecutionExpressionIRKind::CAST && SljitTypedExpressionTreeCastExceptionBehaviorIsSafe(node) &&
-	       SljitTypedExpressionTreeIsInt64Node(node) && node.left &&
-	       SljitTypedExpressionTreeIsIntegerNode(*node.left) && SljitTypedExpressionTreeIsSupported(*node.left);
+	if (node.kind != ExecutionExpressionIRKind::CAST || !SljitTypedExpressionTreeCastExceptionBehaviorIsSafe(node) ||
+	    !node.left) {
+		return false;
+	}
+	const auto value = SljitTypedExpressionTreeValue(node);
+	return value.value_class == SljitTypedValueClass::INTEGER && value.kind == SljitNativeIntegerKind::INT64 &&
+	       SljitTypedExpressionTreeIs(*node.left, SljitTypedValueClass::INTEGER) &&
+	       SljitTypedExpressionTreeIsSupported(*node.left);
 }
 
 //! An INTEGER/BIGINT, or a DECIMAL64 of at most 15 digits, to DOUBLE: DuckDB converts an integer exactly or to the
 //! nearest double, and a decimal as `raw / 10^scale` whenever |raw| <= 2^53, which 15 digits always are
 static bool SljitTypedExpressionTreeDoubleCastLogic(const ExecutionExpressionIR &node) {
 	if (node.kind != ExecutionExpressionIRKind::CAST || !SljitTypedExpressionTreeCastExceptionBehaviorIsSafe(node) ||
-	    !SljitTypedExpressionTreeIsDoubleNode(node) || !node.left) {
+	    !SljitTypedExpressionTreeIs(node, SljitTypedValueClass::DOUBLE) || !node.left) {
 		return false;
 	}
 	auto &source = *node.left;
-	const bool integer_source = SljitTypedExpressionTreeIsIntegerNode(source) && source.return_type.IsIntegral();
-	const bool decimal_source = SljitTypedExpressionTreeIsDecimal64Node(source) &&
+	const bool integer_source = SljitTypedExpressionTreeIs(source, SljitTypedValueClass::INTEGER);
+	const bool decimal_source = SljitTypedExpressionTreeIsDecimal64(source) &&
 	                            DecimalType::GetWidth(source.return_type) <= SLJIT_EXACT_DOUBLE_DECIMAL_WIDTH;
 	return (integer_source || decimal_source) && SljitTypedExpressionTreeIsSupported(source);
 }
@@ -243,10 +256,10 @@ bool SljitTypedExpressionTreeIsNarrowSourceWideningCast(const ExecutionExpressio
 	}
 	auto &source = *node.left;
 	if (source.return_type.id() == LogicalTypeId::DECIMAL) {
-		return SljitTypedExpressionTreeIsDecimal64Node(node) &&
+		return SljitTypedExpressionTreeIsDecimal64(node) &&
 		       DecimalType::GetScale(node.return_type) == DecimalType::GetScale(source.return_type);
 	}
-	return SljitTypedExpressionTreeIsIntegerNode(node);
+	return SljitTypedExpressionTreeIs(node, SljitTypedValueClass::INTEGER);
 }
 
 static bool SljitTypedExpressionTreeDecimal64WideningCastLogic(const ExecutionExpressionIR &node) {
@@ -254,7 +267,7 @@ static bool SljitTypedExpressionTreeDecimal64WideningCastLogic(const ExecutionEx
 	    !node.left) {
 		return false;
 	}
-	if (!SljitTypedExpressionTreeIsDecimal64Node(node) || !SljitTypedExpressionTreeIsDecimal64Node(*node.left)) {
+	if (!SljitTypedExpressionTreeIsDecimal64(node) || !SljitTypedExpressionTreeIsDecimal64(*node.left)) {
 		return false;
 	}
 	// A same-scale, non-narrowing DECIMAL64 -> DECIMAL64 cast keeps the physical INT64 payload identical, so the cast
@@ -272,9 +285,10 @@ static bool SljitTypedExpressionTreeInt32ToDecimal64ScaleZeroCastLogic(const Exe
 	// INT32 -> DECIMAL64 with scale 0 stores the sign-extended integer as the payload (no fractional digits), so it
 	// reuses the integer widening cast codegen. A width >= 10 covers the whole INT32 range, so it cannot overflow. This
 	// is what the binder emits to align `int_col * decimal_col` (e.g. quantity * price) before a decimal multiply.
-	return SljitTypedExpressionTreeIsDecimal64Node(node) && DecimalType::GetScale(node.return_type) == 0 &&
-	       DecimalType::GetWidth(node.return_type) >= 10 && SljitTypedExpressionTreeIsInt32Node(*node.left) &&
-	       SljitTypedExpressionTreeIsSupported(*node.left);
+	const auto source = SljitTypedExpressionTreeValue(*node.left);
+	return SljitTypedExpressionTreeIsDecimal64(node) && DecimalType::GetScale(node.return_type) == 0 &&
+	       DecimalType::GetWidth(node.return_type) >= 10 && source.value_class == SljitTypedValueClass::INTEGER &&
+	       source.kind == SljitNativeIntegerKind::INT32 && SljitTypedExpressionTreeIsSupported(*node.left);
 }
 
 static bool SljitTypedExpressionTreeNarrowDecimal128CastLogic(const ExecutionExpressionIR &node) {
@@ -284,12 +298,17 @@ static bool SljitTypedExpressionTreeNarrowDecimal128CastLogic(const ExecutionExp
 	       SljitTypedExpressionTreeIsNarrowDecimal128Node(node) && SljitTypedExpressionTreeIsSupported(*node.left);
 }
 
+static bool SljitTypedExpressionTreeIsIntegralNode(const ExecutionExpressionIR &node) {
+	const auto value_class = SljitTypedExpressionTreeValueClass(node);
+	return value_class == SljitTypedValueClass::INTEGER || value_class == SljitTypedValueClass::MOVED_INTEGER;
+}
+
 //! A cast between integral types the planner proved keeps every value: the source's register already holds the value
 //! the target type stores, so the cast is a passthrough that cannot fail
 static bool SljitTypedExpressionTreeValuePreservingIntegralCastLogic(const ExecutionExpressionIR &node) {
 	return node.kind == ExecutionExpressionIRKind::CAST && !node.try_cast && node.value_preserving_cast && node.left &&
-	       SljitTypedExpressionTreeIsIntegralValueNode(node) &&
-	       SljitTypedExpressionTreeIsIntegralValueNode(*node.left) && SljitTypedExpressionTreeIsSupported(*node.left);
+	       SljitTypedExpressionTreeIsIntegralNode(node) && SljitTypedExpressionTreeIsIntegralNode(*node.left) &&
+	       SljitTypedExpressionTreeIsSupported(*node.left);
 }
 
 bool SljitTypedExpressionTreeValueCastSupported(const ExecutionExpressionIR &node) {
@@ -308,8 +327,8 @@ bool SljitTypedExpressionTreeConstantDivisorReductionSupported(const ExecutionEx
 	    !node.left || !node.right) {
 		return false;
 	}
-	if (!SljitTypedExpressionTreeIsIntegerNode(node) || !SljitTypedExpressionTreeSameIntegerKind(node, *node.left) ||
-	    !SljitTypedExpressionTreeSameIntegerKind(node, *node.right)) {
+	if (!SljitTypedExpressionTreeIs(node, SljitTypedValueClass::INTEGER) ||
+	    !SljitTypedExpressionTreeSameValue(node, *node.left) || !SljitTypedExpressionTreeSameValue(node, *node.right)) {
 		return false;
 	}
 	auto &divisor = *node.right;
@@ -319,7 +338,7 @@ bool SljitTypedExpressionTreeConstantDivisorReductionSupported(const ExecutionEx
 	// Require a constant divisor >= 2. That is the range where the signed magic-multiply strength reduction (shared by
 	// modulo and truncating integer division) is well-defined, and it rules out both undefined division inputs (zero
 	// divisor, and -1 with INT_MIN dividend).
-	const int64_t divisor_value = SljitTypedExpressionTreeIsInt32Node(divisor)
+	const int64_t divisor_value = SljitTypedExpressionTreeIntegerKind(divisor) == SljitNativeIntegerKind::INT32
 	                                  ? static_cast<int64_t>(divisor.constant.GetValueUnsafe<int32_t>())
 	                                  : divisor.constant.GetValueUnsafe<int64_t>();
 	if (divisor_value < 2) {
@@ -332,7 +351,7 @@ bool SljitTypedExpressionTreeIsSupported(const ExecutionExpressionIR &node) {
 	switch (node.kind) {
 	case ExecutionExpressionIRKind::REFERENCE:
 	case ExecutionExpressionIRKind::CONSTANT:
-		return SljitTypedExpressionTreeIsValueNode(node);
+		return !SljitTypedExpressionTreeIs(node, SljitTypedValueClass::NONE);
 	case ExecutionExpressionIRKind::CAST:
 		return SljitTypedExpressionTreeValueCastSupported(node);
 	case ExecutionExpressionIRKind::UNARY:
@@ -341,11 +360,12 @@ bool SljitTypedExpressionTreeIsSupported(const ExecutionExpressionIR &node) {
 		}
 		switch (node.unary_op) {
 		case ExecutionExpressionUnaryOp::NOT:
-			return SljitTypedExpressionTreeIsBoolNode(node) && SljitTypedExpressionTreeIsBoolNode(*node.left) &&
+			return SljitTypedExpressionTreeIs(node, SljitTypedValueClass::BOOLEAN) &&
+			       SljitTypedExpressionTreeIs(*node.left, SljitTypedValueClass::BOOLEAN) &&
 			       SljitTypedExpressionTreeIsSupported(*node.left);
 		case ExecutionExpressionUnaryOp::IS_NULL:
 		case ExecutionExpressionUnaryOp::IS_NOT_NULL:
-			return SljitTypedExpressionTreeIsBoolNode(node) && SljitTypedExpressionTreeIsValueNode(*node.left) &&
+			return SljitTypedExpressionTreeIs(node, SljitTypedValueClass::BOOLEAN) &&
 			       SljitTypedExpressionTreeIsSupported(*node.left);
 		case ExecutionExpressionUnaryOp::NEGATE:
 			return SljitTypedExpressionTreeIsNegatableNode(node) && node.left->return_type == node.return_type &&
@@ -369,9 +389,8 @@ bool SljitTypedExpressionTreeIsSupported(const ExecutionExpressionIR &node) {
 			}
 		}
 		if (SljitTypedExpressionTreeComparisonSupported(node.binary_op)) {
-			return SljitTypedExpressionTreeIsBoolNode(node) &&
-			       (SljitTypedExpressionTreeSameArithmeticKind(*node.left, *node.right) ||
-			        SljitTypedExpressionTreeSameTemporalKind(*node.left, *node.right)) &&
+			return SljitTypedExpressionTreeIs(node, SljitTypedValueClass::BOOLEAN) &&
+			       SljitTypedExpressionTreeComparable(*node.left, *node.right) &&
 			       SljitTypedExpressionTreeDecimalBinaryHasRawSemantics(node) &&
 			       SljitTypedExpressionTreeIsSupported(*node.left) && SljitTypedExpressionTreeIsSupported(*node.right);
 		}
@@ -381,45 +400,45 @@ bool SljitTypedExpressionTreeIsSupported(const ExecutionExpressionIR &node) {
 		if (SljitTypedExpressionTreeDoubleArithmeticSupported(node)) {
 			return SljitTypedExpressionTreeIsSupported(*node.left) && SljitTypedExpressionTreeIsSupported(*node.right);
 		}
-		return SljitTypedExpressionTreeIsArithmeticNode(node) &&
-		       SljitTypedExpressionTreeSameArithmeticKind(node, *node.left) &&
-		       SljitTypedExpressionTreeSameArithmeticKind(node, *node.right) &&
+		return SljitTypedExpressionTreeIsArithmeticNode(node) && SljitTypedExpressionTreeSameValue(node, *node.left) &&
+		       SljitTypedExpressionTreeSameValue(node, *node.right) &&
 		       SljitExpressionTreeBinaryOpSupported(node.binary_op) &&
 		       SljitTypedExpressionTreeDecimalBinaryHasRawSemantics(node) &&
 		       SljitTypedExpressionTreeIsSupported(*node.left) && SljitTypedExpressionTreeIsSupported(*node.right);
 	case ExecutionExpressionIRKind::CONJUNCTION:
-		if (!SljitTypedExpressionTreeIsBoolNode(node) || node.children.empty()) {
+		if (!SljitTypedExpressionTreeIs(node, SljitTypedValueClass::BOOLEAN) || node.children.empty()) {
 			return false;
 		}
 		for (auto &child : node.children) {
-			if (!child || !SljitTypedExpressionTreeIsBoolNode(*child) || !SljitTypedExpressionTreeIsSupported(*child)) {
+			if (!child || !SljitTypedExpressionTreeIs(*child, SljitTypedValueClass::BOOLEAN) ||
+			    !SljitTypedExpressionTreeIsSupported(*child)) {
 				return false;
 			}
 		}
 		return true;
 	case ExecutionExpressionIRKind::COALESCE:
-		if (!SljitTypedExpressionTreeIsValueNode(node) || node.children.empty()) {
+		if (node.children.empty()) {
 			return false;
 		}
 		for (auto &child : node.children) {
-			if (!child || !SljitTypedExpressionTreeSameValueKind(node, *child) ||
+			if (!child || !SljitTypedExpressionTreeSameValue(node, *child) ||
 			    !SljitTypedExpressionTreeIsSupported(*child)) {
 				return false;
 			}
 		}
 		return true;
 	case ExecutionExpressionIRKind::CASE:
-		if (!SljitTypedExpressionTreeIsValueNode(node) || !node.else_node || node.children.empty() ||
-		    node.children.size() % 2 != 0 || !SljitTypedExpressionTreeSameValueKind(node, *node.else_node) ||
+		if (!node.else_node || node.children.empty() || node.children.size() % 2 != 0 ||
+		    !SljitTypedExpressionTreeSameValue(node, *node.else_node) ||
 		    !SljitTypedExpressionTreeIsSupported(*node.else_node)) {
 			return false;
 		}
 		for (idx_t child_idx = 0; child_idx < node.children.size(); child_idx += 2) {
 			auto &condition = node.children[child_idx];
 			auto &value = node.children[child_idx + 1];
-			if (!condition || !value || !SljitTypedExpressionTreeIsBoolNode(*condition) ||
-			    !SljitTypedExpressionTreeSameValueKind(node, *value) ||
-			    !SljitTypedExpressionTreeIsSupported(*condition) || !SljitTypedExpressionTreeIsSupported(*value)) {
+			if (!condition || !value || !SljitTypedExpressionTreeIs(*condition, SljitTypedValueClass::BOOLEAN) ||
+			    !SljitTypedExpressionTreeSameValue(node, *value) || !SljitTypedExpressionTreeIsSupported(*condition) ||
+			    !SljitTypedExpressionTreeIsSupported(*value)) {
 				return false;
 			}
 		}
@@ -434,10 +453,6 @@ bool SljitTypedExpressionTreeIsSupported(const ExecutionExpressionIR &node) {
 	default:
 		return false;
 	}
-}
-
-bool SljitTypedExpressionTreeInt64CastSupported(const ExecutionExpressionIR &node) {
-	return SljitTypedExpressionTreeInt64CastLogic(node);
 }
 
 bool SljitTypedExpressionTreeFastPathSupported(const ExecutionExpressionIR &node) {
@@ -667,15 +682,12 @@ bool SljitTypedExpressionTreeNullDecidesFalse(const ExecutionExpressionIR &predi
 
 SljitTypedExpressionTreePlan BuildSljitTypedExpressionTreePlan(const ExecutionExpressionIR &root) {
 	SljitTypedExpressionTreePlan result;
-	result.supported =
-	    SljitTypedExpressionTreeIsSupported(root) && TryGetSljitTypedExpressionTreeResultKind(root, result.result_kind);
+	result.supported = SljitTypedExpressionTreeIsSupported(root);
 	if (!result.supported) {
 		return result;
 	}
-	result.result_is_bool = SljitTypedExpressionTreeIsBoolNode(root);
-	result.result_is_int64 =
-	    SljitTypedExpressionTreeIsInt64Node(root) || SljitTypedExpressionTreeIsRegisterDecimalNode(root);
-	result.result_is_double = SljitTypedExpressionTreeIsDoubleNode(root);
+	result.result = SljitTypedExpressionTreeValue(root);
+	D_ASSERT(result.result.value_class != SljitTypedValueClass::NONE);
 	result.node_count = CountSljitTypedExpressionTreeNodes(root);
 	result.fast_path = BuildSljitTypedExpressionTreeFastPathPlan(root);
 	return result;

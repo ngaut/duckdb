@@ -1,0 +1,101 @@
+# name: test/sql/jit/test_jit_value_classes.test
+# description: A typed tree computes only with integers, decimals and doubles: a DATE compares and selects but takes no arithmetic, and a TINYINT or unsigned integer moves through CASE and COALESCE
+# group: [jit]
+
+# DuckDB's DATE + INTEGER keeps an infinite date and raises "Date out of range" when a finite date reaches infinity;
+# 32-bit integer arithmetic would overflow or move the infinite date.
+
+require jit_sljit
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_event_log_size=10000
+
+statement ok
+SET threads=1
+
+statement ok
+CREATE TABLE dates AS
+SELECT i % 7 AS g,
+       CASE WHEN i = 5 THEN 'infinity'::DATE
+            WHEN i = 6 THEN '-infinity'::DATE
+            WHEN i % 13 = 0 THEN NULL
+            ELSE DATE '1992-01-01' + (i % 2000)::INTEGER END AS d,
+       (i % 31)::INTEGER AS n
+FROM range(300000) t(i)
+
+statement ok
+CREATE TABLE ints AS
+SELECT i % 9 AS g,
+       CASE WHEN i % 7 = 0 THEN NULL ELSE ((i * 31) % 255 - 127)::TINYINT END AS t8,
+       CASE WHEN i % 11 = 0 THEN NULL ELSE ((i * 17) % 256)::UTINYINT END AS u8,
+       ((i * 13) % 65536)::USMALLINT AS u16,
+       CASE WHEN i % 5 = 0 THEN NULL ELSE ((i * 104729) % 4294967296)::UINTEGER END AS u32,
+       ((i * 2654435761) % 18446744073709551615)::UBIGINT AS u64
+FROM range(300000) t(i)
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+query II
+SELECT count(*) FILTER (WHERE d - 1 = 'infinity'::DATE), count(*) FILTER (WHERE d + 1 = '-infinity'::DATE) FROM dates
+----
+1	1
+
+statement ok
+CREATE TEMP TABLE date_shift_{policy} AS
+SELECT g, count(*) FILTER (WHERE d + n > DATE '1995-01-01'), max(CASE WHEN g > 2 THEN d - n ELSE d END), min(d + 1)
+FROM dates GROUP BY g
+
+statement ok
+CREATE TEMP TABLE date_projection_{policy} AS SELECT d - n AS shifted, d + 1 AS next FROM dates
+
+statement ok
+CREATE TEMP TABLE moved_keys_{policy} AS
+SELECT CASE WHEN g > 3 THEN u8 ELSE 3::UTINYINT END AS k, coalesce(t8, (-5)::TINYINT) AS t, count(*) FROM ints
+GROUP BY ALL
+
+statement ok
+CREATE TEMP TABLE moved_payloads_{policy} AS
+SELECT g, max(CASE WHEN g > 3 THEN u8 ELSE (u16 % 200)::UTINYINT END), min(coalesce(u32, 7::UINTEGER)),
+       count(t8 IS NULL OR NULL), max(CASE WHEN u8 > 100 THEN u64 ELSE 1::UBIGINT END), count(coalesce(u32, u16::UINTEGER))
+FROM ints GROUP BY g
+
+endloop
+
+foreach result date_shift date_projection moved_keys moved_payloads
+
+query I
+SELECT count(*) FROM ((SELECT * FROM {result}_off EXCEPT ALL SELECT * FROM {result}_auto)
+                      UNION ALL (SELECT * FROM {result}_auto EXCEPT ALL SELECT * FROM {result}_off))
+----
+0
+
+endloop
+
+statement error
+SELECT max(d + 2147483000) FROM dates
+----
+<REGEX>:.*Date out of range.*
+
+# a CASE of unsigned group keys is a generated projection
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT CASE WHEN g > 3 THEN u8 ELSE 3::UTINYINT END AS k, count(*) FROM ints GROUP BY k
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events() WHERE status = 'compiled'
+----
+true

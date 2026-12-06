@@ -85,7 +85,8 @@ BuildSljitFilteredFusedPrimitiveAggregateCodegenPlan(const ExecutionExpressionIR
 	}
 	codegen_plan = SljitFilteredFusedPrimitiveAggregateCodegenPlan();
 	codegen_plan.predicate = BuildSljitTypedExpressionTreePlan(predicate);
-	if (!codegen_plan.predicate.supported || !codegen_plan.predicate.result_is_bool) {
+	if (!codegen_plan.predicate.supported ||
+	    codegen_plan.predicate.result.value_class != SljitTypedValueClass::BOOLEAN) {
 		return false;
 	}
 	codegen_plan.tree_node_count = codegen_plan.predicate.node_count;

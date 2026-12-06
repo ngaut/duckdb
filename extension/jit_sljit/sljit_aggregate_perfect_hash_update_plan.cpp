@@ -212,7 +212,7 @@ bool TryBuildSljitPerfectHashFusedUpdatePlan(
 	}
 	if (predicate) {
 		auto predicate_plan = BuildSljitTypedExpressionTreePlan(*predicate);
-		if (!predicate_plan.supported || !predicate_plan.result_is_bool) {
+		if (!predicate_plan.supported || predicate_plan.result.value_class != SljitTypedValueClass::BOOLEAN) {
 			error = "unsupported filtered fused perfect-hash aggregate predicate shape";
 			return false;
 		}
