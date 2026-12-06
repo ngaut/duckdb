@@ -34,7 +34,7 @@ enum class SljitTypedValueClass : uint8_t {
 	BOOLEAN,
 	//! an INTEGER or BIGINT: arithmetic, comparison, division by a constant and casts
 	INTEGER,
-	//! a TINYINT or an unsigned integer: value-preserving casts produce and consume it
+	//! a TINYINT, a SMALLINT or an unsigned integer: casts produce and consume it
 	MOVED_INTEGER,
 	//! a DECIMAL's raw integer in one 64-bit register: arithmetic and comparison under the scale rules
 	DECIMAL,

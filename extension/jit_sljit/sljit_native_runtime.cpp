@@ -13,6 +13,8 @@ const_data_ptr_t NativeIntegerSourceData(UnifiedVectorFormat &format, SljitNativ
 		return reinterpret_cast<const_data_ptr_t>(UnifiedVectorFormat::GetData<int8_t>(format));
 	case SljitNativeIntegerKind::UINT8:
 		return reinterpret_cast<const_data_ptr_t>(UnifiedVectorFormat::GetData<uint8_t>(format));
+	case SljitNativeIntegerKind::INT16:
+		return reinterpret_cast<const_data_ptr_t>(UnifiedVectorFormat::GetData<int16_t>(format));
 	case SljitNativeIntegerKind::UINT16:
 		return reinterpret_cast<const_data_ptr_t>(UnifiedVectorFormat::GetData<uint16_t>(format));
 	case SljitNativeIntegerKind::UINT32:
@@ -36,6 +38,8 @@ data_ptr_t NativeIntegerResultData(Vector &result, SljitNativeIntegerKind kind) 
 		return reinterpret_cast<data_ptr_t>(FlatVector::GetDataMutable<int8_t>(result));
 	case SljitNativeIntegerKind::UINT8:
 		return reinterpret_cast<data_ptr_t>(FlatVector::GetDataMutable<uint8_t>(result));
+	case SljitNativeIntegerKind::INT16:
+		return reinterpret_cast<data_ptr_t>(FlatVector::GetDataMutable<int16_t>(result));
 	case SljitNativeIntegerKind::UINT16:
 		return reinterpret_cast<data_ptr_t>(FlatVector::GetDataMutable<uint16_t>(result));
 	case SljitNativeIntegerKind::UINT32:

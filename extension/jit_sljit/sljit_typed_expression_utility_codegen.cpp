@@ -55,6 +55,8 @@ int64_t SljitTypedExpressionTreeConstantValue(const ExecutionExpressionIR &node)
 		return node.constant.GetValueUnsafe<int8_t>();
 	case SljitNativeIntegerKind::UINT8:
 		return node.constant.GetValueUnsafe<uint8_t>();
+	case SljitNativeIntegerKind::INT16:
+		return node.constant.GetValueUnsafe<int16_t>();
 	case SljitNativeIntegerKind::UINT16:
 		return node.constant.GetValueUnsafe<uint16_t>();
 	case SljitNativeIntegerKind::UINT32:

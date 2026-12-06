@@ -152,6 +152,8 @@ SljitTypedValue SljitTypedExpressionTreeValue(const ExecutionExpressionIR &node)
 		return SljitTypedValueOf(SljitTypedValueClass::INTEGER, SljitNativeIntegerKind::INT64);
 	case LogicalTypeId::TINYINT:
 		return SljitTypedValueOf(SljitTypedValueClass::MOVED_INTEGER, SljitNativeIntegerKind::INT8);
+	case LogicalTypeId::SMALLINT:
+		return SljitTypedValueOf(SljitTypedValueClass::MOVED_INTEGER, SljitNativeIntegerKind::INT16);
 	case LogicalTypeId::UTINYINT:
 		return SljitTypedValueOf(SljitTypedValueClass::MOVED_INTEGER, SljitNativeIntegerKind::UINT8);
 	case LogicalTypeId::USMALLINT:

@@ -23,6 +23,9 @@ bool TryGetSljitPerfectHashGroupIntegerKind(const LogicalType &type, SljitNative
 	case PhysicalType::UINT8:
 		kind = SljitNativeIntegerKind::UINT8;
 		return true;
+	case PhysicalType::INT16:
+		kind = SljitNativeIntegerKind::INT16;
+		return true;
 	case PhysicalType::UINT16:
 		kind = SljitNativeIntegerKind::UINT16;
 		return true;
