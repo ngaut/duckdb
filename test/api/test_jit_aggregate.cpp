@@ -89,18 +89,12 @@ TEST_CASE("JIT ungrouped single sums read rows through every selection a vector 
 	const sel_t source_sel[] = {7, 5, 3, 2, 1, 0, 6, 4};
 	// source row 5 is NULL
 	const validity_t validity[] = {~(validity_t(1) << 5)};
-	constexpr int64_t multiplier = 31;
 
 	string error;
 	SljitNativeAggregateUpdateFunction reference_update = nullptr;
 	auto reference_code =
 	    BuildSljitNativeUngroupedSumInt64Reference(SljitNativeIntegerKind::INT64, reference_update, error);
 	REQUIRE(reference_code);
-	SljitNativeAggregateUpdateFunction product_update = nullptr;
-	auto product_code = BuildSljitNativeUngroupedSumInt64IntegerBinaryConstant(
-	    SljitNativeIntegerKind::INT64, SljitNativeIntegerBinaryOp::MULTIPLY, false, SljitIntegerOverflowChecks(),
-	    product_update, error);
-	REQUIRE(product_code);
 
 	for (bool has_execute_sel : {false, true}) {
 		for (bool has_source_sel : {false, true}) {
@@ -118,27 +112,23 @@ TEST_CASE("JIT ungrouped single sums read rows through every selection a vector 
 					expected += values[source];
 					expected_is_set = true;
 				}
-				for (bool product : {false, true}) {
-					CAPTURE(product);
-					int64_t sum = 0;
-					bool is_set = false;
-					idx_t row_count = 0;
-					SljitNativeVectorInput input;
-					input.count = count;
-					input.execute_sel = has_execute_sel ? execute_sel : nullptr;
-					input.source_sel = has_source_sel ? source_sel : nullptr;
-					input.source_validity = has_validity ? validity : nullptr;
-					input.source_data = const_data_ptr_cast(values);
-					input.constant = multiplier;
-					input.aggregate_int64_value = &sum;
-					input.aggregate_state_is_set = &is_set;
-					input.aggregate_row_count = &row_count;
-					(product ? product_update : reference_update)(&input);
-					REQUIRE_FALSE(input.has_error);
-					REQUIRE(sum == (product ? expected * multiplier : expected));
-					REQUIRE(is_set == expected_is_set);
-					REQUIRE(row_count == count);
-				}
+				int64_t sum = 0;
+				bool is_set = false;
+				idx_t row_count = 0;
+				SljitNativeVectorInput input;
+				input.count = count;
+				input.execute_sel = has_execute_sel ? execute_sel : nullptr;
+				input.source_sel = has_source_sel ? source_sel : nullptr;
+				input.source_validity = has_validity ? validity : nullptr;
+				input.source_data = const_data_ptr_cast(values);
+				input.aggregate_int64_value = &sum;
+				input.aggregate_state_is_set = &is_set;
+				input.aggregate_row_count = &row_count;
+				reference_update(&input);
+				REQUIRE_FALSE(input.has_error);
+				REQUIRE(sum == expected);
+				REQUIRE(is_set == expected_is_set);
+				REQUIRE(row_count == count);
 			}
 		}
 	}
@@ -146,16 +136,13 @@ TEST_CASE("JIT ungrouped single sums read rows through every selection a vector 
 
 TEST_CASE("JIT executable aggregate scalar payloads use input slots", "[api][jit]") {
 	const vector<SljitNativeRegionExpressionKind> kinds {SljitNativeRegionExpressionKind::REFERENCE,
-	                                                     SljitNativeRegionExpressionKind::INTEGER_BINARY_CONSTANT,
-	                                                     SljitNativeRegionExpressionKind::INTEGER_BINARY_REFERENCES,
 	                                                     SljitNativeRegionExpressionKind::DOUBLE_BINARY_CONSTANT,
 	                                                     SljitNativeRegionExpressionKind::DOUBLE_BINARY_REFERENCES};
 	for (auto kind : kinds) {
 		for (idx_t right_column : {idx_t(2), idx_t(5)}) {
 			SljitNativeAggregateUpdatePlan semantic;
 			semantic.InitializeDirectPrimitivePayloads();
-			const bool binary = kind == SljitNativeRegionExpressionKind::INTEGER_BINARY_REFERENCES ||
-			                    kind == SljitNativeRegionExpressionKind::DOUBLE_BINARY_REFERENCES;
+			const bool binary = kind == SljitNativeRegionExpressionKind::DOUBLE_BINARY_REFERENCES;
 			const bool is_double = kind == SljitNativeRegionExpressionKind::DOUBLE_BINARY_CONSTANT ||
 			                       kind == SljitNativeRegionExpressionKind::DOUBLE_BINARY_REFERENCES;
 			SljitNativeRegionExpressionPlan plan;
@@ -1336,7 +1323,7 @@ TEST_CASE("JIT fuses multiple primitive ungrouped aggregate payload lanes into o
 	REQUIRE(found_fused_runtime);
 }
 
-TEST_CASE("JIT fuses exact-width ungrouped hugeint reference lanes", "[api][jit]") {
+TEST_CASE("JIT sums exact-width ungrouped hugeint lanes beside a computed lane", "[api][jit]") {
 	DuckDB db;
 	Connection con(db);
 	auto &manager = ExecutionRegionManager::Get(*con.context);
@@ -1350,7 +1337,7 @@ TEST_CASE("JIT fuses exact-width ungrouped hugeint reference lanes", "[api][jit]
 	                          "       i::BIGINT AS c "
 	                          "FROM range(10000) tbl(i)"));
 
-	// the computed lane is the generated work the reference lanes fuse with
+	// the computed lane is the generated work; the hugeint lanes update in input order
 	const string query = "SELECT sum(a), sum(b), count(*), sum(c * 3) FROM jit_multi_hugeint_payload";
 	REQUIRE_NO_FAIL(con.Query("SET jit_policy='off'"));
 	auto reference = con.Query(query);
@@ -1369,12 +1356,9 @@ TEST_CASE("JIT fuses exact-width ungrouped hugeint reference lanes", "[api][jit]
 	    manager,
 	    [](const ExecutionRegionEvent &event) {
 		    return EventPhase(event) == "runtime" && event.backend_name == "sljit" &&
-		           StringUtil::Contains(EventJitRuntimePathCounts(event), "aggregate_update.fused_payload_update=");
+		           StringUtil::Contains(EventJitRuntimePathCounts(event), "aggregate_update.primitive_payload_update=");
 	    },
-	    [](const ExecutionRegionEvent &event) {
-		    REQUIRE_FALSE(
-		        StringUtil::Contains(EventJitRuntimePathCounts(event), "aggregate_update.primitive_payload_update="));
-	    });
+	    NoExtraJitEventCheck());
 }
 
 TEST_CASE("JIT fuses decimal CASE aggregate payload lanes", "[api][jit]") {

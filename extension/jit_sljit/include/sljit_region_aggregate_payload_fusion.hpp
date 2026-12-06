@@ -100,9 +100,6 @@ static bool SljitPrimitiveAggregatePayloadSupported(SljitNativeRegionExpressionP
 	case SljitNativeRegionExpressionKind::REFERENCE:
 		payload.integer_kind = aggregate_payload_kind;
 		return true;
-	case SljitNativeRegionExpressionKind::INTEGER_BINARY_CONSTANT:
-	case SljitNativeRegionExpressionKind::INTEGER_BINARY_REFERENCES:
-		return payload.integer_kind == aggregate_payload_kind;
 	case SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE: {
 		return payload.expression_tree && SljitTypedExpressionTreeIsSupported(*payload.expression_tree) &&
 		       SljitTypedExpressionTreeIntegerKind(*payload.expression_tree) == aggregate_payload_kind;

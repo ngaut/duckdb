@@ -155,21 +155,6 @@ static void SljitFinishDirectProjectionBatchTargets(DataChunk &batch, idx_t targ
 	batch.CheckCardinality(target_size);
 }
 
-static bool SljitFlatFusedFixedProjectionTargetsAreBound(SljitExecutableRegionOp &projection_op,
-                                                         DirectAppendSlice &slice) {
-	if (slice.targets.size() != projection_op.Projections().size()) {
-		return false;
-	}
-	for (auto &direct_plan : projection_op.FlatFusedProjectionPlans()) {
-		for (auto projection_idx : direct_plan.projection_indices) {
-			if (projection_idx >= slice.targets.size() || !slice.targets[projection_idx]) {
-				return false;
-			}
-		}
-	}
-	return true;
-}
-
 static void SljitCopyDirectProjectionResultToBatch(Vector &result, Vector &target, data_ptr_t target_data,
                                                    idx_t current_size, idx_t count) {
 	const bool wrote_target =

@@ -128,7 +128,6 @@ static bool RewriteSljitDirectPayloadSourcesThroughPartialProjection(
 		case SljitNativeRegionExpressionKind::CONSTANT:
 			break;
 		case SljitNativeRegionExpressionKind::REFERENCE:
-		case SljitNativeRegionExpressionKind::INTEGER_BINARY_CONSTANT:
 		case SljitNativeRegionExpressionKind::DOUBLE_BINARY_CONSTANT:
 		case SljitNativeRegionExpressionKind::INTEGER_COMPARE_CONSTANT:
 		case SljitNativeRegionExpressionKind::INTEGER_CAST:
@@ -158,7 +157,6 @@ static bool RewriteSljitDirectPayloadSourcesThroughPartialProjection(
 				return false;
 			}
 			break;
-		case SljitNativeRegionExpressionKind::INTEGER_BINARY_REFERENCES:
 		case SljitNativeRegionExpressionKind::DOUBLE_BINARY_REFERENCES:
 		case SljitNativeRegionExpressionKind::INTEGER_COMPARE_REFERENCES:
 			if (!RewriteSljitDirectPayloadSourceThroughPartialProjection(

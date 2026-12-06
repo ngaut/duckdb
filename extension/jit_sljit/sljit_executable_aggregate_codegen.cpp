@@ -182,13 +182,11 @@ static void PrepareSljitExecutableAggregatePayloadInputs(SljitExecutableRegionEx
 	payload.input_source_not_null.clear();
 	switch (plan.kind) {
 	case SljitNativeRegionExpressionKind::REFERENCE:
-	case SljitNativeRegionExpressionKind::INTEGER_BINARY_CONSTANT:
 	case SljitNativeRegionExpressionKind::DOUBLE_BINARY_CONSTANT:
 		payload.input_source_indices.push_back(plan.source_index);
 		payload.input_source_not_null.push_back(SljitSourceKnownNotNull(&input_not_null, plan.source_index));
 		plan.source_index = 0;
 		return;
-	case SljitNativeRegionExpressionKind::INTEGER_BINARY_REFERENCES:
 	case SljitNativeRegionExpressionKind::DOUBLE_BINARY_REFERENCES:
 		payload.input_source_indices.push_back(plan.source_index);
 		payload.input_source_not_null.push_back(SljitSourceKnownNotNull(&input_not_null, plan.source_index));

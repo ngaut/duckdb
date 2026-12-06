@@ -76,39 +76,6 @@ bool SljitCompilePreparedExecutableRegionExpression(SljitExecutableRegionExpress
 			return false;
 		}
 		return true;
-	case SljitNativeRegionExpressionKind::INTEGER_BINARY_CONSTANT:
-		if (!build_vector([&](SljitNativeVectorFunction &function) {
-			    return BuildSljitNativeIntegerBinaryConstant(semantic.integer_kind, semantic.binary_op,
-			                                                 semantic.constant_on_left, semantic.OverflowChecks(),
-			                                                 function, error);
-		    })) {
-			return false;
-		}
-		if (!semantic.check_arithmetic_overflow) {
-			if (!build_flat([&](SljitNativeVectorFunction &function) {
-				    return BuildSljitNativeFlatIntegerBinaryConstant(semantic.integer_kind, semantic.binary_op,
-				                                                     semantic.constant_on_left, function, error);
-			    })) {
-				return false;
-			}
-		}
-		return true;
-	case SljitNativeRegionExpressionKind::INTEGER_BINARY_REFERENCES:
-		if (!build_vector([&](SljitNativeVectorFunction &function) {
-			    return BuildSljitNativeIntegerBinaryReferences(semantic.integer_kind, semantic.binary_op,
-			                                                   semantic.OverflowChecks(), function, error);
-		    })) {
-			return false;
-		}
-		if (!semantic.check_arithmetic_overflow) {
-			if (!build_flat([&](SljitNativeVectorFunction &function) {
-				    return BuildSljitNativeFlatIntegerBinaryReferences(semantic.integer_kind, semantic.binary_op,
-				                                                       function, error);
-			    })) {
-				return false;
-			}
-		}
-		return true;
 	case SljitNativeRegionExpressionKind::DOUBLE_BINARY_CONSTANT: {
 		auto single_precision = semantic.return_type.InternalType() == PhysicalType::FLOAT;
 		if (!build_vector([&](SljitNativeVectorFunction &function) {

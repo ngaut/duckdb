@@ -641,6 +641,11 @@ bool SljitTypedExpressionTreeIsNullStrict(const ExecutionExpressionIR &node) {
 	return true;
 }
 
+bool SljitTypedExpressionTreeProjectionFuses(const ExecutionExpressionIR &root) {
+	return SljitTypedExpressionTreeIsSupported(root) && SljitTypedExpressionTreeIsNullStrict(root) &&
+	       SljitExpressionIRCannotThrow(root);
+}
+
 bool SljitTypedExpressionTreeEvaluatesAnyBits(const ExecutionExpressionIR &node) {
 	switch (node.kind) {
 	case ExecutionExpressionIRKind::CONSTANT:

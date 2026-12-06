@@ -24,8 +24,6 @@ static bool IsFixedDirectProjectionGeneratedExpression(const SljitExecutableRegi
 		return false;
 	}
 	switch (plan.kind) {
-	case SljitNativeRegionExpressionKind::INTEGER_BINARY_CONSTANT:
-	case SljitNativeRegionExpressionKind::INTEGER_BINARY_REFERENCES:
 	case SljitNativeRegionExpressionKind::STRING_COMPRESS:
 	case SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS:
 	case SljitNativeRegionExpressionKind::INTEGRAL_DECOMPRESS:
@@ -86,9 +84,6 @@ static const char *SljitFixedProjectionExpressionTracePhase(const SljitNativeReg
 	case SljitNativeRegionExpressionKind::INTEGER_CAST:
 	case SljitNativeRegionExpressionKind::SIGNED_TO_UNSIGNED_INTEGER_CAST:
 		return "direct_batch_expression.integer_cast";
-	case SljitNativeRegionExpressionKind::INTEGER_BINARY_CONSTANT:
-	case SljitNativeRegionExpressionKind::INTEGER_BINARY_REFERENCES:
-		return "direct_batch_expression.integer_binary";
 	case SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE:
 		return "direct_batch_expression.typed_tree";
 	default:
@@ -136,15 +131,6 @@ static bool TryDirectMaterializeFixedGenerated(const SljitExecutableRegionExpres
 	                                        local_source_format, source_format)) {
 		return false;
 	}
-	const bool has_right_source = plan.kind == SljitNativeRegionExpressionKind::INTEGER_BINARY_REFERENCES;
-	UnifiedVectorFormat local_right_source_format;
-	UnifiedVectorFormat *right_source_format = nullptr;
-	if (has_right_source) {
-		if (!PrepareFixedDirectProjectionSource(input, plan.right_source_index, source_offset, count, source_cache,
-		                                        local_right_source_format, right_source_format)) {
-			return false;
-		}
-	}
 	if (!execute) {
 		return true;
 	}
@@ -168,11 +154,6 @@ static bool TryDirectMaterializeFixedGenerated(const SljitExecutableRegionExpres
 	}
 	native_input.source_data =
 	    OffsetFixedSizeData(native_input.source_data, input.data[plan.source_index].GetType(), source_offset);
-	if (has_right_source) {
-		native_input.right_source_data = NativeIntegerSourceData(*right_source_format, plan.integer_kind);
-		native_input.right_source_data = OffsetFixedSizeData(
-		    native_input.right_source_data, input.data[plan.right_source_index].GetType(), source_offset);
-	}
 	native_input.constants = plan.constants.data();
 	native_input.constant = plan.constant;
 	native_input.result_data = target;

@@ -9,146 +9,86 @@
 #include "sljit_executable_expression_codegen.hpp"
 
 #include "sljit_native_codegen.hpp"
+#include "sljit_typed_expression_plan.hpp"
+
+#include "duckdb/storage/table/direct_append_stats.hpp"
 
 namespace duckdb {
 
-static bool TryAddSljitDirectProjectionSource(SljitDirectProjectionPlan &direct_plan, idx_t input_index,
-                                              idx_t projection_index, bool right_source) {
-	for (auto &source : direct_plan.sources) {
-		if (source.input_index == input_index) {
-			return true;
+//! Renumbers the tree's references, which name the projection's sources, as the fused loop's sources
+static void RemapSljitFusedProjectionReferences(ExecutionExpressionIR &node, const vector<idx_t> &source_indices,
+                                                SljitFusedProjectionPlan &plan) {
+	if (node.kind == ExecutionExpressionIRKind::REFERENCE) {
+		const auto input_index = source_indices[node.ref_index];
+		idx_t fused_index = 0;
+		while (fused_index < plan.input_sources.size() && plan.input_sources[fused_index] != input_index) {
+			fused_index++;
+		}
+		if (fused_index == plan.input_sources.size()) {
+			plan.input_sources.push_back(input_index);
+		}
+		node.ref_index = fused_index;
+		return;
+	}
+	for (auto child : {node.left.get(), node.right.get(), node.else_node.get()}) {
+		if (child) {
+			RemapSljitFusedProjectionReferences(*child, source_indices, plan);
 		}
 	}
-	if (direct_plan.sources.size() >= 2) {
-		return false;
+	for (auto &child : node.children) {
+		RemapSljitFusedProjectionReferences(*child, source_indices, plan);
 	}
-	SljitDirectProjectionSourceRef source;
-	source.input_index = input_index;
-	source.projection_index = projection_index;
-	source.right_source = right_source;
-	direct_plan.sources.push_back(source);
-	return true;
 }
 
-static bool TryPlanSljitDirectProjectionSources(const vector<SljitExecutableRegionExpression> &projections,
-                                                SljitDirectProjectionPlan &direct_plan) {
-	direct_plan.sources.clear();
-	for (auto projection_idx : direct_plan.projection_indices) {
-		if (projection_idx >= projections.size()) {
-			return false;
-		}
-		auto &plan = projections[projection_idx].plan;
-		if (!TryAddSljitDirectProjectionSource(direct_plan, plan.source_index, projection_idx, false)) {
-			return false;
-		}
-		if ((plan.kind == SljitNativeRegionExpressionKind::DOUBLE_BINARY_REFERENCES ||
-		     plan.kind == SljitNativeRegionExpressionKind::INTEGER_BINARY_REFERENCES) &&
-		    !TryAddSljitDirectProjectionSource(direct_plan, plan.right_source_index, projection_idx, true)) {
-			return false;
-		}
-	}
-	return !direct_plan.sources.empty();
-}
-
-static vector<SljitNativeRegionExpressionPlan>
-BuildSljitProjectionPlans(const vector<SljitExecutableRegionExpression> &projections) {
-	vector<SljitNativeRegionExpressionPlan> projection_plans;
-	projection_plans.reserve(projections.size());
-	for (auto &projection : projections) {
-		projection_plans.push_back(projection.plan.Copy(false, false));
-	}
-	return projection_plans;
-}
-
-static bool SljitCanUseFlatFusedFixedProjection(const SljitExecutableRegionExpression &expr,
-                                                SljitNativeIntegerKind integer_kind) {
+//! A typed tree the fused loop computes: its result and its sources are fixed-size values
+static bool SljitProjectionJoinsFusedLoop(const SljitExecutableRegionOp &op,
+                                          const SljitExecutableRegionExpression &expr) {
 	auto &plan = expr.plan;
-	if (plan.integer_kind != integer_kind) {
+	if (plan.kind != SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE || !plan.expression_tree ||
+	    !DirectAppendSupportsFixedSizeType(plan.return_type) ||
+	    !SljitTypedExpressionTreeProjectionFuses(*plan.expression_tree)) {
 		return false;
 	}
-	switch (integer_kind) {
-	case SljitNativeIntegerKind::INT32:
-		if (!expr.flat.Function() || plan.check_arithmetic_overflow) {
+	auto &source_indices =
+	    expr.input_source_indices.empty() ? plan.expression_tree_source_indices : expr.input_source_indices;
+	for (auto input_index : source_indices) {
+		if (input_index >= op.input_types.size() || !DirectAppendSupportsFixedSizeType(op.input_types[input_index])) {
 			return false;
 		}
-		if (plan.return_type.InternalType() != PhysicalType::INT32) {
-			return false;
-		}
-		break;
-	case SljitNativeIntegerKind::INT64:
-		if (!expr.flat.Function() || plan.check_arithmetic_overflow) {
-			return false;
-		}
-		if (plan.return_type.InternalType() != PhysicalType::INT64) {
-			return false;
-		}
-		break;
-	default:
-		return false;
-	}
-	switch (plan.kind) {
-	case SljitNativeRegionExpressionKind::INTEGER_BINARY_CONSTANT:
-	case SljitNativeRegionExpressionKind::INTEGER_BINARY_REFERENCES:
-		return true;
-	default:
-		return false;
-	}
-}
-
-static bool TryPlanFlatFusedFixedProjection(SljitExecutableRegionOp &op, SljitNativeIntegerKind integer_kind,
-                                            SljitDirectProjectionPlan &direct_plan) {
-	if (op.Projections().size() < 2) {
-		return false;
-	}
-	vector<idx_t> projection_indices;
-	for (idx_t projection_idx = 0; projection_idx < op.Projections().size(); projection_idx++) {
-		auto &projection = op.Projections()[projection_idx];
-		if (SljitCanUseFlatFusedFixedProjection(projection, integer_kind)) {
-			projection_indices.push_back(projection_idx);
-		}
-	}
-	if (projection_indices.empty()) {
-		return false;
-	}
-	direct_plan = SljitDirectProjectionPlan();
-	direct_plan.projection_indices = projection_indices;
-	direct_plan.covers_all_projections = projection_indices.size() == op.Projections().size();
-	if (!TryPlanSljitDirectProjectionSources(op.Projections(), direct_plan)) {
-		return false;
 	}
 	return true;
 }
 
-static bool TryBuildFlatFusedFixedProjection(SljitExecutableRegionOp &op, string &error) {
-	static constexpr SljitNativeIntegerKind FIXED_FUSED_KINDS[] = {SljitNativeIntegerKind::INT32,
-	                                                               SljitNativeIntegerKind::INT64};
-
-	auto projection_plans = BuildSljitProjectionPlans(op.Projections());
-	for (auto integer_kind : FIXED_FUSED_KINDS) {
-		SljitDirectProjectionPlan direct_plan;
-		if (!TryPlanFlatFusedFixedProjection(op, integer_kind, direct_plan)) {
+bool SljitTryBuildFusedProjection(SljitExecutableRegionOp &op, string &error) {
+	auto &fused_plan = op.FusedProjectionPlan();
+	fused_plan = SljitFusedProjectionPlan();
+	vector<unique_ptr<ExecutionExpressionIR>> trees;
+	for (idx_t projection_idx = 0; projection_idx < op.Projections().size(); projection_idx++) {
+		auto &expr = op.Projections()[projection_idx];
+		if (!SljitProjectionJoinsFusedLoop(op, expr)) {
 			continue;
 		}
-
-		SljitNativeVectorFunction function = nullptr;
-		string fused_error;
-		auto code = BuildSljitNativeFlatIntegerProjection(projection_plans, direct_plan.projection_indices, function,
-		                                                  fused_error);
-		if (!code || !function) {
-			if (fused_error.empty() || fused_error.rfind("SLJIT flat integer projection", 0) == 0) {
-				continue;
-			}
-			error = fused_error;
-			return false;
-		}
-		op.FlatFusedProjectionPlans().push_back(std::move(direct_plan));
-		op.FlatFusedProjections().emplace_back(std::move(code), function);
+		auto &source_indices =
+		    expr.input_source_indices.empty() ? expr.plan.expression_tree_source_indices : expr.input_source_indices;
+		auto tree = expr.plan.expression_tree->Copy();
+		RemapSljitFusedProjectionReferences(*tree, source_indices, fused_plan);
+		fused_plan.projection_indices.push_back(projection_idx);
+		trees.push_back(std::move(tree));
 	}
+	if (trees.empty()) {
+		return true;
+	}
+	vector<reference<const ExecutionExpressionIR>> roots;
+	for (auto &tree : trees) {
+		roots.push_back(*tree);
+	}
+	SljitNativeVectorFunction function = nullptr;
+	auto code = BuildSljitNativeTypedExpressionTreeProjection(roots, function, error);
+	if (!code || !function) {
+		return false;
+	}
+	op.FusedProjection() = SljitCompiledFunction<SljitNativeVectorFunction>(std::move(code), function);
 	return true;
-}
-
-bool SljitTryBuildFlatFusedProjections(SljitExecutableRegionOp &op, string &error) {
-	return TryBuildFlatFusedFixedProjection(op, error);
 }
 
 } // namespace duckdb

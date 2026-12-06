@@ -66,8 +66,6 @@ SljitNativeRegionExpressionPlan SljitNativeRegionExpressionPlan::Copy(bool copy_
 	result.constant = constant;
 	result.double_constant = double_constant;
 	result.constant_on_left = constant_on_left;
-	result.check_arithmetic_overflow = check_arithmetic_overflow;
-	result.binary_op = binary_op;
 	result.double_binary_op = double_binary_op;
 	result.double_source_kind = double_source_kind;
 	result.double_right_source_kind = double_right_source_kind;

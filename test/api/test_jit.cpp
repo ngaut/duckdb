@@ -3439,7 +3439,7 @@ TEST_CASE("SLJIT direct FLOAT materialization crosses row group boundaries", "[a
 	    [](const ExecutionRegionEvent &event) { RequireNativeGeneratedRuntimeWork(event); });
 }
 
-TEST_CASE("SLJIT native integer projection elides proven overflow checks", "[api][jit]") {
+TEST_CASE("SLJIT integer projections elide proven overflow checks", "[api][jit]") {
 	JitTestDatabase test;
 	auto &con = test.con;
 	auto &manager = test.manager;
@@ -3484,9 +3484,10 @@ TEST_CASE("SLJIT native integer projection elides proven overflow checks", "[api
 		    REQUIRE(StringUtil::Contains(event.reason, "backend_input_format="));
 		    REQUIRE(StringUtil::Contains(event.reason, "backend_output_format="));
 		    REQUIRE(StringUtil::Contains(event.reason, "backend_selection_source="));
-		    REQUIRE(StringUtil::Contains(event.ir, "native:integer-add-constant:no-overflow"));
-		    REQUIRE(StringUtil::Contains(event.ir, "native:integer-add-references:no-overflow"));
-		    REQUIRE(StringUtil::Contains(event.ir, "native:bigint-add-constant:no-overflow"));
+		    REQUIRE(StringUtil::Contains(event.ir, "tree=binary0:INTEGER(ref#0:INTEGER,const:INTEGER)"));
+		    REQUIRE(StringUtil::Contains(event.ir, "tree=binary0:INTEGER(ref#0:INTEGER,ref#1:INTEGER)"));
+		    REQUIRE(StringUtil::Contains(event.ir, "tree=binary0:BIGINT(ref#0:BIGINT,const:BIGINT)"));
+		    REQUIRE_FALSE(StringUtil::Contains(event.ir, ":checked"));
 		    REQUIRE_FALSE(StringUtil::Contains(event.ir, "overflow_check=true"));
 	    });
 
@@ -3499,7 +3500,7 @@ TEST_CASE("SLJIT native integer projection elides proven overflow checks", "[api
 	    [](const ExecutionRegionEvent &event) { RequireNativeGeneratedRuntimeWork(event); });
 }
 
-TEST_CASE("SLJIT native integer flat arithmetic handles SIMD-width tails", "[api][jit]") {
+TEST_CASE("SLJIT fused integer projections handle SIMD-width tails", "[api][jit]") {
 	JitTestDatabase test;
 	auto &con = test.con;
 	auto &manager = test.manager;
@@ -3553,11 +3554,12 @@ TEST_CASE("SLJIT native integer flat arithmetic handles SIMD-width tails", "[api
 	    },
 	    [](const ExecutionRegionEvent &event) {
 		    RequireGeneratedMachineCodeRegion(event);
-		    REQUIRE(StringUtil::Contains(event.ir, "native:integer-add-constant:no-overflow"));
-		    REQUIRE(StringUtil::Contains(event.ir, "native:integer-subtract-constant:no-overflow"));
-		    REQUIRE(StringUtil::Contains(event.ir, "native:integer-multiply-constant:no-overflow"));
-		    REQUIRE(StringUtil::Contains(event.ir, "native:bigint-add-constant:no-overflow"));
-		    REQUIRE(StringUtil::Contains(event.ir, "native:bigint-subtract-constant:no-overflow"));
+		    REQUIRE(StringUtil::Contains(event.ir, "tree=binary0:INTEGER(ref#0:INTEGER,const:INTEGER)"));
+		    REQUIRE(StringUtil::Contains(event.ir, "tree=binary1:INTEGER(const:INTEGER,ref#0:INTEGER)"));
+		    REQUIRE(StringUtil::Contains(event.ir, "tree=binary2:INTEGER(ref#0:INTEGER,const:INTEGER)"));
+		    REQUIRE(StringUtil::Contains(event.ir, "tree=binary0:BIGINT(ref#0:BIGINT,const:BIGINT)"));
+		    REQUIRE(StringUtil::Contains(event.ir, "tree=binary1:BIGINT(const:BIGINT,ref#0:BIGINT)"));
+		    REQUIRE_FALSE(StringUtil::Contains(event.ir, ":checked"));
 	    });
 
 	RequireJitEvent(

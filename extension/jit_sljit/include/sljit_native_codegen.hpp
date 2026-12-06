@@ -22,29 +22,9 @@ namespace duckdb {
 unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeNullCheck(SljitNativeNullCheckOp op,
                                                                 SljitNativeVectorFunction &function, string &error);
 unique_ptr<ExecutionRegionCodeHandle>
-BuildSljitNativeIntegerBinaryConstant(SljitNativeIntegerKind kind, SljitNativeIntegerBinaryOp op, bool constant_on_left,
-                                      const SljitIntegerOverflowChecks &checks, SljitNativeVectorFunction &function,
-                                      string &error);
-unique_ptr<ExecutionRegionCodeHandle>
-BuildSljitNativeFlatIntegerBinaryConstant(SljitNativeIntegerKind kind, SljitNativeIntegerBinaryOp op,
-                                          bool constant_on_left, SljitNativeVectorFunction &function, string &error);
-unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeIntegerBinaryReferences(SljitNativeIntegerKind kind,
-                                                                              SljitNativeIntegerBinaryOp op,
-                                                                              const SljitIntegerOverflowChecks &checks,
-                                                                              SljitNativeVectorFunction &function,
-                                                                              string &error);
-unique_ptr<ExecutionRegionCodeHandle>
 BuildSljitNativeDecimal128WideningMultiply(SljitNativeSignedIntegerWidth left_width,
                                            SljitNativeSignedIntegerWidth right_width,
                                            SljitNativeVectorFunction &function, string &error);
-unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFlatIntegerBinaryReferences(SljitNativeIntegerKind kind,
-                                                                                  SljitNativeIntegerBinaryOp op,
-                                                                                  SljitNativeVectorFunction &function,
-                                                                                  string &error);
-unique_ptr<ExecutionRegionCodeHandle>
-BuildSljitNativeFlatIntegerProjection(const vector<SljitNativeRegionExpressionPlan> &plans,
-                                      const vector<idx_t> &projection_indices, SljitNativeVectorFunction &function,
-                                      string &error);
 unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeDoubleBinaryConstant(SljitNativeDoubleBinaryOp op,
                                                                            SljitNativeDoubleSourceKind source_kind,
                                                                            bool constant_on_left, bool single_precision,
@@ -92,6 +72,12 @@ unique_ptr<ExecutionRegionCodeHandle>
 BuildSljitNativeStringCompress(idx_t target_size, SljitNativeVectorFunction &function, string &error);
 unique_ptr<ExecutionRegionCodeHandle>
 BuildSljitNativeStringDecompress(idx_t source_size, SljitNativeVectorFunction &function, string &error);
+//! One loop over a batch whose sources are flat and valid computing every root
+//! (SljitTypedExpressionTreeProjectionFuses) into result_data_array, in order; source_data_array holds the roots'
+//! sources
+unique_ptr<ExecutionRegionCodeHandle>
+BuildSljitNativeTypedExpressionTreeProjection(const vector<reference<const ExecutionExpressionIR>> &roots,
+                                              SljitNativeVectorFunction &function, string &error);
 unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeTypedExpressionTree(const ExecutionExpressionIR &root,
                                                                           SljitNativeIntegerKind result_kind,
                                                                           SljitNativeVectorFunction &function,
@@ -172,14 +158,6 @@ BuildSljitNativePreaggregatedPrimitiveUpdate(const vector<AggregatePrimitiveUpda
                                              const vector<idx_t> &state_offsets, bool initialize_states,
                                              SljitNativePreaggregatedPrimitiveUpdateFunction &function, string &error,
                                              bool address_selected = false, bool row_selected = false);
-unique_ptr<ExecutionRegionCodeHandle>
-BuildSljitNativeUngroupedSumInt64IntegerBinaryConstant(SljitNativeIntegerKind kind, SljitNativeIntegerBinaryOp op,
-                                                       bool constant_on_left, const SljitIntegerOverflowChecks &checks,
-                                                       SljitNativeAggregateUpdateFunction &function, string &error);
-unique_ptr<ExecutionRegionCodeHandle>
-BuildSljitNativeUngroupedSumInt64IntegerBinaryReferences(SljitNativeIntegerKind kind, SljitNativeIntegerBinaryOp op,
-                                                         const SljitIntegerOverflowChecks &checks,
-                                                         SljitNativeAggregateUpdateFunction &function, string &error);
 unique_ptr<ExecutionRegionCodeHandle>
 BuildSljitNativeUngroupedSumDoubleDoubleBinaryConstant(SljitNativeDoubleBinaryOp op,
                                                        SljitNativeDoubleSourceKind source_kind, bool constant_on_left,

@@ -85,7 +85,7 @@ private:
 class SljitNativeContinuation {
 public:
 	explicit SljitNativeContinuation(SljitExecutableNativeContinuation &plan_p)
-	    : plan(plan_p), ops(plan_p.source_ops), adapters(ops.size()) {
+	    : plan(plan_p), ops(plan_p.source_ops), adapters(ops.size()), projections(ops.size()) {
 		for (idx_t op_idx = 0; op_idx < ops.size(); op_idx++) {
 			auto &op = ops[op_idx];
 			adapters[op_idx].resize(op.Kind() == SljitNativeRegionOpKind::PROJECTION ? op.Projections().size() : 1);
@@ -154,6 +154,10 @@ public:
 		return adapters[op_idx][col_idx];
 	}
 
+	SljitProjectionAdapterScratch &ProjectionScratch(idx_t op_idx) {
+		return projections[op_idx];
+	}
+
 private:
 	//! The rows the filter selected, as DuckDB's scan hands a region source the rows its filters keep: a flat
 	//! fixed-width column holds just those rows, any other column keeps its entries under the selection
@@ -193,6 +197,7 @@ private:
 	SljitExecutableNativeContinuation &plan;
 	vector<SljitExecutableRegionOp> &ops;
 	vector<vector<SljitExpressionAdapterScratch>> adapters;
+	vector<SljitProjectionAdapterScratch> projections;
 	vector<unique_ptr<DataChunk>> outputs;
 	SelectionVector selection {STANDARD_VECTOR_SIZE};
 };

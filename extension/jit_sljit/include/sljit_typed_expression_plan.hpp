@@ -104,7 +104,8 @@ struct SljitTypedExpressionTreeFloatCompare {
 bool TryReadSljitTypedExpressionTreeFloatCompareConstant(const ExecutionExpressionIR &node,
                                                          SljitTypedExpressionTreeFloatCompare &compare);
 //! DATE + INTEGER, INTEGER + DATE or DATE - INTEGER: an infinite date stays itself, and DuckDB rejects a finite date
-//! whose result reaches infinity or leaves the 32-bit range
+//! whose result reaches infinity or leaves the 32-bit range. One without its check is a sum: only statistics that prove
+//! the date finite and the result in range remove the check (SljitElideStatsProvenChecks)
 bool SljitTypedExpressionTreeIsDateShift(const ExecutionExpressionIR &node);
 bool SljitTypedExpressionTreeIsSupported(const ExecutionExpressionIR &node);
 bool SljitTypedExpressionTreeValueCastSupported(const ExecutionExpressionIR &node);
@@ -124,6 +125,9 @@ bool SljitExpressionIRCannotThrow(const ExecutionExpressionIR &node);
 bool SljitTypedExpressionTreeIsFastGuardedValue(const ExecutionExpressionIR &node);
 //! A NULL in any source the node reads makes it NULL
 bool SljitTypedExpressionTreeIsNullStrict(const ExecutionExpressionIR &node);
+//! A projection one fused loop computes with others: valid sources give it a valid value and it raises no error, so
+//! computing the projections row by row stores and raises what DuckDB's projections one after another do
+bool SljitTypedExpressionTreeProjectionFuses(const ExecutionExpressionIR &root);
 //! Whether the expression can run on whatever bits its sources hold, such as the leftover value of a NULL row: it reads
 //! no string and neither divides nor checks for overflow, so it never faults or raises an error
 bool SljitTypedExpressionTreeEvaluatesAnyBits(const ExecutionExpressionIR &node);

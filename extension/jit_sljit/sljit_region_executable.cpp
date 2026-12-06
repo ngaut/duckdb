@@ -1,4 +1,5 @@
 #include "sljit_region_executable.hpp"
+#include "sljit_typed_expression_plan.hpp"
 
 #include "sljit_executable_aggregate_codegen.hpp"
 #include "sljit_dense_group_domain.hpp"
@@ -84,7 +85,7 @@ static bool BuildExecutableRegionOp(const SljitNativeRegionOpPlan &op, SljitExec
 			}
 			executable.Projections().push_back(std::move(executable_projection));
 		}
-		return SljitTryBuildFlatFusedProjections(executable, error);
+		return SljitTryBuildFusedProjection(executable, error);
 	default:
 		throw InternalException("Unknown SLJIT native region operator kind");
 	}
@@ -234,6 +235,26 @@ static bool SljitAggregateUpdateIndexesBoundedDomain(const SljitExecutableRegion
 	       SljitAggregateUpdateIsStringSetComplementarySum(op.AggregateUpdate());
 }
 
+//! A column, or an integer or date column plus or minus a constant (or a constant minus it): distinct values stay
+//! distinct
+static bool SljitTreePreservesDistinctness(const ExecutionExpressionIR &tree) {
+	if (tree.kind == ExecutionExpressionIRKind::REFERENCE) {
+		return true;
+	}
+	if (tree.kind != ExecutionExpressionIRKind::BINARY || !tree.left || !tree.right ||
+	    (tree.binary_op != ExecutionExpressionBinaryOp::ADD &&
+	     tree.binary_op != ExecutionExpressionBinaryOp::SUBTRACT) ||
+	    (!SljitTypedExpressionTreeIs(tree, SljitTypedValueClass::INTEGER) &&
+	     !SljitTypedExpressionTreeIsDateShift(tree))) {
+		return false;
+	}
+	auto column_and_constant = [](const ExecutionExpressionIR &column, const ExecutionExpressionIR &constant) {
+		return column.kind == ExecutionExpressionIRKind::REFERENCE &&
+		       constant.kind == ExecutionExpressionIRKind::CONSTANT && !constant.constant.IsNull();
+	};
+	return column_and_constant(*tree.left, *tree.right) || column_and_constant(*tree.right, *tree.left);
+}
+
 //! Whether a projection keeps distinct inputs distinct, so its input has the group runs its output has
 static bool SljitProjectionPreservesDistinctness(const SljitNativeRegionExpressionPlan &plan) {
 	switch (plan.kind) {
@@ -247,11 +268,8 @@ static bool SljitProjectionPreservesDistinctness(const SljitNativeRegionExpressi
 	case SljitNativeRegionExpressionKind::STRING_COMPRESS:
 	case SljitNativeRegionExpressionKind::STRING_DECOMPRESS:
 		return true;
-	case SljitNativeRegionExpressionKind::INTEGER_BINARY_CONSTANT:
-		return plan.binary_op == SljitNativeIntegerBinaryOp::ADD ||
-		       plan.binary_op == SljitNativeIntegerBinaryOp::SUBTRACT;
 	case SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE:
-		return plan.expression_tree && plan.expression_tree->kind == ExecutionExpressionIRKind::REFERENCE;
+		return plan.expression_tree && SljitTreePreservesDistinctness(*plan.expression_tree);
 	default:
 		return false;
 	}

@@ -146,32 +146,6 @@ static bool TryReadNativeRegionExpressionKind(const ExecutionExpressionIR &root,
 		return true;
 	}
 
-	SljitNativeIntegerBinaryOp binary_op;
-	SljitNativeIntegerKind integer_kind;
-	int64_t constant;
-	if (TryReadNativeIntegerBinaryReferences(root, binary_op, integer_kind, source_index, right_source_index)) {
-		expr.kind = SljitNativeRegionExpressionKind::INTEGER_BINARY_REFERENCES;
-		expr.integer_kind = integer_kind;
-		expr.return_type = root.return_type;
-		expr.source_index = source_index;
-		expr.right_source_index = right_source_index;
-		expr.binary_op = binary_op;
-		expr.check_arithmetic_overflow = root.arithmetic_overflow_check;
-		AttachSljitNativeExpressionTree(root, expr);
-		return true;
-	}
-	if (TryReadNativeIntegerBinaryConstant(root, binary_op, integer_kind, source_index, constant, constant_on_left)) {
-		expr.kind = SljitNativeRegionExpressionKind::INTEGER_BINARY_CONSTANT;
-		expr.integer_kind = integer_kind;
-		expr.return_type = root.return_type;
-		expr.source_index = source_index;
-		expr.constant = constant;
-		expr.constant_on_left = constant_on_left;
-		expr.binary_op = binary_op;
-		expr.check_arithmetic_overflow = root.arithmetic_overflow_check;
-		AttachSljitNativeExpressionTree(root, expr);
-		return true;
-	}
 	return TryBuildSljitNativeTypedExpressionTreePlan(root, expr);
 }
 

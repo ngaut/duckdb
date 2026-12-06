@@ -1064,6 +1064,50 @@ void EmitSljitTypedExpressionTreeSimdValueLoop(struct sljit_compiler *compiler, 
 	EmitSljitSimdLaneLoopLatch(compiler, loop, plan.lanes);
 }
 
+void EmitSljitTypedExpressionTreeSimdProjectionLoop(struct sljit_compiler *compiler,
+                                                    const vector<SljitTypedExpressionTreeSimdProjection> &values,
+                                                    sljit_s32 rows,
+                                                    const vector<SljitTypedExpressionTreeLoopHoist> *hoists) {
+	D_ASSERT(!values.empty());
+	SljitSimdEmitContext ctx;
+	ctx.simd_type = SljitSimdTypeForScale(values[0].scale);
+	ctx.scale = values[0].scale;
+	if (hoists) {
+		for (auto &hoist : *hoists) {
+			if (hoist.source_index != DConstants::INVALID_INDEX && hoist.location.operand_w == 0 &&
+			    !(hoist.location.operand & SLJIT_MEM)) {
+				ctx.source_data_reg[hoist.source_index] = hoist.location.operand;
+			}
+		}
+	}
+	for (auto &value : values) {
+		EmitSljitSimdBroadcastValueConstants(compiler, *value.root, ctx, value.scale);
+	}
+	auto loop = EmitSljitSimdLaneLoopEntry(compiler, rows);
+	for (auto &value : values) {
+		const sljit_s32 lanes = value.scale == 2 ? 4 : 2;
+		auto base = value.result_operand;
+		if (base & SLJIT_MEM) {
+			sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R2, 0, base, value.result_operand_w);
+			base = SLJIT_R2;
+		}
+		for (sljit_s32 row_offset = 0; row_offset < rows; row_offset += lanes) {
+			auto packed = EmitSljitSimdValueExpr(compiler, *value.root, ctx, value.scale, row_offset);
+			if (row_offset == 0) {
+				sljit_emit_simd_mov(compiler, SljitSimdTypeForScale(value.scale) | SLJIT_SIMD_STORE,
+				                    SLJIT_VR(packed.reg), SLJIT_MEM2(base, SLJIT_S1), value.scale);
+			} else {
+				sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R1, 0, SLJIT_S1, 0, SLJIT_IMM, row_offset);
+				sljit_emit_simd_mov(compiler, SljitSimdTypeForScale(value.scale) | SLJIT_SIMD_STORE,
+				                    SLJIT_VR(packed.reg), SLJIT_MEM2(base, SLJIT_R1), value.scale);
+			}
+			FreeSimdValue(ctx, packed);
+		}
+	}
+	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_S1, 0, SLJIT_S1, 0, SLJIT_IMM, rows);
+	EmitSljitSimdLaneLoopLatch(compiler, loop, rows);
+}
+
 void EmitSljitTypedExpressionTreeSimdSelectLoop(struct sljit_compiler *compiler, const ExecutionExpressionIR &root,
                                                 const SljitTypedExpressionTreeSimdPlan &plan, sljit_sw mask_offset,
                                                 const vector<idx_t> *validity_refs) {

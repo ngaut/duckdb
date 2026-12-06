@@ -63,13 +63,9 @@ set(JIT_SLJIT_EXTENSION_FILES
     sljit_native_double_plan.cpp
     sljit_native_double_codegen.cpp
     sljit_native_flat_double_codegen.cpp
-    sljit_native_flat_integer_codegen.cpp
-    sljit_native_flat_integer_projection_codegen.cpp
-    sljit_native_flat_integer_projection_helpers.cpp
-    sljit_native_flat_projection_codegen.cpp
     sljit_native_predicate_codegen.cpp
     sljit_native_int128_plan.cpp
-    sljit_native_integer_binary_codegen.cpp
+    sljit_native_decimal128_multiply_codegen.cpp
     sljit_native_integer_plan.cpp
     sljit_native_integer_set_plan.cpp
     sljit_native_integer_scalar_codegen.cpp
@@ -135,6 +131,7 @@ set(JIT_SLJIT_EXTENSION_FILES
     sljit_typed_expression_plan.cpp
     sljit_typed_expression_utility_codegen.cpp
     sljit_typed_expression_vector_codegen.cpp
+    sljit_typed_expression_projection_codegen.cpp
     sljit_region.cpp)
 
 build_static_extension(jit_sljit ${JIT_SLJIT_EXTENSION_FILES})

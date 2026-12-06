@@ -15,101 +15,62 @@
 
 namespace duckdb {
 
-static bool HasDirectProjectionSourceRef(const SljitDirectProjectionPlan &direct_plan, idx_t source_index) {
-	for (auto &source : direct_plan.sources) {
-		if (source.input_index == source_index) {
-			return true;
-		}
-	}
-	return false;
-}
-
+//! Points the fused loop at its sources over the slice, which it reads as flat and valid: false when one is not, and
+//! the projections then run one at a time
 template <class PROJECTION_SCRATCH>
-static bool TryPrepareFlatFusedFixedProjectionSources(SljitExecutableRegionOp &op, DataChunk &input,
-                                                      idx_t source_offset, idx_t count,
-                                                      optional_ptr<SljitFixedDirectProjectionSourceCache> source_cache,
-                                                      PROJECTION_SCRATCH &adapter_scratch) {
-	if (op.FlatFusedProjectionPlans().empty() ||
-	    op.FlatFusedProjectionPlans().size() != op.FlatFusedProjections().size()) {
+static bool TryPrepareFusedProjectionSources(SljitExecutableRegionOp &op, DataChunk &input, idx_t source_offset,
+                                             idx_t count,
+                                             optional_ptr<SljitFixedDirectProjectionSourceCache> source_cache,
+                                             PROJECTION_SCRATCH &adapter_scratch) {
+	auto &fused_plan = op.FusedProjectionPlan();
+	if (fused_plan.projection_indices.empty() || !op.FusedProjection().Function()) {
 		return false;
 	}
 	adapter_scratch.Prepare(op.Projections().size(), true);
-	for (idx_t plan_idx = 0; plan_idx < op.FlatFusedProjectionPlans().size(); plan_idx++) {
-		if (!op.FlatFusedProjections()[plan_idx].Function()) {
+	adapter_scratch.sources.Resize(fused_plan.input_sources.size());
+	for (idx_t source_idx = 0; source_idx < fused_plan.input_sources.size(); source_idx++) {
+		const auto input_index = fused_plan.input_sources[source_idx];
+		UnifiedVectorFormat local_source_format;
+		UnifiedVectorFormat *source_format;
+		if (!PrepareFixedDirectProjectionSource(input, input_index, source_offset, count, source_cache,
+		                                        local_source_format, source_format)) {
 			return false;
 		}
-		auto &direct_plan = op.FlatFusedProjectionPlans()[plan_idx];
-		if (direct_plan.sources.empty()) {
+		adapter_scratch.sources.SetData(
+		    source_idx, OffsetFixedSizeData(source_format->data, input.data[input_index].GetType(), source_offset));
+	}
+	for (auto projection_idx : fused_plan.projection_indices) {
+		adapter_scratch.fused[projection_idx] = 1;
+	}
+	return true;
+}
+
+static bool SljitFusedProjectionTargetsAreBound(SljitExecutableRegionOp &op, DirectAppendSlice &slice) {
+	if (slice.targets.size() != op.Projections().size()) {
+		return false;
+	}
+	for (auto projection_idx : op.FusedProjectionPlan().projection_indices) {
+		if (projection_idx >= slice.targets.size() || !slice.targets[projection_idx]) {
 			return false;
-		}
-		for (auto &source : direct_plan.sources) {
-			if (source.projection_index >= op.Projections().size()) {
-				throw InternalException("SLJIT fixed fused direct projection source is out of range");
-			}
-			auto &plan = op.Projections()[source.projection_index].plan;
-			UnifiedVectorFormat local_source_format;
-			UnifiedVectorFormat *source_format;
-			if (!PrepareFixedDirectProjectionSource(input, source.input_index, source_offset, count, source_cache,
-			                                        local_source_format, source_format)) {
-				return false;
-			}
-			auto source_data = NativeIntegerSourceData(*source_format, plan.integer_kind);
-			auto source_pointer =
-			    OffsetFixedSizeData(source_data, input.data[source.input_index].GetType(), source_offset);
-			adapter_scratch.SetSourceData(source.projection_index, source.right_source, source_pointer);
-		}
-		for (auto projection_idx : direct_plan.projection_indices) {
-			auto &expr = op.Projections()[projection_idx];
-			auto &plan = expr.plan;
-			if (plan.kind != SljitNativeRegionExpressionKind::INTEGER_BINARY_CONSTANT &&
-			    plan.kind != SljitNativeRegionExpressionKind::INTEGER_BINARY_REFERENCES) {
-				return false;
-			}
-			if (!HasDirectProjectionSourceRef(direct_plan, plan.source_index)) {
-				return false;
-			}
-			if (plan.kind == SljitNativeRegionExpressionKind::INTEGER_BINARY_REFERENCES &&
-			    !HasDirectProjectionSourceRef(direct_plan, plan.right_source_index)) {
-				return false;
-			}
-			adapter_scratch.integer_constants[projection_idx] = plan.constant;
-			adapter_scratch.fused[projection_idx] = 1;
 		}
 	}
 	return true;
 }
 
+//! Runs the fused loop over the rows of the prepared sources into the result pointers, the i-th fused projection's at
+//! result_data[i]
 template <class PROJECTION_SCRATCH>
-static void BindFlatFusedFixedProjectionTargets(SljitExecutableRegionOp &op, DirectAppendSlice &slice,
-                                                PROJECTION_SCRATCH &adapter_scratch) {
-	if (slice.targets.size() != op.Projections().size()) {
-		throw InternalException("SLJIT fixed fused direct projection target count mismatch");
-	}
-	for (auto &direct_plan : op.FlatFusedProjectionPlans()) {
-		for (auto projection_idx : direct_plan.projection_indices) {
-			auto target = slice.targets[projection_idx];
-			if (!target) {
-				throw InternalException("SLJIT fixed fused direct projection target pointer is null");
-			}
-			adapter_scratch.result_data[projection_idx] = target;
-		}
-	}
-}
-
-template <class PROJECTION_SCRATCH>
-static void RunFlatFusedFixedProjection(ExecutionRegionRuntime &runtime, SljitExecutableRegionOp &op, idx_t count,
-                                        PROJECTION_SCRATCH &adapter_scratch) {
+static void RunFusedProjection(ExecutionRegionRuntime &runtime, SljitExecutableRegionOp &op, idx_t count,
+                               PROJECTION_SCRATCH &adapter_scratch) {
 	SljitNativeVectorInput native_input;
-	native_input.source_data_array = adapter_scratch.SourceDataArray();
-	native_input.right_source_data_array = adapter_scratch.RightSourceDataArray();
+	native_input.source_data_array = adapter_scratch.sources.DataArray();
 	native_input.result_data_array = adapter_scratch.result_data.data();
-	native_input.constants = adapter_scratch.integer_constants.data();
 	native_input.count = count;
 	native_input.has_error = false;
-	for (auto &projection : op.FlatFusedProjections()) {
-		native_input.error = nullptr;
-		SljitExecuteNativeFunction(projection.Function(), native_input);
-		RecordSljitRegionGeneratedWork(runtime, SljitNativeRegionOpKind::PROJECTION, count);
+	SljitExecuteNativeFunction(op.FusedProjection().Function(), native_input);
+	RecordSljitRegionGeneratedWork(runtime, SljitNativeRegionOpKind::PROJECTION, count);
+	if (runtime.TraceRuntime()) {
+		runtime.RecordJitRuntimePath("projection.fused_loop", count);
 	}
 }
 

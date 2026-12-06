@@ -28,8 +28,6 @@ enum class SljitNativeRegionOpKind : uint8_t {
 enum class SljitNativeRegionExpressionKind : uint8_t {
 	REFERENCE,
 	CONSTANT,
-	INTEGER_BINARY_CONSTANT,
-	INTEGER_BINARY_REFERENCES,
 	DOUBLE_BINARY_CONSTANT,
 	DOUBLE_BINARY_REFERENCES,
 	INTEGER_COMPARE_CONSTANT,
@@ -84,8 +82,6 @@ struct SljitNativeRegionExpressionPlan {
 	idx_t right_source_index = 0;
 	int64_t constant = 0;
 	bool constant_on_left = false;
-	bool check_arithmetic_overflow = true;
-	SljitNativeIntegerBinaryOp binary_op = SljitNativeIntegerBinaryOp::ADD;
 	SljitNativeDoubleBinaryOp double_binary_op = SljitNativeDoubleBinaryOp::DIVIDE;
 	SljitNativeDoubleSourceKind double_source_kind = SljitNativeDoubleSourceKind::DOUBLE;
 	SljitNativeDoubleSourceKind double_right_source_kind = SljitNativeDoubleSourceKind::DOUBLE;
@@ -135,11 +131,6 @@ struct SljitNativeRegionExpressionPlan {
 	string ir;
 
 	SljitNativeRegionExpressionPlan Copy(bool copy_auxiliary_expression_tree = true, bool copy_ir = true) const;
-	SljitIntegerOverflowChecks OverflowChecks() const {
-		SljitIntegerOverflowChecks checks;
-		checks.overflow = check_arithmetic_overflow;
-		return checks;
-	}
 	//! INTEGER_CAST: every value fits the target, because the cast widens or the planner proved each of its casts
 	//! keeps every value
 	bool IntegerCastCannotFail() const {

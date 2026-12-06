@@ -203,20 +203,6 @@ static bool TryReadNativeIntegerConstant(const ExecutionExpressionIR &constant, 
 	return ReadNativeIntegerValue(constant.constant, kind, constant_value);
 }
 
-static bool TryReadNativeIntegerReferenceConstant(const ExecutionExpressionIR &candidate,
-                                                  const ExecutionExpressionIR &constant, SljitNativeIntegerKind &kind,
-                                                  idx_t &source_index, int64_t &constant_value) {
-	if (candidate.kind != ExecutionExpressionIRKind::REFERENCE || !TryGetNativeIntegerKind(candidate, kind)) {
-		return false;
-	}
-	bool constant_is_null;
-	if (!TryReadNativeIntegerConstant(constant, kind, constant_value, constant_is_null) || constant_is_null) {
-		return false;
-	}
-	source_index = candidate.ref_index;
-	return true;
-}
-
 static bool TryReadNativeComparableReferenceConstant(const ExecutionExpressionIR &candidate,
                                                      const ExecutionExpressionIR &constant,
                                                      SljitNativeIntegerKind &kind, idx_t &source_index,
@@ -244,22 +230,6 @@ static bool TryReadNativeComparableReferenceMaybeNullConstant(const ExecutionExp
 	}
 	source_index = candidate.ref_index;
 	return true;
-}
-
-static bool TryGetNativeIntegerBinaryOp(ExecutionExpressionBinaryOp op, SljitNativeIntegerBinaryOp &native_op) {
-	switch (op) {
-	case ExecutionExpressionBinaryOp::ADD:
-		native_op = SljitNativeIntegerBinaryOp::ADD;
-		return true;
-	case ExecutionExpressionBinaryOp::SUBTRACT:
-		native_op = SljitNativeIntegerBinaryOp::SUBTRACT;
-		return true;
-	case ExecutionExpressionBinaryOp::MULTIPLY:
-		native_op = SljitNativeIntegerBinaryOp::MULTIPLY;
-		return true;
-	default:
-		return false;
-	}
 }
 
 } // namespace duckdb

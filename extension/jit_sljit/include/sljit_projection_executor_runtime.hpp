@@ -31,7 +31,27 @@ static void SljitExecuteProjection(ExecutionRegionRuntime &runtime, SCRATCH &scr
 		RecordSljitRegionBackendWork(runtime, count);
 		return;
 	}
+	// the fused loop writes its projections' output vectors at once over a batch whose sources are flat and valid
+	auto &projection_scratch = scratch.ProjectionScratch(op_idx);
+	auto &fused_indices = op.FusedProjectionPlan().projection_indices;
+	const bool fused =
+	    !execute_sel && TryPrepareFusedProjectionSources(op, input, 0, count, nullptr, projection_scratch);
+	if (fused) {
+		for (idx_t fused_idx = 0; fused_idx < fused_indices.size(); fused_idx++) {
+			auto &result = output.data[fused_indices[fused_idx]];
+			result.SetVectorType(VectorType::FLAT_VECTOR);
+			FlatVector::ValidityMutable(result).Reset(count);
+			projection_scratch.result_data[fused_idx] = FlatVector::GetDataMutable(result);
+		}
+		RunFusedProjection(runtime, op, count, projection_scratch);
+		for (auto projection_idx : fused_indices) {
+			FlatVector::SetSize(output.data[projection_idx], count_t(count));
+		}
+	}
 	for (idx_t col_idx = 0; col_idx < op.Projections().size(); col_idx++) {
+		if (fused && projection_scratch.fused[col_idx]) {
+			continue;
+		}
 		SljitExecuteProjectionExpression(op.Projections()[col_idx], input, output.data[col_idx], execute_sel, count,
 		                                 scratch.ExpressionAdapterScratch(op_idx, col_idx), &runtime);
 	}
@@ -165,9 +185,9 @@ static bool SljitTryDirectMaterializeFixedProjectionToBatch(
 			throw InternalException(shape_changed_message);
 		}
 	};
-	if (TryPrepareFlatFusedFixedProjectionSources(projection_op, input, slice.source_offset, slice.count,
-	                                              source_cache_ptr, projection_scratch) &&
-	    SljitFlatFusedFixedProjectionTargetsAreBound(projection_op, slice)) {
+	if (TryPrepareFusedProjectionSources(projection_op, input, slice.source_offset, slice.count, source_cache_ptr,
+	                                     projection_scratch) &&
+	    SljitFusedProjectionTargetsAreBound(projection_op, slice)) {
 		vector<uint8_t> post_fused_skip;
 		SljitBuildPostFusedProjectionSkip(skip_projection, projection_scratch.fused, post_fused_skip);
 		auto post_fused_skip_ptr = optional_ptr<vector<uint8_t>>(&post_fused_skip);
@@ -175,10 +195,13 @@ static bool SljitTryDirectMaterializeFixedProjectionToBatch(
 			materialize_with_expression_runtime();
 			return true;
 		}
-		BindFlatFusedFixedProjectionTargets(projection_op, slice, projection_scratch);
-		RunFlatFusedFixedProjection(runtime, projection_op, slice.count, projection_scratch);
-		materialize_direct_fixed_projection(
-		    post_fused_skip_ptr, "SLJIT fixed fused direct batch projection source shape changed after preflight");
+		auto &fused_indices = projection_op.FusedProjectionPlan().projection_indices;
+		for (idx_t fused_idx = 0; fused_idx < fused_indices.size(); fused_idx++) {
+			projection_scratch.result_data[fused_idx] = slice.targets[fused_indices[fused_idx]];
+		}
+		RunFusedProjection(runtime, projection_op, slice.count, projection_scratch);
+		materialize_direct_fixed_projection(post_fused_skip_ptr,
+		                                    "SLJIT fused direct batch projection source shape changed after preflight");
 	} else {
 		auto skip_projection_ptr = optional_ptr<vector<uint8_t>>(&skip_projection);
 		if (!can_materialize_direct_fixed_projection(skip_projection_ptr)) {

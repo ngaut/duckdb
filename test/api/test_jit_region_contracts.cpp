@@ -167,7 +167,7 @@ TEST_CASE("JIT join aggregate inputs own their schema and bound access", "[api][
 	SljitExecutableRegionOp projection;
 	projection.SetKind(SljitNativeRegionOpKind::PROJECTION);
 	projection.output_types = {LogicalType::BIGINT, LogicalType::VARCHAR, LogicalType::INTEGER, LogicalType::BIGINT,
-	                           LogicalType::BIGINT};
+	                           LogicalType::DOUBLE};
 	projection.Projections().resize(5);
 	for (idx_t idx = 0; idx < 5; idx++) {
 		auto &plan = projection.Projections()[idx].plan;
@@ -187,7 +187,7 @@ TEST_CASE("JIT join aggregate inputs own their schema and bound access", "[api][
 	BindSljitCastErrorSlots(cast.cast_chain, errors);
 	projection.Projections()[3].plan.source_index = 2;
 	auto &mixed = projection.Projections()[4].plan;
-	mixed.kind = SljitNativeRegionExpressionKind::INTEGER_BINARY_REFERENCES;
+	mixed.kind = SljitNativeRegionExpressionKind::DOUBLE_BINARY_REFERENCES;
 	mixed.source_index = 0;
 	mixed.right_source_index = 2;
 
@@ -259,7 +259,7 @@ TEST_CASE("JIT join aggregate inputs own their schema and bound access", "[api][
 	unsupported_mixed.BorrowProjection(projection);
 	SljitJoinProjectionAggregateInputSource mixed_source;
 	mixed_source.projection_idx = 4;
-	mixed_source.type = LogicalType::BIGINT;
+	mixed_source.type = LogicalType::DOUBLE;
 	unsupported_mixed.input_sources.push_back(std::move(mixed_source));
 	binding.layout_kind = ExecutionHashJoinProbeLayoutKind::PERFECT_HASH_TABLE;
 	REQUIRE_FALSE(SljitTryBindJoinProjectionAggregateInputs(binding, input_types, unsupported_mixed, prepared));

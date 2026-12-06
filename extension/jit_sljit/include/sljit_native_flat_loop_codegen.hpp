@@ -42,28 +42,6 @@ EmitSljitFlatRemainingScalarLoop(struct sljit_compiler *compiler, sljit_s32 coun
 	return {scalar_loop, done_label};
 }
 
-template <class EMIT_ROW, class EMIT_ADVANCE>
-static inline sljit_label *EmitSljitFlatUnrolledScalarLoop(struct sljit_compiler *compiler, sljit_s32 count_reg,
-                                                           sljit_sw data_width, sljit_sw unroll_count,
-                                                           EMIT_ROW &&emit_row, EMIT_ADVANCE &&emit_advance) {
-	D_ASSERT(unroll_count > 1);
-
-	auto unrolled_loop = sljit_emit_label(compiler);
-	auto tail = sljit_emit_cmp(compiler, SLJIT_LESS, count_reg, 0, SLJIT_IMM, unroll_count);
-	for (sljit_sw row = 0; row < unroll_count; row++) {
-		emit_row(row * data_width);
-	}
-	emit_advance(data_width * unroll_count);
-	sljit_emit_op2(compiler, SLJIT_SUB, count_reg, 0, count_reg, 0, SLJIT_IMM, unroll_count);
-	auto repeat = sljit_emit_jump(compiler, SLJIT_JUMP);
-	sljit_set_label(repeat, unrolled_loop);
-
-	auto scalar_labels = EmitSljitFlatRemainingScalarLoop(
-	    compiler, count_reg, data_width, [&]() { emit_row(0); }, emit_advance);
-	sljit_set_label(tail, scalar_labels.loop);
-	return scalar_labels.done;
-}
-
 template <class EMIT_VECTOR_ROW, class EMIT_SCALAR_ROW, class EMIT_ADVANCE>
 static inline sljit_label *
 EmitSljitFlatSimdThenScalarTailLoop(struct sljit_compiler *compiler, sljit_s32 count_reg, sljit_sw simd_lanes,

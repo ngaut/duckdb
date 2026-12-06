@@ -27,13 +27,11 @@ struct SljitPerfectHashDictionaryGroupCache {
 struct SljitAggregatePayloadAdapterScratch {
 	void PrepareUngrouped(idx_t payload_count) {
 		payload_sources.Resize(payload_count);
-		right_payload_sources.Resize(payload_count);
 		aggregate_int64_values.assign(payload_count, nullptr);
 		aggregate_hugeint_values.assign(payload_count, nullptr);
 		aggregate_double_values.assign(payload_count, nullptr);
 		aggregate_state_is_sets.assign(payload_count, nullptr);
 		aggregate_row_counts.assign(payload_count, nullptr);
-		constants.assign(payload_count, 0);
 	}
 
 	void PrepareExpressionSources(idx_t source_count) {
@@ -91,7 +89,6 @@ struct SljitAggregatePayloadAdapterScratch {
 	}
 
 	SljitSourceVectorScratch payload_sources;
-	SljitSourceVectorScratch right_payload_sources;
 	SljitSourceVectorScratch group_sources;
 	vector<SljitPerfectHashDictionaryGroupCache> perfect_hash_dictionary_group_caches;
 	vector<SljitPerfectHashDictionaryGroupRuntime> perfect_hash_dictionary_groups;
@@ -108,7 +105,6 @@ struct SljitAggregatePayloadAdapterScratch {
 	vector<double *> aggregate_double_values;
 	vector<bool *> aggregate_state_is_sets;
 	vector<idx_t *> aggregate_row_counts;
-	vector<int64_t> constants;
 	//! per string comparison of a filtered kernel, its dictionary's results and the pointer the kernel reads
 	vector<vector<uint8_t>> string_match_storage;
 	vector<const uint8_t *> string_matches;
@@ -119,9 +115,7 @@ struct SljitAggregatePayloadAdapterScratch {
 struct SljitProjectionAdapterScratch {
 	void Prepare(idx_t projection_count, bool track_fused) {
 		sources.Resize(projection_count);
-		right_sources.Resize(projection_count);
 		result_data.assign(projection_count, nullptr);
-		integer_constants.assign(projection_count, 0);
 		if (track_fused) {
 			fused.assign(projection_count, 0);
 		} else {
@@ -129,26 +123,8 @@ struct SljitProjectionAdapterScratch {
 		}
 	}
 
-	void SetSourceData(idx_t projection_idx, bool right_source, const_data_ptr_t source_data) {
-		if (right_source) {
-			right_sources.SetData(projection_idx, source_data);
-		} else {
-			sources.SetData(projection_idx, source_data);
-		}
-	}
-
-	const_data_ptr_t *SourceDataArray() {
-		return sources.DataArray();
-	}
-
-	const_data_ptr_t *RightSourceDataArray() {
-		return right_sources.DataArray();
-	}
-
 	SljitSourceVectorScratch sources;
-	SljitSourceVectorScratch right_sources;
 	vector<data_ptr_t> result_data;
-	vector<int64_t> integer_constants;
 	vector<uint8_t> fused;
 };
 

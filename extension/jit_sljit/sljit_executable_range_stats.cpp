@@ -289,7 +289,9 @@ static void SljitElideStatsProvenTreeChecks(ExecutionExpressionIR &node, const v
 	if (SljitTreeArithmeticCheckedRange(node, bounds) &&
 	    SljitExecutableExpressionTreeRange(node, min_values, max_values, range) && range.min >= bounds.min &&
 	    range.max <= bounds.max) {
+		// an unchecked sum, difference or product raises nothing, as the expression IR derives for one
 		node.arithmetic_overflow_check = false;
+		node.exception_behavior = ExecutionExpressionExceptionKind::NONE;
 	}
 }
 
@@ -323,11 +325,6 @@ void SljitElideStatsProvenChecks(SljitNativeRegionExpressionPlan &expr, const ve
 	vector<Value> max_values;
 	SljitExpressionPlanSourceRanges(expr, input_min_values, input_max_values, min_values, max_values);
 	SljitElideStatsProvenTreeChecks(*expr.expression_tree, min_values, max_values);
-	// a scalar integer sum, difference or product carries its tree: it checks as the tree does
-	if (expr.kind == SljitNativeRegionExpressionKind::INTEGER_BINARY_CONSTANT ||
-	    expr.kind == SljitNativeRegionExpressionKind::INTEGER_BINARY_REFERENCES) {
-		expr.check_arithmetic_overflow = expr.expression_tree->arithmetic_overflow_check;
-	}
 }
 
 void SljitUpdateExecutableCurrentRanges(const SljitNativeRegionOpPlan &op, vector<Value> &current_min_values,

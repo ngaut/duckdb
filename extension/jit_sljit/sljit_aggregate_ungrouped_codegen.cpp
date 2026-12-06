@@ -24,9 +24,7 @@ static bool SljitFusedUngroupedPrimitiveAggregatePayloadSupported(const SljitNat
 		return payload.kind == SljitNativeRegionExpressionKind::REFERENCE;
 	}
 	return descriptor.primitive_kind == AggregatePrimitiveUpdateKind::SUM_INT64 && descriptor.IsMachineWord() &&
-	       (payload.kind == SljitNativeRegionExpressionKind::REFERENCE ||
-	        payload.kind == SljitNativeRegionExpressionKind::INTEGER_BINARY_CONSTANT ||
-	        payload.kind == SljitNativeRegionExpressionKind::INTEGER_BINARY_REFERENCES);
+	       payload.kind == SljitNativeRegionExpressionKind::REFERENCE;
 }
 
 static unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeUngroupedSingleFusedPrimitiveAggregateUpdate(
@@ -39,13 +37,6 @@ static unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeUngroupedSingleFuse
 	switch (payload.kind) {
 	case SljitNativeRegionExpressionKind::REFERENCE:
 		return BuildSljitNativeUngroupedSumInt64Reference(payload.integer_kind, function, error);
-	case SljitNativeRegionExpressionKind::INTEGER_BINARY_CONSTANT:
-		return BuildSljitNativeUngroupedSumInt64IntegerBinaryConstant(payload.integer_kind, payload.binary_op,
-		                                                              payload.constant_on_left,
-		                                                              payload.OverflowChecks(), function, error);
-	case SljitNativeRegionExpressionKind::INTEGER_BINARY_REFERENCES:
-		return BuildSljitNativeUngroupedSumInt64IntegerBinaryReferences(payload.integer_kind, payload.binary_op,
-		                                                                payload.OverflowChecks(), function, error);
 	default:
 		error = "unsupported fused aggregate payload shape";
 		return nullptr;
@@ -115,7 +106,6 @@ BuildSljitNativeUngroupedFusedPrimitiveAggregateUpdate(const vector<SljitNativeR
 		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), saw_value_offsets[payload_idx], SLJIT_IMM, 0);
 	}
 
-	vector<SljitArithmeticOverflowSite> overflows;
 	vector<sljit_jump *> done;
 	auto loop = EmitSljitRowLoopHead(compiler, done);
 	EmitLoadFusedAggregateExecuteIndex(compiler);
@@ -130,12 +120,6 @@ BuildSljitNativeUngroupedFusedPrimitiveAggregateUpdate(const vector<SljitNativeR
 		                                  SLJIT_R1, true);
 		invalid_jumps.push_back(EmitFusedAggregateJumpIfValidityNull(
 		    compiler, offsetof(SljitNativeVectorInput, source_validity_array), payload_idx, SLJIT_R1));
-		if (payload.kind == SljitNativeRegionExpressionKind::INTEGER_BINARY_REFERENCES) {
-			EmitLoadFusedAggregateSourceIndex(compiler, offsetof(SljitNativeVectorInput, right_source_sel_array),
-			                                  payload_idx, SLJIT_S4);
-			invalid_jumps.push_back(EmitFusedAggregateJumpIfValidityNull(
-			    compiler, offsetof(SljitNativeVectorInput, right_source_validity_array), payload_idx, SLJIT_S4));
-		}
 		if (descriptors[payload_idx].primitive_kind == AggregatePrimitiveUpdateKind::SUM_HUGEINT) {
 			EmitLoadFusedAggregateHugeintData(compiler, offsetof(SljitNativeVectorInput, source_data_array),
 			                                  payload_idx, SLJIT_R1, SLJIT_R2, SLJIT_R3);
@@ -156,27 +140,8 @@ BuildSljitNativeUngroupedFusedPrimitiveAggregateUpdate(const vector<SljitNativeR
 		}
 		EmitLoadFusedAggregateIntegerData(compiler, offsetof(SljitNativeVectorInput, source_data_array), payload_idx,
 		                                  payload.integer_kind, SLJIT_R1, SLJIT_R2);
-		// a binary payload's result lands in R4, so both operands stay in R2/R3 for the overflow stub
-		auto value_reg = SLJIT_R2;
-		if (payload.kind == SljitNativeRegionExpressionKind::INTEGER_BINARY_CONSTANT) {
-			sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
-			               offsetof(SljitNativeVectorInput, constants));
-			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R3, 0, SLJIT_MEM1(SLJIT_R0),
-			               NumericCast<sljit_sw>(payload_idx * sizeof(int64_t)));
-			EmitSljitCheckedIntegerBinaryOp(compiler, payload.integer_kind, payload.binary_op, SLJIT_R4,
-			                                payload.constant_on_left ? SLJIT_R3 : SLJIT_R2,
-			                                payload.constant_on_left ? SLJIT_R2 : SLJIT_R3, payload.OverflowChecks(),
-			                                overflows);
-			value_reg = SLJIT_R4;
-		} else if (payload.kind == SljitNativeRegionExpressionKind::INTEGER_BINARY_REFERENCES) {
-			EmitLoadFusedAggregateIntegerData(compiler, offsetof(SljitNativeVectorInput, right_source_data_array),
-			                                  payload_idx, payload.integer_kind, SLJIT_S4, SLJIT_R3);
-			EmitSljitCheckedIntegerBinaryOp(compiler, payload.integer_kind, payload.binary_op, SLJIT_R4, SLJIT_R2,
-			                                SLJIT_R3, payload.OverflowChecks(), overflows);
-			value_reg = SLJIT_R4;
-		}
 		EmitSljitAggregateAccumulateInt64(compiler, SljitOperand::Stack(local_sum_offsets[payload_idx]),
-		                                  SljitOperand::Stack(saw_value_offsets[payload_idx]), value_reg);
+		                                  SljitOperand::Stack(saw_value_offsets[payload_idx]), SLJIT_R2);
 		auto payload_done = sljit_emit_jump(compiler, SLJIT_JUMP);
 		auto payload_invalid = sljit_emit_label(compiler);
 		for (auto invalid_jump : invalid_jumps) {
@@ -186,8 +151,6 @@ BuildSljitNativeUngroupedFusedPrimitiveAggregateUpdate(const vector<SljitNativeR
 	}
 
 	EmitSljitRowLoopLatch(compiler, loop, done);
-
-	auto helper_done = EmitSljitArithmeticOverflowStubs(compiler, overflows);
 
 	auto done_label = sljit_emit_label(compiler);
 	SetSljitJumpLabels(done, done_label);
@@ -200,10 +163,6 @@ BuildSljitNativeUngroupedFusedPrimitiveAggregateUpdate(const vector<SljitNativeR
 			EmitUngroupedAggregateCommitSumInt64(compiler, payload_idx, local_sum_offsets[payload_idx],
 			                                     saw_value_offsets[payload_idx]);
 		}
-	}
-	auto return_label = sljit_emit_label(compiler);
-	for (auto jump : helper_done) {
-		sljit_set_label(jump, return_label);
 	}
 	sljit_emit_return_void(compiler);
 

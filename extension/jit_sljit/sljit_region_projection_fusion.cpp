@@ -9,15 +9,9 @@
 #include "sljit_region_plan_internal.hpp"
 #include "sljit_typed_expression_plan.hpp"
 
-#include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/types/cast_helpers.hpp"
 
 namespace duckdb {
-
-static bool IsComposableNativeAddConstant(const SljitNativeRegionExpressionPlan &expr) {
-	return expr.kind == SljitNativeRegionExpressionKind::INTEGER_BINARY_CONSTANT &&
-	       expr.binary_op == SljitNativeIntegerBinaryOp::ADD && !expr.constant_on_left;
-}
 
 static bool SljitSignedIntegerWidthMatchesType(SljitNativeSignedIntegerWidth width, const LogicalType &type) {
 	switch (width) {
@@ -205,38 +199,7 @@ static bool TryComposeNativeProjectionExpression(const vector<SljitNativeRegionE
 	if (expr.source_index >= input_projection.size()) {
 		return false;
 	}
-	auto &source = input_projection[expr.source_index];
-	if (TryComposeNativeRoundTripProjection(input_projection, expr, result, render_diagnostics)) {
-		return true;
-	}
-	if (!IsComposableNativeAddConstant(expr)) {
-		return false;
-	}
-	if (source.kind == SljitNativeRegionExpressionKind::REFERENCE) {
-		if (source.return_type != expr.return_type) {
-			return false;
-		}
-		result = expr.Copy();
-		result.source_index = source.source_index;
-		if (render_diagnostics) {
-			result.ir = "compose-add-reference(" + source.ir + "," + expr.ir + ")";
-		}
-		return true;
-	}
-	if (!IsComposableNativeAddConstant(source) || source.integer_kind != expr.integer_kind ||
-	    source.return_type != expr.return_type) {
-		return false;
-	}
-	int64_t constant;
-	if (!TryAddOperator::Operation<int64_t, int64_t, int64_t>(source.constant, expr.constant, constant)) {
-		return false;
-	}
-	result = source.Copy();
-	result.constant = constant;
-	if (render_diagnostics) {
-		result.ir = "compose-add-constant(" + source.ir + "," + expr.ir + ")";
-	}
-	return true;
+	return TryComposeNativeRoundTripProjection(input_projection, expr, result, render_diagnostics);
 }
 
 static bool

@@ -79,31 +79,6 @@ bool SljitBuildExecutableAggregateUpdateFallbackPayloadCode(const SljitNativeAgg
 				}
 			}
 			break;
-		case SljitNativeRegionExpressionKind::INTEGER_BINARY_CONSTANT:
-			if (op.use_grouped_state_addresses) {
-				error = "SLJIT grouped aggregate binary-constant reducer is not supported";
-				return false;
-			}
-			if (primitive_kind != AggregatePrimitiveUpdateKind::SUM_INT64) {
-				error = "SLJIT aggregate binary-constant reducer only supports SUM_INT64";
-				return false;
-			}
-			code = BuildSljitNativeUngroupedSumInt64IntegerBinaryConstant(payload.integer_kind, payload.binary_op,
-			                                                              payload.constant_on_left,
-			                                                              payload.OverflowChecks(), function, error);
-			break;
-		case SljitNativeRegionExpressionKind::INTEGER_BINARY_REFERENCES:
-			if (op.use_grouped_state_addresses) {
-				error = "SLJIT grouped aggregate binary-reference reducer is not supported";
-				return false;
-			}
-			if (primitive_kind != AggregatePrimitiveUpdateKind::SUM_INT64) {
-				error = "SLJIT aggregate binary-reference reducer only supports SUM_INT64";
-				return false;
-			}
-			code = BuildSljitNativeUngroupedSumInt64IntegerBinaryReferences(payload.integer_kind, payload.binary_op,
-			                                                                payload.OverflowChecks(), function, error);
-			break;
 		case SljitNativeRegionExpressionKind::DOUBLE_BINARY_CONSTANT:
 			if (op.use_grouped_state_addresses) {
 				error = "SLJIT grouped aggregate double binary-constant reducer is not supported";

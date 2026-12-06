@@ -42,7 +42,6 @@ static bool SljitCollectExpressionSourceIndices(const SljitExecutableRegionExpre
 	case SljitNativeRegionExpressionKind::CONSTANT:
 		return true;
 	case SljitNativeRegionExpressionKind::REFERENCE:
-	case SljitNativeRegionExpressionKind::INTEGER_BINARY_CONSTANT:
 	case SljitNativeRegionExpressionKind::DOUBLE_BINARY_CONSTANT:
 	case SljitNativeRegionExpressionKind::INTEGER_COMPARE_CONSTANT:
 	case SljitNativeRegionExpressionKind::INTEGER_CAST:
@@ -61,7 +60,6 @@ static bool SljitCollectExpressionSourceIndices(const SljitExecutableRegionExpre
 	case SljitNativeRegionExpressionKind::NULL_CHECK:
 		SljitAddUniqueExpressionSource(sources, plan.source_index);
 		return true;
-	case SljitNativeRegionExpressionKind::INTEGER_BINARY_REFERENCES:
 	case SljitNativeRegionExpressionKind::DOUBLE_BINARY_REFERENCES:
 	case SljitNativeRegionExpressionKind::INTEGER_COMPARE_REFERENCES:
 	case SljitNativeRegionExpressionKind::DECIMAL128_WIDENING_MULTIPLY:
@@ -186,7 +184,6 @@ static bool SljitTryApplyProjectionPlanSources(PLAN &plan, HANDLE_SOURCE &&handl
 	case SljitNativeRegionExpressionKind::CONSTANT:
 		return handle_constant(plan);
 	case SljitNativeRegionExpressionKind::REFERENCE:
-	case SljitNativeRegionExpressionKind::INTEGER_BINARY_CONSTANT:
 	case SljitNativeRegionExpressionKind::DOUBLE_BINARY_CONSTANT:
 	case SljitNativeRegionExpressionKind::INTEGER_COMPARE_CONSTANT:
 	case SljitNativeRegionExpressionKind::INTEGER_CAST:
@@ -206,7 +203,6 @@ static bool SljitTryApplyProjectionPlanSources(PLAN &plan, HANDLE_SOURCE &&handl
 	case SljitNativeRegionExpressionKind::ERROR_GUARDED_REFERENCE:
 		return handle_source(plan.source_index) && handle_source(plan.guard_source_index) &&
 		       handle_sources(plan.expression_tree_source_indices);
-	case SljitNativeRegionExpressionKind::INTEGER_BINARY_REFERENCES:
 	case SljitNativeRegionExpressionKind::DOUBLE_BINARY_REFERENCES:
 	case SljitNativeRegionExpressionKind::INTEGER_COMPARE_REFERENCES:
 	case SljitNativeRegionExpressionKind::DECIMAL128_WIDENING_MULTIPLY:

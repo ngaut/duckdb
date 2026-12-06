@@ -13,8 +13,6 @@
 namespace duckdb {
 
 bool TryGetNativeSignedIntegerWidth(const ExecutionExpressionIR &node, SljitNativeSignedIntegerWidth &width);
-string NativeIntegerBinaryReason(SljitNativeIntegerKind kind, SljitNativeIntegerBinaryOp op);
-string NativeIntegerBinaryReferenceReason(SljitNativeIntegerKind kind, SljitNativeIntegerBinaryOp op);
 string NativeDoubleBinaryReason(SljitNativeDoubleBinaryOp op);
 string NativeDoubleBinaryReferenceReason(SljitNativeDoubleBinaryOp op);
 string NativeIntegerCompareReason(SljitNativeIntegerKind kind);
@@ -27,12 +25,6 @@ string NativeIntegerBetweenReason(SljitNativeIntegerKind kind, bool not_between)
 string NativeNullCheckReason(SljitNativeNullCheckOp op);
 
 bool TryGetNativeIntegerCompareOp(ExecutionExpressionBinaryOp op, SljitNativeIntegerCompareOp &compare_op);
-bool TryReadNativeIntegerBinaryConstant(const ExecutionExpressionIR &root, SljitNativeIntegerBinaryOp &native_op,
-                                        SljitNativeIntegerKind &kind, idx_t &source_index, int64_t &constant_value,
-                                        bool &constant_on_left);
-bool TryReadNativeIntegerBinaryReferences(const ExecutionExpressionIR &root, SljitNativeIntegerBinaryOp &native_op,
-                                          SljitNativeIntegerKind &kind, idx_t &left_source_index,
-                                          idx_t &right_source_index);
 bool TryReadNativeDoubleBinaryConstant(const ExecutionExpressionIR &root, SljitNativeDoubleBinaryOp &native_op,
                                        SljitNativeDoubleSourceKind &source_kind, idx_t &source_index,
                                        uint32_t &decimal_scale, double &constant_value, bool &constant_on_left);

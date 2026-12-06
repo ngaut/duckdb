@@ -426,22 +426,18 @@ struct SljitExecutableAggregateUpdate {
 	}
 };
 
-struct SljitDirectProjectionSourceRef {
-	idx_t input_index = DConstants::INVALID_INDEX;
-	idx_t projection_index = DConstants::INVALID_INDEX;
-	bool right_source = false;
-};
-
-struct SljitDirectProjectionPlan {
+//! The projections one generated loop computes over a batch whose sources are flat and valid
+//! (SljitTypedExpressionTreeProjectionFuses)
+struct SljitFusedProjectionPlan {
 	vector<idx_t> projection_indices;
-	vector<SljitDirectProjectionSourceRef> sources;
-	bool covers_all_projections = false;
+	//! the op input column of each of the loop's sources
+	vector<idx_t> input_sources;
 };
 
 struct SljitExecutableProjection {
 	vector<SljitExecutableRegionExpression> expressions;
-	vector<SljitDirectProjectionPlan> flat_plans;
-	vector<SljitCompiledFunction<SljitNativeVectorFunction>> flat_functions;
+	SljitFusedProjectionPlan fused_plan;
+	SljitCompiledFunction<SljitNativeVectorFunction> fused_function;
 };
 
 struct SljitExecutableRegionOp {
@@ -525,17 +521,17 @@ struct SljitExecutableRegionOp {
 	const vector<SljitExecutableRegionExpression> &Projections() const {
 		return Projection().expressions;
 	}
-	vector<SljitDirectProjectionPlan> &FlatFusedProjectionPlans() {
-		return Projection().flat_plans;
+	SljitFusedProjectionPlan &FusedProjectionPlan() {
+		return Projection().fused_plan;
 	}
-	const vector<SljitDirectProjectionPlan> &FlatFusedProjectionPlans() const {
-		return Projection().flat_plans;
+	const SljitFusedProjectionPlan &FusedProjectionPlan() const {
+		return Projection().fused_plan;
 	}
-	vector<SljitCompiledFunction<SljitNativeVectorFunction>> &FlatFusedProjections() {
-		return Projection().flat_functions;
+	SljitCompiledFunction<SljitNativeVectorFunction> &FusedProjection() {
+		return Projection().fused_function;
 	}
-	const vector<SljitCompiledFunction<SljitNativeVectorFunction>> &FlatFusedProjections() const {
-		return Projection().flat_functions;
+	const SljitCompiledFunction<SljitNativeVectorFunction> &FusedProjection() const {
+		return Projection().fused_function;
 	}
 
 	idx_t operator_index = DConstants::INVALID_INDEX;
@@ -562,9 +558,7 @@ struct SljitExecutableRegionOp {
 			result += AggregateUpdate().CodeSize();
 		}
 		if (Kind() == SljitNativeRegionOpKind::PROJECTION) {
-			for (auto &projection : FlatFusedProjections()) {
-				result += projection.CodeSize();
-			}
+			result += FusedProjection().CodeSize();
 			for (auto &projection : Projections()) {
 				result += projection.CodeSize();
 			}

@@ -191,9 +191,7 @@ static void SljitExecuteProjectionExpression(SljitExecutableRegionExpression &ex
 		SljitFinishFlatProjectionResult(result, count);
 		return;
 	}
-	D_ASSERT(plan.kind == SljitNativeRegionExpressionKind::INTEGER_BINARY_CONSTANT ||
-	         plan.kind == SljitNativeRegionExpressionKind::CONSTANT ||
-	         plan.kind == SljitNativeRegionExpressionKind::INTEGER_BINARY_REFERENCES ||
+	D_ASSERT(plan.kind == SljitNativeRegionExpressionKind::CONSTANT ||
 	         plan.kind == SljitNativeRegionExpressionKind::DOUBLE_BINARY_CONSTANT ||
 	         plan.kind == SljitNativeRegionExpressionKind::DOUBLE_BINARY_REFERENCES ||
 	         plan.kind == SljitNativeRegionExpressionKind::INTEGER_COMPARE_CONSTANT ||
@@ -217,8 +215,7 @@ static void SljitExecuteProjectionExpression(SljitExecutableRegionExpression &ex
 	UnifiedVectorFormat source_format;
 	UnifiedVectorFormat right_source_format;
 	input.data[plan.source_index].ToUnifiedFormat(source_format);
-	auto has_right_source = plan.kind == SljitNativeRegionExpressionKind::INTEGER_BINARY_REFERENCES ||
-	                        plan.kind == SljitNativeRegionExpressionKind::DOUBLE_BINARY_REFERENCES ||
+	auto has_right_source = plan.kind == SljitNativeRegionExpressionKind::DOUBLE_BINARY_REFERENCES ||
 	                        plan.kind == SljitNativeRegionExpressionKind::INTEGER_COMPARE_REFERENCES ||
 	                        plan.kind == SljitNativeRegionExpressionKind::DECIMAL128_WIDENING_MULTIPLY ||
 	                        plan.kind == SljitNativeRegionExpressionKind::ERROR_GUARDED_REFERENCE ||
@@ -277,8 +274,7 @@ static void SljitExecuteProjectionExpression(SljitExecutableRegionExpression &ex
 		native_input.right_source_data = NativeSignedIntegerSourceData(right_source_format, plan.signed_integer_width);
 	} else if (plan.kind == SljitNativeRegionExpressionKind::DOUBLE_BINARY_REFERENCES) {
 		native_input.right_source_data = right_source_format.data;
-	} else if (plan.kind == SljitNativeRegionExpressionKind::INTEGER_BINARY_REFERENCES ||
-	           plan.kind == SljitNativeRegionExpressionKind::INTEGER_COMPARE_REFERENCES) {
+	} else if (plan.kind == SljitNativeRegionExpressionKind::INTEGER_COMPARE_REFERENCES) {
 		native_input.right_source_data = NativeIntegerSourceData(right_source_format, plan.integer_kind);
 	} else if (plan.kind == SljitNativeRegionExpressionKind::DECIMAL128_WIDENING_MULTIPLY) {
 		native_input.right_source_data =
@@ -324,9 +320,6 @@ static void SljitExecuteProjectionExpression(SljitExecutableRegionExpression &ex
 		}
 	} else if (plan.kind == SljitNativeRegionExpressionKind::ERROR_GUARDED_REFERENCE) {
 		native_input.result_data = FlatVector::GetDataMutable(result);
-	} else if (plan.kind == SljitNativeRegionExpressionKind::INTEGER_BINARY_CONSTANT ||
-	           plan.kind == SljitNativeRegionExpressionKind::INTEGER_BINARY_REFERENCES) {
-		native_input.result_data = NativeIntegerResultData(result, plan.integer_kind);
 	} else if (plan.kind == SljitNativeRegionExpressionKind::DECIMAL128_WIDENING_MULTIPLY) {
 		native_input.result_data = reinterpret_cast<data_ptr_t>(FlatVector::GetDataMutable<hugeint_t>(result));
 	} else {

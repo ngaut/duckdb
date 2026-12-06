@@ -85,6 +85,25 @@ void EmitSljitTypedExpressionTreeSimdBooleanLoop(struct sljit_compiler *compiler
 void EmitSljitTypedExpressionTreeSimdValueLoop(struct sljit_compiler *compiler, const ExecutionExpressionIR &root,
                                                const SljitTypedExpressionTreeSimdPlan &plan);
 
+//! A value of a fused projection's packed loop: its tree, element scale (2 or 3), and where its result's data pointer
+//! is
+struct SljitTypedExpressionTreeSimdProjection {
+	const ExecutionExpressionIR *root = nullptr;
+	sljit_s32 scale = 0;
+	sljit_s32 result_operand = 0;
+	sljit_sw result_operand_w = 0;
+};
+
+// Emits the packed loop of a fused projection: every group of `rows` rows (4, or 2 when every value is 64 bits wide)
+// stores each value's lanes at row S1 of its result. Each value has a value plan
+// (TryPlanSljitTypedExpressionTreeSimdValue) at its scale. Assumes the flat all-valid fast path context (S1 = first
+// row, S2 = the rows' end, S5 = source_data_array) and reads a source through its hoisted data pointer register when it
+// has one. Advances S1 past the last whole group.
+void EmitSljitTypedExpressionTreeSimdProjectionLoop(struct sljit_compiler *compiler,
+                                                    const vector<SljitTypedExpressionTreeSimdProjection> &values,
+                                                    sljit_s32 rows,
+                                                    const vector<SljitTypedExpressionTreeLoopHoist> *hoists);
+
 // The vector registers the packed loops of `plan` hold at once: broadcast constants, the all-ones mask and the
 // predicate's peak temporaries
 idx_t SljitTypedExpressionTreeSimdMaskRegisterCount(const SljitTypedExpressionTreeSimdPlan &plan);

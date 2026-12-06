@@ -35,6 +35,6 @@ bool SljitPrepareAndCompileExecutableFilter(const SljitNativeRegionExpressionPla
                                             SljitExecutableRegionOp &filter_op, string &error,
                                             const vector<bool> *input_not_null = nullptr,
                                             bool copy_auxiliary_expression_tree = false);
-bool SljitTryBuildFlatFusedProjections(SljitExecutableRegionOp &op, string &error);
+bool SljitTryBuildFusedProjection(SljitExecutableRegionOp &op, string &error);
 
 } // namespace duckdb

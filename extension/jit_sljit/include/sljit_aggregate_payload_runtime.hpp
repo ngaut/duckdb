@@ -17,12 +17,7 @@
 
 namespace duckdb {
 
-enum class SljitSingleFusedPrimitiveAggregatePayloadKind : uint8_t {
-	INVALID,
-	REFERENCE,
-	INTEGER_BINARY_CONSTANT,
-	INTEGER_BINARY_REFERENCES
-};
+enum class SljitSingleFusedPrimitiveAggregatePayloadKind : uint8_t { INVALID, REFERENCE };
 
 struct SljitBoundSingleFusedPrimitiveAggregatePayloadUpdate {
 	bool ready = false;
@@ -30,11 +25,8 @@ struct SljitBoundSingleFusedPrimitiveAggregatePayloadUpdate {
 	SljitNativeAggregateUpdateFunction function = nullptr;
 	const ExecutionPrimitiveAggregateUpdateLane *lane = nullptr;
 	idx_t source_index = DConstants::INVALID_INDEX;
-	idx_t right_source_index = DConstants::INVALID_INDEX;
 	SljitNativeIntegerKind integer_kind = SljitNativeIntegerKind::INT64;
-	int64_t constant = 0;
 	bool source_known_not_null = false;
-	bool right_source_known_not_null = false;
 };
 
 //! A single sum compiled per lane reads its source through the single-source fields of the native input; code compiled
@@ -68,15 +60,6 @@ SljitBindSingleFusedPrimitiveAggregatePayloadUpdate(vector<SljitExecutableRegion
 	case SljitNativeRegionExpressionKind::REFERENCE:
 		bound.kind = SljitSingleFusedPrimitiveAggregatePayloadKind::REFERENCE;
 		break;
-	case SljitNativeRegionExpressionKind::INTEGER_BINARY_CONSTANT:
-		bound.kind = SljitSingleFusedPrimitiveAggregatePayloadKind::INTEGER_BINARY_CONSTANT;
-		bound.constant = plan.constant;
-		break;
-	case SljitNativeRegionExpressionKind::INTEGER_BINARY_REFERENCES:
-		bound.kind = SljitSingleFusedPrimitiveAggregatePayloadKind::INTEGER_BINARY_REFERENCES;
-		bound.right_source_index = payload.InputColumn(plan.right_source_index);
-		bound.right_source_known_not_null = SljitInputSourceKnownNotNull(payload.input_source_not_null, 1);
-		break;
 	default:
 		return false;
 	}
@@ -101,28 +84,17 @@ static bool SljitExecuteBoundSingleFusedPrimitiveAggregatePayloadUpdate(
 	}
 	auto &lane = *bound.lane;
 	adapter_scratch.payload_sources.Resize(1);
-	adapter_scratch.right_payload_sources.Resize(1);
 	auto &payload_sources = adapter_scratch.payload_sources;
-	auto &right_payload_sources = adapter_scratch.right_payload_sources;
 
 	payload_sources.PrepareIntegerSource(input, bound.source_index, 0, bound.integer_kind, execute_sel, count,
 	                                     "SLJIT bound single fused aggregate source is out of range",
 	                                     bound.source_known_not_null);
-	if (bound.kind == SljitSingleFusedPrimitiveAggregatePayloadKind::INTEGER_BINARY_REFERENCES) {
-		right_payload_sources.PrepareIntegerSource(
-		    input, bound.right_source_index, 0, bound.integer_kind, execute_sel, count,
-		    "SLJIT bound single fused aggregate binary source is out of range", bound.right_source_known_not_null);
-	}
 
 	SljitNativeVectorInput native_input;
 	native_input.execute_sel = execute_sel ? execute_sel->data() : nullptr;
 	native_input.source_data = payload_sources.DataArray()[0];
 	native_input.source_sel = payload_sources.SelectionArray()[0];
 	native_input.source_validity = payload_sources.ValidityArray()[0];
-	native_input.right_source_data = right_payload_sources.DataArray()[0];
-	native_input.right_source_sel = right_payload_sources.SelectionArray()[0];
-	native_input.right_source_validity = right_payload_sources.ValidityArray()[0];
-	native_input.constant = bound.constant;
 	native_input.aggregate_int64_value = lane.sum_int64_value;
 	native_input.aggregate_state_is_set = lane.state_is_set;
 	native_input.aggregate_row_count = lane.row_count;
@@ -173,19 +145,13 @@ static void SljitExecuteFusedPrimitiveAggregatePayloadUpdate(
 
 	adapter_scratch.PrepareUngrouped(payloads.size());
 	auto &payload_sources = adapter_scratch.payload_sources;
-	auto &right_payload_sources = adapter_scratch.right_payload_sources;
 	auto &aggregate_int64_values = adapter_scratch.aggregate_int64_values;
 	auto &aggregate_hugeint_values = adapter_scratch.aggregate_hugeint_values;
 	auto &aggregate_state_is_sets = adapter_scratch.aggregate_state_is_sets;
 	auto &aggregate_row_counts = adapter_scratch.aggregate_row_counts;
-	auto &constants = adapter_scratch.constants;
 	const_data_ptr_t single_source_data = nullptr;
-	const_data_ptr_t single_right_source_data = nullptr;
 	const sel_t *single_source_sel = nullptr;
-	const sel_t *single_right_source_sel = nullptr;
 	const validity_t *single_source_validity = nullptr;
-	const validity_t *single_right_source_validity = nullptr;
-	int64_t single_constant = 0;
 	int64_t *single_aggregate_int64_value = nullptr;
 	bool *single_aggregate_state_is_set = nullptr;
 	idx_t *single_aggregate_row_count = nullptr;
@@ -231,37 +197,6 @@ static void SljitExecuteFusedPrimitiveAggregatePayloadUpdate(
 				single_source_validity = payload_sources.ValidityArray()[0];
 			}
 			break;
-		case SljitNativeRegionExpressionKind::INTEGER_BINARY_CONSTANT:
-			payload_sources.PrepareIntegerSource(
-			    input, payloads[payload_idx].InputColumn(plan.source_index), payload_idx, plan.integer_kind,
-			    execute_sel, count, "SLJIT fused aggregate binary source is out of range",
-			    SljitInputSourceKnownNotNull(payloads[payload_idx].input_source_not_null, 0));
-			constants[payload_idx] = plan.constant;
-			if (payloads.size() == 1) {
-				single_source_data = payload_sources.DataArray()[0];
-				single_source_sel = payload_sources.SelectionArray()[0];
-				single_source_validity = payload_sources.ValidityArray()[0];
-				single_constant = plan.constant;
-			}
-			break;
-		case SljitNativeRegionExpressionKind::INTEGER_BINARY_REFERENCES:
-			payload_sources.PrepareIntegerSource(
-			    input, payloads[payload_idx].InputColumn(plan.source_index), payload_idx, plan.integer_kind,
-			    execute_sel, count, "SLJIT fused aggregate binary source is out of range",
-			    SljitInputSourceKnownNotNull(payloads[payload_idx].input_source_not_null, 0));
-			right_payload_sources.PrepareIntegerSource(
-			    input, payloads[payload_idx].InputColumn(plan.right_source_index), payload_idx, plan.integer_kind,
-			    execute_sel, count, "SLJIT fused aggregate binary source is out of range",
-			    SljitInputSourceKnownNotNull(payloads[payload_idx].input_source_not_null, 1));
-			if (payloads.size() == 1) {
-				single_source_data = payload_sources.DataArray()[0];
-				single_source_sel = payload_sources.SelectionArray()[0];
-				single_source_validity = payload_sources.ValidityArray()[0];
-				single_right_source_data = right_payload_sources.DataArray()[0];
-				single_right_source_sel = right_payload_sources.SelectionArray()[0];
-				single_right_source_validity = right_payload_sources.ValidityArray()[0];
-			}
-			break;
 		default:
 			throw InternalException("SLJIT fused aggregate primitive payload has no runtime input adapter");
 		}
@@ -270,20 +205,12 @@ static void SljitExecuteFusedPrimitiveAggregatePayloadUpdate(
 	SljitNativeVectorInput native_input;
 	native_input.execute_sel = execute_sel ? execute_sel->data() : nullptr;
 	native_input.source_data_array = payload_sources.DataArray();
-	native_input.right_source_data_array = right_payload_sources.DataArray();
 	native_input.source_sel_array = payload_sources.SelectionArrayOrNull();
-	native_input.right_source_sel_array = right_payload_sources.SelectionArrayOrNull();
 	native_input.source_validity_array = payload_sources.ValidityArrayOrNull();
-	native_input.right_source_validity_array = right_payload_sources.ValidityArrayOrNull();
-	native_input.constants = constants.data();
 	if (payloads.size() == 1) {
 		native_input.source_data = single_source_data;
 		native_input.source_sel = single_source_sel;
 		native_input.source_validity = single_source_validity;
-		native_input.right_source_data = single_right_source_data;
-		native_input.right_source_sel = single_right_source_sel;
-		native_input.right_source_validity = single_right_source_validity;
-		native_input.constant = single_constant;
 		native_input.aggregate_int64_value = single_aggregate_int64_value;
 		native_input.aggregate_state_is_set = single_aggregate_state_is_set;
 		native_input.aggregate_row_count = single_aggregate_row_count;

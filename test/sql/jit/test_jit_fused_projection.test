@@ -1,0 +1,98 @@
+# name: test/sql/jit/test_jit_fused_projection.test
+# description: A projection's typed trees that raise no error compute in one loop over batches whose sources are flat and valid; other batches and the trees that may raise compute one at a time
+# group: [jit]
+
+require jit_sljit
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+SET jit_measure_native_legs=false
+
+# rows past 150000 carry NULLs, so their batches run each projection on its own
+statement ok
+CREATE TABLE f AS
+SELECT i AS id,
+       (i % 99991)::INTEGER AS j,
+       CASE WHEN i > 150000 AND i % 7 = 0 THEN NULL ELSE (i % 1000)::INTEGER END AS k,
+       ((i * 13) % 100000)::DECIMAL(12,2) AS price,
+       DATE '2000-01-01' + (i % 3650)::INTEGER AS d,
+       (i % 977) * 0.5 AS dbl
+FROM range(300000) t(i)
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE OR REPLACE TEMP TABLE wide_{policy} AS
+SELECT id, j + 1 AS a, j + k AS b, id + 2 AS c, d + 7 AS dd, d - j AS dj, price + price AS pp, price * 2 AS p2,
+       dbl * 2 AS db, k < 500 AS lt, CASE WHEN k > 300 THEN j ELSE k END AS sel, j * 3 - k AS w,
+       price::DECIMAL(20,2) + price::DECIMAL(20,2) AS wide_sum, coalesce(k, 0) + 1 AS ck
+FROM f
+
+statement ok
+CREATE OR REPLACE TEMP TABLE filtered_{policy} AS
+SELECT id, j + 1 AS a, j + k AS b, d + 7 AS dd, price + price AS pp FROM f WHERE id % 3 = 0
+
+endloop
+
+foreach result wide filtered
+
+query I
+SELECT count(*) FROM ((SELECT * FROM {result}_off EXCEPT ALL SELECT * FROM {result}_auto)
+                      UNION ALL (SELECT * FROM {result}_auto EXCEPT ALL SELECT * FROM {result}_off))
+----
+0
+
+endloop
+
+endloop
+
+statement ok
+SET jit_event_log_size=1000
+
+statement ok
+SET jit_trace_runtime=true
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+CREATE OR REPLACE TEMP TABLE traced AS SELECT j + 1 AS a, j + k AS b, d + 7 AS dd, price + price AS pp FROM f
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events() WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%projection.fused_loop=%'
+----
+true
+
+# DuckDB computes a projection's expressions one after another: of two that fail in a batch, the first one's error is
+# the one it raises
+statement ok
+CREATE TABLE big AS SELECT 2000000000::INTEGER AS x, 9223372036854775800::BIGINT AS y FROM range(5000)
+
+statement ok
+SET threads=1
+
+statement ok
+SET jit_policy='auto'
+
+statement error
+SELECT x * 2 AS p, y + 10 AS q FROM big
+----
+<REGEX>:.*Overflow in multiplication of INT32.*
+
+statement error
+SELECT y + 10 AS q, x * 2 AS p FROM big
+----
+<REGEX>:.*Overflow in addition of INT64.*

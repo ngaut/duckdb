@@ -21,34 +21,6 @@ bool TryGetNativeSignedIntegerWidth(const ExecutionExpressionIR &node, SljitNati
 	return TryGetNativeSignedIntegerWidth(node.return_type.id(), node.physical_type, width);
 }
 
-string NativeIntegerBinaryReason(SljitNativeIntegerKind kind, SljitNativeIntegerBinaryOp op) {
-	auto type_name = NativeIntegerTypeName(kind);
-	switch (op) {
-	case SljitNativeIntegerBinaryOp::ADD:
-		return "native:" + type_name + "-add-constant";
-	case SljitNativeIntegerBinaryOp::SUBTRACT:
-		return "native:" + type_name + "-subtract-constant";
-	case SljitNativeIntegerBinaryOp::MULTIPLY:
-		return "native:" + type_name + "-multiply-constant";
-	default:
-		throw InternalException("Unknown SLJIT native integer binary operator");
-	}
-}
-
-string NativeIntegerBinaryReferenceReason(SljitNativeIntegerKind kind, SljitNativeIntegerBinaryOp op) {
-	auto type_name = NativeIntegerTypeName(kind);
-	switch (op) {
-	case SljitNativeIntegerBinaryOp::ADD:
-		return "native:" + type_name + "-add-references";
-	case SljitNativeIntegerBinaryOp::SUBTRACT:
-		return "native:" + type_name + "-subtract-references";
-	case SljitNativeIntegerBinaryOp::MULTIPLY:
-		return "native:" + type_name + "-multiply-references";
-	default:
-		throw InternalException("Unknown SLJIT native integer binary operator");
-	}
-}
-
 string NativeIntegerCompareReason(SljitNativeIntegerKind kind) {
 	return "native:" + NativeIntegerTypeName(kind) + "-compare-constant";
 }
@@ -98,40 +70,6 @@ bool TryGetNativeIntegerCompareOp(ExecutionExpressionBinaryOp op, SljitNativeInt
 	default:
 		return false;
 	}
-}
-
-bool TryReadNativeIntegerBinaryConstant(const ExecutionExpressionIR &root, SljitNativeIntegerBinaryOp &native_op,
-                                        SljitNativeIntegerKind &kind, idx_t &source_index, int64_t &constant_value,
-                                        bool &constant_on_left) {
-	if (root.kind != ExecutionExpressionIRKind::BINARY || !TryGetNativeIntegerKind(root, kind) || !root.left ||
-	    !root.right || !TryGetNativeIntegerBinaryOp(root.binary_op, native_op)) {
-		return false;
-	}
-	SljitNativeIntegerKind candidate_kind;
-	if (TryReadNativeIntegerReferenceConstant(*root.left, *root.right, candidate_kind, source_index, constant_value) &&
-	    candidate_kind == kind) {
-		constant_on_left = false;
-		return true;
-	}
-	if (!TryReadNativeIntegerReferenceConstant(*root.right, *root.left, candidate_kind, source_index, constant_value) ||
-	    candidate_kind != kind) {
-		return false;
-	}
-	constant_on_left = native_op == SljitNativeIntegerBinaryOp::SUBTRACT;
-	return true;
-}
-
-bool TryReadNativeIntegerBinaryReferences(const ExecutionExpressionIR &root, SljitNativeIntegerBinaryOp &native_op,
-                                          SljitNativeIntegerKind &kind, idx_t &left_index, idx_t &right_index) {
-	if (root.kind != ExecutionExpressionIRKind::BINARY || !TryGetNativeIntegerKind(root, kind) || !root.left ||
-	    !root.right || root.left->kind != ExecutionExpressionIRKind::REFERENCE ||
-	    root.right->kind != ExecutionExpressionIRKind::REFERENCE || root.left->return_type != root.return_type ||
-	    root.right->return_type != root.return_type || !TryGetNativeIntegerBinaryOp(root.binary_op, native_op)) {
-		return false;
-	}
-	left_index = root.left->ref_index;
-	right_index = root.right->ref_index;
-	return true;
 }
 
 bool TryReadNativeIntegerCompareConstant(const ExecutionExpressionIR &root, SljitNativeIntegerCompareOp &compare_op,

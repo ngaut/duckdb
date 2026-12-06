@@ -161,12 +161,19 @@ static void EmitSljitTypedExpressionTreeDateShift(struct sljit_compiler *compile
 	const bool date_on_left = node.left->return_type.id() == LogicalTypeId::DATE;
 	const auto date_reg = date_on_left ? left_reg : right_reg;
 	const auto days_reg = date_on_left ? right_reg : left_reg;
+	const auto op = node.binary_op == ExecutionExpressionBinaryOp::ADD ? SljitNativeIntegerBinaryOp::ADD
+	                                                                   : SljitNativeIntegerBinaryOp::SUBTRACT;
+	if (!node.arithmetic_overflow_check) {
+		// the statistics proved the date finite and the result in range (SljitElideStatsProvenChecks): the shift is a
+		// sum, as the packed loops compute it
+		EmitSljitCheckedIntegerBinaryOp(compiler, SljitNativeIntegerKind::DATE, op, target_reg, date_reg, days_reg,
+		                                SljitIntegerOverflowChecks(), overflows);
+		return;
+	}
 	auto negative_infinity = sljit_emit_cmp(compiler, SLJIT_EQUAL | SLJIT_32, date_reg, 0, SLJIT_IMM,
 	                                        NumericCast<sljit_sw>(date_t::ninfinity().days));
 	auto positive_infinity = sljit_emit_cmp(compiler, SLJIT_EQUAL | SLJIT_32, date_reg, 0, SLJIT_IMM,
 	                                        NumericCast<sljit_sw>(date_t::infinity().days));
-	const auto op = node.binary_op == ExecutionExpressionBinaryOp::ADD ? SljitNativeIntegerBinaryOp::ADD
-	                                                                   : SljitNativeIntegerBinaryOp::SUBTRACT;
 	// the overflow stub reads the date as its left operand
 	EmitSljitCheckedIntegerBinaryOp(compiler, SljitNativeIntegerKind::DATE, op, target_reg, date_reg, days_reg,
 	                                SljitTypedExpressionTreeOverflowChecks(node), overflows);
