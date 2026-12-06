@@ -63,7 +63,6 @@ set(JIT_SLJIT_EXTENSION_FILES
     sljit_native_double_plan.cpp
     sljit_native_double_codegen.cpp
     sljit_native_flat_double_codegen.cpp
-    sljit_native_predicate_codegen.cpp
     sljit_native_int128_plan.cpp
     sljit_native_decimal128_multiply_codegen.cpp
     sljit_native_integer_plan.cpp

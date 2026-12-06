@@ -39,8 +39,8 @@ static bool TryReadNativeRegionExpressionKind(const ExecutionExpressionIR &root,
 
 	// Any boolean tree accepted by the SIMD gate or the branchless compare select uses the typed generated
 	// selector. The backend then chooses packed evaluation or a target-specific generated scalar loop from the same
-	// plan. String, IN, BETWEEN, and unsupported arithmetic predicates fail both and retain their specialized
-	// handlers below.
+	// plan. String, IN, BETWEEN, and unsupported arithmetic predicates fail both and select through the generated
+	// predicate below.
 	if (require_boolean &&
 	    (TryPlanSljitTypedExpressionTreeSimd(root).supported ||
 	     SljitTypedExpressionTreeFlatCompareSelectSupported(root)) &&
@@ -53,7 +53,7 @@ static bool TryReadNativeRegionExpressionKind(const ExecutionExpressionIR &root,
 		return true;
 	}
 
-	if (TryReadNativeRegionPredicateExpression(root, require_boolean, expr)) {
+	if (TryReadNativeRegionPredicateExpression(root, expr)) {
 		if (expr.kind == SljitNativeRegionExpressionKind::PREDICATE) {
 			AttachSljitNativeExpressionTree(root, expr);
 		}
@@ -221,10 +221,8 @@ static void SljitWidenNarrowSignedValue(unique_ptr<ExecutionExpressionIR> &node,
 	node->exception_behavior = ExecutionExpressionExceptionKind::NONE;
 }
 
-//! Compares TINYINT/SMALLINT values as INTEGERs and DECIMALs stored in 16 or 32 bits as DECIMAL64s: widening never
-//! changes a comparison, and the generated loops read a narrow column with one sign-extending load. Returns whether
-//! any comparison changed
-static bool SljitWidenNarrowSignedComparisons(ExecutionExpressionIR &node) {
+//! Widening never changes a comparison, and the generated loops read a narrow column with one sign-extending load
+bool SljitWidenNarrowSignedComparisons(ExecutionExpressionIR &node) {
 	LogicalType left_widened;
 	LogicalType right_widened;
 	if (node.kind == ExecutionExpressionIRKind::BINARY && SljitTypedExpressionTreeComparisonSupported(node.binary_op) &&

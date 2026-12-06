@@ -45,15 +45,117 @@ void AttachSljitNativeExpressionTree(const ExecutionExpressionIR &root, SljitNat
 	RemapSljitNativeTreeReferences(*expr.expression_tree, expr.expression_tree_source_indices);
 }
 
+static unique_ptr<ExecutionExpressionIR> MakeSljitTreeBoolean(ExecutionExpressionIRKind kind,
+                                                              ExecutionExpressionValidityKind validity) {
+	auto node = make_uniq<ExecutionExpressionIR>();
+	node->kind = kind;
+	node->return_type = LogicalType::BOOLEAN;
+	node->physical_type = PhysicalType::BOOL;
+	node->validity = validity;
+	node->source = ExecutionExpressionSourceKind::DERIVED;
+	node->exception_behavior = ExecutionExpressionExceptionKind::NONE;
+	return node;
+}
+
+//! `column op value`; a comparison with a NULL constant is the NULL boolean
+static unique_ptr<ExecutionExpressionIR> MakeSljitTreeComparison(ExecutionExpressionBinaryOp op,
+                                                                 const ExecutionExpressionIR &column,
+                                                                 unique_ptr<ExecutionExpressionIR> value) {
+	if (value->kind == ExecutionExpressionIRKind::CONSTANT && value->constant.IsNull()) {
+		auto null =
+		    MakeSljitTreeBoolean(ExecutionExpressionIRKind::CONSTANT, ExecutionExpressionValidityKind::CONSTANT_NULL);
+		null->constant = Value(LogicalType::BOOLEAN);
+		null->source = ExecutionExpressionSourceKind::CONSTANT;
+		return null;
+	}
+	auto comparison = MakeSljitTreeBoolean(ExecutionExpressionIRKind::BINARY,
+	                                       ExecutionExpressionValidityKind::CHILDREN_NULL_PROPAGATING);
+	comparison->binary_op = op;
+	comparison->left = column.Copy();
+	comparison->right = std::move(value);
+	return comparison;
+}
+
+static unique_ptr<ExecutionExpressionIR> MakeSljitTreeConjunction(ExecutionExpressionConjunctionOp op,
+                                                                  vector<unique_ptr<ExecutionExpressionIR>> children,
+                                                                  bool negated) {
+	auto conjunction = MakeSljitTreeBoolean(ExecutionExpressionIRKind::CONJUNCTION,
+	                                        ExecutionExpressionValidityKind::THREE_VALUED_BOOLEAN);
+	conjunction->conjunction_op = op;
+	conjunction->children = std::move(children);
+	if (!negated) {
+		return conjunction;
+	}
+	auto negation = MakeSljitTreeBoolean(ExecutionExpressionIRKind::UNARY, ExecutionExpressionValidityKind::CHILD);
+	negation->unary_op = ExecutionExpressionUnaryOp::NOT;
+	negation->left = std::move(conjunction);
+	return negation;
+}
+
+//! A column whose values trees compare as integers: an integer, a decimal, a date or a time. Sets of strings and
+//! floating-point values select through the generated predicate
+static bool SljitTreeColumnComparesAsInteger(const ExecutionExpressionIR &column) {
+	switch (SljitTypedExpressionTreeValueClass(column)) {
+	case SljitTypedValueClass::INTEGER:
+	case SljitTypedValueClass::MOVED_INTEGER:
+	case SljitTypedValueClass::DECIMAL:
+	case SljitTypedValueClass::ORDERED:
+		return true;
+	default:
+		return false;
+	}
+}
+
+//! An integer-valued column's IN list and BETWEEN read as the comparisons they abbreviate: three-valued OR and AND give
+//! SQL's NULL semantics, a NULL list item or bound included
+static void ExpandSljitTreeColumnSetPredicates(unique_ptr<ExecutionExpressionIR> &node) {
+	for (auto child : {&node->left, &node->right, &node->else_node}) {
+		if (*child) {
+			ExpandSljitTreeColumnSetPredicates(*child);
+		}
+	}
+	for (auto &child : node->children) {
+		ExpandSljitTreeColumnSetPredicates(child);
+	}
+	if ((node->kind != ExecutionExpressionIRKind::IN_LIST && node->kind != ExecutionExpressionIRKind::BETWEEN) ||
+	    node->children.empty() || node->children[0]->kind != ExecutionExpressionIRKind::REFERENCE ||
+	    !SljitTreeColumnComparesAsInteger(*node->children[0])) {
+		return;
+	}
+	auto &column = *node->children[0];
+	vector<unique_ptr<ExecutionExpressionIR>> comparisons;
+	if (node->kind == ExecutionExpressionIRKind::IN_LIST) {
+		for (idx_t item_idx = 1; item_idx < node->children.size(); item_idx++) {
+			comparisons.push_back(MakeSljitTreeComparison(ExecutionExpressionBinaryOp::COMPARE_EQUAL, column,
+			                                              std::move(node->children[item_idx])));
+		}
+		node = MakeSljitTreeConjunction(ExecutionExpressionConjunctionOp::OR, std::move(comparisons), node->not_in);
+		return;
+	}
+	D_ASSERT(node->children.size() == 3);
+	comparisons.push_back(MakeSljitTreeComparison(node->lower_inclusive
+	                                                  ? ExecutionExpressionBinaryOp::COMPARE_GREATERTHANOREQUALTO
+	                                                  : ExecutionExpressionBinaryOp::COMPARE_GREATERTHAN,
+	                                              column, std::move(node->children[1])));
+	comparisons.push_back(MakeSljitTreeComparison(node->upper_inclusive
+	                                                  ? ExecutionExpressionBinaryOp::COMPARE_LESSTHANOREQUALTO
+	                                                  : ExecutionExpressionBinaryOp::COMPARE_LESSTHAN,
+	                                              column, std::move(node->children[2])));
+	node = MakeSljitTreeConjunction(ExecutionExpressionConjunctionOp::AND, std::move(comparisons), node->not_between);
+}
+
 bool TryBuildSljitNativeTypedExpressionTreePlan(const ExecutionExpressionIR &root,
                                                 SljitNativeRegionExpressionPlan &expr) {
-	if (!SljitTypedExpressionTreeIsSupported(root)) {
+	auto tree = root.Copy();
+	ExpandSljitTreeColumnSetPredicates(tree);
+	SljitWidenNarrowSignedComparisons(*tree);
+	if (!SljitTypedExpressionTreeIsSupported(*tree)) {
 		return false;
 	}
 	expr.kind = SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE;
-	expr.integer_kind = SljitTypedExpressionTreeIntegerKind(root);
-	expr.return_type = root.return_type;
-	AttachSljitNativeExpressionTree(root, expr);
+	expr.integer_kind = SljitTypedExpressionTreeIntegerKind(*tree);
+	expr.return_type = tree->return_type;
+	AttachSljitNativeExpressionTree(*tree, expr);
 	return true;
 }
 

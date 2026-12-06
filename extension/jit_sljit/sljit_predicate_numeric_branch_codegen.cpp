@@ -17,6 +17,24 @@
 
 namespace duckdb {
 
+//! The jump a value below an integer range's lower bound takes
+static sljit_s32 NativeIntegerLowerBoundFailureJump(SljitNativeIntegerKind kind, bool inclusive) {
+	auto result = inclusive ? SLJIT_SIG_LESS : SLJIT_SIG_LESS_EQUAL;
+	if (kind == SljitNativeIntegerKind::INT32) {
+		result |= SLJIT_32;
+	}
+	return result;
+}
+
+//! The jump a value above an integer range's upper bound takes
+static sljit_s32 NativeIntegerUpperBoundFailureJump(SljitNativeIntegerKind kind, bool inclusive) {
+	auto result = inclusive ? SLJIT_SIG_GREATER : SLJIT_SIG_GREATER_EQUAL;
+	if (kind == SljitNativeIntegerKind::INT32) {
+		result |= SLJIT_32;
+	}
+	return result;
+}
+
 //! Branches on `FR0 op FR1` in DuckDB's order, which ranks a NaN above every other value and equal to every other NaN.
 //! When the right operand is known not to be NaN one comparison decides; otherwise an unordered pair compares the
 //! operands' ranks (1 for a NaN, 0 for any other value). Clobbers R2 and R3

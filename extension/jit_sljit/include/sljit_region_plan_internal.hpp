@@ -52,8 +52,7 @@ bool TryLowerNativeRegionExpression(const ExecutionExpressionFragment &fragment,
                                     SljitNativeRegionExpressionPlan &expr, string &error, bool render_diagnostics);
 bool TryReadNativeRegionExpression(const ExecutionExpressionIR &root, bool require_boolean,
                                    SljitNativeRegionExpressionPlan &expr);
-bool TryReadNativeRegionPredicateExpression(const ExecutionExpressionIR &root, bool require_boolean,
-                                            SljitNativeRegionExpressionPlan &expr);
+bool TryReadNativeRegionPredicateExpression(const ExecutionExpressionIR &root, SljitNativeRegionExpressionPlan &expr);
 bool TryReadNativeScalarIntrinsicRegionExpression(const ExecutionExpressionIR &root,
                                                   SljitNativeRegionExpressionPlan &expr);
 bool TryBuildSljitProjectionGraphExpression(const ExecutionExpressionIR &root, SljitProjectionGraphLowering &graph,
@@ -61,6 +60,9 @@ bool TryBuildSljitProjectionGraphExpression(const ExecutionExpressionIR &root, S
 bool TryBuildSljitNativeTypedExpressionTreePlan(const ExecutionExpressionIR &root,
                                                 SljitNativeRegionExpressionPlan &expr);
 void AttachSljitNativeExpressionTree(const ExecutionExpressionIR &root, SljitNativeRegionExpressionPlan &expr);
+//! Compares TINYINT/SMALLINT values as INTEGERs and DECIMALs stored in 16 or 32 bits as DECIMAL64s. Returns whether any
+//! comparison changed
+bool SljitWidenNarrowSignedComparisons(ExecutionExpressionIR &node);
 bool TryMapNativeProjectionExpressionSources(const vector<SljitNativeRegionExpressionPlan> &input_projection,
                                              SljitNativeRegionExpressionPlan &expr);
 void FuseAdjacentNativeProjections(SljitNativeRegionPlan &region, bool render_diagnostics);

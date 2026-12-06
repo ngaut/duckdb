@@ -43,11 +43,8 @@ static bool SljitCollectExpressionSourceIndices(const SljitExecutableRegionExpre
 		return true;
 	case SljitNativeRegionExpressionKind::REFERENCE:
 	case SljitNativeRegionExpressionKind::DOUBLE_BINARY_CONSTANT:
-	case SljitNativeRegionExpressionKind::INTEGER_COMPARE_CONSTANT:
 	case SljitNativeRegionExpressionKind::INTEGER_CAST:
 	case SljitNativeRegionExpressionKind::SIGNED_TO_UNSIGNED_INTEGER_CAST:
-	case SljitNativeRegionExpressionKind::INTEGER_IN_LIST:
-	case SljitNativeRegionExpressionKind::INTEGER_BETWEEN:
 	case SljitNativeRegionExpressionKind::DECIMAL64_TO_DOUBLE:
 	case SljitNativeRegionExpressionKind::DECIMAL128_SCALE_UP:
 	case SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS:
@@ -57,11 +54,9 @@ static bool SljitCollectExpressionSourceIndices(const SljitExecutableRegionExpre
 	case SljitNativeRegionExpressionKind::STRING_SUBSTRING:
 	case SljitNativeRegionExpressionKind::DATE_YEAR:
 	case SljitNativeRegionExpressionKind::ERROR_GUARDED_REFERENCE:
-	case SljitNativeRegionExpressionKind::NULL_CHECK:
 		SljitAddUniqueExpressionSource(sources, plan.source_index);
 		return true;
 	case SljitNativeRegionExpressionKind::DOUBLE_BINARY_REFERENCES:
-	case SljitNativeRegionExpressionKind::INTEGER_COMPARE_REFERENCES:
 	case SljitNativeRegionExpressionKind::DECIMAL128_WIDENING_MULTIPLY:
 		SljitAddUniqueExpressionSource(sources, plan.source_index);
 		SljitAddUniqueExpressionSource(sources, plan.right_source_index);
@@ -185,26 +180,21 @@ static bool SljitTryApplyProjectionPlanSources(PLAN &plan, HANDLE_SOURCE &&handl
 		return handle_constant(plan);
 	case SljitNativeRegionExpressionKind::REFERENCE:
 	case SljitNativeRegionExpressionKind::DOUBLE_BINARY_CONSTANT:
-	case SljitNativeRegionExpressionKind::INTEGER_COMPARE_CONSTANT:
 	case SljitNativeRegionExpressionKind::INTEGER_CAST:
 	case SljitNativeRegionExpressionKind::SIGNED_TO_UNSIGNED_INTEGER_CAST:
 	case SljitNativeRegionExpressionKind::DECIMAL64_TO_DOUBLE:
 	case SljitNativeRegionExpressionKind::DECIMAL128_SCALE_UP:
-	case SljitNativeRegionExpressionKind::INTEGER_IN_LIST:
-	case SljitNativeRegionExpressionKind::INTEGER_BETWEEN:
 	case SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS:
 	case SljitNativeRegionExpressionKind::INTEGRAL_DECOMPRESS:
 	case SljitNativeRegionExpressionKind::STRING_COMPRESS:
 	case SljitNativeRegionExpressionKind::STRING_DECOMPRESS:
 	case SljitNativeRegionExpressionKind::STRING_SUBSTRING:
 	case SljitNativeRegionExpressionKind::DATE_YEAR:
-	case SljitNativeRegionExpressionKind::NULL_CHECK:
 		return handle_source(plan.source_index) && handle_sources(plan.expression_tree_source_indices);
 	case SljitNativeRegionExpressionKind::ERROR_GUARDED_REFERENCE:
 		return handle_source(plan.source_index) && handle_source(plan.guard_source_index) &&
 		       handle_sources(plan.expression_tree_source_indices);
 	case SljitNativeRegionExpressionKind::DOUBLE_BINARY_REFERENCES:
-	case SljitNativeRegionExpressionKind::INTEGER_COMPARE_REFERENCES:
 	case SljitNativeRegionExpressionKind::DECIMAL128_WIDENING_MULTIPLY:
 		return handle_source(plan.source_index) && handle_source(plan.right_source_index) &&
 		       handle_sources(plan.expression_tree_source_indices);

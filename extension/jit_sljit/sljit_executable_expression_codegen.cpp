@@ -117,24 +117,6 @@ bool SljitCompilePreparedExecutableRegionExpression(SljitExecutableRegionExpress
 		}
 		return true;
 	}
-	case SljitNativeRegionExpressionKind::INTEGER_COMPARE_CONSTANT:
-		if (require_boolean) {
-			error = "SLJIT integer comparison has no generated selection kernel";
-			return false;
-		}
-		return build_vector([&](SljitNativeVectorFunction &function) {
-			return BuildSljitNativeIntegerCompareConstant(semantic.integer_kind, semantic.compare_op,
-			                                              semantic.constant_on_left, function, error);
-		});
-	case SljitNativeRegionExpressionKind::INTEGER_COMPARE_REFERENCES:
-		if (require_boolean) {
-			error = "SLJIT integer comparison has no generated selection kernel";
-			return false;
-		}
-		return build_vector([&](SljitNativeVectorFunction &function) {
-			return BuildSljitNativeIntegerCompareReferences(semantic.integer_kind, semantic.compare_op, function,
-			                                                error);
-		});
 	case SljitNativeRegionExpressionKind::INTEGER_CAST:
 		return build_vector([&](SljitNativeVectorFunction &function) {
 			return BuildSljitNativeIntegerCast(semantic.cast_source_width, semantic.cast_target_width,
@@ -170,25 +152,6 @@ bool SljitCompilePreparedExecutableRegionExpression(SljitExecutableRegionExpress
 		return build_vector([&](SljitNativeVectorFunction &function) {
 			return BuildSljitNativeIntegerCoalesce(semantic.signed_integer_width, semantic.coalesce_rhs_kind,
 			                                       semantic.coalesce_constant_is_null, function, error);
-		});
-	case SljitNativeRegionExpressionKind::INTEGER_IN_LIST:
-		if (require_boolean) {
-			error = "SLJIT integer IN-list has no generated selection kernel";
-			return false;
-		}
-		return build_vector([&](SljitNativeVectorFunction &function) {
-			return BuildSljitNativeIntegerInList(semantic.integer_kind, semantic.constants.size(),
-			                                     semantic.list_has_null, semantic.not_in, function, error);
-		});
-	case SljitNativeRegionExpressionKind::INTEGER_BETWEEN:
-		if (require_boolean) {
-			error = "SLJIT integer BETWEEN has no generated selection kernel";
-			return false;
-		}
-		return build_vector([&](SljitNativeVectorFunction &function) {
-			return BuildSljitNativeIntegerBetween(semantic.integer_kind, semantic.lower, semantic.upper,
-			                                      semantic.lower_inclusive, semantic.upper_inclusive,
-			                                      semantic.not_between, function, error);
 		});
 	case SljitNativeRegionExpressionKind::STRING_COMPRESS:
 		if (require_boolean) {
@@ -245,14 +208,6 @@ bool SljitCompilePreparedExecutableRegionExpression(SljitExecutableRegionExpress
 		return build_vector([&](SljitNativeVectorFunction &function) {
 			return BuildSljitNativeErrorGuardedReference(semantic.guarded_value_size, semantic.guard_compare_op,
 			                                             semantic.guard_constant_on_left, function, error);
-		});
-	case SljitNativeRegionExpressionKind::NULL_CHECK:
-		if (require_boolean) {
-			error = "SLJIT null check has no generated selection kernel";
-			return false;
-		}
-		return build_vector([&](SljitNativeVectorFunction &function) {
-			return BuildSljitNativeNullCheck(semantic.null_check_op, function, error);
 		});
 	case SljitNativeRegionExpressionKind::PREDICATE:
 		if (require_boolean) {

@@ -1,0 +1,117 @@
+# name: test/sql/jit/test_jit_tree_set_predicates.test
+# description: Typed trees read an integer-valued column's IN list and BETWEEN as the comparisons they abbreviate, and IS [NOT] NULL of a column of any type as its validity
+# group: [jit]
+
+require jit_sljit
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+SET jit_measure_native_legs=false
+
+# IN lists keep their IN form instead of becoming mark joins
+statement ok
+SET disabled_optimizers='in_clause'
+
+statement ok
+CREATE TABLE t AS
+SELECT i AS id,
+       (i % 50)::INTEGER AS k,
+       CASE WHEN i % 7 = 0 THEN NULL ELSE (i % 30)::BIGINT END AS n,
+       (i % 20)::TINYINT AS ti,
+       ((i % 400) * 0.25)::DECIMAL(9,2) AS p,
+       DATE '2000-01-01' + (i % 100)::INTEGER AS d,
+       CASE WHEN i % 5 = 0 THEN NULL ELSE 'v' || (i % 9) END AS s,
+       CASE WHEN i % 11 = 0 THEN NULL ELSE ('b' || i % 3)::BLOB END AS b,
+       CASE WHEN i % 13 = 0 THEN NULL ELSE INTERVAL (i % 9) DAY END AS iv
+FROM range(200000) r(i)
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE OR REPLACE TEMP TABLE projected_{policy} AS
+SELECT id,
+       k IN (1, 2, 3, 4, 5, 6) AS a,
+       k NOT IN (4, 5, 6, 7, 8, 9) AS b,
+       n IN (1, 2, 3, 4, 5, NULL) AS c,
+       n NOT IN (2, 3, 4, 5, 6, NULL) AS e,
+       n IN (3, 4, 5, 6, 7, 8) AS f,
+       ti IN (1, 2, 3, 4, 5, 6) AS g,
+       p IN (1.25, 2.50, 3.75, 5.00, 6.25) AS h,
+       d IN (DATE '2000-01-02', DATE '2000-01-05', DATE '2000-01-09', DATE '2000-02-01', DATE '2000-03-01') AS m,
+       k BETWEEN 10 AND 20 AS o,
+       n NOT BETWEEN 5 AND 9 AS q,
+       ti BETWEEN 3 AND 7 AS r,
+       s IS NULL AS u,
+       s IS NOT NULL AS v,
+       b IS NULL AS w,
+       iv IS NOT NULL AS z,
+       n IS NULL AS x,
+       CASE WHEN k IN (7, 8, 9, 10, 11, 12) THEN n ELSE k END AS y
+FROM t
+
+statement ok
+CREATE OR REPLACE TEMP TABLE aggregated_{policy} AS
+SELECT k % 5 AS grp,
+       sum(CASE WHEN n IN (1, 2, 3, 4, 5, 6) THEN n ELSE 0 END) AS in_sum,
+       count(*) FILTER (WHERE s IS NULL) AS null_strings,
+       sum((n BETWEEN 2 AND 8)::INTEGER) AS between_count,
+       count(*) AS rows
+FROM t GROUP BY ALL
+
+endloop
+
+foreach result projected aggregated
+
+query I
+SELECT count(*) FROM ((SELECT * FROM {result}_off EXCEPT ALL SELECT * FROM {result}_auto)
+                      UNION ALL (SELECT * FROM {result}_auto EXCEPT ALL SELECT * FROM {result}_off))
+----
+0
+
+endloop
+
+endloop
+
+# the IN list and the null checks of VARCHAR, BLOB and INTERVAL columns are typed trees
+statement ok
+SET threads=1
+
+statement ok
+SET jit_policy='auto'
+
+statement ok
+SET jit_dump_ir=true
+
+statement ok
+SET jit_event_log_size=1000
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+CREATE OR REPLACE TEMP TABLE traced AS
+SELECT n IN (1, 2, 3, 4, 5, NULL) AS c, s IS NULL AS u, b IS NOT NULL AS w, iv IS NULL AS z FROM t
+
+query I
+SELECT count(*) FROM duckdb_jit_events()
+WHERE status = 'compiled' AND ir LIKE '%op0=projection(%'
+  AND ir NOT LIKE '%native:boolean-predicate%'
+  AND ir LIKE '%native:typed-expression-tree:sources=0:tree=node5:BOOLEAN(binary6:BOOLEAN(ref#0:BIGINT,const:BIGINT)%'
+  AND ir LIKE '%native:typed-expression-tree:sources=1:tree=node2:BOOLEAN(ref#0:VARCHAR)%'
+  AND ir LIKE '%native:typed-expression-tree:sources=2:tree=node2:BOOLEAN(ref#0:BLOB)%'
+  AND ir LIKE '%native:typed-expression-tree:sources=3:tree=node2:BOOLEAN(ref#0:INTERVAL)%'
+----
+1

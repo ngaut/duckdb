@@ -291,13 +291,10 @@ bool TryMapNativeProjectionExpressionSources(const vector<SljitNativeRegionExpre
 		return TryMapNativeExpressionTreeSourceIndicesThroughProjection(input_projection, expr);
 	case SljitNativeRegionExpressionKind::REFERENCE:
 	case SljitNativeRegionExpressionKind::DOUBLE_BINARY_CONSTANT:
-	case SljitNativeRegionExpressionKind::INTEGER_COMPARE_CONSTANT:
 	case SljitNativeRegionExpressionKind::INTEGER_CAST:
 	case SljitNativeRegionExpressionKind::SIGNED_TO_UNSIGNED_INTEGER_CAST:
 	case SljitNativeRegionExpressionKind::DECIMAL64_TO_DOUBLE:
 	case SljitNativeRegionExpressionKind::DECIMAL128_SCALE_UP:
-	case SljitNativeRegionExpressionKind::INTEGER_IN_LIST:
-	case SljitNativeRegionExpressionKind::INTEGER_BETWEEN:
 	case SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS:
 	case SljitNativeRegionExpressionKind::INTEGRAL_DECOMPRESS:
 	case SljitNativeRegionExpressionKind::STRING_COMPRESS:
@@ -305,7 +302,6 @@ bool TryMapNativeProjectionExpressionSources(const vector<SljitNativeRegionExpre
 	case SljitNativeRegionExpressionKind::STRING_SUBSTRING:
 	case SljitNativeRegionExpressionKind::DATE_YEAR:
 	case SljitNativeRegionExpressionKind::ERROR_GUARDED_REFERENCE:
-	case SljitNativeRegionExpressionKind::NULL_CHECK:
 		if (expr.kind == SljitNativeRegionExpressionKind::ERROR_GUARDED_REFERENCE) {
 			return TryMapNativeProjectionSourceIndex(input_projection, expr.source_index) &&
 			       TryMapNativeProjectionSourceIndex(input_projection, expr.guard_source_index) &&
@@ -314,7 +310,6 @@ bool TryMapNativeProjectionExpressionSources(const vector<SljitNativeRegionExpre
 		return TryMapNativeProjectionSourceIndex(input_projection, expr.source_index) &&
 		       TryMapNativeExpressionTreeSourceIndicesThroughProjection(input_projection, expr);
 	case SljitNativeRegionExpressionKind::DOUBLE_BINARY_REFERENCES:
-	case SljitNativeRegionExpressionKind::INTEGER_COMPARE_REFERENCES:
 	case SljitNativeRegionExpressionKind::DECIMAL128_WIDENING_MULTIPLY:
 		return TryMapNativeProjectionSourceIndex(input_projection, expr.source_index) &&
 		       TryMapNativeProjectionSourceIndex(input_projection, expr.right_source_index) &&

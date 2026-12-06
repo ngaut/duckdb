@@ -30,13 +30,9 @@ enum class SljitNativeRegionExpressionKind : uint8_t {
 	CONSTANT,
 	DOUBLE_BINARY_CONSTANT,
 	DOUBLE_BINARY_REFERENCES,
-	INTEGER_COMPARE_CONSTANT,
-	INTEGER_COMPARE_REFERENCES,
 	INTEGER_CAST,
 	SIGNED_TO_UNSIGNED_INTEGER_CAST,
 	INTEGER_COALESCE,
-	INTEGER_IN_LIST,
-	INTEGER_BETWEEN,
 	DECIMAL64_TO_DOUBLE,
 	DECIMAL128_SCALE_UP,
 	DECIMAL128_WIDENING_MULTIPLY,
@@ -47,7 +43,6 @@ enum class SljitNativeRegionExpressionKind : uint8_t {
 	STRING_SUBSTRING,
 	DATE_YEAR,
 	ERROR_GUARDED_REFERENCE,
-	NULL_CHECK,
 	PREDICATE,
 	TYPED_EXPRESSION_TREE
 };
@@ -88,7 +83,6 @@ struct SljitNativeRegionExpressionPlan {
 	//! the scale of a decimal double source, 0 for any other source kind
 	uint32_t double_source_decimal_scale = 0;
 	uint32_t double_right_source_decimal_scale = 0;
-	SljitNativeIntegerCompareOp compare_op = SljitNativeIntegerCompareOp::EQUAL;
 	SljitNativeSignedIntegerWidth cast_source_width = SljitNativeSignedIntegerWidth::INT32;
 	SljitNativeSignedIntegerWidth right_cast_source_width = SljitNativeSignedIntegerWidth::INT32;
 	SljitNativeSignedIntegerWidth cast_target_width = SljitNativeSignedIntegerWidth::INT32;
@@ -112,15 +106,6 @@ struct SljitNativeRegionExpressionPlan {
 	SljitNativeSignedIntegerWidth signed_integer_width = SljitNativeSignedIntegerWidth::INT32;
 	SljitNativeCoalesceRhsKind coalesce_rhs_kind = SljitNativeCoalesceRhsKind::CONSTANT;
 	bool coalesce_constant_is_null = false;
-	SljitNativeNullCheckOp null_check_op = SljitNativeNullCheckOp::IS_NULL;
-	vector<int64_t> constants;
-	int64_t lower = 0;
-	int64_t upper = 0;
-	bool list_has_null = false;
-	bool not_in = false;
-	bool not_between = false;
-	bool lower_inclusive = true;
-	bool upper_inclusive = true;
 	unique_ptr<SljitNativePredicate> predicate;
 	unique_ptr<ExecutionExpressionIR> expression_tree;
 	vector<idx_t> expression_tree_source_indices;

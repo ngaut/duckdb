@@ -388,7 +388,7 @@ bool SljitTypedExpressionTreeIsSupported(const ExecutionExpressionIR &node) {
 		case ExecutionExpressionUnaryOp::IS_NULL:
 		case ExecutionExpressionUnaryOp::IS_NOT_NULL:
 			return SljitTypedExpressionTreeIs(node, SljitTypedValueClass::BOOLEAN) &&
-			       SljitTypedExpressionTreeIsSupported(*node.left);
+			       (SljitTypedExpressionTreeIsValidityRead(node) || SljitTypedExpressionTreeIsSupported(*node.left));
 		case ExecutionExpressionUnaryOp::NEGATE:
 			return SljitTypedExpressionTreeIsNegatableNode(node) && node.left->return_type == node.return_type &&
 			       SljitTypedExpressionTreeIsSupported(*node.left);
@@ -480,7 +480,17 @@ bool SljitTypedExpressionTreeIsSupported(const ExecutionExpressionIR &node) {
 	}
 }
 
+bool SljitTypedExpressionTreeIsValidityRead(const ExecutionExpressionIR &node) {
+	return node.kind == ExecutionExpressionIRKind::UNARY &&
+	       (node.unary_op == ExecutionExpressionUnaryOp::IS_NULL ||
+	        node.unary_op == ExecutionExpressionUnaryOp::IS_NOT_NULL) &&
+	       node.left && node.left->kind == ExecutionExpressionIRKind::REFERENCE;
+}
+
 bool SljitTypedExpressionTreeFastPathSupported(const ExecutionExpressionIR &node) {
+	if (SljitTypedExpressionTreeIsValidityRead(node)) {
+		return SljitTypedExpressionTreeIsSupported(node);
+	}
 	if (node.kind == ExecutionExpressionIRKind::INTRINSIC) {
 		if (SljitTypedExpressionTreeReadsTable(node)) {
 			return SljitTypedExpressionTreeFastPathSupported(*node.children[0]);

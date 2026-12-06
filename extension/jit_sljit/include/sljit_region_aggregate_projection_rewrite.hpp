@@ -129,20 +129,16 @@ static bool RewriteSljitDirectPayloadSourcesThroughPartialProjection(
 			break;
 		case SljitNativeRegionExpressionKind::REFERENCE:
 		case SljitNativeRegionExpressionKind::DOUBLE_BINARY_CONSTANT:
-		case SljitNativeRegionExpressionKind::INTEGER_COMPARE_CONSTANT:
 		case SljitNativeRegionExpressionKind::INTEGER_CAST:
 		case SljitNativeRegionExpressionKind::SIGNED_TO_UNSIGNED_INTEGER_CAST:
 		case SljitNativeRegionExpressionKind::DECIMAL64_TO_DOUBLE:
 		case SljitNativeRegionExpressionKind::DECIMAL128_SCALE_UP:
-		case SljitNativeRegionExpressionKind::INTEGER_IN_LIST:
-		case SljitNativeRegionExpressionKind::INTEGER_BETWEEN:
 		case SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS:
 		case SljitNativeRegionExpressionKind::INTEGRAL_DECOMPRESS:
 		case SljitNativeRegionExpressionKind::STRING_COMPRESS:
 		case SljitNativeRegionExpressionKind::STRING_DECOMPRESS:
 		case SljitNativeRegionExpressionKind::STRING_SUBSTRING:
 		case SljitNativeRegionExpressionKind::DATE_YEAR:
-		case SljitNativeRegionExpressionKind::NULL_CHECK:
 			if (!RewriteSljitDirectPayloadSourceThroughPartialProjection(
 			        input_types, projections, projection_types, source_map, payload.source_index, render_diagnostics)) {
 				return false;
@@ -158,7 +154,6 @@ static bool RewriteSljitDirectPayloadSourcesThroughPartialProjection(
 			}
 			break;
 		case SljitNativeRegionExpressionKind::DOUBLE_BINARY_REFERENCES:
-		case SljitNativeRegionExpressionKind::INTEGER_COMPARE_REFERENCES:
 			if (!RewriteSljitDirectPayloadSourceThroughPartialProjection(
 			        input_types, projections, projection_types, source_map, payload.source_index, render_diagnostics) ||
 			    !RewriteSljitDirectPayloadSourceThroughPartialProjection(input_types, projections, projection_types,

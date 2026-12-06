@@ -10,20 +10,7 @@
 
 #include "sljit_native_integer_plan.hpp"
 
-#include "duckdb/common/exception.hpp"
-
 namespace duckdb {
-
-string NativeNullCheckReason(SljitNativeNullCheckOp op) {
-	switch (op) {
-	case SljitNativeNullCheckOp::IS_NULL:
-		return "native:is-null";
-	case SljitNativeNullCheckOp::IS_NOT_NULL:
-		return "native:is-not-null";
-	default:
-		throw InternalException("Unknown SLJIT native null-check operator");
-	}
-}
 
 static bool TryReadNativePredicateNullGuard(const ExecutionExpressionIR &node, vector<idx_t> &source_indices,
                                             bool &has_null_constant) {

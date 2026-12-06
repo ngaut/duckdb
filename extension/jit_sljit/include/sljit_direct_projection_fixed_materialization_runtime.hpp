@@ -154,7 +154,6 @@ static bool TryDirectMaterializeFixedGenerated(const SljitExecutableRegionExpres
 	}
 	native_input.source_data =
 	    OffsetFixedSizeData(native_input.source_data, input.data[plan.source_index].GetType(), source_offset);
-	native_input.constants = plan.constants.data();
 	native_input.constant = plan.constant;
 	native_input.result_data = target;
 	native_input.cast_chain = {&plan.cast_chain, runtime.get()};

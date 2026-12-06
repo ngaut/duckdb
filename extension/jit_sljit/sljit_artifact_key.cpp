@@ -233,7 +233,6 @@ static void AppendSljitExpressionArtifactKey(SljitArtifactKeyWriter &key, const 
 	key.Field("double_right_source_kind", static_cast<uint8_t>(expr.double_right_source_kind));
 	key.Field("double_source_decimal_scale", expr.double_source_decimal_scale);
 	key.Field("double_right_source_decimal_scale", expr.double_right_source_decimal_scale);
-	key.Field("compare", static_cast<uint8_t>(expr.compare_op));
 	key.Field("cast_source", static_cast<uint8_t>(expr.cast_source_width));
 	key.Field("right_cast_source", static_cast<uint8_t>(expr.right_cast_source_width));
 	key.Field("cast_target", static_cast<uint8_t>(expr.cast_target_width));
@@ -262,17 +261,6 @@ static void AppendSljitExpressionArtifactKey(SljitArtifactKeyWriter &key, const 
 	key.Field("signed_width", static_cast<uint8_t>(expr.signed_integer_width));
 	key.Field("coalesce_rhs", static_cast<uint8_t>(expr.coalesce_rhs_kind));
 	key.Field("coalesce_null", expr.coalesce_constant_is_null);
-	key.Field("null_check", static_cast<uint8_t>(expr.null_check_op));
-	for (auto value : expr.constants) {
-		key.Field("constant_item", value);
-	}
-	key.Field("lower", expr.lower);
-	key.Field("upper", expr.upper);
-	key.Field("list_null", expr.list_has_null);
-	key.Field("not_in", expr.not_in);
-	key.Field("not_between", expr.not_between);
-	key.Field("lower_inclusive", expr.lower_inclusive);
-	key.Field("upper_inclusive", expr.upper_inclusive);
 	key.Field("references_region_input", expr.references_region_input);
 	key.Field("flat_nullable_fast_path", expr.emit_flat_nullable_fast_path);
 	key.Field("predicate", expr.predicate != nullptr);

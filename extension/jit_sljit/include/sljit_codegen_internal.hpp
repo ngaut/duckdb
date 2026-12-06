@@ -332,8 +332,6 @@ void EmitLoadNativeDoubleOperandAt(struct sljit_compiler *compiler, SljitNativeD
 void EmitLoadNativeDoubleOperand(struct sljit_compiler *compiler, SljitNativeDoubleSourceKind kind,
                                  sljit_sw data_offset, sljit_s32 index_reg, sljit_sw decimal_offset, sljit_s32 target,
                                  bool single_precision = false);
-sljit_s32 NativeIntegerLowerBoundFailureJump(SljitNativeIntegerKind kind, bool inclusive);
-sljit_s32 NativeIntegerUpperBoundFailureJump(SljitNativeIntegerKind kind, bool inclusive);
 
 //! The tree's value into R2 at a row read as `row` says: a row where the value is NULL (a NULL source, or a CASE
 //! branch or COALESCE that yields NULL) takes a jump added to null_exits. Over rows without NULLs a tree the fast

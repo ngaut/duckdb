@@ -19,8 +19,6 @@
 
 namespace duckdb {
 
-unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeNullCheck(SljitNativeNullCheckOp op,
-                                                                SljitNativeVectorFunction &function, string &error);
 unique_ptr<ExecutionRegionCodeHandle>
 BuildSljitNativeDecimal128WideningMultiply(SljitNativeSignedIntegerWidth left_width,
                                            SljitNativeSignedIntegerWidth right_width,
@@ -53,21 +51,6 @@ BuildSljitNativeSignedToUnsignedIntegerCast(SljitNativeSignedIntegerWidth source
 unique_ptr<ExecutionRegionCodeHandle>
 BuildSljitNativeIntegerCoalesce(SljitNativeSignedIntegerWidth width, SljitNativeCoalesceRhsKind rhs_kind,
                                 bool constant_is_null, SljitNativeVectorFunction &function, string &error);
-unique_ptr<ExecutionRegionCodeHandle>
-BuildSljitNativeIntegerCompareConstant(SljitNativeIntegerKind kind, SljitNativeIntegerCompareOp op,
-                                       bool constant_on_left, SljitNativeVectorFunction &function, string &error);
-unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeIntegerCompareReferences(SljitNativeIntegerKind kind,
-                                                                               SljitNativeIntegerCompareOp op,
-                                                                               SljitNativeVectorFunction &function,
-                                                                               string &error);
-unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeIntegerInList(SljitNativeIntegerKind kind, idx_t constant_count,
-                                                                    bool list_has_null, bool not_in,
-                                                                    SljitNativeVectorFunction &function, string &error);
-unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeIntegerBetween(SljitNativeIntegerKind kind, int64_t lower,
-                                                                     int64_t upper, bool lower_inclusive,
-                                                                     bool upper_inclusive, bool not_between,
-                                                                     SljitNativeVectorFunction &function,
-                                                                     string &error);
 unique_ptr<ExecutionRegionCodeHandle>
 BuildSljitNativeStringCompress(idx_t target_size, SljitNativeVectorFunction &function, string &error);
 unique_ptr<ExecutionRegionCodeHandle>

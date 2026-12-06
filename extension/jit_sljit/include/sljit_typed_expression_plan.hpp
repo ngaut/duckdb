@@ -110,6 +110,8 @@ bool SljitTypedExpressionTreeIsDateShift(const ExecutionExpressionIR &node);
 bool SljitTypedExpressionTreeIsSupported(const ExecutionExpressionIR &node);
 bool SljitTypedExpressionTreeValueCastSupported(const ExecutionExpressionIR &node);
 bool SljitTypedExpressionTreeConstantDivisorReductionSupported(const ExecutionExpressionIR &node);
+//! IS [NOT] NULL of a source: it reads the source's validity, never its value, so the source may have any type
+bool SljitTypedExpressionTreeIsValidityRead(const ExecutionExpressionIR &node);
 bool SljitTypedExpressionTreeFastPathSupported(const ExecutionExpressionIR &node);
 //! Whether the typed selector decides the predicate's flat rows without a branch per row: one comparison, or an AND
 //! of integer and floating point comparisons, over at most two columns

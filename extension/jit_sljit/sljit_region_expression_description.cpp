@@ -104,12 +104,6 @@ static string DescribeNativeRegionExpressionInternal(const SljitNativeRegionExpr
 	case SljitNativeRegionExpressionKind::DOUBLE_BINARY_REFERENCES:
 		result = NativeDoubleBinaryReferenceReason(expr.double_binary_op);
 		break;
-	case SljitNativeRegionExpressionKind::INTEGER_COMPARE_CONSTANT:
-		result = NativeIntegerCompareReason(expr.integer_kind);
-		break;
-	case SljitNativeRegionExpressionKind::INTEGER_COMPARE_REFERENCES:
-		result = NativeIntegerCompareReferenceReason(expr.integer_kind);
-		break;
 	case SljitNativeRegionExpressionKind::INTEGER_CAST:
 		result = NativeIntegerCastReason(expr.cast_source_width, expr.cast_target_width, expr.try_cast);
 		break;
@@ -131,12 +125,6 @@ static string DescribeNativeRegionExpressionInternal(const SljitNativeRegionExpr
 	case SljitNativeRegionExpressionKind::INTEGER_COALESCE:
 		result = NativeIntegerCoalesceReason(expr.signed_integer_width);
 		break;
-	case SljitNativeRegionExpressionKind::INTEGER_IN_LIST:
-		result = NativeIntegerInListReason(expr.integer_kind, expr.not_in);
-		break;
-	case SljitNativeRegionExpressionKind::INTEGER_BETWEEN:
-		result = NativeIntegerBetweenReason(expr.integer_kind, expr.not_between);
-		break;
 	case SljitNativeRegionExpressionKind::STRING_COMPRESS:
 		result = "native:string-compress:" + std::to_string(expr.string_compress_target_size);
 		break;
@@ -157,9 +145,6 @@ static string DescribeNativeRegionExpressionInternal(const SljitNativeRegionExpr
 		break;
 	case SljitNativeRegionExpressionKind::ERROR_GUARDED_REFERENCE:
 		result = "native:error-guarded-reference:" + std::to_string(expr.guarded_value_size);
-		break;
-	case SljitNativeRegionExpressionKind::NULL_CHECK:
-		result = NativeNullCheckReason(expr.null_check_op);
 		break;
 	case SljitNativeRegionExpressionKind::PREDICATE:
 		result = "native:boolean-predicate";

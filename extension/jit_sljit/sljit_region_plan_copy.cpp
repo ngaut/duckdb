@@ -71,7 +71,6 @@ SljitNativeRegionExpressionPlan SljitNativeRegionExpressionPlan::Copy(bool copy_
 	result.double_right_source_kind = double_right_source_kind;
 	result.double_source_decimal_scale = double_source_decimal_scale;
 	result.double_right_source_decimal_scale = double_right_source_decimal_scale;
-	result.compare_op = compare_op;
 	result.cast_source_width = cast_source_width;
 	result.right_cast_source_width = right_cast_source_width;
 	result.cast_target_width = cast_target_width;
@@ -92,15 +91,6 @@ SljitNativeRegionExpressionPlan SljitNativeRegionExpressionPlan::Copy(bool copy_
 	result.signed_integer_width = signed_integer_width;
 	result.coalesce_rhs_kind = coalesce_rhs_kind;
 	result.coalesce_constant_is_null = coalesce_constant_is_null;
-	result.null_check_op = null_check_op;
-	result.constants = constants;
-	result.lower = lower;
-	result.upper = upper;
-	result.list_has_null = list_has_null;
-	result.not_in = not_in;
-	result.not_between = not_between;
-	result.lower_inclusive = lower_inclusive;
-	result.upper_inclusive = upper_inclusive;
 	result.predicate = predicate ? predicate->Copy() : nullptr;
 	const bool copy_expression_tree =
 	    expression_tree &&

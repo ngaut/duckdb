@@ -21,14 +21,6 @@ bool TryGetNativeSignedIntegerWidth(const ExecutionExpressionIR &node, SljitNati
 	return TryGetNativeSignedIntegerWidth(node.return_type.id(), node.physical_type, width);
 }
 
-string NativeIntegerCompareReason(SljitNativeIntegerKind kind) {
-	return "native:" + NativeIntegerTypeName(kind) + "-compare-constant";
-}
-
-string NativeIntegerCompareReferenceReason(SljitNativeIntegerKind kind) {
-	return "native:" + NativeIntegerTypeName(kind) + "-compare-references";
-}
-
 string NativeIntegerCastReason(SljitNativeSignedIntegerWidth source_width, SljitNativeSignedIntegerWidth target_width,
                                bool try_cast) {
 	return string("native:") + (try_cast ? "try-" : "") + NativeSignedIntegerTypeName(source_width) + "-to-" +
@@ -37,14 +29,6 @@ string NativeIntegerCastReason(SljitNativeSignedIntegerWidth source_width, Sljit
 
 string NativeIntegerCoalesceReason(SljitNativeSignedIntegerWidth width) {
 	return "native:" + NativeSignedIntegerTypeName(width) + "-coalesce";
-}
-
-string NativeIntegerInListReason(SljitNativeIntegerKind kind, bool not_in) {
-	return "native:" + NativeIntegerTypeName(kind) + (not_in ? "-not-in-list" : "-in-list");
-}
-
-string NativeIntegerBetweenReason(SljitNativeIntegerKind kind, bool not_between) {
-	return "native:" + NativeIntegerTypeName(kind) + (not_between ? "-not-between" : "-between");
 }
 
 bool TryGetNativeIntegerCompareOp(ExecutionExpressionBinaryOp op, SljitNativeIntegerCompareOp &compare_op) {

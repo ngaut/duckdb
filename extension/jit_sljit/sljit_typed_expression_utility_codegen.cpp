@@ -516,10 +516,7 @@ void EmitSljitTypedExpressionTreeFastSourceValidBit(struct sljit_compiler *compi
 
 static void CollectSljitTypedExpressionTreeValidityReads(const ExecutionExpressionIR &node, vector<idx_t> &validity,
                                                          vector<idx_t> &values) {
-	if (node.kind == ExecutionExpressionIRKind::UNARY && node.left &&
-	    (node.unary_op == ExecutionExpressionUnaryOp::IS_NULL ||
-	     node.unary_op == ExecutionExpressionUnaryOp::IS_NOT_NULL) &&
-	    node.left->kind == ExecutionExpressionIRKind::REFERENCE) {
+	if (SljitTypedExpressionTreeIsValidityRead(node)) {
 		validity.push_back(node.left->ref_index);
 		return;
 	}
