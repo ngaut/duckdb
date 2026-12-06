@@ -112,14 +112,25 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeTypedExpressionTree(const 
 	// its validity bit
 	const auto fast_loop_supported = fast_path.FastPathSupportedWithNullExits();
 	auto local_size = SljitTypedExpressionTreeSpillSize(tree_plan.node_count);
-	// A boolean root over flat valid rows computes whole lane groups as packed masks
-	const auto simd_plan = fast_path.fast_path_supported && root.return_type.id() == LogicalTypeId::BOOLEAN
-	                           ? TryPlanSljitTypedExpressionTreeSimd(root)
-	                           : SljitTypedExpressionTreeSimdPlan();
+	// A boolean root over flat valid rows computes whole lane groups as packed masks, an unchecked value of 32 or 64
+	// bits whole lane groups of values
+	SljitTypedExpressionTreeSimdPlan simd_plan;
+	SljitTypedExpressionTreeSimdPlan value_simd_plan;
+	if (fast_path.fast_path_supported && root.return_type.id() == LogicalTypeId::BOOLEAN) {
+		simd_plan = TryPlanSljitTypedExpressionTreeSimd(root);
+	} else if (fast_path.fast_path_supported && !SljitTypedExpressionTreeIsNarrowDecimal128Node(root)) {
+		const auto data_scale = NativeIntegerDataScale(result_kind);
+		if (data_scale == 2 || data_scale == 3) {
+			value_simd_plan = TryPlanSljitTypedExpressionTreeSimdValue(root, NumericCast<sljit_s32>(data_scale));
+		}
+	}
 	sljit_s32 scratches = 5;
 	if (simd_plan.supported) {
 		scratches |=
 		    SLJIT_ENTER_VECTOR(NumericCast<sljit_s32>(SljitTypedExpressionTreeSimdMaskRegisterCount(simd_plan)));
+	} else if (value_simd_plan.supported) {
+		scratches |=
+		    SLJIT_ENTER_VECTOR(NumericCast<sljit_s32>(SljitTypedExpressionTreeSimdMaskRegisterCount(value_simd_plan)));
 	}
 	// The fast loop keeps its loop invariants out of the row: the result pointer, then the source data pointers most
 	// used first, in the registers the frame has (saved ones: a conversion may call a helper), wide constants in stack
@@ -168,6 +179,9 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeTypedExpressionTree(const 
 	loops.prelude = [&](SljitRowShape) {
 		if (simd_plan.supported) {
 			EmitSljitTypedExpressionTreeSimdBooleanLoop(compiler, root, simd_plan);
+		}
+		if (value_simd_plan.supported) {
+			EmitSljitTypedExpressionTreeSimdValueLoop(compiler, root, value_simd_plan);
 		}
 		if (result_data_reg) {
 			sljit_emit_op1(compiler, SLJIT_MOV_P, result_data_reg, 0, SLJIT_MEM1(SLJIT_S0),

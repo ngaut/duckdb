@@ -8,8 +8,10 @@
 
 #include "sljit_executable_range_analysis.hpp"
 #include "sljit_executable_stats.hpp"
+#include "sljit_typed_expression_plan.hpp"
 
 #include "duckdb/common/operator/numeric_cast.hpp"
+#include "duckdb/common/types/date.hpp"
 
 namespace duckdb {
 
@@ -109,7 +111,8 @@ static bool SljitExpressionRangeValues(const SljitNativeRegionExpressionPlan &ex
 			return false;
 		}
 		SljitExecutableInt128Range range;
-		if (!SljitExecutableExpressionTreeRange(*expr.expression_tree, input_min_values, input_max_values, range)) {
+		if (!SljitExecutableExpressionPlanRange(expr, *expr.expression_tree, input_min_values, input_max_values,
+		                                        range)) {
 			return false;
 		}
 		return SljitExecutableRangeValue(expr.return_type, range.min, min_value) &&
@@ -222,83 +225,108 @@ static vector<Value> BuildSljitHashJoinProbeOutputRanges(const SljitNativeRegion
 	return result;
 }
 
-static bool SljitNativeIntegerPayloadPhysicalRange(const SljitNativeRegionExpressionPlan &payload,
-                                                   SljitExecutableInt128Range &result) {
-	switch (payload.integer_kind) {
-	case SljitNativeIntegerKind::UINT8:
-		result.min = Hugeint::Convert(0);
-		result.max = Hugeint::Convert(NumericLimits<uint8_t>::Maximum());
+//! The range a checked arithmetic node's generated check guards (SljitTypedExpressionTreeOverflowChecks)
+static bool SljitTreeArithmeticCheckedRange(const ExecutionExpressionIR &node, SljitExecutableInt128Range &bounds) {
+	if (SljitTypedExpressionTreeIsDateShift(node)) {
+		bounds.min = hugeint_t(date_t::ninfinity().days + 1);
+		bounds.max = hugeint_t(date_t::infinity().days - 1);
 		return true;
-	case SljitNativeIntegerKind::UINT16:
-		result.min = Hugeint::Convert(0);
-		result.max = Hugeint::Convert(NumericLimits<uint16_t>::Maximum());
-		return true;
-	case SljitNativeIntegerKind::UINT32:
-		result.min = Hugeint::Convert(0);
-		result.max = Hugeint::Convert(NumericLimits<uint32_t>::Maximum());
-		return true;
+	}
+	const auto value = SljitTypedExpressionTreeValue(node);
+	int64_t min_value;
+	int64_t max_value;
+	switch (value.kind) {
 	case SljitNativeIntegerKind::INT32:
-	case SljitNativeIntegerKind::DATE:
-		result.min = Hugeint::Convert(NumericLimits<int32_t>::Minimum());
-		result.max = Hugeint::Convert(NumericLimits<int32_t>::Maximum());
-		return true;
+		if (value.value_class != SljitTypedValueClass::INTEGER) {
+			return false;
+		}
+		min_value = NumericLimits<int32_t>::Minimum();
+		max_value = NumericLimits<int32_t>::Maximum();
+		break;
 	case SljitNativeIntegerKind::INT64:
+		if (value.value_class != SljitTypedValueClass::INTEGER) {
+			return false;
+		}
+		min_value = NumericLimits<int64_t>::Minimum();
+		max_value = NumericLimits<int64_t>::Maximum();
+		break;
 	case SljitNativeIntegerKind::DECIMAL64:
-		result.min = Hugeint::Convert(NumericLimits<int64_t>::Minimum());
-		result.max = Hugeint::Convert(NumericLimits<int64_t>::Maximum());
-		return true;
+		if (!TryGetSljitTypedExpressionTreeDecimal64Range(node.return_type, min_value, max_value)) {
+			return false;
+		}
+		break;
 	default:
 		return false;
 	}
+	bounds.min = hugeint_t(min_value);
+	bounds.max = hugeint_t(max_value);
+	return true;
 }
 
-static bool SljitRangeFits(const SljitExecutableInt128Range &range, const SljitExecutableInt128Range &bounds) {
-	return range.min >= bounds.min && range.max <= bounds.max;
-}
-
-static bool SljitPayloadSemanticRangeFits(const SljitNativeRegionExpressionPlan &payload,
-                                          const SljitExecutableInt128Range &range) {
-	SljitExecutableInt128Range bounds;
-	bounds.min = Hugeint::Convert(payload.result_min);
-	bounds.max = Hugeint::Convert(payload.result_max);
-	return SljitRangeFits(range, bounds);
-}
-
-static void SljitSpecializeIntegerBinaryPayloadRange(SljitNativeRegionExpressionPlan &payload,
-                                                     const vector<Value> &input_min_values,
-                                                     const vector<Value> &input_max_values) {
-	if (payload.kind != SljitNativeRegionExpressionKind::INTEGER_BINARY_CONSTANT &&
-	    payload.kind != SljitNativeRegionExpressionKind::INTEGER_BINARY_REFERENCES) {
-		return;
-	}
-	if (!payload.expression_tree || (!payload.check_arithmetic_overflow && !payload.check_result_range)) {
-		return;
-	}
-	SljitExecutableInt128Range result_range;
-	if (!SljitExecutableExpressionTreeRange(*payload.expression_tree, input_min_values, input_max_values,
-	                                        result_range)) {
-		return;
-	}
-	if (payload.check_arithmetic_overflow) {
-		SljitExecutableInt128Range physical_range;
-		if (SljitNativeIntegerPayloadPhysicalRange(payload, physical_range) &&
-		    SljitRangeFits(result_range, physical_range)) {
-			payload.check_arithmetic_overflow = false;
+static void SljitElideStatsProvenTreeChecks(ExecutionExpressionIR &node, const vector<Value> &min_values,
+                                            const vector<Value> &max_values) {
+	for (auto child : {node.left.get(), node.right.get(), node.else_node.get()}) {
+		if (child) {
+			SljitElideStatsProvenTreeChecks(*child, min_values, max_values);
 		}
 	}
-	if (payload.check_result_range && SljitPayloadSemanticRangeFits(payload, result_range)) {
-		payload.check_result_range = false;
+	for (auto &child : node.children) {
+		SljitElideStatsProvenTreeChecks(*child, min_values, max_values);
+	}
+	if (node.kind != ExecutionExpressionIRKind::BINARY || !node.arithmetic_overflow_check) {
+		return;
+	}
+	switch (node.binary_op) {
+	case ExecutionExpressionBinaryOp::ADD:
+	case ExecutionExpressionBinaryOp::SUBTRACT:
+	case ExecutionExpressionBinaryOp::MULTIPLY:
+		break;
+	default:
+		return;
+	}
+	SljitExecutableInt128Range bounds;
+	SljitExecutableInt128Range range;
+	if (SljitTreeArithmeticCheckedRange(node, bounds) &&
+	    SljitExecutableExpressionTreeRange(node, min_values, max_values, range) && range.min >= bounds.min &&
+	    range.max <= bounds.max) {
+		node.arithmetic_overflow_check = false;
 	}
 }
 
-void SljitSpecializeAggregatePayloadRanges(SljitNativeAggregateUpdatePlan &aggregate_update,
-                                           const vector<Value> &input_min_values,
-                                           const vector<Value> &input_max_values) {
-	if (!aggregate_update.UsesPrimitivePayloads()) {
+void SljitExpressionPlanSourceRanges(const SljitNativeRegionExpressionPlan &expr, const vector<Value> &input_min_values,
+                                     const vector<Value> &input_max_values, vector<Value> &min_values,
+                                     vector<Value> &max_values) {
+	min_values.clear();
+	max_values.clear();
+	for (auto source_idx : expr.expression_tree_source_indices) {
+		const bool known = source_idx < input_min_values.size() && source_idx < input_max_values.size();
+		min_values.push_back(known ? input_min_values[source_idx] : Value());
+		max_values.push_back(known ? input_max_values[source_idx] : Value());
+	}
+}
+
+bool SljitExecutableExpressionPlanRange(const SljitNativeRegionExpressionPlan &expr, const ExecutionExpressionIR &node,
+                                        const vector<Value> &input_min_values, const vector<Value> &input_max_values,
+                                        SljitExecutableInt128Range &result) {
+	vector<Value> min_values;
+	vector<Value> max_values;
+	SljitExpressionPlanSourceRanges(expr, input_min_values, input_max_values, min_values, max_values);
+	return SljitExecutableExpressionTreeRange(node, min_values, max_values, result);
+}
+
+void SljitElideStatsProvenChecks(SljitNativeRegionExpressionPlan &expr, const vector<Value> &input_min_values,
+                                 const vector<Value> &input_max_values) {
+	if (!expr.expression_tree) {
 		return;
 	}
-	for (auto &payload : aggregate_update.payloads) {
-		SljitSpecializeIntegerBinaryPayloadRange(payload, input_min_values, input_max_values);
+	vector<Value> min_values;
+	vector<Value> max_values;
+	SljitExpressionPlanSourceRanges(expr, input_min_values, input_max_values, min_values, max_values);
+	SljitElideStatsProvenTreeChecks(*expr.expression_tree, min_values, max_values);
+	// a scalar integer sum, difference or product carries its tree: it checks as the tree does
+	if (expr.kind == SljitNativeRegionExpressionKind::INTEGER_BINARY_CONSTANT ||
+	    expr.kind == SljitNativeRegionExpressionKind::INTEGER_BINARY_REFERENCES) {
+		expr.check_arithmetic_overflow = expr.expression_tree->arithmetic_overflow_check;
 	}
 }
 

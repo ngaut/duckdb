@@ -68,7 +68,7 @@ static bool SljitCanUseFlatFusedFixedProjection(const SljitExecutableRegionExpre
 	}
 	switch (integer_kind) {
 	case SljitNativeIntegerKind::INT32:
-		if (!expr.flat.Function() || plan.check_arithmetic_overflow || plan.check_result_range) {
+		if (!expr.flat.Function() || plan.check_arithmetic_overflow) {
 			return false;
 		}
 		if (plan.return_type.InternalType() != PhysicalType::INT32) {
@@ -76,20 +76,10 @@ static bool SljitCanUseFlatFusedFixedProjection(const SljitExecutableRegionExpre
 		}
 		break;
 	case SljitNativeIntegerKind::INT64:
-		if (!expr.flat.Function() || plan.check_arithmetic_overflow || plan.check_result_range) {
+		if (!expr.flat.Function() || plan.check_arithmetic_overflow) {
 			return false;
 		}
 		if (plan.return_type.InternalType() != PhysicalType::INT64) {
-			return false;
-		}
-		break;
-	case SljitNativeIntegerKind::DECIMAL64:
-		if (plan.return_type.id() != LogicalTypeId::DECIMAL || plan.return_type.InternalType() != PhysicalType::INT64) {
-			return false;
-		}
-		break;
-	case SljitNativeIntegerKind::DATE:
-		if (plan.return_type.id() != LogicalTypeId::DATE || plan.return_type.InternalType() != PhysicalType::INT32) {
 			return false;
 		}
 		break;
@@ -130,9 +120,8 @@ static bool TryPlanFlatFusedFixedProjection(SljitExecutableRegionOp &op, SljitNa
 }
 
 static bool TryBuildFlatFusedFixedProjection(SljitExecutableRegionOp &op, string &error) {
-	static constexpr SljitNativeIntegerKind FIXED_FUSED_KINDS[] = {
-	    SljitNativeIntegerKind::INT32, SljitNativeIntegerKind::INT64, SljitNativeIntegerKind::DECIMAL64,
-	    SljitNativeIntegerKind::DATE};
+	static constexpr SljitNativeIntegerKind FIXED_FUSED_KINDS[] = {SljitNativeIntegerKind::INT32,
+	                                                               SljitNativeIntegerKind::INT64};
 
 	auto projection_plans = BuildSljitProjectionPlans(op.Projections());
 	for (auto integer_kind : FIXED_FUSED_KINDS) {

@@ -10,29 +10,13 @@
 
 namespace duckdb {
 
-// The result lands in R4 so both operands stay in R2/R3 for the overflow stub; a date operand is always on the left.
+// The result lands in R4 so both operands stay in R2/R3 for the overflow stub.
 template <class EMIT_ROW>
 static void EmitSljitNativeIntegerBinaryRow(struct sljit_compiler *compiler, SljitNativeIntegerKind kind,
                                             SljitNativeIntegerBinaryOp op, sljit_s32 left_reg, sljit_s32 right_reg,
                                             const SljitIntegerOverflowChecks &checks,
                                             vector<SljitArithmeticOverflowSite> &overflows, EMIT_ROW &&store_result) {
-	struct sljit_jump *date_is_negative_infinity = nullptr;
-	struct sljit_jump *date_is_positive_infinity = nullptr;
-	if (SljitNativeIntegerKindPreservesSourceDateInfinity(kind)) {
-		date_is_negative_infinity =
-		    sljit_emit_cmp(compiler, SLJIT_EQUAL | SLJIT_32, left_reg, 0, SLJIT_IMM, SLJIT_DATE_NEGATIVE_INFINITY_DAYS);
-		date_is_positive_infinity =
-		    sljit_emit_cmp(compiler, SLJIT_EQUAL | SLJIT_32, left_reg, 0, SLJIT_IMM, SLJIT_DATE_POSITIVE_INFINITY_DAYS);
-	}
 	EmitSljitCheckedIntegerBinaryOp(compiler, kind, op, SLJIT_R4, left_reg, right_reg, checks, overflows);
-	if (SljitNativeIntegerKindPreservesSourceDateInfinity(kind)) {
-		auto arithmetic_done = sljit_emit_jump(compiler, SLJIT_JUMP);
-		auto date_infinity_label = sljit_emit_label(compiler);
-		sljit_set_label(date_is_negative_infinity, date_infinity_label);
-		sljit_set_label(date_is_positive_infinity, date_infinity_label);
-		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R4, 0, left_reg, 0);
-		sljit_set_label(arithmetic_done, sljit_emit_label(compiler));
-	}
 	store_result(SLJIT_R4);
 }
 

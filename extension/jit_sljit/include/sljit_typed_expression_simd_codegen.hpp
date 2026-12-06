@@ -78,6 +78,13 @@ void EmitSljitTypedExpressionTreeSimdSelectLoop(struct sljit_compiler *compiler,
 void EmitSljitTypedExpressionTreeSimdBooleanLoop(struct sljit_compiler *compiler, const ExecutionExpressionIR &root,
                                                  const SljitTypedExpressionTreeSimdPlan &plan);
 
+// Emits the packed-lane loop of a value projection: each lane group's values land in result_data. Assumes the flat
+// all-valid fast path context (S1 = flat row base = 0 on entry, S2 = count, S5 = source_data_array, which the loop
+// keeps), and a value plan (TryPlanSljitTypedExpressionTreeSimdValue) at the result's element width. Advances S1 to
+// the last full lane group; the caller's scalar fast loop handles the < lanes tail.
+void EmitSljitTypedExpressionTreeSimdValueLoop(struct sljit_compiler *compiler, const ExecutionExpressionIR &root,
+                                               const SljitTypedExpressionTreeSimdPlan &plan);
+
 // The vector registers the packed loops of `plan` hold at once: broadcast constants, the all-ones mask and the
 // predicate's peak temporaries
 idx_t SljitTypedExpressionTreeSimdMaskRegisterCount(const SljitTypedExpressionTreeSimdPlan &plan);

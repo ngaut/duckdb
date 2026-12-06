@@ -195,8 +195,6 @@ sljit_jump *EmitSljitTypedExpressionTreeFloatCompareJump(struct sljit_compiler *
 //! DOUBLE adds each row to the state's running value in source order
 enum class SljitNativeAggregateSumStateKind : uint8_t { INT64, HUGEINT, DOUBLE };
 
-static constexpr sljit_sw SLJIT_DATE_NEGATIVE_INFINITY_DAYS = -2147483647;
-static constexpr sljit_sw SLJIT_DATE_POSITIVE_INFINITY_DAYS = 2147483647;
 static constexpr sljit_sw SLJIT_SELECT_TRUE_COUNT_OFFSET = 0;
 
 //! What a generated predicate's row loop knows about its chunk, checked once before the loop
@@ -214,10 +212,6 @@ static constexpr sljit_sw SLJIT_SELECT_LOCAL_SIZE = 2 * sizeof(sljit_sw);
 inline sljit_s32 SljitTypedExpressionTreeEnterScratches(sljit_s32 scratches) {
 	const auto float_registers = MaxValue<sljit_s32>((scratches >> 8) & 0xff, 2);
 	return (scratches & ~sljit_s32(0xff00)) | SLJIT_ENTER_FLOAT(float_registers);
-}
-
-inline bool SljitNativeIntegerKindPreservesSourceDateInfinity(SljitNativeIntegerKind kind) {
-	return kind == SljitNativeIntegerKind::DATE;
 }
 
 inline sljit_sw SljitPointerArrayOffset(idx_t index) {

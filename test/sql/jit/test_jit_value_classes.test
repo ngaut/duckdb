@@ -99,3 +99,26 @@ query I
 SELECT count(*) > 0 FROM duckdb_jit_events() WHERE status = 'compiled'
 ----
 true
+
+# A check runs unchecked only where the statistics of the columns the arithmetic reads bound its result: the tree's
+# sources here are the table's third and fourth columns, whose ranges reach past the result type
+statement ok
+CREATE TABLE ranges AS
+SELECT DATE '2000-01-01' + (i % 10)::INTEGER AS d1, (i % 7)::INTEGER AS n1,
+       CASE WHEN i = 77 THEN DATE '5881580-07-10' ELSE DATE '2000-01-01' + (i % 10)::INTEGER END AS d2,
+       (i % 5)::INTEGER AS n2, (i % 5)::BIGINT AS b1,
+       CASE WHEN i = 99 THEN 9223372036854775000 ELSE i % 3 END::BIGINT AS b2
+FROM range(10000) t(i)
+
+statement ok
+SET jit_policy='auto'
+
+statement error
+CREATE TEMP TABLE shifted AS SELECT d1, n1, d2 + n2 FROM ranges
+----
+<REGEX>:.*Date out of range.*
+
+statement error
+CREATE TEMP TABLE summed AS SELECT b1, n1, b2 + 1000 FROM ranges
+----
+<REGEX>:.*Overflow in addition of INT64.*

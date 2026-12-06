@@ -300,12 +300,26 @@ static void UseSljitDenseHashAggregateSinks(SljitNativeRegionPlan &region, idx_t
 	}
 }
 
-static void SpecializeSljitNativeRegionAggregatePayloadRanges(SljitNativeRegionPlan &region) {
+static void ElideSljitNativeRegionStatsProvenChecks(SljitNativeRegionPlan &region) {
 	auto current_min_values = region.source_min_values;
 	auto current_max_values = region.source_max_values;
 	for (auto &op : region.ops) {
-		if (op.Kind() == SljitNativeRegionOpKind::AGGREGATE_UPDATE) {
-			SljitSpecializeAggregatePayloadRanges(op.AggregateUpdate(), current_min_values, current_max_values);
+		switch (op.Kind()) {
+		case SljitNativeRegionOpKind::FILTER:
+			SljitElideStatsProvenChecks(op.Filter(), current_min_values, current_max_values);
+			break;
+		case SljitNativeRegionOpKind::PROJECTION:
+			for (auto &projection : op.Projections()) {
+				SljitElideStatsProvenChecks(projection, current_min_values, current_max_values);
+			}
+			break;
+		case SljitNativeRegionOpKind::AGGREGATE_UPDATE:
+			for (auto &payload : op.AggregateUpdate().payloads) {
+				SljitElideStatsProvenChecks(payload, current_min_values, current_max_values);
+			}
+			break;
+		default:
+			break;
 		}
 		SljitUpdateExecutableCurrentRanges(op, current_min_values, current_max_values);
 	}
@@ -724,7 +738,7 @@ ExecutionRegionLoweringPlan BuildSljitRegionPlan(const ExecutionRegionIR &region
 		UseSljitDenseHashAggregateSinks(native_region, candidate.estimated_cardinality);
 		FusePrimitiveAggregateUpdates(native_region, native_region.source_output_types, render_diagnostics);
 		ApplySljitAggregateUpdateInputEstimate(native_region.ops, candidate.estimated_cardinality);
-		SpecializeSljitNativeRegionAggregatePayloadRanges(native_region);
+		ElideSljitNativeRegionStatsProvenChecks(native_region);
 		if (candidate.estimated_cardinality < SLJIT_FLAT_NULLABLE_FAST_PATH_MIN_CARDINALITY) {
 			DisableSljitRegionFlatNullableFastPath(native_region);
 		}

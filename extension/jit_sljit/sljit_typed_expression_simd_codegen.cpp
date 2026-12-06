@@ -1047,6 +1047,23 @@ void EmitSljitTypedExpressionTreeSimdBooleanLoop(struct sljit_compiler *compiler
 	EmitSljitSimdLaneLoopLatch(compiler, loop, plan.lanes);
 }
 
+void EmitSljitTypedExpressionTreeSimdValueLoop(struct sljit_compiler *compiler, const ExecutionExpressionIR &root,
+                                               const SljitTypedExpressionTreeSimdPlan &plan) {
+	SljitSimdEmitContext ctx;
+	ctx.simd_type = plan.simd_type;
+	ctx.scale = plan.elem_scale;
+	EmitSljitSimdBroadcastConstants(compiler, root, ctx);
+	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_S0),
+	               offsetof(SljitNativeVectorInput, result_data));
+	auto loop = EmitSljitSimdLaneLoopEntry(compiler, plan.lanes);
+	auto value = EmitSljitSimdValueExpr(compiler, root, ctx, plan.elem_scale, 0);
+	sljit_emit_simd_mov(compiler, plan.simd_type | SLJIT_SIMD_STORE, SLJIT_VR(value.reg),
+	                    SLJIT_MEM2(SLJIT_R2, SLJIT_S1), plan.elem_scale);
+	FreeSimdValue(ctx, value);
+	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_S1, 0, SLJIT_S1, 0, SLJIT_IMM, plan.lanes);
+	EmitSljitSimdLaneLoopLatch(compiler, loop, plan.lanes);
+}
+
 void EmitSljitTypedExpressionTreeSimdSelectLoop(struct sljit_compiler *compiler, const ExecutionExpressionIR &root,
                                                 const SljitTypedExpressionTreeSimdPlan &plan, sljit_sw mask_offset,
                                                 const vector<idx_t> *validity_refs) {

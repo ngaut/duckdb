@@ -42,6 +42,17 @@ static string DescribeSljitExpressionTreeNode(const ExecutionExpressionIR &node)
 		break;
 	case ExecutionExpressionIRKind::BINARY:
 		result = "binary" + std::to_string(static_cast<uint8_t>(node.binary_op)) + ":" + node.return_type.ToString();
+		switch (node.binary_op) {
+		case ExecutionExpressionBinaryOp::ADD:
+		case ExecutionExpressionBinaryOp::SUBTRACT:
+		case ExecutionExpressionBinaryOp::MULTIPLY:
+			if (node.arithmetic_overflow_check) {
+				result += ":checked";
+			}
+			break;
+		default:
+			break;
+		}
 		break;
 	case ExecutionExpressionIRKind::CAST:
 		result = "cast:" + node.return_type.ToString();
@@ -75,10 +86,6 @@ static string DescribeSljitExpressionTreeNode(const ExecutionExpressionIR &node)
 	return result;
 }
 
-static bool SljitExpressionHasSemanticRangeCheck(SljitNativeIntegerKind kind) {
-	return kind == SljitNativeIntegerKind::DECIMAL64 || kind == SljitNativeIntegerKind::DATE;
-}
-
 static string DescribeNativeRegionExpressionInternal(const SljitNativeRegionExpressionPlan &expr,
                                                      bool include_diagnostics) {
 	string result;
@@ -96,17 +103,11 @@ static string DescribeNativeRegionExpressionInternal(const SljitNativeRegionExpr
 		if (!expr.check_arithmetic_overflow) {
 			result += ":no-overflow";
 		}
-		if (SljitExpressionHasSemanticRangeCheck(expr.integer_kind) && !expr.check_result_range) {
-			result += ":in-range";
-		}
 		break;
 	case SljitNativeRegionExpressionKind::INTEGER_BINARY_REFERENCES:
 		result = NativeIntegerBinaryReferenceReason(expr.integer_kind, expr.binary_op);
 		if (!expr.check_arithmetic_overflow) {
 			result += ":no-overflow";
-		}
-		if (SljitExpressionHasSemanticRangeCheck(expr.integer_kind) && !expr.check_result_range) {
-			result += ":in-range";
 		}
 		break;
 	case SljitNativeRegionExpressionKind::DOUBLE_BINARY_CONSTANT:

@@ -10,6 +10,7 @@
 
 #include "sljit_direct_projection_fixed_source_runtime.hpp"
 #include "sljit_region_runtime_trace.hpp"
+#include "sljit_typed_expression_plan.hpp"
 
 #include "duckdb/common/exception.hpp"
 
@@ -88,6 +89,8 @@ static const char *SljitFixedProjectionExpressionTracePhase(const SljitNativeReg
 	case SljitNativeRegionExpressionKind::INTEGER_BINARY_CONSTANT:
 	case SljitNativeRegionExpressionKind::INTEGER_BINARY_REFERENCES:
 		return "direct_batch_expression.integer_binary";
+	case SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE:
+		return "direct_batch_expression.typed_tree";
 	default:
 		return "direct_batch_expression.generated";
 	}
@@ -184,12 +187,63 @@ static bool TryDirectMaterializeFixedGenerated(const SljitExecutableRegionExpres
 	return true;
 }
 
+//! A typed tree whose sources are valid stores a valid value for every row (it is null-strict): its kernel writes the
+//! rows straight into the target
+static bool TryDirectMaterializeFixedTree(const SljitExecutableRegionExpression &expr, DataChunk &input,
+                                          data_ptr_t target, idx_t source_offset, idx_t count, bool execute,
+                                          optional_ptr<SljitFixedDirectProjectionSourceCache> source_cache,
+                                          optional_ptr<ExecutionRegionRuntime> runtime) {
+	auto &plan = expr.plan;
+	if (!expr.vector.Function() || !plan.expression_tree || !DirectAppendSupportsFixedSizeType(plan.return_type) ||
+	    !SljitTypedExpressionTreeIsNullStrict(*plan.expression_tree)) {
+		return false;
+	}
+	auto &source_indices =
+	    expr.input_source_indices.empty() ? plan.expression_tree_source_indices : expr.input_source_indices;
+	vector<const_data_ptr_t> source_data(source_indices.size());
+	for (idx_t source_idx = 0; source_idx < source_indices.size(); source_idx++) {
+		const auto input_index = source_indices[source_idx];
+		UnifiedVectorFormat local_source_format;
+		UnifiedVectorFormat *source_format;
+		if (!PrepareFixedDirectProjectionSource(input, input_index, source_offset, count, source_cache,
+		                                        local_source_format, source_format)) {
+			return false;
+		}
+		source_data[source_idx] =
+		    OffsetFixedSizeData(source_format->data, input.data[input_index].GetType(), source_offset);
+	}
+	if (!execute) {
+		return true;
+	}
+	if (!target) {
+		throw InternalException("SLJIT fixed direct projection tree target is null");
+	}
+	SljitNativeVectorInput native_input;
+	native_input.source_data_array = source_data.data();
+	native_input.expression_tree_flat_no_selection = true;
+	native_input.expression_tree_flat_all_valid = true;
+	native_input.expression_tree_logical_no_selection = true;
+	native_input.expression_tree_logical_all_valid = true;
+	native_input.expression_tree_all_valid = true;
+	native_input.result_data = target;
+	native_input.count = count;
+	native_input.has_error = false;
+	SljitExecuteNativeFunction(expr.vector.Function(), native_input);
+	if (runtime) {
+		RecordSljitRegionGeneratedWork(*runtime, SljitNativeRegionOpKind::PROJECTION, count);
+	}
+	return true;
+}
+
 static bool TryDirectMaterializeFixedExpression(const SljitExecutableRegionExpression &expr, DataChunk &input,
                                                 data_ptr_t target, idx_t source_offset, idx_t count, bool execute,
                                                 optional_ptr<SljitFixedDirectProjectionSourceCache> source_cache,
                                                 optional_ptr<ExecutionRegionRuntime> runtime) {
 	if (expr.plan.kind == SljitNativeRegionExpressionKind::REFERENCE) {
 		return TryDirectMaterializeFixedReference(expr, input, target, source_offset, count, execute, source_cache);
+	}
+	if (expr.plan.kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE) {
+		return TryDirectMaterializeFixedTree(expr, input, target, source_offset, count, execute, source_cache, runtime);
 	}
 	return TryDirectMaterializeFixedGenerated(expr, input, target, source_offset, count, execute, source_cache,
 	                                          runtime);

@@ -518,6 +518,7 @@ class QueryGenerator:
                     f"month({ref})",
                     f"{ref} + 7",
                     f"{ref} - 9000",
+                    f"({ref} - 9000) + {r.randint(1, 30)}",
                     f"date_diff('day', DATE '1992-01-01', {ref})",
                 ]
             )

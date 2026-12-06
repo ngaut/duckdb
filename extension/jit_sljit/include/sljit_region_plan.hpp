@@ -83,11 +83,8 @@ struct SljitNativeRegionExpressionPlan {
 	idx_t source_index = 0;
 	idx_t right_source_index = 0;
 	int64_t constant = 0;
-	int64_t result_min = 0;
-	int64_t result_max = 0;
 	bool constant_on_left = false;
 	bool check_arithmetic_overflow = true;
-	bool check_result_range = false;
 	SljitNativeIntegerBinaryOp binary_op = SljitNativeIntegerBinaryOp::ADD;
 	SljitNativeDoubleBinaryOp double_binary_op = SljitNativeDoubleBinaryOp::DIVIDE;
 	SljitNativeDoubleSourceKind double_source_kind = SljitNativeDoubleSourceKind::DOUBLE;
@@ -139,7 +136,9 @@ struct SljitNativeRegionExpressionPlan {
 
 	SljitNativeRegionExpressionPlan Copy(bool copy_auxiliary_expression_tree = true, bool copy_ir = true) const;
 	SljitIntegerOverflowChecks OverflowChecks() const {
-		return {check_arithmetic_overflow, check_result_range, result_min, result_max};
+		SljitIntegerOverflowChecks checks;
+		checks.overflow = check_arithmetic_overflow;
+		return checks;
 	}
 	//! INTEGER_CAST: every value fits the target, because the cast widens or the planner proved each of its casts
 	//! keeps every value

@@ -9,6 +9,7 @@
 #include "sljit_aggregate_perfect_hash_codegen.hpp"
 
 #include "sljit_executable_range_analysis.hpp"
+#include "sljit_executable_stats.hpp"
 
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/types/cast_helpers.hpp"
@@ -66,8 +67,9 @@ static bool SljitPayloadRangeLocalSumLowerNeverOverflows(const SljitNativeRegion
 		}
 		break;
 	case SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE:
-		if (!payload.expression_tree || !SljitExecutableExpressionTreeRange(*payload.expression_tree, source_min_values,
-		                                                                    source_max_values, range)) {
+		if (!payload.expression_tree ||
+		    !SljitExecutableExpressionPlanRange(payload, *payload.expression_tree, source_min_values, source_max_values,
+		                                        range)) {
 			return false;
 		}
 		break;

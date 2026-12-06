@@ -3682,7 +3682,7 @@ TEST_CASE("SLJIT fixed direct append fuses mixed INTEGER and BIGINT groups", "[a
 	    [](const ExecutionRegionEvent &event) { RequireNativeGeneratedRuntimeWork(event); });
 }
 
-TEST_CASE("SLJIT fixed direct append fuses DECIMAL64 groups with checks", "[api][jit]") {
+TEST_CASE("SLJIT typed trees append DECIMAL64 arithmetic directly", "[api][jit]") {
 	JitTestDatabase test;
 	auto &con = test.con;
 	auto &manager = test.manager;
@@ -3722,10 +3722,14 @@ TEST_CASE("SLJIT fixed direct append fuses DECIMAL64 groups with checks", "[api]
 	    [](const ExecutionRegionEvent &event) {
 		    return IsCompiledSljitRegionEvent(event) &&
 		           CandidateHasStructure(event, 0, 1, ExecutionRegionSinkKind::MATERIALIZATION) &&
-		           StringUtil::Contains(event.ir, "native:decimal64-add-constant") &&
-		           StringUtil::Contains(event.ir, "native:decimal64-subtract-constant") &&
-		           StringUtil::Contains(event.ir, "native:decimal64-add-references") &&
-		           StringUtil::Contains(event.ir, "native:decimal64-subtract-references");
+		           StringUtil::Contains(event.ir,
+		                                "tree=binary0:DECIMAL(16,2)(ref#0:DECIMAL(15,2),const:DECIMAL(15,2))") &&
+		           StringUtil::Contains(event.ir,
+		                                "tree=binary1:DECIMAL(16,2)(ref#0:DECIMAL(15,2),const:DECIMAL(15,2))") &&
+		           StringUtil::Contains(event.ir,
+		                                "tree=binary0:DECIMAL(16,2)(ref#0:DECIMAL(15,2),ref#1:DECIMAL(15,2))") &&
+		           StringUtil::Contains(event.ir,
+		                                "tree=binary1:DECIMAL(16,2)(ref#0:DECIMAL(15,2),ref#1:DECIMAL(15,2))");
 	    },
 	    [](const ExecutionRegionEvent &event) {
 		    RequireGeneratedMachineCodeRegion(event);
@@ -3742,7 +3746,7 @@ TEST_CASE("SLJIT fixed direct append fuses DECIMAL64 groups with checks", "[api]
 	    [](const ExecutionRegionEvent &event) { RequireNativeGeneratedRuntimeWork(event); });
 }
 
-TEST_CASE("SLJIT fused DECIMAL64 direct append preserves projection overflow message", "[api][jit]") {
+TEST_CASE("SLJIT typed-tree DECIMAL64 append preserves projection overflow message", "[api][jit]") {
 	JitTestDatabase test;
 	auto &con = test.con;
 	auto &manager = test.manager;
@@ -3768,7 +3772,7 @@ TEST_CASE("SLJIT fused DECIMAL64 direct append preserves projection overflow mes
 	    [](const ExecutionRegionEvent &event) {
 		    return IsCompiledSljitRegionEvent(event) &&
 		           CandidateHasStructure(event, 0, 1, ExecutionRegionSinkKind::MATERIALIZATION) &&
-		           StringUtil::Contains(event.ir, "native:decimal64-multiply-constant");
+		           StringUtil::Contains(event.ir, "tree=binary2:DECIMAL(18,0):checked(");
 	    },
 	    [](const ExecutionRegionEvent &event) { RequireGeneratedMachineCodeRegion(event); });
 
@@ -3781,7 +3785,7 @@ TEST_CASE("SLJIT fused DECIMAL64 direct append preserves projection overflow mes
 	    NoExtraJitEventCheck());
 }
 
-TEST_CASE("SLJIT fixed direct append fuses DATE arithmetic groups with checks", "[api][jit]") {
+TEST_CASE("SLJIT typed trees append DATE arithmetic directly", "[api][jit]") {
 	JitTestDatabase test;
 	auto &con = test.con;
 	auto &manager = test.manager;
@@ -3824,9 +3828,9 @@ TEST_CASE("SLJIT fixed direct append fuses DATE arithmetic groups with checks", 
 	    [](const ExecutionRegionEvent &event) {
 		    return IsCompiledSljitRegionEvent(event) &&
 		           CandidateHasStructure(event, 0, 1, ExecutionRegionSinkKind::MATERIALIZATION) &&
-		           StringUtil::Contains(event.ir, "native:date-add-constant") &&
-		           StringUtil::Contains(event.ir, "native:date-subtract-constant") &&
-		           StringUtil::Contains(event.ir, "native:date-add-references");
+		           StringUtil::Contains(event.ir, "tree=binary0:DATE:checked(ref#0:DATE,const:INTEGER)") &&
+		           StringUtil::Contains(event.ir, "tree=binary1:DATE:checked(ref#0:DATE,const:INTEGER)") &&
+		           StringUtil::Contains(event.ir, "tree=binary0:DATE:checked(ref#0:INTEGER,ref#1:DATE)");
 	    },
 	    [](const ExecutionRegionEvent &event) { RequireGeneratedMachineCodeRegion(event); });
 
@@ -3839,7 +3843,7 @@ TEST_CASE("SLJIT fixed direct append fuses DATE arithmetic groups with checks", 
 	    [](const ExecutionRegionEvent &event) { RequireNativeGeneratedRuntimeWork(event); });
 }
 
-TEST_CASE("SLJIT fused DATE direct append preserves date range errors", "[api][jit]") {
+TEST_CASE("SLJIT typed-tree DATE append preserves date range errors", "[api][jit]") {
 	JitTestDatabase test;
 	auto &con = test.con;
 	auto &manager = test.manager;
@@ -3861,7 +3865,7 @@ TEST_CASE("SLJIT fused DATE direct append preserves date range errors", "[api][j
 	    [](const ExecutionRegionEvent &event) {
 		    return IsCompiledSljitRegionEvent(event) &&
 		           CandidateHasStructure(event, 0, 1, ExecutionRegionSinkKind::MATERIALIZATION) &&
-		           StringUtil::Contains(event.ir, "native:date-add-constant");
+		           StringUtil::Contains(event.ir, "tree=binary0:DATE:checked(ref#0:DATE,const:INTEGER)");
 	    },
 	    [](const ExecutionRegionEvent &event) { RequireGeneratedMachineCodeRegion(event); });
 

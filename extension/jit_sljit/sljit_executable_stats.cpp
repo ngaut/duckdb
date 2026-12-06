@@ -84,9 +84,9 @@ static idx_t SljitExpressionDistinctCount(const SljitNativeRegionExpressionPlan 
 		}
 		SljitExecutableInt128Range left;
 		SljitExecutableInt128Range right;
-		if (!SljitExecutableExpressionTreeRange(*expr.expression_tree->left, input_min_values, input_max_values,
+		if (!SljitExecutableExpressionPlanRange(expr, *expr.expression_tree->left, input_min_values, input_max_values,
 		                                        left) ||
-		    !SljitExecutableExpressionTreeRange(*expr.expression_tree->right, input_min_values, input_max_values,
+		    !SljitExecutableExpressionPlanRange(expr, *expr.expression_tree->right, input_min_values, input_max_values,
 		                                        right) ||
 		    left.min < 0 || right.min != right.max || right.min <= 0 ||
 		    right.min > hugeint_t(NumericLimits<idx_t>::Maximum())) {

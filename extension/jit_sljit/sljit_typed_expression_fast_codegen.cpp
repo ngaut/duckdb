@@ -153,6 +153,33 @@ static sljit_s32 EmitSljitTypedExpressionTreeFastCompareFlags(struct sljit_compi
 	return condition;
 }
 
+//! A DATE shifted by days into target_reg: an infinite date stays itself, a result DuckDB's operator rejects leaves
+//! through the overflow stub, which raises its error
+static void EmitSljitTypedExpressionTreeDateShift(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
+                                                  sljit_s32 left_reg, sljit_s32 right_reg, sljit_s32 target_reg,
+                                                  vector<SljitArithmeticOverflowSite> &overflows) {
+	const bool date_on_left = node.left->return_type.id() == LogicalTypeId::DATE;
+	const auto date_reg = date_on_left ? left_reg : right_reg;
+	const auto days_reg = date_on_left ? right_reg : left_reg;
+	auto negative_infinity = sljit_emit_cmp(compiler, SLJIT_EQUAL | SLJIT_32, date_reg, 0, SLJIT_IMM,
+	                                        NumericCast<sljit_sw>(date_t::ninfinity().days));
+	auto positive_infinity = sljit_emit_cmp(compiler, SLJIT_EQUAL | SLJIT_32, date_reg, 0, SLJIT_IMM,
+	                                        NumericCast<sljit_sw>(date_t::infinity().days));
+	const auto op = node.binary_op == ExecutionExpressionBinaryOp::ADD ? SljitNativeIntegerBinaryOp::ADD
+	                                                                   : SljitNativeIntegerBinaryOp::SUBTRACT;
+	// the overflow stub reads the date as its left operand
+	EmitSljitCheckedIntegerBinaryOp(compiler, SljitNativeIntegerKind::DATE, op, target_reg, date_reg, days_reg,
+	                                SljitTypedExpressionTreeOverflowChecks(node), overflows);
+	auto done = sljit_emit_jump(compiler, SLJIT_JUMP);
+	auto infinite = sljit_emit_label(compiler);
+	sljit_set_label(negative_infinity, infinite);
+	sljit_set_label(positive_infinity, infinite);
+	if (target_reg != date_reg) {
+		sljit_emit_op1(compiler, SLJIT_MOV, target_reg, 0, date_reg, 0);
+	}
+	sljit_set_label(done, sljit_emit_label(compiler));
+}
+
 static void EmitSljitTypedExpressionTreeFastBinaryOpReg(struct sljit_compiler *compiler,
                                                         const ExecutionExpressionIR &node, sljit_s32 left_reg,
                                                         sljit_s32 right_reg, sljit_s32 target_reg,
@@ -166,6 +193,10 @@ static void EmitSljitTypedExpressionTreeFastBinaryOpReg(struct sljit_compiler *c
 	}
 	if (SljitTypedExpressionTreeIs(node, SljitTypedValueClass::DOUBLE)) {
 		EmitSljitTypedExpressionTreeDoubleBinary(compiler, node.binary_op, target_reg, left_reg, right_reg);
+		return;
+	}
+	if (SljitTypedExpressionTreeIsDateShift(node)) {
+		EmitSljitTypedExpressionTreeDateShift(compiler, node, left_reg, right_reg, target_reg, overflows);
 		return;
 	}
 	if (node.binary_op == ExecutionExpressionBinaryOp::MODULO ||

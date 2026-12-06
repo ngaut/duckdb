@@ -227,11 +227,8 @@ static void AppendSljitExpressionArtifactKey(SljitArtifactKeyWriter &key, const 
 	key.Field("source", expr.source_index);
 	key.Field("right_source", expr.right_source_index);
 	key.Field("constant", expr.constant);
-	key.Field("result_min", expr.result_min);
-	key.Field("result_max", expr.result_max);
 	key.Field("constant_left", expr.constant_on_left);
 	key.Field("overflow", expr.check_arithmetic_overflow);
-	key.Field("result_range", expr.check_result_range);
 	key.Field("binary", static_cast<uint8_t>(expr.binary_op));
 	key.Field("double_binary", static_cast<uint8_t>(expr.double_binary_op));
 	key.Field("double_source_kind", static_cast<uint8_t>(expr.double_source_kind));

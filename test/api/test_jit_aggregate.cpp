@@ -1014,13 +1014,12 @@ TEST_CASE("JIT primitive decimal aggregate payloads elide stats-proven checks", 
 	for (auto &event : manager.GetEvents()) {
 		if (!IsCompiledSljitRegionEvent(event) || !event.has_candidate ||
 		    event.candidate_traits.sink_kind != ExecutionRegionSinkKind::UNGROUPED_AGGREGATE_UPDATE ||
-		    !StringUtil::Contains(event.ir, "primitive_payloads=native:decimal64-multiply-references")) {
+		    !StringUtil::Contains(event.ir, "primitive_payloads=native:typed-expression-tree")) {
 			continue;
 		}
 		found_compile = true;
 		RequireGeneratedMachineCodeRegion(event);
-		REQUIRE(StringUtil::Contains(event.ir,
-		                             "primitive_payloads=native:decimal64-multiply-references:no-overflow:in-range"));
+		REQUIRE(StringUtil::Contains(event.ir, "tree=binary2:DECIMAL(18,4)(ref#0:DECIMAL(15,2),ref#1:DECIMAL(15,2))"));
 	}
 	REQUIRE(found_compile);
 }

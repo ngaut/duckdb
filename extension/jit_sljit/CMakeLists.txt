@@ -60,10 +60,8 @@ set(JIT_SLJIT_EXTENSION_FILES
     sljit_hash_join_probe_regular_codegen.cpp
     sljit_grouped_aggregate_preaggregation_runtime.cpp
     sljit_native_codegen.cpp
-    sljit_native_date_plan.cpp
     sljit_native_double_plan.cpp
     sljit_native_double_codegen.cpp
-    sljit_native_decimal_plan.cpp
     sljit_native_flat_double_codegen.cpp
     sljit_native_flat_integer_codegen.cpp
     sljit_native_flat_integer_projection_codegen.cpp

@@ -30,7 +30,7 @@ static unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFlatIntegerProjecti
 	bool use_simd = true;
 	for (auto projection_index : projection_indices) {
 		auto &plan = plans[projection_index];
-		use_simd = use_simd && !plan.check_arithmetic_overflow && !plan.check_result_range &&
+		use_simd = use_simd && !plan.check_arithmetic_overflow &&
 		           SljitArm64NeonIntegerBinarySupported(integer_kind, plan.binary_op);
 	}
 
@@ -58,14 +58,6 @@ static unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFlatIntegerProjecti
 		auto left_source_idx =
 		    SljitFlatProjectionSourceRegisterIndex(shared_plan.sources, plan.source_index, "integer");
 		auto left_reg = SljitFlatIntegerProjectionSourceScalarRegister(left_source_idx);
-		struct sljit_jump *date_is_negative_infinity = nullptr;
-		struct sljit_jump *date_is_positive_infinity = nullptr;
-		if (SljitNativeIntegerKindPreservesSourceDateInfinity(integer_kind)) {
-			date_is_negative_infinity = sljit_emit_cmp(compiler, SLJIT_EQUAL | SLJIT_32, left_reg, 0, SLJIT_IMM,
-			                                           SLJIT_DATE_NEGATIVE_INFINITY_DAYS);
-			date_is_positive_infinity = sljit_emit_cmp(compiler, SLJIT_EQUAL | SLJIT_32, left_reg, 0, SLJIT_IMM,
-			                                           SLJIT_DATE_POSITIVE_INFINITY_DAYS);
-		}
 		sljit_s32 right_reg;
 		if (plan.kind == SljitNativeRegionExpressionKind::INTEGER_BINARY_REFERENCES) {
 			auto right_source_idx =
@@ -81,15 +73,6 @@ static unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFlatIntegerProjecti
 		EmitSljitCheckedIntegerBinaryOp(compiler, integer_kind, plan.binary_op, SLJIT_R4,
 		                                constant_on_left ? right_reg : left_reg,
 		                                constant_on_left ? left_reg : right_reg, plan.OverflowChecks(), overflows);
-		struct sljit_jump *arithmetic_done = nullptr;
-		if (SljitNativeIntegerKindPreservesSourceDateInfinity(integer_kind)) {
-			arithmetic_done = sljit_emit_jump(compiler, SLJIT_JUMP);
-			auto date_infinity_label = sljit_emit_label(compiler);
-			sljit_set_label(date_is_negative_infinity, date_infinity_label);
-			sljit_set_label(date_is_positive_infinity, date_infinity_label);
-			sljit_emit_op1(compiler, SLJIT_MOV32, SLJIT_R4, 0, left_reg, 0);
-			sljit_set_label(arithmetic_done, sljit_emit_label(compiler));
-		}
 		sljit_emit_op1(compiler, store_op, SLJIT_MEM1(result_pointer_reg), 0, SLJIT_R4, 0);
 	};
 	auto emit_simd_projection = [&](idx_t projection_index, sljit_s32 result_pointer_reg) {

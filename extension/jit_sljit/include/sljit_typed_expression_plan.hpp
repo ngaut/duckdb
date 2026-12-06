@@ -40,8 +40,8 @@ enum class SljitTypedValueClass : uint8_t {
 	DECIMAL,
 	//! a DOUBLE: its bits move as a machine word, arithmetic runs in float registers
 	DOUBLE,
-	//! a DATE, TIMESTAMP or TIME: it compares with its own type as a signed integer; no arithmetic or cast produces or
-	//! consumes one (DuckDB's DATE arithmetic keeps infinite dates)
+	//! a DATE, TIMESTAMP or TIME: it compares with its own type as a signed integer; no cast produces or consumes one,
+	//! and the only arithmetic is a DATE's shift by days (SljitTypedExpressionTreeIsDateShift)
 	ORDERED,
 };
 
@@ -103,6 +103,9 @@ struct SljitTypedExpressionTreeFloatCompare {
 };
 bool TryReadSljitTypedExpressionTreeFloatCompareConstant(const ExecutionExpressionIR &node,
                                                          SljitTypedExpressionTreeFloatCompare &compare);
+//! DATE + INTEGER, INTEGER + DATE or DATE - INTEGER: an infinite date stays itself, and DuckDB rejects a finite date
+//! whose result reaches infinity or leaves the 32-bit range
+bool SljitTypedExpressionTreeIsDateShift(const ExecutionExpressionIR &node);
 bool SljitTypedExpressionTreeIsSupported(const ExecutionExpressionIR &node);
 bool SljitTypedExpressionTreeValueCastSupported(const ExecutionExpressionIR &node);
 bool SljitTypedExpressionTreeConstantDivisorReductionSupported(const ExecutionExpressionIR &node);

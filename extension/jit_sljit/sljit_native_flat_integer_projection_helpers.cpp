@@ -16,7 +16,7 @@ bool ValidateNativeFlatIntegerProjectionExpression(const SljitNativeRegionExpres
 	}
 	switch (kind) {
 	case SljitNativeIntegerKind::INT32:
-		if (plan.check_arithmetic_overflow || plan.check_result_range) {
+		if (plan.check_arithmetic_overflow) {
 			error = "SLJIT flat integer projection only supports unchecked INTEGER expressions";
 			return false;
 		}
@@ -26,7 +26,7 @@ bool ValidateNativeFlatIntegerProjectionExpression(const SljitNativeRegionExpres
 		}
 		break;
 	case SljitNativeIntegerKind::INT64:
-		if (plan.check_arithmetic_overflow || plan.check_result_range) {
+		if (plan.check_arithmetic_overflow) {
 			error = "SLJIT flat integer projection only supports unchecked BIGINT expressions";
 			return false;
 		}
@@ -35,20 +35,8 @@ bool ValidateNativeFlatIntegerProjectionExpression(const SljitNativeRegionExpres
 			return false;
 		}
 		break;
-	case SljitNativeIntegerKind::DECIMAL64:
-		if (plan.return_type.id() != LogicalTypeId::DECIMAL || plan.return_type.InternalType() != PhysicalType::INT64) {
-			error = "SLJIT flat integer projection DECIMAL64 result type does not match storage width";
-			return false;
-		}
-		break;
-	case SljitNativeIntegerKind::DATE:
-		if (plan.return_type.id() != LogicalTypeId::DATE || plan.return_type.InternalType() != PhysicalType::INT32) {
-			error = "SLJIT flat integer projection DATE result type does not match storage width";
-			return false;
-		}
-		break;
 	default:
-		error = "SLJIT flat integer projection only supports INTEGER/BIGINT/DECIMAL64/DATE result types";
+		error = "SLJIT flat integer projection only supports INTEGER/BIGINT result types";
 		return false;
 	}
 	switch (plan.kind) {

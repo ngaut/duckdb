@@ -40,16 +40,6 @@ bool TryReadNativeDoubleBinaryReferences(const ExecutionExpressionIR &root, Slji
                                          SljitNativeDoubleSourceKind &left_kind, idx_t &left_source_index,
                                          uint32_t &left_decimal_scale, SljitNativeDoubleSourceKind &right_kind,
                                          idx_t &right_source_index, uint32_t &right_decimal_scale);
-bool TryReadNativeDecimal64BinaryReferences(const ExecutionExpressionIR &root, SljitNativeIntegerBinaryOp &native_op,
-                                            idx_t &left_source_index, idx_t &right_source_index, int64_t &result_min,
-                                            int64_t &result_max);
-bool TryReadNativeDecimal64BinaryConstant(const ExecutionExpressionIR &root, SljitNativeIntegerBinaryOp &native_op,
-                                          idx_t &source_index, int64_t &constant_value, bool &constant_on_left,
-                                          int64_t &result_min, int64_t &result_max);
-bool TryReadNativeDateBinaryReferences(const ExecutionExpressionIR &root, SljitNativeIntegerBinaryOp &native_op,
-                                       idx_t &date_source_index, idx_t &integer_source_index);
-bool TryReadNativeDateBinaryConstant(const ExecutionExpressionIR &root, SljitNativeIntegerBinaryOp &native_op,
-                                     idx_t &date_source_index, int64_t &constant_value, bool &constant_on_left);
 bool TryReadNativeIntegerCompareConstant(const ExecutionExpressionIR &root, SljitNativeIntegerCompareOp &compare_op,
                                          SljitNativeIntegerKind &kind, idx_t &source_index, int64_t &constant_value,
                                          bool &constant_on_left);

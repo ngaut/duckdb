@@ -46,6 +46,28 @@ static bool SljitTypedExpressionTreeDoubleArithmeticSupported(const ExecutionExp
 	       SljitTypedExpressionTreeIs(*node.right, SljitTypedValueClass::DOUBLE);
 }
 
+bool SljitTypedExpressionTreeIsDateShift(const ExecutionExpressionIR &node) {
+	if (node.kind != ExecutionExpressionIRKind::BINARY || !node.left || !node.right ||
+	    node.return_type.id() != LogicalTypeId::DATE || node.physical_type != PhysicalType::INT32) {
+		return false;
+	}
+	auto is_date = [](const ExecutionExpressionIR &operand) {
+		return operand.return_type.id() == LogicalTypeId::DATE;
+	};
+	auto is_days = [](const ExecutionExpressionIR &operand) {
+		const auto value = SljitTypedExpressionTreeValue(operand);
+		return value.value_class == SljitTypedValueClass::INTEGER && value.kind == SljitNativeIntegerKind::INT32;
+	};
+	switch (node.binary_op) {
+	case ExecutionExpressionBinaryOp::ADD:
+		return (is_date(*node.left) && is_days(*node.right)) || (is_days(*node.left) && is_date(*node.right));
+	case ExecutionExpressionBinaryOp::SUBTRACT:
+		return is_date(*node.left) && is_days(*node.right);
+	default:
+		return false;
+	}
+}
+
 //! Values a comparison orders as signed integers of one register kind
 static bool SljitTypedExpressionTreeComparable(const ExecutionExpressionIR &left, const ExecutionExpressionIR &right) {
 	const auto value_class = SljitTypedExpressionTreeValueClass(left);
@@ -396,6 +418,9 @@ bool SljitTypedExpressionTreeIsSupported(const ExecutionExpressionIR &node) {
 		}
 		if (SljitTypedExpressionTreeConstantDivisorReductionSupported(node)) {
 			return true;
+		}
+		if (SljitTypedExpressionTreeIsDateShift(node)) {
+			return SljitTypedExpressionTreeIsSupported(*node.left) && SljitTypedExpressionTreeIsSupported(*node.right);
 		}
 		if (SljitTypedExpressionTreeDoubleArithmeticSupported(node)) {
 			return SljitTypedExpressionTreeIsSupported(*node.left) && SljitTypedExpressionTreeIsSupported(*node.right);

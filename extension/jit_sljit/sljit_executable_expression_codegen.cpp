@@ -84,9 +84,7 @@ bool SljitCompilePreparedExecutableRegionExpression(SljitExecutableRegionExpress
 		    })) {
 			return false;
 		}
-		if (!semantic.check_arithmetic_overflow && !semantic.check_result_range &&
-		    (semantic.integer_kind == SljitNativeIntegerKind::INT32 ||
-		     semantic.integer_kind == SljitNativeIntegerKind::INT64)) {
+		if (!semantic.check_arithmetic_overflow) {
 			if (!build_flat([&](SljitNativeVectorFunction &function) {
 				    return BuildSljitNativeFlatIntegerBinaryConstant(semantic.integer_kind, semantic.binary_op,
 				                                                     semantic.constant_on_left, function, error);
@@ -102,9 +100,7 @@ bool SljitCompilePreparedExecutableRegionExpression(SljitExecutableRegionExpress
 		    })) {
 			return false;
 		}
-		if (!semantic.check_arithmetic_overflow && !semantic.check_result_range &&
-		    (semantic.integer_kind == SljitNativeIntegerKind::INT32 ||
-		     semantic.integer_kind == SljitNativeIntegerKind::INT64)) {
+		if (!semantic.check_arithmetic_overflow) {
 			if (!build_flat([&](SljitNativeVectorFunction &function) {
 				    return BuildSljitNativeFlatIntegerBinaryReferences(semantic.integer_kind, semantic.binary_op,
 				                                                       function, error);

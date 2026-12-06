@@ -184,6 +184,11 @@ static bool SljitExecutableRangeCast(const ExecutionExpressionIR &node, const Sl
 	return false;
 }
 
+static bool SljitExecutableRangeHasInfiniteDate(const SljitExecutableInt128Range &range) {
+	return range.type.id() == LogicalTypeId::DATE &&
+	       (range.min <= hugeint_t(date_t::ninfinity().days) || range.max >= hugeint_t(date_t::infinity().days));
+}
+
 bool SljitExecutableExpressionTreeRange(const ExecutionExpressionIR &node, const vector<Value> &input_min_values,
                                         const vector<Value> &input_max_values, SljitExecutableInt128Range &result) {
 	switch (node.kind) {
@@ -210,6 +215,10 @@ bool SljitExecutableExpressionTreeRange(const ExecutionExpressionIR &node, const
 		SljitExecutableInt128Range right;
 		if (!SljitExecutableExpressionTreeRange(*node.left, input_min_values, input_max_values, left) ||
 		    !SljitExecutableExpressionTreeRange(*node.right, input_min_values, input_max_values, right)) {
+			return false;
+		}
+		// DATE arithmetic keeps an infinite date, which no shifted range holds
+		if (SljitExecutableRangeHasInfiniteDate(left) || SljitExecutableRangeHasInfiniteDate(right)) {
 			return false;
 		}
 		switch (node.binary_op) {

@@ -17,9 +17,6 @@
 
 namespace duckdb {
 
-static constexpr int64_t SLJIT_DATE_MIN_DAYS = -2147483646;
-static constexpr int64_t SLJIT_DATE_MAX_DAYS = 2147483646;
-
 static bool TryReadNativeRegionExpressionKind(const ExecutionExpressionIR &root, bool require_boolean,
                                               SljitNativeRegionExpressionPlan &expr) {
 	if (!require_boolean && root.kind == ExecutionExpressionIRKind::CONSTANT) {
@@ -152,68 +149,6 @@ static bool TryReadNativeRegionExpressionKind(const ExecutionExpressionIR &root,
 	SljitNativeIntegerBinaryOp binary_op;
 	SljitNativeIntegerKind integer_kind;
 	int64_t constant;
-	int64_t result_min;
-	int64_t result_max;
-	if (TryReadNativeDateBinaryReferences(root, binary_op, source_index, right_source_index)) {
-		expr.kind = SljitNativeRegionExpressionKind::INTEGER_BINARY_REFERENCES;
-		expr.integer_kind = SljitNativeIntegerKind::DATE;
-		expr.return_type = root.return_type;
-		expr.source_index = source_index;
-		expr.right_source_index = right_source_index;
-		expr.binary_op = binary_op;
-		expr.check_arithmetic_overflow = true;
-		expr.check_result_range = true;
-		expr.result_min = SLJIT_DATE_MIN_DAYS;
-		expr.result_max = SLJIT_DATE_MAX_DAYS;
-		AttachSljitNativeExpressionTree(root, expr);
-		return true;
-	}
-	if (TryReadNativeDateBinaryConstant(root, binary_op, source_index, constant, constant_on_left)) {
-		expr.kind = SljitNativeRegionExpressionKind::INTEGER_BINARY_CONSTANT;
-		expr.integer_kind = SljitNativeIntegerKind::DATE;
-		expr.return_type = root.return_type;
-		expr.source_index = source_index;
-		expr.constant = constant;
-		expr.constant_on_left = constant_on_left;
-		expr.binary_op = binary_op;
-		expr.check_arithmetic_overflow = true;
-		expr.check_result_range = true;
-		expr.result_min = SLJIT_DATE_MIN_DAYS;
-		expr.result_max = SLJIT_DATE_MAX_DAYS;
-		AttachSljitNativeExpressionTree(root, expr);
-		return true;
-	}
-	if (TryReadNativeDecimal64BinaryReferences(root, binary_op, source_index, right_source_index, result_min,
-	                                           result_max)) {
-		expr.kind = SljitNativeRegionExpressionKind::INTEGER_BINARY_REFERENCES;
-		expr.integer_kind = SljitNativeIntegerKind::DECIMAL64;
-		expr.return_type = root.return_type;
-		expr.source_index = source_index;
-		expr.right_source_index = right_source_index;
-		expr.binary_op = binary_op;
-		expr.check_arithmetic_overflow = root.arithmetic_overflow_check;
-		expr.check_result_range = true;
-		expr.result_min = result_min;
-		expr.result_max = result_max;
-		AttachSljitNativeExpressionTree(root, expr);
-		return true;
-	}
-	if (TryReadNativeDecimal64BinaryConstant(root, binary_op, source_index, constant, constant_on_left, result_min,
-	                                         result_max)) {
-		expr.kind = SljitNativeRegionExpressionKind::INTEGER_BINARY_CONSTANT;
-		expr.integer_kind = SljitNativeIntegerKind::DECIMAL64;
-		expr.return_type = root.return_type;
-		expr.source_index = source_index;
-		expr.constant = constant;
-		expr.constant_on_left = constant_on_left;
-		expr.binary_op = binary_op;
-		expr.check_arithmetic_overflow = root.arithmetic_overflow_check;
-		expr.check_result_range = true;
-		expr.result_min = result_min;
-		expr.result_max = result_max;
-		AttachSljitNativeExpressionTree(root, expr);
-		return true;
-	}
 	if (TryReadNativeIntegerBinaryReferences(root, binary_op, integer_kind, source_index, right_source_index)) {
 		expr.kind = SljitNativeRegionExpressionKind::INTEGER_BINARY_REFERENCES;
 		expr.integer_kind = integer_kind;

@@ -12,6 +12,7 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/types/cast_helpers.hpp"
+#include "duckdb/common/types/date.hpp"
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/common/types/hugeint.hpp"
 
@@ -87,6 +88,11 @@ SljitIntegerOverflowChecks SljitTypedExpressionTreeOverflowChecks(const Executio
 		if (!TryGetSljitTypedExpressionTreeDecimal64Range(node.return_type, checks.result_min, checks.result_max)) {
 			throw InternalException("SLJIT typed expression-tree binary node missing decimal64 result range");
 		}
+	} else if (SljitTypedExpressionTreeIsDateShift(node)) {
+		// a shifted date is finite: DuckDB rejects one that reaches either infinity
+		checks.range = true;
+		checks.result_min = date_t::ninfinity().days + 1;
+		checks.result_max = date_t::infinity().days - 1;
 	}
 	return checks;
 }
