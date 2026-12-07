@@ -231,15 +231,6 @@ unique_ptr<ExecutionExpressionIR> CopySljitExpressionPlanAsInputTree(const Sljit
 		result->children.push_back(std::move(constant));
 		return result;
 	}
-	case SljitNativeRegionExpressionKind::DATE_YEAR: {
-		if (expr.return_type.id() != LogicalTypeId::BIGINT || expr.return_type.InternalType() != PhysicalType::INT64) {
-			return nullptr;
-		}
-		auto child = MakeSljitTreeReference(expr.source_index, LogicalType::DATE);
-		auto result = MakeSljitTreeIntrinsic(ExecutionExpressionIntrinsicKind::DATE_YEAR, expr.return_type);
-		result->children.push_back(std::move(child));
-		return result;
-	}
 	case SljitNativeRegionExpressionKind::STRING_SUBSTRING: {
 		if (expr.return_type.id() != LogicalTypeId::VARCHAR) {
 			return nullptr;
@@ -273,7 +264,6 @@ bool TryMapNativeProjectionExpressionSources(const vector<SljitNativeRegionExpre
 	case SljitNativeRegionExpressionKind::STRING_COMPRESS:
 	case SljitNativeRegionExpressionKind::STRING_DECOMPRESS:
 	case SljitNativeRegionExpressionKind::STRING_SUBSTRING:
-	case SljitNativeRegionExpressionKind::DATE_YEAR:
 	case SljitNativeRegionExpressionKind::ERROR_GUARDED_REFERENCE:
 		if (expr.kind == SljitNativeRegionExpressionKind::ERROR_GUARDED_REFERENCE) {
 			return TryMapNativeProjectionSourceIndex(input_projection, expr.source_index) &&
@@ -287,15 +277,6 @@ bool TryMapNativeProjectionExpressionSources(const vector<SljitNativeRegionExpre
 		return TryMapNativeProjectionSourceIndex(input_projection, expr.source_index) &&
 		       TryMapNativeProjectionSourceIndex(input_projection, expr.right_source_index) &&
 		       TryMapNativeExpressionTreeSourceIndicesThroughProjection(input_projection, expr);
-	case SljitNativeRegionExpressionKind::INTEGER_COALESCE:
-		if (!TryMapNativeProjectionSourceIndex(input_projection, expr.source_index)) {
-			return false;
-		}
-		if (expr.coalesce_rhs_kind == SljitNativeCoalesceRhsKind::REFERENCE) {
-			return TryMapNativeProjectionSourceIndex(input_projection, expr.right_source_index) &&
-			       TryMapNativeExpressionTreeSourceIndicesThroughProjection(input_projection, expr);
-		}
-		return TryMapNativeExpressionTreeSourceIndicesThroughProjection(input_projection, expr);
 	case SljitNativeRegionExpressionKind::PREDICATE:
 		if (!expr.predicate || !TryMapNativePredicateSourcesThroughProjection(input_projection, *expr.predicate)) {
 			return false;

@@ -138,11 +138,6 @@ bool SljitCompilePreparedExecutableRegionExpression(SljitExecutableRegionExpress
 			return BuildSljitNativeDecimal128WideningMultiply(semantic.cast_source_width,
 			                                                  semantic.right_cast_source_width, function, error);
 		});
-	case SljitNativeRegionExpressionKind::INTEGER_COALESCE:
-		return build_vector([&](SljitNativeVectorFunction &function) {
-			return BuildSljitNativeIntegerCoalesce(semantic.signed_integer_width, semantic.coalesce_rhs_kind,
-			                                       semantic.coalesce_constant_is_null, function, error);
-		});
 	case SljitNativeRegionExpressionKind::STRING_COMPRESS:
 		if (require_boolean) {
 			error = "SLJIT string compression cannot lower as a predicate";
@@ -183,13 +178,6 @@ bool SljitCompilePreparedExecutableRegionExpression(SljitExecutableRegionExpress
 			return BuildSljitNativeIntegralDecompress(semantic.unsigned_source_width, semantic.cast_target_width,
 			                                          function, error);
 		});
-	case SljitNativeRegionExpressionKind::DATE_YEAR:
-		if (require_boolean) {
-			error = "SLJIT date-year cannot lower as a predicate";
-			return false;
-		}
-		return build_vector(
-		    [&](SljitNativeVectorFunction &function) { return BuildSljitNativeDateYear(function, error); });
 	case SljitNativeRegionExpressionKind::ERROR_GUARDED_REFERENCE:
 		if (require_boolean) {
 			error = "SLJIT error-guarded reference cannot lower as a predicate";

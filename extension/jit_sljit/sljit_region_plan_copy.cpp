@@ -85,9 +85,6 @@ SljitNativeRegionExpressionPlan SljitNativeRegionExpressionPlan::Copy(bool copy_
 	result.guard_constant_on_left = guard_constant_on_left;
 	result.guarded_value_size = guarded_value_size;
 	result.error_message = error_message;
-	result.signed_integer_width = signed_integer_width;
-	result.coalesce_rhs_kind = coalesce_rhs_kind;
-	result.coalesce_constant_is_null = coalesce_constant_is_null;
 	result.predicate = predicate ? predicate->Copy() : nullptr;
 	const bool copy_expression_tree =
 	    expression_tree &&

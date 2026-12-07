@@ -136,7 +136,6 @@ static bool RewriteSljitDirectPayloadSourcesThroughPartialProjection(
 		case SljitNativeRegionExpressionKind::STRING_COMPRESS:
 		case SljitNativeRegionExpressionKind::STRING_DECOMPRESS:
 		case SljitNativeRegionExpressionKind::STRING_SUBSTRING:
-		case SljitNativeRegionExpressionKind::DATE_YEAR:
 			if (!RewriteSljitDirectPayloadSourceThroughPartialProjection(
 			        input_types, projections, projection_types, source_map, payload.source_index, render_diagnostics)) {
 				return false;
@@ -154,18 +153,6 @@ static bool RewriteSljitDirectPayloadSourcesThroughPartialProjection(
 		case SljitNativeRegionExpressionKind::DOUBLE_BINARY_REFERENCES:
 			if (!RewriteSljitDirectPayloadSourceThroughPartialProjection(
 			        input_types, projections, projection_types, source_map, payload.source_index, render_diagnostics) ||
-			    !RewriteSljitDirectPayloadSourceThroughPartialProjection(input_types, projections, projection_types,
-			                                                             source_map, payload.right_source_index,
-			                                                             render_diagnostics)) {
-				return false;
-			}
-			break;
-		case SljitNativeRegionExpressionKind::INTEGER_COALESCE:
-			if (!RewriteSljitDirectPayloadSourceThroughPartialProjection(
-			        input_types, projections, projection_types, source_map, payload.source_index, render_diagnostics)) {
-				return false;
-			}
-			if (payload.coalesce_rhs_kind == SljitNativeCoalesceRhsKind::REFERENCE &&
 			    !RewriteSljitDirectPayloadSourceThroughPartialProjection(input_types, projections, projection_types,
 			                                                             source_map, payload.right_source_index,
 			                                                             render_diagnostics)) {

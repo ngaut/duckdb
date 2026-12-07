@@ -240,7 +240,6 @@ static inline bool SljitHashJoinProbeLayoutUsesDictionaryEmission(SljitHashJoinP
 	       kind == SljitHashJoinProbeLayoutKind::CHAIN_SALT_DICTIONARY;
 }
 
-enum class SljitNativeCoalesceRhsKind : uint8_t { CONSTANT, REFERENCE };
 enum class SljitNativeNullCheckOp : uint8_t { IS_NULL, IS_NOT_NULL };
 enum class SljitNativePredicateKind : uint8_t {
 	CONSTANT,

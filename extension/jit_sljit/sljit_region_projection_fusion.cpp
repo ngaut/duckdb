@@ -163,8 +163,7 @@ static bool TryComposeNativeProjectionExpression(const vector<SljitNativeRegionE
 		}
 		return true;
 	}
-	if ((expr.expression_tree || expr.kind == SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS ||
-	     expr.kind == SljitNativeRegionExpressionKind::DATE_YEAR) &&
+	if ((expr.expression_tree || expr.kind == SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS) &&
 	    TryComposeNativeExpressionTreeThroughProjection(input_projection, expr, result, render_diagnostics)) {
 		return true;
 	}

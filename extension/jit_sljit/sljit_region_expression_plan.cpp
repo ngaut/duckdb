@@ -102,24 +102,6 @@ static bool TryReadNativeRegionExpressionKind(const ExecutionExpressionIR &root,
 		expr.constant_on_left = constant_on_left;
 		return true;
 	}
-	SljitNativeSignedIntegerWidth coalesce_width;
-	SljitNativeCoalesceRhsKind coalesce_rhs_kind;
-	idx_t coalesce_right_source_index;
-	int64_t coalesce_constant;
-	bool coalesce_constant_is_null;
-	if (TryReadNativeIntegerCoalesce(root, coalesce_width, source_index, coalesce_rhs_kind, coalesce_right_source_index,
-	                                 coalesce_constant, coalesce_constant_is_null)) {
-		expr.kind = SljitNativeRegionExpressionKind::INTEGER_COALESCE;
-		expr.return_type = root.return_type;
-		expr.source_index = source_index;
-		expr.right_source_index = coalesce_right_source_index;
-		expr.signed_integer_width = coalesce_width;
-		expr.coalesce_rhs_kind = coalesce_rhs_kind;
-		expr.constant = coalesce_constant;
-		expr.coalesce_constant_is_null = coalesce_constant_is_null;
-		return true;
-	}
-
 	return TryBuildSljitNativeTypedExpressionTreePlan(root, expr);
 }
 

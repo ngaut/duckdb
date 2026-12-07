@@ -243,19 +243,6 @@ bool TryReadNativeScalarIntrinsicRegionExpression(const ExecutionExpressionIR &r
 		expr.constant = integral_decompress_minimum;
 		return true;
 	}
-	// a year() with a table reads it in a typed tree
-	if (root.kind == ExecutionExpressionIRKind::INTRINSIC &&
-	    root.intrinsic == ExecutionExpressionIntrinsicKind::DATE_YEAR && !root.table &&
-	    root.return_type.id() == LogicalTypeId::BIGINT && root.children.size() == 1 && root.children[0] &&
-	    root.children[0]->kind == ExecutionExpressionIRKind::REFERENCE &&
-	    root.children[0]->return_type.id() == LogicalTypeId::DATE) {
-		expr.kind = SljitNativeRegionExpressionKind::DATE_YEAR;
-		expr.integer_kind = SljitNativeIntegerKind::INT64;
-		expr.return_type = root.return_type;
-		expr.source_index = root.children[0]->ref_index;
-		return true;
-	}
-
 	uint32_t decimal_scale;
 	if (TryReadNativeDecimal64ToDouble(root, source_index, decimal_scale)) {
 		expr.kind = SljitNativeRegionExpressionKind::DECIMAL64_TO_DOUBLE;

@@ -120,9 +120,6 @@ static string DescribeNativeRegionExpressionInternal(const SljitNativeRegionExpr
 		result = "native:decimal128-widening-multiply:" + NativeSignedIntegerTypeName(expr.cast_source_width) + "x" +
 		         NativeSignedIntegerTypeName(expr.right_cast_source_width);
 		break;
-	case SljitNativeRegionExpressionKind::INTEGER_COALESCE:
-		result = NativeIntegerCoalesceReason(expr.signed_integer_width);
-		break;
 	case SljitNativeRegionExpressionKind::STRING_COMPRESS:
 		result = "native:string-compress:" + std::to_string(expr.string_compress_target_size);
 		break;
@@ -137,9 +134,6 @@ static string DescribeNativeRegionExpressionInternal(const SljitNativeRegionExpr
 		break;
 	case SljitNativeRegionExpressionKind::INTEGRAL_DECOMPRESS:
 		result = "native:integral-decompress";
-		break;
-	case SljitNativeRegionExpressionKind::DATE_YEAR:
-		result = "native:date-year";
 		break;
 	case SljitNativeRegionExpressionKind::ERROR_GUARDED_REFERENCE:
 		result = "native:error-guarded-reference:" + std::to_string(expr.guarded_value_size);

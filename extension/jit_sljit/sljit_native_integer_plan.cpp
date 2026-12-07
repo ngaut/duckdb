@@ -21,10 +21,6 @@ bool TryGetNativeSignedIntegerWidth(const ExecutionExpressionIR &node, SljitNati
 	return TryGetNativeSignedIntegerWidth(node.return_type.id(), node.physical_type, width);
 }
 
-string NativeIntegerCoalesceReason(SljitNativeSignedIntegerWidth width) {
-	return "native:" + NativeSignedIntegerTypeName(width) + "-coalesce";
-}
-
 bool TryGetNativeIntegerCompareOp(ExecutionExpressionBinaryOp op, SljitNativeIntegerCompareOp &compare_op) {
 	switch (op) {
 	case ExecutionExpressionBinaryOp::COMPARE_EQUAL:
@@ -200,32 +196,6 @@ bool TryReadNativeIntegralDecompress(const ExecutionExpressionIR &root, SljitNat
 		return false;
 	}
 	source_index = root.children[0]->ref_index;
-	return true;
-}
-
-bool TryReadNativeIntegerCoalesce(const ExecutionExpressionIR &root, SljitNativeSignedIntegerWidth &width,
-                                  idx_t &source_index, SljitNativeCoalesceRhsKind &rhs_kind, idx_t &right_source_index,
-                                  int64_t &constant_value, bool &constant_is_null) {
-	if (root.kind != ExecutionExpressionIRKind::COALESCE || root.children.size() != 2 ||
-	    root.children[0]->kind != ExecutionExpressionIRKind::REFERENCE ||
-	    !TryGetNativeSignedIntegerWidth(root, width) || root.children[0]->return_type != root.return_type ||
-	    root.children[1]->return_type != root.return_type) {
-		return false;
-	}
-	source_index = root.children[0]->ref_index;
-	auto &rhs = *root.children[1];
-	if (TryGetNativeSignedIntegerConstant(rhs, width, constant_value, constant_is_null)) {
-		rhs_kind = SljitNativeCoalesceRhsKind::CONSTANT;
-		right_source_index = 0;
-		return true;
-	}
-	if (rhs.kind != ExecutionExpressionIRKind::REFERENCE) {
-		return false;
-	}
-	rhs_kind = SljitNativeCoalesceRhsKind::REFERENCE;
-	right_source_index = rhs.ref_index;
-	constant_value = 0;
-	constant_is_null = false;
 	return true;
 }
 

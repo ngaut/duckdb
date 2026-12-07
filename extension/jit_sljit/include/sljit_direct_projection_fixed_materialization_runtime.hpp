@@ -27,7 +27,6 @@ static bool IsFixedDirectProjectionGeneratedExpression(const SljitExecutableRegi
 	case SljitNativeRegionExpressionKind::STRING_COMPRESS:
 	case SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS:
 	case SljitNativeRegionExpressionKind::INTEGRAL_DECOMPRESS:
-	case SljitNativeRegionExpressionKind::DATE_YEAR:
 		return true;
 	default:
 		return false;
@@ -76,8 +75,6 @@ static const char *SljitFixedProjectionExpressionTracePhase(const SljitNativeReg
 		return "direct_batch_expression.integral_compress";
 	case SljitNativeRegionExpressionKind::INTEGRAL_DECOMPRESS:
 		return "direct_batch_expression.integral_decompress";
-	case SljitNativeRegionExpressionKind::DATE_YEAR:
-		return "direct_batch_expression.date_year";
 	case SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE:
 		return "direct_batch_expression.typed_tree";
 	default:
@@ -139,8 +136,6 @@ static bool TryDirectMaterializeFixedGenerated(const SljitExecutableRegionExpres
 		native_input.source_data = NativeUnsignedIntegerSourceData(*source_format, plan.unsigned_source_width);
 	} else if (plan.kind == SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS) {
 		native_input.source_data = NativeSignedIntegerSourceData(*source_format, plan.cast_source_width);
-	} else if (plan.kind == SljitNativeRegionExpressionKind::DATE_YEAR) {
-		native_input.source_data = NativeIntegerSourceData(*source_format, SljitNativeIntegerKind::INT32);
 	} else {
 		native_input.source_data = NativeIntegerSourceData(*source_format, plan.integer_kind);
 	}

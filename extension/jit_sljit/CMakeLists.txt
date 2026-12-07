@@ -67,7 +67,6 @@ set(JIT_SLJIT_EXTENSION_FILES
     sljit_native_decimal128_multiply_codegen.cpp
     sljit_native_integer_plan.cpp
     sljit_native_integer_set_plan.cpp
-    sljit_native_integer_scalar_codegen.cpp
     sljit_native_scalar_utility_codegen.cpp
     sljit_native_predicate_plan.cpp
     sljit_native_predicate_simd_plan.cpp

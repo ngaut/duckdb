@@ -41,9 +41,6 @@ BuildSljitNativeFlatDoubleBinaryReferences(SljitNativeDoubleBinaryOp op, SljitNa
                                            SljitNativeDoubleSourceKind right_kind, bool single_precision,
                                            SljitNativeVectorFunction &function, string &error);
 unique_ptr<ExecutionRegionCodeHandle>
-BuildSljitNativeIntegerCoalesce(SljitNativeSignedIntegerWidth width, SljitNativeCoalesceRhsKind rhs_kind,
-                                bool constant_is_null, SljitNativeVectorFunction &function, string &error);
-unique_ptr<ExecutionRegionCodeHandle>
 BuildSljitNativeStringCompress(idx_t target_size, SljitNativeVectorFunction &function, string &error);
 unique_ptr<ExecutionRegionCodeHandle>
 BuildSljitNativeStringDecompress(idx_t source_size, SljitNativeVectorFunction &function, string &error);
@@ -174,7 +171,6 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeIntegralDecompress(SljitNa
                                                                          SljitNativeSignedIntegerWidth target_width,
                                                                          SljitNativeVectorFunction &function,
                                                                          string &error);
-unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeDateYear(SljitNativeVectorFunction &function, string &error);
 unique_ptr<ExecutionRegionCodeHandle>
 BuildSljitNativeErrorGuardedReference(idx_t value_size, SljitNativeIntegerCompareOp guard_compare_op,
                                       bool guard_constant_on_left, SljitNativeVectorFunction &function, string &error);

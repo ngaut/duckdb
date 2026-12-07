@@ -30,7 +30,6 @@ enum class SljitNativeRegionExpressionKind : uint8_t {
 	CONSTANT,
 	DOUBLE_BINARY_CONSTANT,
 	DOUBLE_BINARY_REFERENCES,
-	INTEGER_COALESCE,
 	DECIMAL64_TO_DOUBLE,
 	DECIMAL128_SCALE_UP,
 	DECIMAL128_WIDENING_MULTIPLY,
@@ -39,7 +38,6 @@ enum class SljitNativeRegionExpressionKind : uint8_t {
 	STRING_COMPRESS,
 	STRING_DECOMPRESS,
 	STRING_SUBSTRING,
-	DATE_YEAR,
 	ERROR_GUARDED_REFERENCE,
 	PREDICATE,
 	TYPED_EXPRESSION_TREE
@@ -96,9 +94,6 @@ struct SljitNativeRegionExpressionPlan {
 	idx_t guarded_value_size = 0;
 	string error_message;
 	double double_constant = 0;
-	SljitNativeSignedIntegerWidth signed_integer_width = SljitNativeSignedIntegerWidth::INT32;
-	SljitNativeCoalesceRhsKind coalesce_rhs_kind = SljitNativeCoalesceRhsKind::CONSTANT;
-	bool coalesce_constant_is_null = false;
 	unique_ptr<SljitNativePredicate> predicate;
 	unique_ptr<ExecutionExpressionIR> expression_tree;
 	vector<idx_t> expression_tree_source_indices;

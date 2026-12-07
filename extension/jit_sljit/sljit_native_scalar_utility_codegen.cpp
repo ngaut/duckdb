@@ -118,34 +118,6 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeIntegralDecompress(SljitNa
 	return FinishSljitCode(compiler, function, error);
 }
 
-unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeDateYear(SljitNativeVectorFunction &function, string &error) {
-	auto compiler = sljit_create_compiler(nullptr);
-	if (!compiler) {
-		error = "failed to create SLJIT compiler";
-		return nullptr;
-	}
-
-	sljit_emit_enter(compiler, 0, SLJIT_ARGS1V(P), 5 | SLJIT_ENTER_FLOAT(2), 5, 0);
-	EmitInitSljitNativeVectorLoop(compiler);
-
-	auto done = EmitSljitSelectedSourceInvalidResultLoop(compiler, [&](vector<sljit_jump *> &invalid_jumps) {
-		EmitLoadSljitNativeFixedWidthValue(compiler, offsetof(SljitNativeVectorInput, source_data), SLJIT_R1,
-		                                   SLJIT_MOV_S32, 2, SLJIT_S3);
-
-		invalid_jumps.push_back(sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_S3, 0, SLJIT_IMM,
-		                                       NumericCast<sljit_sw>(date_t::infinity().days)));
-		invalid_jumps.push_back(sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_S3, 0, SLJIT_IMM,
-		                                       NumericCast<sljit_sw>(date_t::ninfinity().days)));
-
-		EmitSljitDateYearFromDays(compiler, SLJIT_S3, SLJIT_S4);
-		EmitStoreSljitNativeFixedWidthResult(compiler, SLJIT_MOV, 3, SLJIT_S4);
-	});
-	sljit_set_label(done, sljit_emit_label(compiler));
-	sljit_emit_return_void(compiler);
-
-	return FinishSljitCode(compiler, function, error);
-}
-
 unique_ptr<ExecutionRegionCodeHandle>
 BuildSljitNativeErrorGuardedReference(idx_t value_size, SljitNativeIntegerCompareOp guard_compare_op,
                                       bool guard_constant_on_left, SljitNativeVectorFunction &function, string &error) {

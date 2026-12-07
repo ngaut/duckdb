@@ -50,7 +50,6 @@ static bool SljitCollectExpressionSourceIndices(const SljitExecutableRegionExpre
 	case SljitNativeRegionExpressionKind::STRING_COMPRESS:
 	case SljitNativeRegionExpressionKind::STRING_DECOMPRESS:
 	case SljitNativeRegionExpressionKind::STRING_SUBSTRING:
-	case SljitNativeRegionExpressionKind::DATE_YEAR:
 	case SljitNativeRegionExpressionKind::ERROR_GUARDED_REFERENCE:
 		SljitAddUniqueExpressionSource(sources, plan.source_index);
 		return true;
@@ -185,7 +184,6 @@ static bool SljitTryApplyProjectionPlanSources(PLAN &plan, HANDLE_SOURCE &&handl
 	case SljitNativeRegionExpressionKind::STRING_COMPRESS:
 	case SljitNativeRegionExpressionKind::STRING_DECOMPRESS:
 	case SljitNativeRegionExpressionKind::STRING_SUBSTRING:
-	case SljitNativeRegionExpressionKind::DATE_YEAR:
 		return handle_source(plan.source_index) && handle_sources(plan.expression_tree_source_indices);
 	case SljitNativeRegionExpressionKind::ERROR_GUARDED_REFERENCE:
 		return handle_source(plan.source_index) && handle_source(plan.guard_source_index) &&
@@ -194,15 +192,6 @@ static bool SljitTryApplyProjectionPlanSources(PLAN &plan, HANDLE_SOURCE &&handl
 	case SljitNativeRegionExpressionKind::DECIMAL128_WIDENING_MULTIPLY:
 		return handle_source(plan.source_index) && handle_source(plan.right_source_index) &&
 		       handle_sources(plan.expression_tree_source_indices);
-	case SljitNativeRegionExpressionKind::INTEGER_COALESCE:
-		if (!handle_source(plan.source_index)) {
-			return false;
-		}
-		if (plan.coalesce_rhs_kind == SljitNativeCoalesceRhsKind::REFERENCE &&
-		    !handle_source(plan.right_source_index)) {
-			return false;
-		}
-		return handle_sources(plan.expression_tree_source_indices);
 	case SljitNativeRegionExpressionKind::PREDICATE:
 		return handle_predicate(plan);
 	case SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE:

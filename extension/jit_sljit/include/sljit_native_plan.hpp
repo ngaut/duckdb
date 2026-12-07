@@ -15,7 +15,6 @@ namespace duckdb {
 bool TryGetNativeSignedIntegerWidth(const ExecutionExpressionIR &node, SljitNativeSignedIntegerWidth &width);
 string NativeDoubleBinaryReason(SljitNativeDoubleBinaryOp op);
 string NativeDoubleBinaryReferenceReason(SljitNativeDoubleBinaryOp op);
-string NativeIntegerCoalesceReason(SljitNativeSignedIntegerWidth width);
 
 bool TryGetNativeIntegerCompareOp(ExecutionExpressionBinaryOp op, SljitNativeIntegerCompareOp &compare_op);
 bool TryReadNativeDoubleBinaryConstant(const ExecutionExpressionIR &root, SljitNativeDoubleBinaryOp &native_op,
@@ -39,9 +38,6 @@ bool TryReadNativeIntegralCompress(const ExecutionExpressionIR &root, SljitNativ
 bool TryReadNativeIntegralDecompress(const ExecutionExpressionIR &root, SljitNativeUnsignedIntegerWidth &source_width,
                                      SljitNativeSignedIntegerWidth &target_width, idx_t &source_index,
                                      int64_t &minimum);
-bool TryReadNativeIntegerCoalesce(const ExecutionExpressionIR &root, SljitNativeSignedIntegerWidth &width,
-                                  idx_t &source_index, SljitNativeCoalesceRhsKind &rhs_kind, idx_t &right_source_index,
-                                  int64_t &constant_value, bool &constant_is_null);
 bool TryReadNativeIntegerInList(const ExecutionExpressionIR &root, SljitNativeIntegerKind &kind, idx_t &source_index,
                                 vector<int64_t> &constants, bool &list_has_null, bool &not_in);
 bool TryReadNativeIntegerBetween(const ExecutionExpressionIR &root, SljitNativeIntegerKind &kind, idx_t &source_index,
