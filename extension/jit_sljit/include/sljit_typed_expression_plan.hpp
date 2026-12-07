@@ -92,6 +92,8 @@ bool SljitTypedExpressionTreeReadsTable(const ExecutionExpressionIR &node);
 bool SljitTypedExpressionTreeIsNarrowSignedReference(const ExecutionExpressionIR &node);
 //! A cast widening a narrow signed integer column to INT32 or INT64: a sign-extending load of the column
 bool SljitTypedExpressionTreeIsNarrowSourceWideningCast(const ExecutionExpressionIR &node);
+//! Whether some node of the tree is a string: a column or constant the tree compares
+bool SljitTypedExpressionTreeReadsStrings(const ExecutionExpressionIR &node);
 bool TryReadSljitTypedExpressionTreeStringPrefixConstant(const ExecutionExpressionIR &node, idx_t &source_index,
                                                          string &prefix);
 bool TryReadSljitTypedExpressionTreeStringCompareConstant(const ExecutionExpressionIR &node, idx_t &source_index,

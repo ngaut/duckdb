@@ -37,12 +37,11 @@ static bool TryReadNativeRegionExpressionKind(const ExecutionExpressionIR &root,
 		return true;
 	}
 
-	// Any boolean tree accepted by the SIMD gate or the branchless compare select uses the typed generated
-	// selector. The backend then chooses packed evaluation or a target-specific generated scalar loop from the same
-	// plan. String, IN, BETWEEN, and unsupported arithmetic predicates fail both and select through the generated
-	// predicate below.
+	// A boolean the trees evaluate selects through the typed generated selector, which chooses packed evaluation or a
+	// generated scalar loop from the same plan. One that reads a string keeps the generated predicate below, which owns
+	// the dictionary, FSST and packed-prefix strategies, unless the SIMD gate or the branchless compare select takes it
 	if (require_boolean &&
-	    (TryPlanSljitTypedExpressionTreeSimd(root).supported ||
+	    (!SljitTypedExpressionTreeReadsStrings(root) || TryPlanSljitTypedExpressionTreeSimd(root).supported ||
 	     SljitTypedExpressionTreeFlatCompareSelectSupported(root)) &&
 	    TryBuildSljitNativeTypedExpressionTreePlan(root, expr)) {
 		return true;

@@ -125,6 +125,23 @@ static bool SljitTypedExpressionTreeDecimalBinaryHasRawSemantics(const Execution
 	}
 }
 
+bool SljitTypedExpressionTreeReadsStrings(const ExecutionExpressionIR &node) {
+	if (node.physical_type == PhysicalType::VARCHAR) {
+		return true;
+	}
+	for (auto child : {node.left.get(), node.right.get(), node.else_node.get()}) {
+		if (child && SljitTypedExpressionTreeReadsStrings(*child)) {
+			return true;
+		}
+	}
+	for (auto &child : node.children) {
+		if (child && SljitTypedExpressionTreeReadsStrings(*child)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 bool TryReadSljitTypedExpressionTreeStringPrefixConstant(const ExecutionExpressionIR &node, idx_t &source_index,
                                                          string &prefix) {
 	if (node.kind != ExecutionExpressionIRKind::INTRINSIC ||
