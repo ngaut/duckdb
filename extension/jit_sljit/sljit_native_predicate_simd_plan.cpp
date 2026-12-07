@@ -9,6 +9,8 @@
 #include "sljit_native_predicate_simd_plan.hpp"
 
 #include "sljit_native_plan.hpp"
+#include "sljit_region_plan.hpp"
+#include "sljit_register_layout.hpp"
 
 #include <cstdlib>
 
@@ -82,6 +84,12 @@ SljitNativePredicatePartialSimdPlan TryPlanSljitNativePredicatePartialSimd(const
 	result.residual = std::move(residual);
 	result.simd = std::move(simd);
 	return result;
+}
+
+bool SljitPredicateFilterHasPackedPrefix(const SljitNativeRegionExpressionPlan &filter) {
+	return GetSljitNativeVectorRegisterLayout().HasOptionalInvariant() &&
+	       filter.kind == SljitNativeRegionExpressionKind::PREDICATE && filter.predicate && filter.expression_tree &&
+	       TryPlanSljitNativePredicatePartialSimd(*filter.expression_tree, filter.predicate->source_not_null).supported;
 }
 
 } // namespace duckdb

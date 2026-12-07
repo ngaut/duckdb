@@ -12,6 +12,7 @@
 #include "sljit_region_plan_internal.hpp"
 #include "sljit_native_util.hpp"
 #include "sljit_typed_expression_plan.hpp"
+#include "sljit_native_predicate_simd_plan.hpp"
 
 #include "duckdb/common/constants.hpp"
 
@@ -619,10 +620,13 @@ static void SljitJoinSourceFilterWithNextFilter(SljitNativeRegionPlan &region, b
 	    !SljitAggregateTakesFilterInKernel(ops[aggregate_idx].AggregateUpdate())) {
 		return;
 	}
+	// a table filter the predicate kernel runs behind a packed prefix stays apart: joined, it would run in the
+	// aggregate's kernel, which reads every row's columns
 	auto &table_filter = ops[0].Filter();
 	auto &next_filter = ops[next_idx].Filter();
 	if (!table_filter.expression_tree || !next_filter.expression_tree ||
-	    !SljitExpressionIRCannotThrow(*next_filter.expression_tree)) {
+	    !SljitExpressionIRCannotThrow(*next_filter.expression_tree) ||
+	    SljitPredicateFilterHasPackedPrefix(table_filter)) {
 		return;
 	}
 	auto root = make_uniq<ExecutionExpressionIR>();

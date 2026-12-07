@@ -10,6 +10,7 @@
 
 #include "sljit_executable_aggregate_payload_sources.hpp"
 #include "sljit_native_codegen.hpp"
+#include "sljit_native_predicate_simd_plan.hpp"
 #include "sljit_native_util.hpp"
 #include "sljit_codegen_internal.hpp"
 #include "sljit_typed_expression_plan.hpp"
@@ -230,7 +231,9 @@ bool SljitTryBuildFilteredAggregateUpdate(SljitExecutableRegionOp &filter_op, Sl
 	    aggregate_update.payloads.size() != aggregate_update.plan.sink_info.aggregates.size()) {
 		return true;
 	}
-	if (!filter.plan.expression_tree) {
+	// a filter the predicate kernel runs behind a packed prefix stays a filter: it rejects most rows a lane group at a
+	// time, and the scan reads the other columns only for the rows it keeps (the fused kernel reads every row)
+	if (!filter.plan.expression_tree || SljitPredicateFilterHasPackedPrefix(filter.plan)) {
 		return true;
 	}
 

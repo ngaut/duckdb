@@ -49,4 +49,10 @@ bool TryPlanSljitPredicatePartialSimdRegisters(bool dictionary_residual, SljitPr
 SljitNativePredicatePartialSimdPlan TryPlanSljitNativePredicatePartialSimd(const ExecutionExpressionIR &root,
                                                                            const vector<bool> &source_not_null);
 
+struct SljitNativeRegionExpressionPlan;
+//! Whether a filter is a predicate the predicate kernel runs behind a packed prefix: its AND discards rows a lane group
+//! at a time before it reads any row alone, and a source filter so leaves the scan's other columns unread for the rows
+//! it rejects
+bool SljitPredicateFilterHasPackedPrefix(const SljitNativeRegionExpressionPlan &filter);
+
 } // namespace duckdb

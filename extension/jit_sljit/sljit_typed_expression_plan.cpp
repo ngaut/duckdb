@@ -591,41 +591,10 @@ bool SljitTypedExpressionTreeConstantDivisorReductionSupported(const ExecutionEx
 	return SljitTypedExpressionTreeIsSupported(*node.left);
 }
 
-//! The string matches the tree kernels evaluate: = and <> of a column and a constant, prefix(), and an OR of them. An
-//! IN list, a NULL item, suffix() and substring() stay with the predicate compiler, whose packed prefix and
-//! per-dictionary-entry strategies the tree kernels lack
-static bool SljitTypedExpressionTreeEvaluatesStringMatch(const ExecutionExpressionIR &node) {
-	switch (node.kind) {
-	case ExecutionExpressionIRKind::BINARY:
-		return node.left->kind == ExecutionExpressionIRKind::REFERENCE ||
-		       node.right->kind == ExecutionExpressionIRKind::REFERENCE;
-	case ExecutionExpressionIRKind::INTRINSIC:
-		return node.intrinsic == ExecutionExpressionIntrinsicKind::STRING_PREFIX;
-	case ExecutionExpressionIRKind::CONJUNCTION:
-		for (auto &child : node.children) {
-			if (!SljitTypedExpressionTreeEvaluatesStringMatch(*child)) {
-				return false;
-			}
-		}
-		return true;
-	default:
-		return false;
-	}
-}
-
-static bool TryReadSljitTypedExpressionTreeStringMatch(const ExecutionExpressionIR &node, bool &supported) {
-	SljitStringMatch match;
-	if (!TryReadSljitStringMatchShape(node, match)) {
-		return false;
-	}
-	supported = !match.list_has_null && SljitTypedExpressionTreeEvaluatesStringMatch(node);
-	return true;
-}
-
 bool SljitTypedExpressionTreeIsSupported(const ExecutionExpressionIR &node) {
-	bool string_match_supported;
-	if (TryReadSljitTypedExpressionTreeStringMatch(node, string_match_supported)) {
-		return string_match_supported;
+	SljitStringMatch string_match;
+	if (TryReadSljitStringMatchShape(node, string_match)) {
+		return true;
 	}
 	switch (node.kind) {
 	case ExecutionExpressionIRKind::REFERENCE:
@@ -742,10 +711,10 @@ bool SljitTypedExpressionTreeFastPathSupported(const ExecutionExpressionIR &node
 	if (SljitTypedExpressionTreeIsValidityRead(node)) {
 		return SljitTypedExpressionTreeIsSupported(node);
 	}
-	// the fast emitters test a string source in place
-	bool string_match_supported;
-	if (TryReadSljitTypedExpressionTreeStringMatch(node, string_match_supported)) {
-		return string_match_supported;
+	// the fast emitters test a string source in place; a NULL list item makes a miss NULL, which they cannot give
+	SljitStringMatch string_match;
+	if (TryReadSljitStringMatchShape(node, string_match)) {
+		return !string_match.list_has_null;
 	}
 	if (node.kind == ExecutionExpressionIRKind::INTRINSIC) {
 		if (SljitTypedExpressionTreeReadsTable(node)) {

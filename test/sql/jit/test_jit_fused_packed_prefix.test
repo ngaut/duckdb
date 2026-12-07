@@ -1,5 +1,5 @@
 # name: test/sql/jit/test_jit_fused_packed_prefix.test
-# description: An aggregate's fused filter whose leading conjuncts pack and whose others do not (string matches) selects the packed conjuncts' rows first and runs the others with the updates on those rows, guarded or, for updates that may raise an error (a checked cast), branching: DuckDB's results over dictionary and flat strings, NULLs, INTEGER and BIGINT lanes, partial groups, small batches and several residual conjuncts
+# description: An aggregate's fused filter whose leading conjuncts pack and whose others do not (a modulo, a checked BIGINT product) selects the packed conjuncts' rows first and runs the others with the updates on those rows, guarded or, for updates that may raise an error (a checked cast), branching; string matches behind such a prefix stay a filter: DuckDB's results over dictionary and flat columns, NULLs, INTEGER and BIGINT lanes, partial groups, small batches and several residual conjuncts
 # group: [jit]
 
 require jit_sljit
@@ -48,21 +48,22 @@ SET jit_policy='{policy}'
 
 statement ok
 CREATE OR REPLACE TEMP TABLE r_{policy} AS
-SELECT 'eq' AS q, count(*) AS c, sum(id) AS s1, sum(b * 2 + d) AS s2 FROM p WHERE d >= 10 AND d < 30 AND s = 'MAIL'
-UNION ALL SELECT 'ne', count(*), sum(id), sum(b) FROM p WHERE d >= 5 AND d < 95 AND s <> 'RAIL'
-UNION ALL SELECT 'prefix', count(*), sum(id), sum(b) FROM p WHERE d >= 20 AND d <= 60 AND prefix(s, 'REG')
-UNION ALL SELECT 'or', count(*), sum(id), sum(b) FROM p WHERE d < 50 AND d > 3 AND (s = 'AIR' OR s = 'SHIP')
-UNION ALL SELECT 'two', count(*), sum(id), sum(b) FROM p WHERE d >= 10 AND d < 90 AND s <> 'MAIL' AND t = 'x'
-UNION ALL SELECT 'bigint', count(*), sum(id), sum(d) FROM p WHERE b >= 100 AND b < 700 AND s = 'TRUCK'
-UNION ALL SELECT 'nullable', count(*), sum(id), sum(b) FROM p WHERE nd >= 10 AND nd < 40 AND s = 'AIR'
-UNION ALL SELECT 'flat_eq', count(*), sum(id), sum(b) FROM p_flat WHERE d >= 10 AND d < 30 AND s = 'MAIL'
-UNION ALL SELECT 'flat_two', count(*), sum(id), sum(b) FROM p_flat WHERE d >= 10 AND d < 90 AND s <> 'MAIL' AND t = 'x'
-UNION ALL SELECT 'small', count(*), sum(id), sum(b) FROM p_small WHERE d >= 10 AND d < 90 AND s <> 'MAIL'
-UNION ALL SELECT 'none', count(*), sum(id), sum(b) FROM p WHERE d >= 10 AND d < 30 AND s = 'no such string'
+SELECT 'mul' AS q, count(*) AS c, sum(id) AS s1, sum(b * 2 + d) AS s2 FROM p WHERE d >= 10 AND d < 30 AND b * id >= 1000
+UNION ALL SELECT 'mod', count(*), sum(id), sum(b) FROM p WHERE d >= 10 AND d < 30 AND b % 7 <> 3
+UNION ALL SELECT 'two', count(*), sum(id), sum(b) FROM p WHERE d >= 10 AND d < 90 AND b % 7 <> 3 AND id % 5 <> 1
+UNION ALL SELECT 'mul_mod', count(*), sum(id), sum(b) FROM p WHERE d >= 10 AND d < 90 AND b * id >= 1000 AND b % 7 <> 3
+UNION ALL SELECT 'bigint', count(*), sum(id), sum(d) FROM p WHERE b >= 100 AND b < 700 AND id % 7 <> 3
+UNION ALL SELECT 'nullable', count(*), sum(id), sum(b) FROM p WHERE nd >= 10 AND nd < 40 AND b % 7 <> 3
+UNION ALL SELECT 'flat_mod', count(*), sum(id), sum(b) FROM p_flat WHERE d >= 10 AND d < 30 AND b % 7 <> 3
+UNION ALL SELECT 'small', count(*), sum(id), sum(b) FROM p_small WHERE d >= 10 AND d < 90 AND b % 7 <> 3
+UNION ALL SELECT 'none', count(*), sum(id), sum(b) FROM p WHERE d >= 10 AND d < 30 AND b * id < -1
 UNION ALL SELECT 'branching', count(*), sum(CASE WHEN b < 100 THEN b::TINYINT ELSE 0 END), sum(b) FROM p
-          WHERE d >= 10 AND d < 30 AND s = 'MAIL'
+          WHERE d >= 10 AND d < 30 AND b % 7 <> 3
 UNION ALL SELECT 'branching_two', count(*), sum(CASE WHEN b < 100 THEN b::TINYINT ELSE 0 END), sum(b) FROM p
-          WHERE d >= 10 AND d < 90 AND s <> 'MAIL' AND t = 'x'
+          WHERE d >= 10 AND d < 90 AND b % 7 <> 3 AND b % 5 <> 1
+UNION ALL SELECT 'string_eq', count(*), sum(id), sum(b) FROM p WHERE d >= 10 AND d < 30 AND s = 'MAIL'
+UNION ALL SELECT 'string_two', count(*), sum(id), sum(b) FROM p WHERE d >= 10 AND d < 90 AND s <> 'MAIL' AND t = 'x'
+UNION ALL SELECT 'string_flat', count(*), sum(id), sum(b) FROM p_flat WHERE d >= 20 AND d <= 60 AND prefix(s, 'REG')
 
 endloop
 
@@ -75,6 +76,35 @@ SELECT count(*) FROM ((SELECT * FROM r_off EXCEPT ALL SELECT * FROM r_auto)
 query I
 SELECT count(*) FROM r_auto WHERE c > 0
 ----
-12
+13
 
 endloop
+
+# a string match behind a packed prefix stays a filter: the predicate kernel keeps lane groups, and the scan reads the
+# aggregate's columns for the rows it keeps alone
+statement ok
+SET threads=1
+
+statement ok
+SET jit_policy='auto'
+
+statement ok
+SET jit_event_log_size=1000
+
+statement ok
+SET jit_trace_runtime=true
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+query III
+SELECT count(*), sum(id), sum(b) FROM p WHERE d >= 10 AND d < 30 AND s = 'MAIL'
+----
+2277	116428939	1131475
+
+query II
+SELECT bool_or(jit_runtime_path_counts LIKE '%filter.selection%'),
+       bool_or(jit_runtime_path_counts LIKE '%aggregate_update.filtered_primitive_update%')
+FROM duckdb_jit_events() WHERE phase = 'runtime'
+----
+true	false

@@ -9,7 +9,6 @@
 #include "sljit_region_plan_internal.hpp"
 
 #include "sljit_native_predicate_simd_plan.hpp"
-#include "sljit_register_layout.hpp"
 
 #include <algorithm>
 
@@ -186,17 +185,6 @@ static bool SljitExpressionHasStringSearch(const ExecutionExpressionIR &expressi
 	return false;
 }
 
-//! Whether the generated filter (the first generated op; a projection repair may follow it) masks rows with packed
-//! SIMD before it reads anything row by row
-static bool SljitGeneratedFilterHasPackedPrefix(const vector<SljitNativeRegionOpPlan> &generated_filter_ops) {
-	if (generated_filter_ops.empty() || !GetSljitNativeVectorRegisterLayout().HasOptionalInvariant()) {
-		return false;
-	}
-	auto &filter = generated_filter_ops[0].Filter();
-	return filter.kind == SljitNativeRegionExpressionKind::PREDICATE && filter.predicate && filter.expression_tree &&
-	       TryPlanSljitNativePredicatePartialSimd(*filter.expression_tree, filter.predicate->source_not_null).supported;
-}
-
 //! Source-local cost heuristic, not a dictionary-encoding capability or a whole-pipeline admission rule. Compressed
 //! storage evaluates a filter on a low-cardinality string column once per dictionary entry and scans the other
 //! filtered columns only for the rows it keeps. A generated filter reads that column row by row through the
@@ -213,7 +201,8 @@ static bool SljitPreferStorageFilters(const ExecutionRegionNode &node, const Exe
 	const bool row_by_row_string_filter =
 	    contract.compressed_storage &&
 	    node.source->estimated_source_cardinality * 2 >= contract.estimated_source_cardinality &&
-	    !SljitGeneratedFilterHasPackedPrefix(generated_filter_ops);
+	    // the generated filter is the first generated op; a projection repair may follow it
+	    (generated_filter_ops.empty() || !SljitPredicateFilterHasPackedPrefix(generated_filter_ops[0].Filter()));
 	const auto distinct_count_limit = contract.estimated_source_cardinality / STANDARD_VECTOR_SIZE;
 	for (auto &filter : node.source->filters) {
 		if (SljitSourceFilterIsConstantTrue(filter)) {

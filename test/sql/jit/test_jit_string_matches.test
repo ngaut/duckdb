@@ -1,5 +1,5 @@
 # name: test/sql/jit/test_jit_string_matches.test
-# description: String matches - =, <>, IN and NOT IN with and without a NULL item, prefix(), suffix() and substring(s, 1, n) IN - give DuckDB's results on NULL, empty, inline and long strings, over dictionary and flat columns, as values, CASE conditions, aggregate FILTERs and filters; the typed trees evaluate =, <>, prefix() and an OR of them
+# description: String matches - =, <>, IN and NOT IN with and without a NULL item, prefix(), suffix() and substring(s, 1, n) IN - give DuckDB's results on NULL, empty, inline and long strings, over dictionary and flat columns, as values, CASE conditions, aggregate FILTERs and filters
 # group: [jit]
 
 require jit_sljit
@@ -126,7 +126,7 @@ FROM v_auto
 ----
 3335	0	26676	26676	30010	3334
 
-# =, <>, prefix() and an OR of equalities run in the typed trees
+# the matches run in the typed trees
 statement ok
 SET threads=1
 
@@ -144,15 +144,14 @@ SELECT * FROM duckdb_jit_clear_events()
 
 statement ok
 CREATE OR REPLACE TEMP TABLE traced AS
-SELECT sum(k) FILTER (WHERE d = 'AIR' OR d = 'MAIL' OR d = 'SHIP') AS a, count(*) FILTER (WHERE prefix(d, 'DEL')) AS b,
-       count(*) FILTER (WHERE d <> 'TRUCK') AS c
+SELECT sum(k) FILTER (WHERE d IN ('AIR', 'MAIL', 'SHIP')) AS a, count(*) FILTER (WHERE suffix(d, 'REG')) AS b,
+       count(*) FILTER (WHERE prefix(d, 'DEL')) AS c
 FROM s
 
 query I
 SELECT count(*) > 0 FROM duckdb_jit_events()
-WHERE status = 'compiled'
-  AND ir LIKE '%tree=%node5:BOOLEAN(binary6:BOOLEAN(ref#0:VARCHAR,const:VARCHAR),binary6:BOOLEAN(ref#0:VARCHAR,const:VARCHAR),binary6:BOOLEAN(ref#0:VARCHAR,const:VARCHAR))%'
+WHERE status = 'compiled' AND ir LIKE '%tree=%in:BOOLEAN(ref#0:VARCHAR,const:VARCHAR,const:VARCHAR,const:VARCHAR)%'
+  AND ir LIKE '%tree=%string_suffix:BOOLEAN(ref#0:VARCHAR,const:VARCHAR)%'
   AND ir LIKE '%tree=%string_prefix:BOOLEAN(ref#0:VARCHAR,const:VARCHAR)%'
-  AND ir LIKE '%tree=%binary7:BOOLEAN(ref#0:VARCHAR,const:VARCHAR)%'
 ----
 true
