@@ -95,43 +95,6 @@ static void SljitExecutePrimitiveAggregatePayloadUpdate(SljitExecutableRegionExp
 		        ? nullptr
 		        : SljitNormalizedSourceValidityData(source_format, native_input.source_sel, execute_sel, count);
 		break;
-	case SljitNativeRegionExpressionKind::DOUBLE_BINARY_CONSTANT:
-		if (payload.InputColumn(plan.source_index) >= input.ColumnCount()) {
-			throw InternalException("SLJIT aggregate primitive double binary source is out of range");
-		}
-		input.data[payload.InputColumn(plan.source_index)].ToUnifiedFormat(source_format);
-		native_input.source_data = source_format.data;
-		native_input.source_sel = SljitNormalizedSourceSelectionData(source_format);
-		native_input.source_validity =
-		    SljitInputSourceKnownNotNull(payload.input_source_not_null, 0)
-		        ? nullptr
-		        : SljitNormalizedSourceValidityData(source_format, native_input.source_sel, execute_sel, count);
-		native_input.double_constant = plan.double_constant;
-		native_input.source_decimal = SljitNativeDecimalSourceScaleFor(plan.double_source_decimal_scale);
-		break;
-	case SljitNativeRegionExpressionKind::DOUBLE_BINARY_REFERENCES:
-		if (payload.InputColumn(plan.source_index) >= input.ColumnCount() ||
-		    payload.InputColumn(plan.right_source_index) >= input.ColumnCount()) {
-			throw InternalException("SLJIT aggregate primitive double binary source is out of range");
-		}
-		input.data[payload.InputColumn(plan.source_index)].ToUnifiedFormat(source_format);
-		input.data[payload.InputColumn(plan.right_source_index)].ToUnifiedFormat(right_source_format);
-		native_input.source_data = source_format.data;
-		native_input.source_sel = SljitNormalizedSourceSelectionData(source_format);
-		native_input.source_validity =
-		    SljitInputSourceKnownNotNull(payload.input_source_not_null, 0)
-		        ? nullptr
-		        : SljitNormalizedSourceValidityData(source_format, native_input.source_sel, execute_sel, count);
-		native_input.right_source_data = right_source_format.data;
-		native_input.right_source_sel = SljitNormalizedSourceSelectionData(right_source_format);
-		native_input.right_source_validity =
-		    SljitInputSourceKnownNotNull(payload.input_source_not_null, 1)
-		        ? nullptr
-		        : SljitNormalizedSourceValidityData(right_source_format, native_input.right_source_sel, execute_sel,
-		                                            count);
-		native_input.source_decimal = SljitNativeDecimalSourceScaleFor(plan.double_source_decimal_scale);
-		native_input.right_source_decimal = SljitNativeDecimalSourceScaleFor(plan.double_right_source_decimal_scale);
-		break;
 	case SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE: {
 		if (!plan.expression_tree) {
 			throw InternalException("SLJIT aggregate primitive expression-tree payload is missing IR");

@@ -1002,11 +1002,12 @@ TEST_CASE("JIT lowers scalar casts and arithmetic as generated code", "[api][jit
 	REQUIRE(result->Collection().GetValue(6, 4).GetValue<double>() == 5.0 / 6.0);
 
 	RequireNativeSljitIr(manager, "tree=cast:UTINYINT(ref#0:INTEGER)");
-	RequireNativeSljitIr(manager, "double-add-references");
-	RequireNativeSljitIr(manager, "double-subtract-constant");
-	RequireNativeSljitIr(manager, "double-multiply-references");
-	RequireNativeSljitIr(manager, "double-divide-constant");
-	RequireNativeSljitIr(manager, "double-divide-references");
+	RequireNativeSljitIr(manager, "tree=binary0:DOUBLE(ref#0:DOUBLE,ref#1:DOUBLE)");
+	RequireNativeSljitIr(manager, "tree=binary1:DOUBLE(ref#0:DOUBLE,const:DOUBLE)");
+	RequireNativeSljitIr(manager, "tree=binary1:DOUBLE(const:DOUBLE,ref#0:DOUBLE)");
+	RequireNativeSljitIr(manager, "tree=binary2:DOUBLE(ref#0:DOUBLE,ref#1:DOUBLE)");
+	RequireNativeSljitIr(manager, "tree=binary3:DOUBLE(ref#0:DOUBLE,const:DOUBLE)");
+	RequireNativeSljitIr(manager, "tree=binary3:DOUBLE(ref#0:DOUBLE,ref#1:DOUBLE)");
 }
 
 TEST_CASE("JIT lowers casted numeric double division as generated code", "[api][jit]") {
@@ -1015,53 +1016,42 @@ TEST_CASE("JIT lowers casted numeric double division as generated code", "[api][
 	auto &manager = ExecutionRegionManager::Get(*con.context);
 
 	ConfigureSljitForCoverage(con, true, true, 10000);
+	// d's statistics prove its values fit 15 digits, which DuckDB converts as raw / 10^scale; w's DECIMAL128 values
+	// convert as DuckDB's exact decimal conversion, which DuckDB computes
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_casted_double_division("
-	                          "id INTEGER, d DECIMAL(38,2), n BIGINT)"));
+	                          "id INTEGER, d DECIMAL(18,2), w DECIMAL(38,2), n BIGINT)"));
 	REQUIRE_NO_FAIL(con.Query("INSERT INTO jit_casted_double_division VALUES "
-	                          "(1, 100.00, 4), "
-	                          "(2, 12.50, 5), "
-	                          "(3, NULL, 2), "
-	                          "(4, 7.00, NULL), "
-	                          "(5, 8.00, 0)"));
+	                          "(1, 100.00, 100.00, 4), "
+	                          "(2, 12.50, 12.50, 5), "
+	                          "(3, NULL, NULL, 2), "
+	                          "(4, 7.00, 7.00, NULL), "
+	                          "(5, 8.00, 8.00, 0)"));
 
-	ClearJitTrace(manager, true);
-	auto result = con.Query("CREATE TEMP TABLE jit_casted_double_division_result AS "
-	                        "SELECT id, CAST(d AS DOUBLE) / CAST(n AS DOUBLE) AS ratio "
-	                        "FROM jit_casted_double_division");
-	REQUIRE_NO_FAIL(*result);
-	result = con.Query("SELECT ratio FROM jit_casted_double_division_result ORDER BY id");
-	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->RowCount() == 5);
-	REQUIRE(result->Collection().GetValue(0, 0).GetValue<double>() == 25.0);
-	REQUIRE(result->Collection().GetValue(0, 1).GetValue<double>() == 2.5);
-	REQUIRE(result->Collection().GetValue(0, 2).IsNull());
-	REQUIRE(result->Collection().GetValue(0, 3).IsNull());
-	REQUIRE(std::isinf(result->Collection().GetValue(0, 4).GetValue<double>()));
-
-	RequireNativeSljitIr(manager, "double-divide-references", [](const ExecutionRegionEvent &event) {
-		REQUIRE(StringUtil::Contains(event.ir, "logical=DECIMAL(38,2),physical=INT128"));
-		REQUIRE(StringUtil::Contains(event.ir, "logical=BIGINT,physical=INT64"));
-		REQUIRE_FALSE(StringUtil::Contains(event.reason, "sljit-expression-lowering-unsupported"));
-	});
-
-	ClearJitTrace(manager, true);
-	result = con.Query("CREATE TEMP TABLE jit_casted_double_constant_division_result AS "
-	                   "SELECT id, CAST(d AS DOUBLE) / 7.0 AS ratio "
-	                   "FROM jit_casted_double_division");
-	REQUIRE_NO_FAIL(*result);
-	result = con.Query("SELECT ratio FROM jit_casted_double_constant_division_result ORDER BY id");
-	REQUIRE_NO_FAIL(*result);
-	REQUIRE(result->RowCount() == 5);
-	REQUIRE(result->Collection().GetValue(0, 0).GetValue<double>() == 100.0 / 7.0);
-	REQUIRE(result->Collection().GetValue(0, 1).GetValue<double>() == 12.5 / 7.0);
-	REQUIRE(result->Collection().GetValue(0, 2).IsNull());
-	REQUIRE(result->Collection().GetValue(0, 3).GetValue<double>() == 1.0);
-	REQUIRE(result->Collection().GetValue(0, 4).GetValue<double>() == 8.0 / 7.0);
-
-	RequireNativeSljitIr(manager, "double-divide-constant", [](const ExecutionRegionEvent &event) {
-		REQUIRE(StringUtil::Contains(event.ir, "logical=DECIMAL(38,2),physical=INT128"));
-		REQUIRE_FALSE(StringUtil::Contains(event.reason, "sljit-expression-lowering-unsupported"));
-	});
+	for (auto column : {"d", "w"}) {
+		ClearJitTrace(manager, true);
+		auto result = con.Query(string("CREATE OR REPLACE TEMP TABLE jit_casted_double_division_result AS "
+		                               "SELECT id, CAST(") +
+		                        column + " AS DOUBLE) / CAST(n AS DOUBLE) AS ratio, CAST(" + column +
+		                        " AS DOUBLE) / 7.0 AS seventh FROM jit_casted_double_division");
+		REQUIRE_NO_FAIL(*result);
+		result = con.Query("SELECT ratio, seventh FROM jit_casted_double_division_result ORDER BY id");
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->RowCount() == 5);
+		REQUIRE(result->Collection().GetValue(0, 0).GetValue<double>() == 25.0);
+		REQUIRE(result->Collection().GetValue(0, 1).GetValue<double>() == 2.5);
+		REQUIRE(result->Collection().GetValue(0, 2).IsNull());
+		REQUIRE(result->Collection().GetValue(0, 3).IsNull());
+		REQUIRE(std::isinf(result->Collection().GetValue(0, 4).GetValue<double>()));
+		REQUIRE(result->Collection().GetValue(1, 0).GetValue<double>() == 100.0 / 7.0);
+		REQUIRE(result->Collection().GetValue(1, 1).GetValue<double>() == 12.5 / 7.0);
+		REQUIRE(result->Collection().GetValue(1, 2).IsNull());
+		REQUIRE(result->Collection().GetValue(1, 3).GetValue<double>() == 1.0);
+		REQUIRE(result->Collection().GetValue(1, 4).GetValue<double>() == 8.0 / 7.0);
+		if (string(column) == "d") {
+			RequireNativeSljitIr(
+			    manager, "tree=binary3:DOUBLE(cast:DOUBLE(cast:DECIMAL(15,2)(ref#0:DECIMAL(18,2))),const:DOUBLE)");
+		}
+	}
 }
 
 TEST_CASE("JIT lowers casted numeric double comparison predicates as generated code", "[api][jit]") {

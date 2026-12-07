@@ -125,6 +125,9 @@ void EmitSljitTypedExpressionTreeDoubleBinary(struct sljit_compiler *compiler, E
 	case ExecutionExpressionBinaryOp::MULTIPLY:
 		fop = SLJIT_MUL_F64;
 		break;
+	case ExecutionExpressionBinaryOp::DIVIDE:
+		fop = SLJIT_DIV_F64;
+		break;
 	default:
 		throw InternalException("Unsupported SLJIT typed expression-tree DOUBLE operator");
 	}

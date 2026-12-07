@@ -25,7 +25,6 @@ set(JIT_SLJIT_EXTENSION_FILES
     sljit_aggregate_perfect_hash_update_emitters.cpp
     sljit_aggregate_perfect_hash_update_loops.cpp
     sljit_aggregate_primitive_codegen.cpp
-    sljit_aggregate_reference_binary_codegen.cpp
     sljit_aggregate_reference_codegen.cpp
     sljit_aggregate_run_codegen.cpp
     sljit_aggregate_source_hoist_codegen.cpp
@@ -62,7 +61,6 @@ set(JIT_SLJIT_EXTENSION_FILES
     sljit_native_codegen.cpp
     sljit_native_double_plan.cpp
     sljit_native_double_codegen.cpp
-    sljit_native_flat_double_codegen.cpp
     sljit_native_int128_plan.cpp
     sljit_native_decimal128_multiply_codegen.cpp
     sljit_native_integer_plan.cpp

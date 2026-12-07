@@ -145,8 +145,7 @@ static bool TryDirectMaterializeFixedGenerated(const SljitExecutableRegionExpres
 	native_input.result_data = target;
 	native_input.count = count;
 	native_input.has_error = false;
-	auto function = expr.flat.Function() ? expr.flat.Function() : expr.vector.Function();
-	SljitExecuteNativeFunction(function, native_input);
+	SljitExecuteNativeFunction(expr.vector.Function(), native_input);
 	if (runtime) {
 		RecordSljitRegionGeneratedWork(*runtime, SljitNativeRegionOpKind::PROJECTION, count);
 	}

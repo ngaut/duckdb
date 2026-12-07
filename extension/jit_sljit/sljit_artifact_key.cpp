@@ -228,12 +228,6 @@ static void AppendSljitExpressionArtifactKey(SljitArtifactKeyWriter &key, const 
 	key.Field("source", expr.source_index);
 	key.Field("right_source", expr.right_source_index);
 	key.Field("constant", expr.constant);
-	key.Field("constant_left", expr.constant_on_left);
-	key.Field("double_binary", static_cast<uint8_t>(expr.double_binary_op));
-	key.Field("double_source_kind", static_cast<uint8_t>(expr.double_source_kind));
-	key.Field("double_right_source_kind", static_cast<uint8_t>(expr.double_right_source_kind));
-	key.Field("double_source_decimal_scale", expr.double_source_decimal_scale);
-	key.Field("double_right_source_decimal_scale", expr.double_right_source_decimal_scale);
 	key.Field("cast_source", static_cast<uint8_t>(expr.cast_source_width));
 	key.Field("right_cast_source", static_cast<uint8_t>(expr.right_cast_source_width));
 	key.Field("cast_target", static_cast<uint8_t>(expr.cast_target_width));
@@ -248,7 +242,6 @@ static void AppendSljitExpressionArtifactKey(SljitArtifactKeyWriter &key, const 
 	key.Field("guard_constant_left", expr.guard_constant_on_left);
 	key.Field("guarded_value_size", expr.guarded_value_size);
 	key.Field("error", expr.error_message);
-	key.Field("double_constant", expr.double_constant);
 	key.Field("references_region_input", expr.references_region_input);
 	key.Field("flat_nullable_fast_path", expr.emit_flat_nullable_fast_path);
 	key.Field("predicate", expr.predicate != nullptr);

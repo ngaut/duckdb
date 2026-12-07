@@ -43,11 +43,7 @@ static bool SljitPrimitiveAggregatePayloadSupported(SljitNativeRegionExpressionP
 	if (descriptor.primitive_kind == AggregatePrimitiveUpdateKind::SUM_DOUBLE) {
 		switch (payload.kind) {
 		case SljitNativeRegionExpressionKind::REFERENCE:
-			payload.double_source_kind = SljitNativeDoubleSourceKind::DOUBLE;
 			return true;
-		case SljitNativeRegionExpressionKind::DOUBLE_BINARY_CONSTANT:
-		case SljitNativeRegionExpressionKind::DOUBLE_BINARY_REFERENCES:
-			return !grouped_state;
 		case SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE:
 			// the kernels add a DOUBLE tree's rows to each state in source order
 			return (!grouped_state || perfect_hash_state) && payload.expression_tree &&
@@ -67,7 +63,6 @@ static bool SljitPrimitiveAggregatePayloadSupported(SljitNativeRegionExpressionP
 			return false;
 		}
 		if (descriptor.value_abi == SljitAggregatePayloadValueABI::DOUBLE) {
-			payload.double_source_kind = SljitNativeDoubleSourceKind::DOUBLE;
 			payload.integer_kind = SljitNativeIntegerKind::INT64;
 			return true;
 		}

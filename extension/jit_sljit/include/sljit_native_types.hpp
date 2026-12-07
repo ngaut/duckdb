@@ -20,7 +20,6 @@ namespace duckdb {
 class Vector;
 
 enum class SljitNativeIntegerBinaryOp : uint8_t { ADD, SUBTRACT, MULTIPLY };
-enum class SljitNativeDoubleBinaryOp : uint8_t { ADD, SUBTRACT, MULTIPLY, DIVIDE };
 enum class SljitNativeDoubleSourceKind : uint8_t {
 	FLOAT,
 	DOUBLE,
@@ -384,9 +383,6 @@ struct SljitNativeDecimalSourceScale {
 };
 
 SljitNativeDecimalSourceScale SljitNativeDecimalSourceScaleFor(uint32_t scale);
-//! DuckDB's own DECIMAL -> DOUBLE cast of a raw decimal value
-double SljitNativeDecimalToDouble(int64_t value, uint32_t scale);
-double SljitNativeDecimalToDouble(hugeint_t value, uint32_t scale);
 
 struct SljitNativeVectorInput {
 	const_data_ptr_t source_data = nullptr;
@@ -412,9 +408,6 @@ struct SljitNativeVectorInput {
 	//! the entry equals the constant), or nullptr where the rows are compared one by one
 	const uint8_t *const *string_matches = nullptr;
 	int64_t constant = 0;
-	double double_constant = 0;
-	SljitNativeDecimalSourceScale source_decimal;
-	SljitNativeDecimalSourceScale right_source_decimal;
 	data_ptr_t result_data = nullptr;
 	Vector *result_vector = nullptr;
 	validity_t *result_validity = nullptr;

@@ -665,16 +665,19 @@ TEST_CASE("SLJIT artifact cache keys include compile-affecting bindings", "[api]
 	literal_null.source_min_values.emplace_back("NULL");
 	REQUIRE(BuildSljitRegionArtifactBindingKey(null_value) != BuildSljitRegionArtifactBindingKey(literal_null));
 
-	SljitNativeRegionExpressionPlan first_double;
-	first_double.kind = SljitNativeRegionExpressionKind::DOUBLE_BINARY_CONSTANT;
-	first_double.double_constant = 1.0000001;
-	auto second_double = first_double.Copy();
-	second_double.double_constant = 1.0000002;
-	REQUIRE(BuildSljitExpressionArtifactKey(first_double) != BuildSljitExpressionArtifactKey(second_double));
-
-	first_double.double_constant = 0.0;
-	second_double.double_constant = -0.0;
-	REQUIRE(BuildSljitExpressionArtifactKey(first_double) != BuildSljitExpressionArtifactKey(second_double));
+	auto double_tree = [](double constant) {
+		SljitNativeRegionExpressionPlan plan;
+		plan.kind = SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE;
+		plan.expression_tree = make_uniq<ExecutionExpressionIR>();
+		plan.expression_tree->kind = ExecutionExpressionIRKind::CONSTANT;
+		plan.expression_tree->return_type = LogicalType::DOUBLE;
+		plan.expression_tree->physical_type = PhysicalType::DOUBLE;
+		plan.expression_tree->constant = Value::DOUBLE(constant);
+		return plan;
+	};
+	REQUIRE(BuildSljitExpressionArtifactKey(double_tree(1.0000001)) !=
+	        BuildSljitExpressionArtifactKey(double_tree(1.0000002)));
+	REQUIRE(BuildSljitExpressionArtifactKey(double_tree(0.0)) != BuildSljitExpressionArtifactKey(double_tree(-0.0)));
 
 	SljitNativeRegionExpressionPlan first_predicate;
 	first_predicate.kind = SljitNativeRegionExpressionKind::PREDICATE;
@@ -3338,7 +3341,7 @@ TEST_CASE("JIT auto planner cost skips cheap projections", "[api][jit]") {
 	}
 }
 
-TEST_CASE("SLJIT native projection handles many FLOAT expressions sharing sources", "[api][jit]") {
+TEST_CASE("SLJIT native projection handles many DOUBLE expressions sharing sources", "[api][jit]") {
 	JitTestDatabase test;
 	auto &con = test.con;
 	auto &manager = test.manager;
@@ -3347,18 +3350,18 @@ TEST_CASE("SLJIT native projection handles many FLOAT expressions sharing source
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 	ConfigureJitDecisionTrace(con);
 	REQUIRE_NO_FAIL(con.Query("CREATE TEMP TABLE jit_many_float_projection_input AS "
-	                          "SELECT i::FLOAT AS x, (i * 0.5)::FLOAT AS y FROM range(100000) tbl(i)"));
+	                          "SELECT i::DOUBLE AS x, (i * 0.5)::DOUBLE AS y FROM range(100000) tbl(i)"));
 
 	ClearJitTrace(manager, true);
 	auto result = con.Query("CREATE TEMP TABLE jit_many_float_projection_output AS "
-	                        "SELECT (x + 1.0::FLOAT) AS a, "
-	                        "(x * 1.0001::FLOAT) AS b, "
-	                        "(y - 3.0::FLOAT) AS c, "
+	                        "SELECT (x + 1.0::DOUBLE) AS a, "
+	                        "(x * 1.0001::DOUBLE) AS b, "
+	                        "(y - 3.0::DOUBLE) AS c, "
 	                        "(x + y) AS d, "
 	                        "(x - y) AS e, "
-	                        "(y * 1.25::FLOAT) AS f, "
-	                        "(x / 1.5::FLOAT) AS g, "
-	                        "(y + 9.0::FLOAT) AS h "
+	                        "(y * 1.25::DOUBLE) AS f, "
+	                        "(x / 1.5::DOUBLE) AS g, "
+	                        "(y + 9.0::DOUBLE) AS h "
 	                        "FROM jit_many_float_projection_input");
 	REQUIRE_NO_FAIL(*result);
 
@@ -3392,7 +3395,7 @@ TEST_CASE("SLJIT native projection handles many FLOAT expressions sharing source
 	    [](const ExecutionRegionEvent &event) { RequireNativeGeneratedRuntimeWork(event); });
 }
 
-TEST_CASE("SLJIT direct FLOAT materialization crosses row group boundaries", "[api][jit]") {
+TEST_CASE("SLJIT direct DOUBLE materialization crosses row group boundaries", "[api][jit]") {
 	JitTestDatabase test;
 	auto &con = test.con;
 	auto &manager = test.manager;
@@ -3406,18 +3409,18 @@ TEST_CASE("SLJIT direct FLOAT materialization crosses row group boundaries", "[a
 	TestDeleteFile(db_path + ".wal");
 	REQUIRE_NO_FAIL(con.Query("ATTACH " + SQLString(db_path) + " AS rg (" + OneVectorRowGroups() + ")"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE rg.jit_direct_append_rollover_input AS "
-	                          "SELECT i::FLOAT AS x, (i * 0.5)::FLOAT AS y FROM range(10000) tbl(i)"));
+	                          "SELECT i::DOUBLE AS x, (i * 0.5)::DOUBLE AS y FROM range(10000) tbl(i)"));
 
 	ClearJitTrace(manager, true);
 	auto result = con.Query("CREATE TABLE rg.jit_direct_append_rollover_output AS "
-	                        "SELECT (x + 1.0::FLOAT) AS a, "
-	                        "(x * 1.0001::FLOAT) AS b, "
-	                        "(y - 3.0::FLOAT) AS c, "
+	                        "SELECT (x + 1.0::DOUBLE) AS a, "
+	                        "(x * 1.0001::DOUBLE) AS b, "
+	                        "(y - 3.0::DOUBLE) AS c, "
 	                        "(x + y) AS d, "
 	                        "(x - y) AS e, "
-	                        "(y * 1.25::FLOAT) AS f, "
-	                        "(x / 1.5::FLOAT) AS g, "
-	                        "(y + 9.0::FLOAT) AS h "
+	                        "(y * 1.25::DOUBLE) AS f, "
+	                        "(x / 1.5::DOUBLE) AS g, "
+	                        "(y + 9.0::DOUBLE) AS h "
 	                        "FROM rg.jit_direct_append_rollover_input");
 	REQUIRE_NO_FAIL(*result);
 
@@ -3571,7 +3574,7 @@ TEST_CASE("SLJIT fused integer projections handle SIMD-width tails", "[api][jit]
 	    [](const ExecutionRegionEvent &event) { RequireNativeGeneratedRuntimeWork(event); });
 }
 
-TEST_CASE("SLJIT native floating flat arithmetic handles SIMD-width tails", "[api][jit]") {
+TEST_CASE("SLJIT floating projections match DuckDB over a partial last batch", "[api][jit]") {
 	JitTestDatabase test;
 	auto &con = test.con;
 	auto &manager = test.manager;
@@ -3617,9 +3620,8 @@ TEST_CASE("SLJIT native floating flat arithmetic handles SIMD-width tails", "[ap
 	}
 	REQUIRE_NO_FAIL(con.Query("SET enable_jit=true"));
 
-	RequireNativeSljitIr(manager, "double-add-constant");
-	RequireNativeSljitIr(manager, "double-divide-references");
-	RequireNativeSljitIr(manager, "double-subtract-constant");
+	RequireNativeSljitIr(manager, "tree=binary1:DOUBLE(const:DOUBLE,ref#0:DOUBLE)");
+	RequireNativeSljitIr(manager, "tree=binary3:DOUBLE(ref#0:DOUBLE,ref#1:DOUBLE)");
 
 	RequireJitEvent(
 	    manager,

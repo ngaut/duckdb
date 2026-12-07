@@ -35,7 +35,6 @@ struct SljitExecutableRegionExpression {
 	//! without NULLs (CollectSljitTypedExpressionTreeValidityOnlySources)
 	vector<bool> input_source_validity_only;
 	SljitCompiledFunction<SljitNativeVectorFunction> vector;
-	SljitCompiledFunction<SljitNativeVectorFunction> flat;
 	SljitCompiledFunction<SljitNativeVectorFunction> select;
 	SljitCompiledFunction<SljitNativePredicateFunction> predicate;
 	SljitCompiledFunction<SljitNativePredicateFunction> predicate_select;
@@ -66,8 +65,8 @@ struct SljitExecutableRegionExpression {
 	}
 
 	idx_t CodeSize() const {
-		return vector.CodeSize() + flat.CodeSize() + select.CodeSize() + predicate.CodeSize() +
-		       predicate_select.CodeSize() + predicate_residual_dictionary.CodeSize();
+		return vector.CodeSize() + select.CodeSize() + predicate.CodeSize() + predicate_select.CodeSize() +
+		       predicate_residual_dictionary.CodeSize();
 	}
 };
 

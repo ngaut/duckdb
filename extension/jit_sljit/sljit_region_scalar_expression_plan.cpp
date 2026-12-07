@@ -164,20 +164,6 @@ static bool TryReadNativeDecimal128WideningMultiply(const ExecutionExpressionIR 
 	return true;
 }
 
-static bool TryReadNativeDecimal64ToDouble(const ExecutionExpressionIR &root, idx_t &source_index,
-                                           uint32_t &decimal_scale) {
-	if (root.kind != ExecutionExpressionIRKind::CAST || root.try_cast || !root.left ||
-	    root.return_type.id() != LogicalTypeId::DOUBLE || root.return_type.InternalType() != PhysicalType::DOUBLE ||
-	    root.left->kind != ExecutionExpressionIRKind::REFERENCE ||
-	    root.left->return_type.id() != LogicalTypeId::DECIMAL ||
-	    root.left->return_type.InternalType() != PhysicalType::INT64) {
-		return false;
-	}
-	source_index = root.left->ref_index;
-	decimal_scale = DecimalType::GetScale(root.left->return_type);
-	return true;
-}
-
 bool TryReadNativeScalarIntrinsicRegionExpression(const ExecutionExpressionIR &root,
                                                   SljitNativeRegionExpressionPlan &expr) {
 	if (TryReadNativeDecimal128WideningMultiply(root, expr)) {
@@ -243,15 +229,6 @@ bool TryReadNativeScalarIntrinsicRegionExpression(const ExecutionExpressionIR &r
 		expr.constant = integral_decompress_minimum;
 		return true;
 	}
-	uint32_t decimal_scale;
-	if (TryReadNativeDecimal64ToDouble(root, source_index, decimal_scale)) {
-		expr.kind = SljitNativeRegionExpressionKind::DECIMAL64_TO_DOUBLE;
-		expr.return_type = root.return_type;
-		expr.source_index = source_index;
-		expr.double_source_decimal_scale = decimal_scale;
-		return true;
-	}
-
 	int64_t scale_factor;
 	if (TryReadNativeDecimal128ScaleUp(root, source_index, scale_factor)) {
 		expr.kind = SljitNativeRegionExpressionKind::DECIMAL128_SCALE_UP;

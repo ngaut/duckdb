@@ -94,7 +94,7 @@ void BindSljitExpressionTreeTables(ExecutionExpressionIR &node, ClientContext &c
 
 //! The value ranges of a node's input columns, and the context DuckDB computes the tables of its expressions'
 //! tabulations in
-struct SljitExpressionTableBinding {
+struct SljitExpressionRangeBinding {
 	optional_ptr<ClientContext> context;
 	optional_ptr<const vector<Value>> min_values;
 	optional_ptr<const vector<Value>> max_values;
@@ -102,12 +102,19 @@ struct SljitExpressionTableBinding {
 	//! A copy of the fragment whose tabulations read the tables over their columns' ranges; nullptr for a fragment
 	//! without one
 	unique_ptr<ExecutionExpressionFragment> Bind(const ExecutionExpressionFragment &fragment) const;
+	//! Bind, and the casts of DECIMALs wider than 15 digits to DOUBLE whose values the ranges prove to fit 15 digits
+	//! read them narrowed to 15 digits, which the typed trees convert exactly (SljitNarrowStatsProvenDoubleCasts);
+	//! nullptr for a fragment that neither binds nor narrows
+	unique_ptr<ExecutionExpressionFragment> BindProjection(const ExecutionExpressionFragment &fragment) const;
+
+private:
+	unique_ptr<ExecutionExpressionFragment> Bind(const ExecutionExpressionFragment &fragment, bool narrow) const;
 };
 
-SljitRegionNodePlan PlanSljitFilterNode(const ExecutionRegionNode &node, const SljitExpressionTableBinding &tables,
+SljitRegionNodePlan PlanSljitFilterNode(const ExecutionRegionNode &node, const SljitExpressionRangeBinding &ranges,
                                         bool render_diagnostics);
 SljitRegionNodePlan PlanSljitProjectionNode(const ExecutionRegionNode &node, const vector<LogicalType> &input_types,
-                                            const SljitExpressionTableBinding &tables, bool render_diagnostics);
+                                            const SljitExpressionRangeBinding &ranges, bool render_diagnostics);
 void AppendSljitSourceFilterFacts(string &reason, const ExecutionRegionNode &node,
                                   const ExecutionRegionTableScanContract &contract, bool include_input_columns);
 //! An optional filter the scan only prunes zones with lowers to TRUE: no row is evaluated against it

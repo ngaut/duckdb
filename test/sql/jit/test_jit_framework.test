@@ -1094,7 +1094,9 @@ statement ok
 CREATE TEMP TABLE jit_float_projection_input AS
 SELECT i,
        (i % 1000)::FLOAT AS a,
-       ((i % 17) + 1)::FLOAT AS b
+       ((i % 17) + 1)::FLOAT AS b,
+       (i % 1000)::DOUBLE / 3 AS c,
+       ((i % 17) + 1)::DOUBLE AS d
 FROM range(4096) tbl(i)
 
 statement ok
@@ -1104,10 +1106,10 @@ SELECT coalesce(max(event_id), 0) AS base_event_id FROM duckdb_jit_events()
 statement ok
 CREATE TEMP TABLE jit_float_projection_output AS
 SELECT i,
-       a + b AS add_value,
-       a * b AS multiply_value,
-       a - b AS subtract_value,
-       a / 2::FLOAT AS divide_value
+       c + d AS add_value,
+       c * d AS multiply_value,
+       c - d AS subtract_value,
+       c / 2::DOUBLE AS divide_value
 FROM jit_float_projection_input
 
 statement ok
@@ -1119,10 +1121,10 @@ FROM (
     SELECT * FROM jit_float_projection_output
     EXCEPT ALL
     SELECT i,
-           a + b AS add_value,
-           a * b AS multiply_value,
-           a - b AS subtract_value,
-           a / 2::FLOAT AS divide_value
+           c + d AS add_value,
+           c * d AS multiply_value,
+           c - d AS subtract_value,
+           c / 2::DOUBLE AS divide_value
     FROM jit_float_projection_input
 ) diff
 ----
@@ -1139,7 +1141,7 @@ WHERE event_id > base_event_id
   AND status='compiled'
   AND execution_mode='native'
   AND code_size > 0
-  AND ir LIKE '%FLOAT%'
+  AND ir LIKE '%DOUBLE%'
 ----
 1
 
@@ -1152,10 +1154,10 @@ SELECT coalesce(max(event_id), 0) AS base_event_id FROM duckdb_jit_events()
 
 statement ok
 CREATE TEMP TABLE jit_float_direct_projection_output AS
-SELECT a + b AS add_value,
-       a * b AS multiply_value,
-       a - b AS subtract_value,
-       a / 2::FLOAT AS divide_value
+SELECT c + d AS add_value,
+       c * d AS multiply_value,
+       c - d AS subtract_value,
+       c / 2::DOUBLE AS divide_value
 FROM jit_float_projection_input
 
 statement ok
@@ -1166,10 +1168,10 @@ SELECT count(*)
 FROM (
     SELECT * FROM jit_float_direct_projection_output
     EXCEPT ALL
-    SELECT a + b AS add_value,
-           a * b AS multiply_value,
-           a - b AS subtract_value,
-           a / 2::FLOAT AS divide_value
+    SELECT c + d AS add_value,
+           c * d AS multiply_value,
+           c - d AS subtract_value,
+           c / 2::DOUBLE AS divide_value
     FROM jit_float_projection_input
 ) diff
 ----

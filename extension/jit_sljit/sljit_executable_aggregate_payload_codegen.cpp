@@ -55,7 +55,7 @@ bool SljitBuildExecutableAggregateUpdateFallbackPayloadCode(const SljitNativeAgg
 					           ? BuildSljitNativeGroupedSumHugeint128Reference(function, error)
 					           : BuildSljitNativeGroupedSumHugeintReference(payload.integer_kind, function, error);
 				} else if (primitive_kind == AggregatePrimitiveUpdateKind::SUM_DOUBLE) {
-					code = BuildSljitNativeGroupedSumDoubleReference(payload.double_source_kind, function, error);
+					code = BuildSljitNativeGroupedSumDoubleReference(function, error);
 				} else if (primitive_kind == AggregatePrimitiveUpdateKind::COUNT) {
 					code = BuildSljitNativeGroupedCountReference(function, error);
 				} else {
@@ -70,7 +70,7 @@ bool SljitBuildExecutableAggregateUpdateFallbackPayloadCode(const SljitNativeAgg
 					           ? BuildSljitNativeUngroupedSumHugeint128Reference(function, error)
 					           : BuildSljitNativeUngroupedSumHugeintReference(payload.integer_kind, function, error);
 				} else if (primitive_kind == AggregatePrimitiveUpdateKind::SUM_DOUBLE) {
-					code = BuildSljitNativeUngroupedSumDoubleReference(payload.double_source_kind, function, error);
+					code = BuildSljitNativeUngroupedSumDoubleReference(function, error);
 				} else if (primitive_kind == AggregatePrimitiveUpdateKind::COUNT) {
 					code = BuildSljitNativeUngroupedCountReference(function, error);
 				} else {
@@ -78,31 +78,6 @@ bool SljitBuildExecutableAggregateUpdateFallbackPayloadCode(const SljitNativeAgg
 					return false;
 				}
 			}
-			break;
-		case SljitNativeRegionExpressionKind::DOUBLE_BINARY_CONSTANT:
-			if (op.use_grouped_state_addresses) {
-				error = "SLJIT grouped aggregate double binary-constant reducer is not supported";
-				return false;
-			}
-			if (primitive_kind != AggregatePrimitiveUpdateKind::SUM_DOUBLE) {
-				error = "SLJIT aggregate double binary-constant reducer only supports SUM_DOUBLE";
-				return false;
-			}
-			code = BuildSljitNativeUngroupedSumDoubleDoubleBinaryConstant(
-			    payload.double_binary_op, payload.double_source_kind, payload.constant_on_left, function, error);
-			break;
-		case SljitNativeRegionExpressionKind::DOUBLE_BINARY_REFERENCES:
-			if (op.use_grouped_state_addresses) {
-				error = "SLJIT grouped aggregate double binary-reference reducer is not supported";
-				return false;
-			}
-			if (primitive_kind != AggregatePrimitiveUpdateKind::SUM_DOUBLE) {
-				error = "SLJIT aggregate double binary-reference reducer only supports SUM_DOUBLE";
-				return false;
-			}
-			code = BuildSljitNativeUngroupedSumDoubleDoubleBinaryReferences(
-			    payload.double_binary_op, payload.double_source_kind, payload.double_right_source_kind, function,
-			    error);
 			break;
 		case SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE:
 			if (op.use_grouped_state_addresses) {

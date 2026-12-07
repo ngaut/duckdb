@@ -190,6 +190,43 @@ static SljitNativeRegionExpressionPlan MakeBoundBigintToIntegerCast(idx_t source
 	return plan;
 }
 
+//! source_index::DOUBLE / right_source_index::DOUBLE over BIGINT columns
+static SljitNativeRegionExpressionPlan MakeBigintRatio(idx_t source_index, idx_t right_source_index) {
+	auto as_double = [](idx_t ref_index) {
+		auto column = make_uniq<ExecutionExpressionIR>();
+		column->kind = ExecutionExpressionIRKind::REFERENCE;
+		column->return_type = LogicalType::BIGINT;
+		column->physical_type = PhysicalType::INT64;
+		column->validity = ExecutionExpressionValidityKind::SOURCE;
+		column->source = ExecutionExpressionSourceKind::VECTOR;
+		column->exception_behavior = ExecutionExpressionExceptionKind::NONE;
+		column->ref_index = ref_index;
+		auto cast = make_uniq<ExecutionExpressionIR>();
+		cast->kind = ExecutionExpressionIRKind::CAST;
+		cast->return_type = LogicalType::DOUBLE;
+		cast->physical_type = PhysicalType::DOUBLE;
+		cast->validity = ExecutionExpressionValidityKind::CHILD;
+		cast->source = ExecutionExpressionSourceKind::DERIVED;
+		cast->exception_behavior = ExecutionExpressionExceptionKind::NONE;
+		cast->left = std::move(column);
+		return cast;
+	};
+	ExecutionExpressionIR ratio;
+	ratio.kind = ExecutionExpressionIRKind::BINARY;
+	ratio.binary_op = ExecutionExpressionBinaryOp::DIVIDE;
+	ratio.return_type = LogicalType::DOUBLE;
+	ratio.physical_type = PhysicalType::DOUBLE;
+	ratio.validity = ExecutionExpressionValidityKind::CHILD;
+	ratio.source = ExecutionExpressionSourceKind::DERIVED;
+	ratio.exception_behavior = ExecutionExpressionExceptionKind::NONE;
+	ratio.arithmetic_overflow_check = false;
+	ratio.left = as_double(source_index);
+	ratio.right = as_double(right_source_index);
+	SljitNativeRegionExpressionPlan plan;
+	REQUIRE(TryBuildSljitNativeTypedExpressionTreePlan(ratio, plan));
+	return plan;
+}
+
 TEST_CASE("JIT join aggregate inputs own their schema and bound access", "[api][jit]") {
 	SljitExecutableRegionOp projection;
 	projection.SetKind(SljitNativeRegionOpKind::PROJECTION);
@@ -206,10 +243,7 @@ TEST_CASE("JIT join aggregate inputs own their schema and bound access", "[api][
 	auto &cast = projection.Projections()[2].plan;
 	cast = MakeBoundBigintToIntegerCast(0, "join_payload", errors);
 	projection.Projections()[3].plan.source_index = 2;
-	auto &mixed = projection.Projections()[4].plan;
-	mixed.kind = SljitNativeRegionExpressionKind::DOUBLE_BINARY_REFERENCES;
-	mixed.source_index = 0;
-	mixed.right_source_index = 2;
+	projection.Projections()[4].plan = MakeBigintRatio(0, 2);
 
 	ExecutionHashJoinProbeBinding binding;
 	binding.layout_kind = ExecutionHashJoinProbeLayoutKind::REGULAR_HASH_TABLE;
@@ -241,7 +275,7 @@ TEST_CASE("JIT join aggregate inputs own their schema and bound access", "[api][
 	REQUIRE(descriptor.input_sources[4].expression_sources.size() == 2);
 	REQUIRE(descriptor.input_sources[4].expression_sources[0].input_idx == 1);
 	REQUIRE(descriptor.input_sources[4].expression_sources[1].IsBuildInput());
-	REQUIRE(descriptor.input_sources[4].expression->plan.right_source_index == 1);
+	REQUIRE(descriptor.input_sources[4].expression->plan.expression_tree_source_indices == vector<idx_t> {0, 1});
 	// the prepared expression owns its cast, whose error identity stays this execution's
 	cast.expression_tree.reset();
 	SljitColumnCast preserved_cast;

@@ -9,7 +9,6 @@
 #include "sljit_executable_expression_codegen.hpp"
 
 #include "sljit_native_codegen.hpp"
-#include "sljit_native_double_source_helpers.hpp"
 #include "sljit_native_util.hpp"
 
 namespace duckdb {
@@ -25,16 +24,6 @@ bool SljitCompilePreparedExecutableRegionExpression(SljitExecutableRegionExpress
 			return false;
 		}
 		expr.vector = std::move(compiled);
-		return true;
-	};
-	auto build_flat = [&](auto build) {
-		SljitNativeVectorFunction function = nullptr;
-		auto code = build(function);
-		auto compiled = SljitCompiledFunction<SljitNativeVectorFunction>::TryCreate(std::move(code), function);
-		if (!compiled.IsExecutable()) {
-			return false;
-		}
-		expr.flat = std::move(compiled);
 		return true;
 	};
 	auto build_select = [&](auto build) {
@@ -73,53 +62,6 @@ bool SljitCompilePreparedExecutableRegionExpression(SljitExecutableRegionExpress
 	case SljitNativeRegionExpressionKind::CONSTANT:
 		if (require_boolean) {
 			error = "SLJIT constant projection cannot lower as a predicate";
-			return false;
-		}
-		return true;
-	case SljitNativeRegionExpressionKind::DOUBLE_BINARY_CONSTANT: {
-		auto single_precision = semantic.return_type.InternalType() == PhysicalType::FLOAT;
-		if (!build_vector([&](SljitNativeVectorFunction &function) {
-			    return BuildSljitNativeDoubleBinaryConstant(semantic.double_binary_op, semantic.double_source_kind,
-			                                                semantic.constant_on_left, single_precision, function,
-			                                                error);
-		    })) {
-			return false;
-		}
-		if (IsDirectNativeFloatingSource(semantic.double_source_kind)) {
-			if (!build_flat([&](SljitNativeVectorFunction &function) {
-				    return BuildSljitNativeFlatDoubleBinaryConstant(
-				        semantic.double_binary_op, semantic.double_source_kind, semantic.constant_on_left,
-				        single_precision, function, error);
-			    })) {
-				return false;
-			}
-		}
-		return true;
-	}
-	case SljitNativeRegionExpressionKind::DOUBLE_BINARY_REFERENCES: {
-		auto single_precision = semantic.return_type.InternalType() == PhysicalType::FLOAT;
-		if (!build_vector([&](SljitNativeVectorFunction &function) {
-			    return BuildSljitNativeDoubleBinaryReferences(semantic.double_binary_op, semantic.double_source_kind,
-			                                                  semantic.double_right_source_kind, single_precision,
-			                                                  function, error);
-		    })) {
-			return false;
-		}
-		if (IsDirectNativeFloatingSource(semantic.double_source_kind) &&
-		    IsDirectNativeFloatingSource(semantic.double_right_source_kind)) {
-			if (!build_flat([&](SljitNativeVectorFunction &function) {
-				    return BuildSljitNativeFlatDoubleBinaryReferences(
-				        semantic.double_binary_op, semantic.double_source_kind, semantic.double_right_source_kind,
-				        single_precision, function, error);
-			    })) {
-				return false;
-			}
-		}
-		return true;
-	}
-	case SljitNativeRegionExpressionKind::DECIMAL64_TO_DOUBLE:
-		if (require_boolean) {
-			error = "SLJIT decimal64-to-double cannot lower as a predicate";
 			return false;
 		}
 		return true;

@@ -1547,6 +1547,19 @@ static unique_ptr<FunctionData> BindBignumDivide(BindScalarFunctionInput &input)
 	return nullptr;
 }
 
+bool FloatDivideFunction::IsIEEE(const BoundScalarFunction &function) {
+	using callback_t = void (*)(DataChunk &, ExpressionState &, Vector &);
+	const auto type = function.GetReturnType().InternalType();
+	if (type != PhysicalType::FLOAT && type != PhysicalType::DOUBLE) {
+		return false;
+	}
+	const auto bound = function.GetFunctionCallback();
+	const auto ieee = GetScalarBinaryFunction<DivideOperator>(type);
+	const auto bound_target = bound.target<callback_t>();
+	const auto ieee_target = ieee.target<callback_t>();
+	return bound_target && ieee_target && *bound_target == *ieee_target;
+}
+
 ScalarFunctionSet OperatorFloatDivideFun::GetFunctions() {
 	ScalarFunctionSet fp_divide("/");
 	fp_divide.AddFunction(ScalarFunction({LogicalType::FLOAT, LogicalType::FLOAT}, LogicalType::FLOAT, nullptr,

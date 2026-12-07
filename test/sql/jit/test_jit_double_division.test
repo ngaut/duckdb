@@ -1,0 +1,162 @@
+# name: test/sql/jit/test_jit_double_division.test
+# description: DOUBLE division in the generated expression loops keeps DuckDB's IEEE results for zero divisors, NaN, infinities and -0.0; with ieee_floating_point_ops off DuckDB's zero-checking division (NULL or an error) stays DuckDB's; a wide DECIMAL converts in the loops where its statistics bound it below 10^15
+# group: [jit]
+
+require jit_sljit
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+CREATE TABLE q AS
+SELECT i AS id,
+       CASE i % 11
+           WHEN 0 THEN 'nan'::DOUBLE
+           WHEN 1 THEN 'inf'::DOUBLE
+           WHEN 2 THEN '-inf'::DOUBLE
+           WHEN 3 THEN -0.0::DOUBLE
+           WHEN 4 THEN 0.0::DOUBLE
+           ELSE (i * 0.37)::DOUBLE - 400
+       END AS n,
+       CASE i % 7
+           WHEN 0 THEN 0.0::DOUBLE
+           WHEN 1 THEN -0.0::DOUBLE
+           WHEN 2 THEN 'inf'::DOUBLE
+           ELSE ((i * 13) % 101 - 50)::DOUBLE / 4
+       END AS m,
+       CASE WHEN i % 5 = 0 THEN NULL ELSE ((i * 31) % 2001 - 1000)::DOUBLE / 3 END AS nm,
+       (((i * 7919) % 2000000001 - 1000000000) / 100)::DECIMAL(18,2) AS narrow18,
+       ((i * 7919) % 1000 + 90000000000000)::DECIMAL(18,2) AS wide18,
+       ((i * 104729) % 1000 + 9007199254740000)::DECIMAL(18,0) AS integral18,
+       (i % 1000)::FLOAT / 7 AS f,
+       ((i % 13) - 6)::FLOAT AS g
+FROM range(30011) t(i)
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r_{policy} AS
+SELECT id, n / m AS a, n / 2.5 AS b, 2.5 / m AS c, n / nm AS d, -n / (m + 1.0) AS e, narrow18::DOUBLE / 7 AS w,
+       integral18::DOUBLE / 3 AS y
+FROM q
+
+# conversions the generated code leaves to DuckDB: a wide DECIMAL its statistics do not bound, and FLOAT arithmetic
+statement ok
+CREATE OR REPLACE TEMP TABLE v_{policy} AS SELECT id, wide18::DOUBLE / 7 AS x, f / g AS z, f * g - f AS u FROM q
+
+statement ok
+CREATE OR REPLACE TEMP TABLE s_{policy} AS
+SELECT count(*) AS c, sum(n / m) AS a, sum(m / 3.0) AS b, sum(nm / (m - 1.0)) AS d, count(n / nm) AS e,
+       sum(narrow18::DOUBLE / 7) AS w, sum(integral18::DOUBLE / 3) AS y
+FROM q
+
+endloop
+
+# the text keeps -0.0 and NaN apart from 0.0 and from each other
+foreach result r v s
+
+query I
+SELECT count(*) FROM ((SELECT columns(*)::VARCHAR FROM {result}_off EXCEPT ALL SELECT columns(*)::VARCHAR FROM {result}_auto)
+                      UNION ALL
+                      (SELECT columns(*)::VARCHAR FROM {result}_auto EXCEPT ALL SELECT columns(*)::VARCHAR FROM {result}_off))
+----
+0
+
+endloop
+
+endloop
+
+query III
+SELECT typeof(narrow18), typeof(wide18), typeof(integral18) FROM q LIMIT 1
+----
+DECIMAL(18,2)	DECIMAL(18,2)	DECIMAL(18,0)
+
+# every zero divisor kind and special operand appears
+query IIII
+SELECT count(*) FILTER (WHERE isnan(a)), count(*) FILTER (WHERE a = 'inf'), count(*) FILTER (WHERE a = '-inf'),
+       count(*) FILTER (WHERE a::VARCHAR = '-0.0')
+FROM r_auto
+----
+5098	4760	4688	2024
+
+# a zero-checking division makes NULL or raises an error, as DuckDB's does
+statement ok
+SET ieee_floating_point_ops=false
+
+statement ok
+SET threads=1
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+statement error
+SELECT sum(n / m) FROM q WHERE NOT isnan(n)
+----
+<REGEX>:Invalid Input Error:.*Division by zero.*
+
+endloop
+
+statement ok
+SET error_on_division_by_zero=false
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE OR REPLACE TEMP TABLE z_{policy} AS
+SELECT count(*) AS c, count(n / m) AS a, sum(n / m) FILTER (WHERE m > 0) AS b, count(f / g) AS d FROM q
+WHERE NOT isnan(n) AND NOT isinf(n)
+
+endloop
+
+query I
+SELECT count(*) FROM ((SELECT * FROM z_off EXCEPT ALL SELECT * FROM z_auto)
+                      UNION ALL (SELECT * FROM z_auto EXCEPT ALL SELECT * FROM z_off))
+----
+0
+
+statement ok
+RESET error_on_division_by_zero
+
+statement ok
+RESET ieee_floating_point_ops
+
+# a DECIMAL(18,2) column whose statistics bound it below 10^15 converts to DOUBLE in the generated loop
+statement ok
+SET jit_policy='auto'
+
+statement ok
+SET jit_dump_ir=true
+
+statement ok
+SET jit_event_log_size=1000
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+CREATE OR REPLACE TEMP TABLE traced AS SELECT narrow18::DOUBLE / 7 AS w FROM q
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE status = 'compiled' AND ir LIKE '%cast:DOUBLE(cast:DECIMAL(15,2)(ref#0:DECIMAL(18,2)))%'
+----
+true

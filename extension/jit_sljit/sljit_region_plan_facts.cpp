@@ -16,7 +16,6 @@ static bool SljitNativeRegionExpressionGeneratesCode(const SljitNativeRegionExpr
 	switch (expr.kind) {
 	case SljitNativeRegionExpressionKind::REFERENCE:
 	case SljitNativeRegionExpressionKind::CONSTANT:
-	case SljitNativeRegionExpressionKind::DECIMAL64_TO_DOUBLE:
 	case SljitNativeRegionExpressionKind::DECIMAL128_SCALE_UP:
 	case SljitNativeRegionExpressionKind::STRING_SUBSTRING:
 		return false;

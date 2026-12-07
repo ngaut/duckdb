@@ -185,12 +185,12 @@ static vector<Value> BuildSljitSourceMaxValuesForContractPlan(const ExecutionReg
 
 static SljitRegionNodePlan PlanSljitRegionNode(const ExecutionRegionNode &node, const vector<LogicalType> &input_types,
                                                const vector<bool> &input_not_null,
-                                               const SljitExpressionTableBinding &tables, bool render_diagnostics) {
+                                               const SljitExpressionRangeBinding &ranges, bool render_diagnostics) {
 	switch (node.kind) {
 	case ExecutionRegionNodeKind::FILTER:
-		return PlanSljitFilterNode(node, tables, render_diagnostics);
+		return PlanSljitFilterNode(node, ranges, render_diagnostics);
 	case ExecutionRegionNodeKind::PROJECTION:
-		return PlanSljitProjectionNode(node, input_types, tables, render_diagnostics);
+		return PlanSljitProjectionNode(node, input_types, ranges, render_diagnostics);
 	case ExecutionRegionNodeKind::OPERATOR:
 		if (node.operator_info && node.operator_info->Kind() == ExecutionRegionOperatorContractKind::HASH_JOIN_PROBE) {
 			return PlanSljitHashJoinProbeOperatorNode(node, input_types, input_not_null, render_diagnostics);
@@ -357,9 +357,10 @@ struct SljitRegionLoweringCursor {
 		return current_not_null;
 	}
 
-	//! What the tabulations of a node's expressions read their tables over: its input columns' value ranges
-	SljitExpressionTableBinding InputTables() const {
-		SljitExpressionTableBinding result;
+	//! What the tabulations of a node's expressions read their tables over, and what proves its conversions exact: its
+	//! input columns' value ranges
+	SljitExpressionRangeBinding InputRanges() const {
+		SljitExpressionRangeBinding result;
 		result.context = context;
 		result.min_values = &current_min_values;
 		result.max_values = &current_max_values;
@@ -722,7 +723,7 @@ ExecutionRegionLoweringPlan BuildSljitRegionPlan(const ExecutionRegionIR &region
 			continue;
 		}
 		SljitRegionNodePlan node_plan;
-		node_plan = PlanSljitRegionNode(node, cursor.InputTypes(), cursor.InputNotNull(), cursor.InputTables(),
+		node_plan = PlanSljitRegionNode(node, cursor.InputTypes(), cursor.InputNotNull(), cursor.InputRanges(),
 		                                render_diagnostics);
 		if (node_plan.kind == ExecutionRegionLoweringKind::NATIVE) {
 			cursor.ApplyExactFilterProof(node_plan);

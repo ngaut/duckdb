@@ -2,6 +2,7 @@
 
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/function/scalar/compressed_materialization_utils.hpp"
+#include "duckdb/function/scalar/operators.hpp"
 #include "duckdb/planner/cost_model.hpp"
 #include "duckdb/planner/expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
@@ -715,8 +716,8 @@ static ExecutionExpressionSourceKind GetExecutionExpressionSource(const Executio
 	}
 }
 
-//! Floating-point +, -, * and / follow IEEE 754: an overflow is infinity and a division by zero infinity or NaN, never
-//! an error (their functions still report that they can throw)
+//! Floating-point +, -, * and the IEEE-bound / (FloatDivideFunction::IsIEEE) follow IEEE 754: an overflow is
+//! infinity and a division by zero infinity or NaN, never an error
 static bool ExecutionExpressionIsIEEEArithmetic(const ExecutionExpressionIR &node) {
 	if (!ExecutionExpressionIsFloatingType(node.return_type)) {
 		return false;
@@ -760,7 +761,7 @@ static ExecutionExpressionExceptionKind GetExecutionExpressionExceptionBehavior(
 		           : ExecutionExpressionExceptionKind::CAST;
 	case ExecutionExpressionIRKind::BINARY:
 		if (ExecutionExpressionIsComparisonOp(node.binary_op) || !node.arithmetic_overflow_check ||
-		    ExecutionExpressionIsIEEEArithmetic(node) || ExecutionExpressionIsSafeIntegerDivision(node)) {
+		    ExecutionExpressionIsSafeIntegerDivision(node)) {
 			return ExecutionExpressionExceptionKind::NONE;
 		}
 		return ExecutionExpressionExceptionKind::ARITHMETIC;
@@ -881,7 +882,8 @@ static bool TryGetExecutionExpressionArithmeticOp(const BoundFunctionExpression 
 		return true;
 	}
 	if (name == "/") {
-		if (!ExecutionExpressionIsFloatingType(expression.GetReturnType())) {
+		if (!ExecutionExpressionIsFloatingType(expression.GetReturnType()) ||
+		    !FloatDivideFunction::IsIEEE(expression.Function())) {
 			return false;
 		}
 		op = ExecutionExpressionBinaryOp::DIVIDE;
@@ -1601,10 +1603,12 @@ static unique_ptr<ExecutionExpressionIR> TryBuildDirectExecutionExpressionIR(con
 		node->kind = ExecutionExpressionIRKind::BINARY;
 		node->return_type = expression.GetReturnType();
 		node->binary_op = op;
-		node->arithmetic_overflow_check =
-		    !is_arithmetic || function.Function().GetErrorMode() == FunctionErrors::CAN_THROW_RUNTIME_ERROR;
 		node->left = std::move(left);
 		node->right = std::move(right);
+		// IEEE arithmetic raises no overflow error, though the functions of +, - and * report that they can throw
+		node->arithmetic_overflow_check =
+		    !is_arithmetic || (function.Function().GetErrorMode() == FunctionErrors::CAN_THROW_RUNTIME_ERROR &&
+		                       !ExecutionExpressionIsIEEEArithmetic(*node));
 		return node;
 	}
 	case ExpressionClass::BOUND_CONJUNCTION: {

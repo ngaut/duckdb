@@ -23,23 +23,6 @@ unique_ptr<ExecutionRegionCodeHandle>
 BuildSljitNativeDecimal128WideningMultiply(SljitNativeSignedIntegerWidth left_width,
                                            SljitNativeSignedIntegerWidth right_width,
                                            SljitNativeVectorFunction &function, string &error);
-unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeDoubleBinaryConstant(SljitNativeDoubleBinaryOp op,
-                                                                           SljitNativeDoubleSourceKind source_kind,
-                                                                           bool constant_on_left, bool single_precision,
-                                                                           SljitNativeVectorFunction &function,
-                                                                           string &error);
-unique_ptr<ExecutionRegionCodeHandle>
-BuildSljitNativeFlatDoubleBinaryConstant(SljitNativeDoubleBinaryOp op, SljitNativeDoubleSourceKind source_kind,
-                                         bool constant_on_left, bool single_precision,
-                                         SljitNativeVectorFunction &function, string &error);
-unique_ptr<ExecutionRegionCodeHandle>
-BuildSljitNativeDoubleBinaryReferences(SljitNativeDoubleBinaryOp op, SljitNativeDoubleSourceKind left_kind,
-                                       SljitNativeDoubleSourceKind right_kind, bool single_precision,
-                                       SljitNativeVectorFunction &function, string &error);
-unique_ptr<ExecutionRegionCodeHandle>
-BuildSljitNativeFlatDoubleBinaryReferences(SljitNativeDoubleBinaryOp op, SljitNativeDoubleSourceKind left_kind,
-                                           SljitNativeDoubleSourceKind right_kind, bool single_precision,
-                                           SljitNativeVectorFunction &function, string &error);
 unique_ptr<ExecutionRegionCodeHandle>
 BuildSljitNativeStringCompress(idx_t target_size, SljitNativeVectorFunction &function, string &error);
 unique_ptr<ExecutionRegionCodeHandle>
@@ -83,8 +66,7 @@ unique_ptr<ExecutionRegionCodeHandle>
 BuildSljitNativeUngroupedSumHugeintReference(SljitNativeIntegerKind kind, SljitNativeAggregateUpdateFunction &function,
                                              string &error);
 unique_ptr<ExecutionRegionCodeHandle>
-BuildSljitNativeUngroupedSumDoubleReference(SljitNativeDoubleSourceKind kind,
-                                            SljitNativeAggregateUpdateFunction &function, string &error);
+BuildSljitNativeUngroupedSumDoubleReference(SljitNativeAggregateUpdateFunction &function, string &error);
 unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeUngroupedCountStar(SljitNativeAggregateUpdateFunction &function,
                                                                          string &error);
 unique_ptr<ExecutionRegionCodeHandle>
@@ -98,8 +80,7 @@ BuildSljitNativeGroupedSumHugeintReference(SljitNativeIntegerKind kind, SljitNat
 unique_ptr<ExecutionRegionCodeHandle>
 BuildSljitNativeGroupedSumHugeint128Reference(SljitNativeAggregateUpdateFunction &function, string &error);
 unique_ptr<ExecutionRegionCodeHandle>
-BuildSljitNativeGroupedSumDoubleReference(SljitNativeDoubleSourceKind kind,
-                                          SljitNativeAggregateUpdateFunction &function, string &error);
+BuildSljitNativeGroupedSumDoubleReference(SljitNativeAggregateUpdateFunction &function, string &error);
 unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeGroupedCountStar(SljitNativeAggregateUpdateFunction &function,
                                                                        string &error);
 unique_ptr<ExecutionRegionCodeHandle>
@@ -130,13 +111,6 @@ BuildSljitNativePreaggregatedPrimitiveUpdate(const vector<AggregatePrimitiveUpda
                                              const vector<idx_t> &state_offsets, bool initialize_states,
                                              SljitNativePreaggregatedPrimitiveUpdateFunction &function, string &error,
                                              bool address_selected = false, bool row_selected = false);
-unique_ptr<ExecutionRegionCodeHandle>
-BuildSljitNativeUngroupedSumDoubleDoubleBinaryConstant(SljitNativeDoubleBinaryOp op,
-                                                       SljitNativeDoubleSourceKind source_kind, bool constant_on_left,
-                                                       SljitNativeAggregateUpdateFunction &function, string &error);
-unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeUngroupedSumDoubleDoubleBinaryReferences(
-    SljitNativeDoubleBinaryOp op, SljitNativeDoubleSourceKind left_kind, SljitNativeDoubleSourceKind right_kind,
-    SljitNativeAggregateUpdateFunction &function, string &error);
 unique_ptr<ExecutionRegionCodeHandle>
 BuildSljitNativeUngroupedFusedPrimitiveAggregateUpdate(const vector<SljitNativeRegionExpressionPlan> &payloads,
                                                        const vector<ExecutionRegionAggregateInput> &aggregates,

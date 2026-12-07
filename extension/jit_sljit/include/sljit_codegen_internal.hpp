@@ -324,7 +324,6 @@ void SLJIT_FUNC SljitNativeRuntimeError(SljitNativeVectorInput *input);
 //! Raises DuckDB's error for a perfect-hash group id at or beyond the table's group count
 void SLJIT_FUNC SljitNativePerfectHashGroupOutOfRange(SljitNativeVectorInput *input, sljit_uw group,
                                                       sljit_uw total_groups);
-sljit_s32 NativeDoubleBinaryOp(SljitNativeDoubleBinaryOp op, bool single_precision = false);
 bool NativeDoubleSourceHasDecimalScale(SljitNativeDoubleSourceKind kind);
 bool NativeDoubleSourceUsesHelper(SljitNativeDoubleSourceKind kind);
 //! value_reg (not R0/R1) holds a raw DECIMAL64 value; R0/R1 are scratch and a slow conversion clobbers every scratch
@@ -332,17 +331,6 @@ void EmitSljitDecimal64ToDouble(struct sljit_compiler *compiler, sljit_s32 value
                                 const SljitOperand &scale, sljit_s32 target);
 //! R0/R1 hold a raw DECIMAL128 value's lower and upper words
 void EmitSljitDecimal128ToDouble(struct sljit_compiler *compiler, const SljitOperand &scale, sljit_s32 target);
-//! Loads the operand at base_reg[index_reg] of a source that converts without a helper call
-//! (!NativeDoubleSourceUsesHelper); clobbers R2
-void EmitLoadNativeDoubleOperandAt(struct sljit_compiler *compiler, SljitNativeDoubleSourceKind kind,
-                                   sljit_s32 base_reg, sljit_s32 index_reg, sljit_s32 target,
-                                   bool single_precision = false);
-//! Loads a double operand; a decimal source converts exactly as DuckDB casts it, so its loader may call a helper.
-//! decimal_offset is the input's SljitNativeDecimalSourceScale for that source.
-void EmitLoadNativeDoubleOperand(struct sljit_compiler *compiler, SljitNativeDoubleSourceKind kind,
-                                 sljit_sw data_offset, sljit_s32 index_reg, sljit_sw decimal_offset, sljit_s32 target,
-                                 bool single_precision = false);
-
 //! The tree's value into R2 at a row read as `row` says: a row where the value is NULL (a NULL source, or a CASE
 //! branch or COALESCE that yields NULL) takes a jump added to null_exits. Over rows without NULLs a tree the fast
 //! emitters admit runs as they emit it. Clobbers R0-R4 and the spill slots from spill_index

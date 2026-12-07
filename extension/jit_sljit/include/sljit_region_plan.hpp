@@ -28,9 +28,6 @@ enum class SljitNativeRegionOpKind : uint8_t {
 enum class SljitNativeRegionExpressionKind : uint8_t {
 	REFERENCE,
 	CONSTANT,
-	DOUBLE_BINARY_CONSTANT,
-	DOUBLE_BINARY_REFERENCES,
-	DECIMAL64_TO_DOUBLE,
 	DECIMAL128_SCALE_UP,
 	DECIMAL128_WIDENING_MULTIPLY,
 	INTEGRAL_COMPRESS,
@@ -72,13 +69,6 @@ struct SljitNativeRegionExpressionPlan {
 	idx_t source_index = 0;
 	idx_t right_source_index = 0;
 	int64_t constant = 0;
-	bool constant_on_left = false;
-	SljitNativeDoubleBinaryOp double_binary_op = SljitNativeDoubleBinaryOp::DIVIDE;
-	SljitNativeDoubleSourceKind double_source_kind = SljitNativeDoubleSourceKind::DOUBLE;
-	SljitNativeDoubleSourceKind double_right_source_kind = SljitNativeDoubleSourceKind::DOUBLE;
-	//! the scale of a decimal double source, 0 for any other source kind
-	uint32_t double_source_decimal_scale = 0;
-	uint32_t double_right_source_decimal_scale = 0;
 	SljitNativeSignedIntegerWidth cast_source_width = SljitNativeSignedIntegerWidth::INT32;
 	SljitNativeSignedIntegerWidth right_cast_source_width = SljitNativeSignedIntegerWidth::INT32;
 	SljitNativeSignedIntegerWidth cast_target_width = SljitNativeSignedIntegerWidth::INT32;
@@ -93,7 +83,6 @@ struct SljitNativeRegionExpressionPlan {
 	bool guard_constant_on_left = false;
 	idx_t guarded_value_size = 0;
 	string error_message;
-	double double_constant = 0;
 	unique_ptr<SljitNativePredicate> predicate;
 	unique_ptr<ExecutionExpressionIR> expression_tree;
 	vector<idx_t> expression_tree_source_indices;

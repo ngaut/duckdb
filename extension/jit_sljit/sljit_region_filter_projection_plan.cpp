@@ -8,6 +8,12 @@
 
 #include "sljit_region_plan_internal.hpp"
 
+#include "sljit_executable_range_analysis.hpp"
+#include "sljit_typed_expression_plan.hpp"
+
+#include "duckdb/common/types/cast_helpers.hpp"
+#include "duckdb/common/types/decimal.hpp"
+
 namespace duckdb {
 
 static SljitRegionNodePlan SljitUnsupportedExpressionBoundaryNode(const string &error) {
@@ -85,15 +91,91 @@ void BindSljitExpressionTreeTables(ExecutionExpressionIR &node, ClientContext &c
 	node.table = node.tabulation->Tabulate(context, minimum, maximum);
 }
 
-unique_ptr<ExecutionExpressionFragment>
-SljitExpressionTableBinding::Bind(const ExecutionExpressionFragment &fragment) const {
-	if (!context || !min_values || !max_values || !fragment.root || !SljitExpressionTreeHasTabulation(*fragment.root)) {
+//! A cast to DOUBLE of a DECIMAL64 that DuckDB converts as `raw / 10^scale` only where |raw| <= 2^53: one wider than 15
+//! digits with fractional digits that 15 digits hold
+static bool SljitIsWideDecimalDoubleCast(const ExecutionExpressionIR &node) {
+	if (node.kind != ExecutionExpressionIRKind::CAST || node.try_cast || !node.left ||
+	    node.return_type.id() != LogicalTypeId::DOUBLE || node.left->return_type.id() != LogicalTypeId::DECIMAL ||
+	    node.left->return_type.InternalType() != PhysicalType::INT64) {
+		return false;
+	}
+	const auto width = DecimalType::GetWidth(node.left->return_type);
+	const auto scale = DecimalType::GetScale(node.left->return_type);
+	return width > SLJIT_EXACT_DOUBLE_DECIMAL_WIDTH && scale > 0 && scale <= SLJIT_EXACT_DOUBLE_DECIMAL_WIDTH;
+}
+
+static bool SljitExpressionTreeHasWideDecimalDoubleCast(const ExecutionExpressionIR &node) {
+	if (SljitIsWideDecimalDoubleCast(node)) {
+		return true;
+	}
+	for (auto child : {node.left.get(), node.right.get(), node.else_node.get()}) {
+		if (child && SljitExpressionTreeHasWideDecimalDoubleCast(*child)) {
+			return true;
+		}
+	}
+	for (auto &child : node.children) {
+		if (child && SljitExpressionTreeHasWideDecimalDoubleCast(*child)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//! A wide DECIMAL's cast to DOUBLE whose source values the ranges bound below 10^15 reads them through a cast to 15
+//! digits that keeps every value: |raw| < 10^15 < 2^53, where DuckDB's conversion is `raw / 10^scale`
+static void SljitNarrowStatsProvenDoubleCasts(ExecutionExpressionIR &node, const vector<Value> &min_values,
+                                              const vector<Value> &max_values) {
+	for (auto child : {node.left.get(), node.right.get(), node.else_node.get()}) {
+		if (child) {
+			SljitNarrowStatsProvenDoubleCasts(*child, min_values, max_values);
+		}
+	}
+	for (auto &child : node.children) {
+		if (child) {
+			SljitNarrowStatsProvenDoubleCasts(*child, min_values, max_values);
+		}
+	}
+	if (!SljitIsWideDecimalDoubleCast(node)) {
+		return;
+	}
+	const auto limit = Hugeint::Convert(NumericHelper::POWERS_OF_TEN[SLJIT_EXACT_DOUBLE_DECIMAL_WIDTH]);
+	SljitExecutableInt128Range range;
+	if (!SljitExecutableExpressionTreeRange(*node.left, min_values, max_values, range) || range.min <= -limit ||
+	    range.max >= limit) {
+		return;
+	}
+	auto narrowed = make_uniq<ExecutionExpressionIR>();
+	narrowed->kind = ExecutionExpressionIRKind::CAST;
+	narrowed->return_type =
+	    LogicalType::DECIMAL(SLJIT_EXACT_DOUBLE_DECIMAL_WIDTH, DecimalType::GetScale(node.left->return_type));
+	narrowed->physical_type = PhysicalType::INT64;
+	narrowed->validity = ExecutionExpressionValidityKind::CHILD;
+	narrowed->source = ExecutionExpressionSourceKind::DERIVED;
+	narrowed->exception_behavior = ExecutionExpressionExceptionKind::NONE;
+	narrowed->value_preserving_cast = true;
+	narrowed->left = std::move(node.left);
+	node.left = std::move(narrowed);
+}
+
+unique_ptr<ExecutionExpressionFragment> SljitExpressionRangeBinding::Bind(const ExecutionExpressionFragment &fragment,
+                                                                          bool narrow) const {
+	if (!min_values || !max_values || !fragment.root) {
+		return nullptr;
+	}
+	const bool tabulates = context && SljitExpressionTreeHasTabulation(*fragment.root);
+	narrow = narrow && SljitExpressionTreeHasWideDecimalDoubleCast(*fragment.root);
+	if (!tabulates && !narrow) {
 		return nullptr;
 	}
 	auto result = make_uniq<ExecutionExpressionFragment>(fragment);
-	optional_ptr<ClientContext> evaluation_context = context;
-	BindSljitExpressionTreeTables(*result->root, *evaluation_context, *min_values, *max_values);
-	// a rendered expression shows the tables it reads
+	if (tabulates) {
+		optional_ptr<ClientContext> evaluation_context = context;
+		BindSljitExpressionTreeTables(*result->root, *evaluation_context, *min_values, *max_values);
+	}
+	if (narrow) {
+		SljitNarrowStatsProvenDoubleCasts(*result->root, *min_values, *max_values);
+	}
+	// a rendered expression shows the tables it reads and the casts it narrows
 	if (!result->ir.empty()) {
 		auto prefix_end = result->ir.find(';');
 		auto prefix = prefix_end == string::npos ? string() : result->ir.substr(0, prefix_end + 1);
@@ -102,7 +184,17 @@ SljitExpressionTableBinding::Bind(const ExecutionExpressionFragment &fragment) c
 	return result;
 }
 
-SljitRegionNodePlan PlanSljitFilterNode(const ExecutionRegionNode &node, const SljitExpressionTableBinding &tables,
+unique_ptr<ExecutionExpressionFragment>
+SljitExpressionRangeBinding::Bind(const ExecutionExpressionFragment &fragment) const {
+	return Bind(fragment, false);
+}
+
+unique_ptr<ExecutionExpressionFragment>
+SljitExpressionRangeBinding::BindProjection(const ExecutionExpressionFragment &fragment) const {
+	return Bind(fragment, true);
+}
+
+SljitRegionNodePlan PlanSljitFilterNode(const ExecutionRegionNode &node, const SljitExpressionRangeBinding &ranges,
                                         bool render_diagnostics) {
 	if (!node.ExpressionsLowered() || !node.filter) {
 		return SljitNodeBlockerBoundary(node, "filter expression unsupported by SLJIT IR lowering");
@@ -112,7 +204,7 @@ SljitRegionNodePlan PlanSljitFilterNode(const ExecutionRegionNode &node, const S
 	native_op.SetKind(SljitNativeRegionOpKind::FILTER);
 	native_op.output_types = node.output_types;
 	string error;
-	auto bound_filter = tables.Bind(*node.filter);
+	auto bound_filter = ranges.Bind(*node.filter);
 	auto &filter = bound_filter ? *bound_filter : *node.filter;
 	if (!TryLowerNativeRegionExpression(filter, true, native_op.Filter(), error, render_diagnostics)) {
 		return SljitUnsupportedExpressionBoundaryNode(error);
@@ -179,14 +271,14 @@ static bool TryPlanExpandedSljitProjection(const ExecutionRegionNode &node,
 }
 
 SljitRegionNodePlan PlanSljitProjectionNode(const ExecutionRegionNode &node, const vector<LogicalType> &input_types,
-                                            const SljitExpressionTableBinding &tables, bool render_diagnostics) {
+                                            const SljitExpressionRangeBinding &ranges, bool render_diagnostics) {
 	if (!node.ExpressionsLowered() || node.projections.empty()) {
 		return SljitNodeBlockerBoundary(node, "projection has no lowered JIT IR expressions");
 	}
 	vector<unique_ptr<ExecutionExpressionFragment>> bound_projections;
 	vector<const ExecutionExpressionFragment *> projections;
 	for (auto &fragment : node.projections) {
-		auto bound = tables.Bind(*fragment);
+		auto bound = ranges.BindProjection(*fragment);
 		projections.push_back(bound ? bound.get() : fragment.get());
 		bound_projections.push_back(std::move(bound));
 	}

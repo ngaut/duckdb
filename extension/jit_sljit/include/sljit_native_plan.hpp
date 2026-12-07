@@ -13,17 +13,8 @@
 namespace duckdb {
 
 bool TryGetNativeSignedIntegerWidth(const ExecutionExpressionIR &node, SljitNativeSignedIntegerWidth &width);
-string NativeDoubleBinaryReason(SljitNativeDoubleBinaryOp op);
-string NativeDoubleBinaryReferenceReason(SljitNativeDoubleBinaryOp op);
 
 bool TryGetNativeIntegerCompareOp(ExecutionExpressionBinaryOp op, SljitNativeIntegerCompareOp &compare_op);
-bool TryReadNativeDoubleBinaryConstant(const ExecutionExpressionIR &root, SljitNativeDoubleBinaryOp &native_op,
-                                       SljitNativeDoubleSourceKind &source_kind, idx_t &source_index,
-                                       uint32_t &decimal_scale, double &constant_value, bool &constant_on_left);
-bool TryReadNativeDoubleBinaryReferences(const ExecutionExpressionIR &root, SljitNativeDoubleBinaryOp &native_op,
-                                         SljitNativeDoubleSourceKind &left_kind, idx_t &left_source_index,
-                                         uint32_t &left_decimal_scale, SljitNativeDoubleSourceKind &right_kind,
-                                         idx_t &right_source_index, uint32_t &right_decimal_scale);
 bool TryReadNativeIntegerCompareConstant(const ExecutionExpressionIR &root, SljitNativeIntegerCompareOp &compare_op,
                                          SljitNativeIntegerKind &kind, idx_t &source_index, int64_t &constant_value,
                                          bool &constant_on_left);

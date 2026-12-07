@@ -1,5 +1,5 @@
 # name: test/sql/jit/test_jit_decimal_to_double.test
-# description: A decimal converts to DOUBLE exactly as DuckDB casts it: beyond 2^53 the correctly rounded decimal
+# description: A decimal converts to DOUBLE exactly as DuckDB casts it: beyond 2^53 the correctly rounded decimal, which the generated code leaves to DuckDB
 # group: [jit]
 
 statement ok
@@ -84,13 +84,7 @@ SELECT count(*) FROM ((SELECT * FROM r_off EXCEPT ALL SELECT * FROM r_auto)
 0
 
 # a grouped payload whose aggregate the region leaves to DuckDB's sink (a DECIMAL(38) average has no primitive update)
-# converts its decimal operand in the region's projection: beyond 2^53 that conversion is DuckDB's exact one too
-statement ok
-SET jit_trace_runtime=true
-
-statement ok
-SET jit_event_log_size=10000
-
+# beside a decimal operand whose statistics do not bound it below 10^15, so its conversion stays DuckDB's exact one
 statement ok
 SET jit_cbo_generated_stage_benefit=4096
 
@@ -122,9 +116,3 @@ SELECT count(*) FROM ((SELECT * FROM p_off EXCEPT ALL SELECT * FROM p_auto)
                       UNION ALL (SELECT * FROM p_auto EXCEPT ALL SELECT * FROM p_off))
 ----
 0
-
-query I
-SELECT count(*) > 0 FROM duckdb_jit_events()
-WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%aggregate_update.native_tail_delegation=%'
-----
-true

@@ -31,12 +31,14 @@ static bool SljitTypedExpressionTreeIsNegatableNode(const ExecutionExpressionIR 
 	       SljitTypedExpressionTreeIs(node, SljitTypedValueClass::DOUBLE);
 }
 
-//! DuckDB adds, subtracts and multiplies DOUBLEs with plain IEEE arithmetic that raises no error
+//! DuckDB adds, subtracts, multiplies and divides DOUBLEs with plain IEEE arithmetic that raises no error (the
+//! expression IR lowers only an IEEE-bound division)
 static bool SljitTypedExpressionTreeDoubleArithmeticSupported(const ExecutionExpressionIR &node) {
 	switch (node.binary_op) {
 	case ExecutionExpressionBinaryOp::ADD:
 	case ExecutionExpressionBinaryOp::SUBTRACT:
 	case ExecutionExpressionBinaryOp::MULTIPLY:
+	case ExecutionExpressionBinaryOp::DIVIDE:
 		break;
 	default:
 		return false;
@@ -232,8 +234,10 @@ static bool SljitTypedExpressionTreeIntegralCompressSupported(const ExecutionExp
 	       !minimum.constant.IsNull() && SljitTypedExpressionTreeSameValue(source, minimum);
 }
 
-//! An INTEGER/BIGINT, or a DECIMAL64 of at most 15 digits, to DOUBLE: DuckDB converts an integer exactly or to the
-//! nearest double, and a decimal as `raw / 10^scale` whenever |raw| <= 2^53, which 15 digits always are
+//! An INTEGER/BIGINT, or a DECIMAL64 of at most 15 digits or without fractional digits, to DOUBLE: DuckDB converts an
+//! integer exactly or to the nearest double, and a decimal as `raw / 10^scale` whenever |raw| <= 2^53, which 15 digits
+//! always are, or its scale is 0. A wider decimal's values reach the cast narrowed to 15 digits where its statistics
+//! prove they fit (SljitNarrowStatsProvenDoubleCasts)
 static bool SljitTypedExpressionTreeDoubleCastLogic(const ExecutionExpressionIR &node) {
 	if (node.kind != ExecutionExpressionIRKind::CAST || !SljitTypedExpressionTreeCastExceptionBehaviorIsSafe(node) ||
 	    !SljitTypedExpressionTreeIs(node, SljitTypedValueClass::DOUBLE) || !node.left) {
@@ -242,7 +246,8 @@ static bool SljitTypedExpressionTreeDoubleCastLogic(const ExecutionExpressionIR 
 	auto &source = *node.left;
 	const bool integer_source = SljitTypedExpressionTreeIs(source, SljitTypedValueClass::INTEGER);
 	const bool decimal_source = SljitTypedExpressionTreeIsDecimal64(source) &&
-	                            DecimalType::GetWidth(source.return_type) <= SLJIT_EXACT_DOUBLE_DECIMAL_WIDTH;
+	                            (DecimalType::GetWidth(source.return_type) <= SLJIT_EXACT_DOUBLE_DECIMAL_WIDTH ||
+	                             DecimalType::GetScale(source.return_type) == 0);
 	return (integer_source || decimal_source) && SljitTypedExpressionTreeIsSupported(source);
 }
 
@@ -272,7 +277,7 @@ bool SljitTypedExpressionTreeIsNarrowSourceWideningCast(const ExecutionExpressio
 	return SljitTypedExpressionTreeIs(node, SljitTypedValueClass::INTEGER);
 }
 
-static bool SljitTypedExpressionTreeDecimal64WideningCastLogic(const ExecutionExpressionIR &node) {
+static bool SljitTypedExpressionTreeDecimal64RawCastLogic(const ExecutionExpressionIR &node) {
 	if (node.kind != ExecutionExpressionIRKind::CAST || !SljitTypedExpressionTreeCastExceptionBehaviorIsSafe(node) ||
 	    !node.left) {
 		return false;
@@ -280,10 +285,11 @@ static bool SljitTypedExpressionTreeDecimal64WideningCastLogic(const ExecutionEx
 	if (!SljitTypedExpressionTreeIsDecimal64(node) || !SljitTypedExpressionTreeIsDecimal64(*node.left)) {
 		return false;
 	}
-	// A same-scale, non-narrowing DECIMAL64 -> DECIMAL64 cast keeps the physical INT64 payload identical, so the cast
-	// is a value passthrough that cannot round, rescale, or overflow.
+	// A same-scale DECIMAL64 -> DECIMAL64 cast that widens, or that is proven to keep every value, keeps the physical
+	// INT64 payload identical, so the cast is a value passthrough that cannot round, rescale, or overflow.
 	return DecimalType::GetScale(node.return_type) == DecimalType::GetScale(node.left->return_type) &&
-	       DecimalType::GetWidth(node.return_type) >= DecimalType::GetWidth(node.left->return_type) &&
+	       (DecimalType::GetWidth(node.return_type) >= DecimalType::GetWidth(node.left->return_type) ||
+	        node.value_preserving_cast) &&
 	       SljitTypedExpressionTreeIsSupported(*node.left);
 }
 
@@ -392,7 +398,7 @@ static bool SljitTypedExpressionTreeIntegralCastLogic(const ExecutionExpressionI
 bool SljitTypedExpressionTreeValueCastSupported(const ExecutionExpressionIR &node) {
 	return SljitTypedExpressionTreeIntegralCastLogic(node) || SljitTypedExpressionTreeDoubleCastLogic(node) ||
 	       SljitTypedExpressionTreeIsNarrowSourceWideningCast(node) ||
-	       SljitTypedExpressionTreeDecimal64WideningCastLogic(node) ||
+	       SljitTypedExpressionTreeDecimal64RawCastLogic(node) ||
 	       SljitTypedExpressionTreeInt32ToDecimal64ScaleZeroCastLogic(node) ||
 	       SljitTypedExpressionTreeNarrowDecimal128CastLogic(node);
 }
@@ -733,6 +739,11 @@ bool SljitTypedExpressionTreeEvaluatesAnyBits(const ExecutionExpressionIR &node)
 	case ExecutionExpressionIRKind::BINARY:
 		switch (node.binary_op) {
 		case ExecutionExpressionBinaryOp::DIVIDE:
+			// an IEEE division never faults, whatever bits it divides
+			if (!SljitTypedExpressionTreeIs(node, SljitTypedValueClass::DOUBLE)) {
+				return false;
+			}
+			break;
 		case ExecutionExpressionBinaryOp::INTEGER_DIVIDE:
 		case ExecutionExpressionBinaryOp::MODULO:
 			return false;

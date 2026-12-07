@@ -104,15 +104,6 @@ static string DescribeNativeRegionExpressionInternal(const SljitNativeRegionExpr
 	case SljitNativeRegionExpressionKind::CONSTANT:
 		result = "native:constant<" + expr.return_type.ToString() + ">(" + expr.constant_value.ToString() + ")";
 		break;
-	case SljitNativeRegionExpressionKind::DOUBLE_BINARY_CONSTANT:
-		result = NativeDoubleBinaryReason(expr.double_binary_op);
-		break;
-	case SljitNativeRegionExpressionKind::DOUBLE_BINARY_REFERENCES:
-		result = NativeDoubleBinaryReferenceReason(expr.double_binary_op);
-		break;
-	case SljitNativeRegionExpressionKind::DECIMAL64_TO_DOUBLE:
-		result = "native:decimal64-to-double:scale=" + std::to_string(expr.double_source_decimal_scale);
-		break;
 	case SljitNativeRegionExpressionKind::DECIMAL128_SCALE_UP:
 		result = "native:decimal128-scale-up:factor=" + std::to_string(expr.constant);
 		break;

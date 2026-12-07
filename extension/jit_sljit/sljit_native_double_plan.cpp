@@ -14,55 +14,6 @@
 
 namespace duckdb {
 
-string NativeDoubleBinaryReason(SljitNativeDoubleBinaryOp op) {
-	switch (op) {
-	case SljitNativeDoubleBinaryOp::ADD:
-		return "native:double-add-constant";
-	case SljitNativeDoubleBinaryOp::SUBTRACT:
-		return "native:double-subtract-constant";
-	case SljitNativeDoubleBinaryOp::MULTIPLY:
-		return "native:double-multiply-constant";
-	case SljitNativeDoubleBinaryOp::DIVIDE:
-		return "native:double-divide-constant";
-	default:
-		throw InternalException("Unknown SLJIT native double binary operator");
-	}
-}
-
-string NativeDoubleBinaryReferenceReason(SljitNativeDoubleBinaryOp op) {
-	switch (op) {
-	case SljitNativeDoubleBinaryOp::ADD:
-		return "native:double-add-references";
-	case SljitNativeDoubleBinaryOp::SUBTRACT:
-		return "native:double-subtract-references";
-	case SljitNativeDoubleBinaryOp::MULTIPLY:
-		return "native:double-multiply-references";
-	case SljitNativeDoubleBinaryOp::DIVIDE:
-		return "native:double-divide-references";
-	default:
-		throw InternalException("Unknown SLJIT native double binary operator");
-	}
-}
-
-static bool TryGetNativeDoubleBinaryOp(ExecutionExpressionBinaryOp op, SljitNativeDoubleBinaryOp &native_op) {
-	switch (op) {
-	case ExecutionExpressionBinaryOp::ADD:
-		native_op = SljitNativeDoubleBinaryOp::ADD;
-		return true;
-	case ExecutionExpressionBinaryOp::SUBTRACT:
-		native_op = SljitNativeDoubleBinaryOp::SUBTRACT;
-		return true;
-	case ExecutionExpressionBinaryOp::MULTIPLY:
-		native_op = SljitNativeDoubleBinaryOp::MULTIPLY;
-		return true;
-	case ExecutionExpressionBinaryOp::DIVIDE:
-		native_op = SljitNativeDoubleBinaryOp::DIVIDE;
-		return true;
-	default:
-		return false;
-	}
-}
-
 static bool IsNativeFloatingNode(const ExecutionExpressionIR &node) {
 	return (node.return_type.id() == LogicalTypeId::FLOAT && node.physical_type == PhysicalType::FLOAT) ||
 	       (node.return_type.id() == LogicalTypeId::DOUBLE && node.physical_type == PhysicalType::DOUBLE);
@@ -154,48 +105,6 @@ static bool TryReadNativeDoubleReferenceConstant(const ExecutionExpressionIR &ca
 		return false;
 	}
 	if (IsNativeFloatSource(source_kind) != IsNativeFloatNode(constant)) {
-		return false;
-	}
-	return true;
-}
-
-bool TryReadNativeDoubleBinaryConstant(const ExecutionExpressionIR &root, SljitNativeDoubleBinaryOp &native_op,
-                                       SljitNativeDoubleSourceKind &source_kind, idx_t &source_index,
-                                       uint32_t &decimal_scale, double &constant_value, bool &constant_on_left) {
-	if (root.kind != ExecutionExpressionIRKind::BINARY || !IsNativeFloatingNode(root) || !root.left || !root.right ||
-	    !TryGetNativeDoubleBinaryOp(root.binary_op, native_op)) {
-		return false;
-	}
-	if (TryReadNativeDoubleReferenceConstant(*root.left, *root.right, source_kind, source_index, decimal_scale,
-	                                         constant_value)) {
-		constant_on_left = false;
-		if (native_op == SljitNativeDoubleBinaryOp::DIVIDE && constant_value == 0.0) {
-			return false;
-		}
-		return true;
-	}
-	if (!TryReadNativeDoubleReferenceConstant(*root.right, *root.left, source_kind, source_index, decimal_scale,
-	                                          constant_value)) {
-		return false;
-	}
-	constant_on_left = true;
-	if (native_op == SljitNativeDoubleBinaryOp::DIVIDE) {
-		return false;
-	}
-	return true;
-}
-
-bool TryReadNativeDoubleBinaryReferences(const ExecutionExpressionIR &root, SljitNativeDoubleBinaryOp &native_op,
-                                         SljitNativeDoubleSourceKind &left_kind, idx_t &left_index,
-                                         uint32_t &left_decimal_scale, SljitNativeDoubleSourceKind &right_kind,
-                                         idx_t &right_index, uint32_t &right_decimal_scale) {
-	if (root.kind != ExecutionExpressionIRKind::BINARY || !IsNativeFloatingNode(root) || !root.left || !root.right ||
-	    !TryGetNativeDoubleBinaryOp(root.binary_op, native_op) ||
-	    !TryReadNativeDoubleReference(*root.left, left_kind, left_index, left_decimal_scale) ||
-	    !TryReadNativeDoubleReference(*root.right, right_kind, right_index, right_decimal_scale)) {
-		return false;
-	}
-	if (IsNativeFloatSource(left_kind) != IsNativeFloatSource(right_kind)) {
 		return false;
 	}
 	return true;

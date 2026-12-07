@@ -77,8 +77,7 @@ BuildSljitNativeGroupedSumHugeint128Reference(SljitNativeAggregateUpdateFunction
 }
 
 unique_ptr<ExecutionRegionCodeHandle>
-BuildSljitNativeGroupedSumDoubleReference(SljitNativeDoubleSourceKind kind,
-                                          SljitNativeAggregateUpdateFunction &function, string &error) {
+BuildSljitNativeGroupedSumDoubleReference(SljitNativeAggregateUpdateFunction &function, string &error) {
 	auto compiler = sljit_create_compiler(nullptr);
 	if (!compiler) {
 		error = "failed to create SLJIT compiler";
@@ -89,8 +88,9 @@ BuildSljitNativeGroupedSumDoubleReference(SljitNativeDoubleSourceKind kind,
 	EmitInitSljitNativeVectorLoop(compiler);
 
 	auto done = EmitSljitGroupedAggregateSelectedSourceLoop(compiler, [&]() {
-		EmitLoadNativeDoubleOperand(compiler, kind, offsetof(SljitNativeVectorInput, source_data), SLJIT_S3,
-		                            offsetof(SljitNativeVectorInput, source_decimal), SLJIT_FR0);
+		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
+		               offsetof(SljitNativeVectorInput, source_data));
+		sljit_emit_fmem(compiler, SLJIT_MOV_F64 | SLJIT_MEM_ALIGNED_32, SLJIT_FR0, SLJIT_MEM2(SLJIT_R0, SLJIT_S3), 3);
 		EmitSljitGroupedAggregateAccumulateDouble(compiler, SLJIT_S4, SLJIT_FR0);
 	});
 

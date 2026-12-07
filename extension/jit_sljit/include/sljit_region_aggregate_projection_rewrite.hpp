@@ -128,8 +128,6 @@ static bool RewriteSljitDirectPayloadSourcesThroughPartialProjection(
 		case SljitNativeRegionExpressionKind::CONSTANT:
 			break;
 		case SljitNativeRegionExpressionKind::REFERENCE:
-		case SljitNativeRegionExpressionKind::DOUBLE_BINARY_CONSTANT:
-		case SljitNativeRegionExpressionKind::DECIMAL64_TO_DOUBLE:
 		case SljitNativeRegionExpressionKind::DECIMAL128_SCALE_UP:
 		case SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS:
 		case SljitNativeRegionExpressionKind::INTEGRAL_DECOMPRESS:
@@ -146,15 +144,6 @@ static bool RewriteSljitDirectPayloadSourcesThroughPartialProjection(
 			        input_types, projections, projection_types, source_map, payload.source_index, render_diagnostics) ||
 			    !RewriteSljitDirectPayloadSourceThroughPartialProjection(input_types, projections, projection_types,
 			                                                             source_map, payload.guard_source_index,
-			                                                             render_diagnostics)) {
-				return false;
-			}
-			break;
-		case SljitNativeRegionExpressionKind::DOUBLE_BINARY_REFERENCES:
-			if (!RewriteSljitDirectPayloadSourceThroughPartialProjection(
-			        input_types, projections, projection_types, source_map, payload.source_index, render_diagnostics) ||
-			    !RewriteSljitDirectPayloadSourceThroughPartialProjection(input_types, projections, projection_types,
-			                                                             source_map, payload.right_source_index,
 			                                                             render_diagnostics)) {
 				return false;
 			}

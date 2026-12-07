@@ -146,7 +146,7 @@ bool SljitTypedExpressionTreeIsNullStrict(const ExecutionExpressionIR &node);
 //! computing the projections row by row stores and raises what DuckDB's projections one after another do
 bool SljitTypedExpressionTreeProjectionFuses(const ExecutionExpressionIR &root);
 //! Whether the expression can run on whatever bits its sources hold, such as the leftover value of a NULL row: it reads
-//! no string and neither divides nor checks for overflow, so it never faults or raises an error
+//! no string and neither divides integers nor checks for overflow, so it never faults or raises an error
 bool SljitTypedExpressionTreeEvaluatesAnyBits(const ExecutionExpressionIR &node);
 //! The predicate's leaves are null-strict and meet only at AND and OR, which are monotone: a leaf with a NULL source
 //! can be decided as FALSE without changing which rows the predicate accepts (a NULL that a TRUE row reads is outvoted

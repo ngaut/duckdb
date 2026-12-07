@@ -135,60 +135,42 @@ TEST_CASE("JIT ungrouped single sums read rows through every selection a vector 
 }
 
 TEST_CASE("JIT executable aggregate scalar payloads use input slots", "[api][jit]") {
-	const vector<SljitNativeRegionExpressionKind> kinds {SljitNativeRegionExpressionKind::REFERENCE,
-	                                                     SljitNativeRegionExpressionKind::DOUBLE_BINARY_CONSTANT,
-	                                                     SljitNativeRegionExpressionKind::DOUBLE_BINARY_REFERENCES};
-	for (auto kind : kinds) {
-		for (idx_t right_column : {idx_t(2), idx_t(5)}) {
-			SljitNativeAggregateUpdatePlan semantic;
-			semantic.InitializeDirectPrimitivePayloads();
-			const bool binary = kind == SljitNativeRegionExpressionKind::DOUBLE_BINARY_REFERENCES;
-			const bool is_double = kind == SljitNativeRegionExpressionKind::DOUBLE_BINARY_CONSTANT ||
-			                       kind == SljitNativeRegionExpressionKind::DOUBLE_BINARY_REFERENCES;
-			SljitNativeRegionExpressionPlan plan;
-			plan.kind = kind;
-			plan.return_type = is_double ? LogicalType::DOUBLE : LogicalType::INTEGER;
-			plan.source_index = 5;
-			plan.right_source_index = right_column;
-			semantic.payloads.push_back(std::move(plan));
-			ExecutionRegionAggregateInput aggregate;
-			aggregate.primitive_update_ready = true;
-			aggregate.primitive_update_kind =
-			    is_double ? AggregatePrimitiveUpdateKind::SUM_DOUBLE : AggregatePrimitiveUpdateKind::SUM_INT64;
-			aggregate.child_count = 1;
-			aggregate.child_types = {semantic.payloads[0].return_type};
-			aggregate.primitive_update_input_type = semantic.payloads[0].return_type.InternalType();
-			semantic.sink_info.aggregates.push_back(aggregate);
+	for (auto is_double : {false, true}) {
+		SljitNativeAggregateUpdatePlan semantic;
+		semantic.InitializeDirectPrimitivePayloads();
+		SljitNativeRegionExpressionPlan plan;
+		plan.kind = SljitNativeRegionExpressionKind::REFERENCE;
+		plan.return_type = is_double ? LogicalType::DOUBLE : LogicalType::INTEGER;
+		plan.source_index = 5;
+		semantic.payloads.push_back(std::move(plan));
+		ExecutionRegionAggregateInput aggregate;
+		aggregate.primitive_update_ready = true;
+		aggregate.primitive_update_kind =
+		    is_double ? AggregatePrimitiveUpdateKind::SUM_DOUBLE : AggregatePrimitiveUpdateKind::SUM_INT64;
+		aggregate.child_count = 1;
+		aggregate.child_types = {semantic.payloads[0].return_type};
+		aggregate.primitive_update_input_type = semantic.payloads[0].return_type.InternalType();
+		semantic.sink_info.aggregates.push_back(aggregate);
 
-			// COUNT(*) has no input slot, including alongside scalar payloads.
-			semantic.payloads.emplace_back();
-			semantic.payloads.back().kind = SljitNativeRegionExpressionKind::CONSTANT;
-			semantic.payloads.back().return_type = LogicalType::BIGINT;
-			ExecutionRegionAggregateInput count_star;
-			count_star.primitive_update_ready = true;
-			count_star.primitive_update_kind = AggregatePrimitiveUpdateKind::COUNT_STAR;
-			semantic.sink_info.aggregates.push_back(count_star);
+		// COUNT(*) has no input slot, including alongside scalar payloads.
+		semantic.payloads.emplace_back();
+		semantic.payloads.back().kind = SljitNativeRegionExpressionKind::CONSTANT;
+		semantic.payloads.back().return_type = LogicalType::BIGINT;
+		ExecutionRegionAggregateInput count_star;
+		count_star.primitive_update_ready = true;
+		count_star.primitive_update_kind = AggregatePrimitiveUpdateKind::COUNT_STAR;
+		semantic.sink_info.aggregates.push_back(count_star);
 
-			SljitExecutableAggregateUpdate executable;
-			SljitBuildExecutableAggregateUpdateMetadata(semantic, executable,
-			                                            {false, false, true, false, false, false});
-			auto &payload = executable.payloads[0];
-			REQUIRE(payload.plan.source_index == 0);
-			REQUIRE(payload.InputColumn(payload.plan.source_index) == 5);
-			REQUIRE_FALSE(payload.input_source_not_null[0]);
-			if (binary) {
-				REQUIRE(payload.plan.right_source_index == 1);
-				REQUIRE(payload.input_source_indices == vector<idx_t> {5, right_column});
-				REQUIRE(payload.InputColumn(payload.plan.right_source_index) == right_column);
-				REQUIRE(payload.input_source_not_null[1] == (right_column == 2));
-			} else {
-				REQUIRE(payload.input_source_indices == vector<idx_t> {5});
-			}
-			REQUIRE(semantic.payloads[0].source_index == 5);
-			REQUIRE(semantic.payloads[0].right_source_index == right_column);
-			REQUIRE(executable.payloads[1].input_source_indices.empty());
-			REQUIRE(executable.payloads[1].input_source_not_null.empty());
-		}
+		SljitExecutableAggregateUpdate executable;
+		SljitBuildExecutableAggregateUpdateMetadata(semantic, executable, {false, false, true, false, false, false});
+		auto &payload = executable.payloads[0];
+		REQUIRE(payload.plan.source_index == 0);
+		REQUIRE(payload.InputColumn(payload.plan.source_index) == 5);
+		REQUIRE_FALSE(payload.input_source_not_null[0]);
+		REQUIRE(payload.input_source_indices == vector<idx_t> {5});
+		REQUIRE(semantic.payloads[0].source_index == 5);
+		REQUIRE(executable.payloads[1].input_source_indices.empty());
+		REQUIRE(executable.payloads[1].input_source_not_null.empty());
 	}
 }
 
