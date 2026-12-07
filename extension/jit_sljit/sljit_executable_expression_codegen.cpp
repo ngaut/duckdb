@@ -65,12 +65,6 @@ bool SljitCompilePreparedExecutableRegionExpression(SljitExecutableRegionExpress
 			return false;
 		}
 		return true;
-	case SljitNativeRegionExpressionKind::DECIMAL128_SCALE_UP:
-		if (require_boolean) {
-			error = "SLJIT decimal128 scale-up cannot lower as a predicate";
-			return false;
-		}
-		return true;
 	case SljitNativeRegionExpressionKind::DECIMAL128_WIDENING_MULTIPLY:
 		if (require_boolean) {
 			error = "SLJIT decimal128 widening multiply cannot lower as a predicate";

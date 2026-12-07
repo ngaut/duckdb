@@ -42,7 +42,6 @@ static bool SljitCollectExpressionSourceIndices(const SljitExecutableRegionExpre
 	case SljitNativeRegionExpressionKind::CONSTANT:
 		return true;
 	case SljitNativeRegionExpressionKind::REFERENCE:
-	case SljitNativeRegionExpressionKind::DECIMAL128_SCALE_UP:
 	case SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS:
 	case SljitNativeRegionExpressionKind::INTEGRAL_DECOMPRESS:
 	case SljitNativeRegionExpressionKind::STRING_COMPRESS:
@@ -173,7 +172,6 @@ static bool SljitTryApplyProjectionPlanSources(PLAN &plan, HANDLE_SOURCE &&handl
 	case SljitNativeRegionExpressionKind::CONSTANT:
 		return handle_constant(plan);
 	case SljitNativeRegionExpressionKind::REFERENCE:
-	case SljitNativeRegionExpressionKind::DECIMAL128_SCALE_UP:
 	case SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS:
 	case SljitNativeRegionExpressionKind::INTEGRAL_DECOMPRESS:
 	case SljitNativeRegionExpressionKind::STRING_COMPRESS:

@@ -90,29 +90,6 @@ static bool TryReadNativeErrorGuardedReference(const ExecutionExpressionIR &root
 	return true;
 }
 
-static bool TryReadNativeDecimal128ScaleUp(const ExecutionExpressionIR &root, idx_t &source_index,
-                                           int64_t &scale_factor) {
-	if (root.kind != ExecutionExpressionIRKind::CAST || root.try_cast || !root.left ||
-	    root.return_type.id() != LogicalTypeId::DECIMAL || root.return_type.InternalType() != PhysicalType::INT128 ||
-	    root.left->kind != ExecutionExpressionIRKind::REFERENCE ||
-	    root.left->return_type.id() != LogicalTypeId::DECIMAL ||
-	    root.left->return_type.InternalType() != PhysicalType::INT128) {
-		return false;
-	}
-	auto source_scale = DecimalType::GetScale(root.left->return_type);
-	auto target_scale = DecimalType::GetScale(root.return_type);
-	if (target_scale <= source_scale || target_scale - source_scale > 18) {
-		return false;
-	}
-	int64_t factor = 1;
-	for (idx_t scale_idx = source_scale; scale_idx < target_scale; scale_idx++) {
-		factor *= 10;
-	}
-	source_index = root.left->ref_index;
-	scale_factor = factor;
-	return true;
-}
-
 static bool TryGetNativeWideningMultiplySource(const ExecutionExpressionIR &cast,
                                                SljitNativeSignedIntegerWidth &source_width, idx_t &source_index) {
 	if (cast.kind != ExecutionExpressionIRKind::CAST || cast.try_cast || !cast.left ||
@@ -227,14 +204,6 @@ bool TryReadNativeScalarIntrinsicRegionExpression(const ExecutionExpressionIR &r
 		expr.unsigned_source_width = integral_decompress_source_width;
 		expr.cast_target_width = integral_decompress_target_width;
 		expr.constant = integral_decompress_minimum;
-		return true;
-	}
-	int64_t scale_factor;
-	if (TryReadNativeDecimal128ScaleUp(root, source_index, scale_factor)) {
-		expr.kind = SljitNativeRegionExpressionKind::DECIMAL128_SCALE_UP;
-		expr.return_type = root.return_type;
-		expr.source_index = source_index;
-		expr.constant = scale_factor;
 		return true;
 	}
 	return false;

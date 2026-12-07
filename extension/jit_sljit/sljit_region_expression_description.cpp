@@ -104,9 +104,6 @@ static string DescribeNativeRegionExpressionInternal(const SljitNativeRegionExpr
 	case SljitNativeRegionExpressionKind::CONSTANT:
 		result = "native:constant<" + expr.return_type.ToString() + ">(" + expr.constant_value.ToString() + ")";
 		break;
-	case SljitNativeRegionExpressionKind::DECIMAL128_SCALE_UP:
-		result = "native:decimal128-scale-up:factor=" + std::to_string(expr.constant);
-		break;
 	case SljitNativeRegionExpressionKind::DECIMAL128_WIDENING_MULTIPLY:
 		result = "native:decimal128-widening-multiply:" + NativeSignedIntegerTypeName(expr.cast_source_width) + "x" +
 		         NativeSignedIntegerTypeName(expr.right_cast_source_width);

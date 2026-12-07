@@ -118,34 +118,6 @@ static void SljitExecuteProjectionExpression(SljitExecutableRegionExpression &ex
 		}
 		return;
 	}
-	if (plan.kind == SljitNativeRegionExpressionKind::DECIMAL128_SCALE_UP) {
-		UnifiedVectorFormat source_format;
-		input.data[plan.source_index].ToUnifiedFormat(source_format);
-		result.SetVectorType(VectorType::FLAT_VECTOR);
-		auto &result_validity = FlatVector::ValidityMutable(result);
-		result_validity.Reset(count);
-		result_validity.EnsureWritable();
-		result_validity.SetAllValid(count);
-
-		auto source_data = UnifiedVectorFormat::GetData<hugeint_t>(source_format);
-		auto result_data = FlatVector::GetDataMutable<hugeint_t>(result);
-		hugeint_t scale_factor(plan.constant);
-		for (idx_t row_idx = 0; row_idx < count; row_idx++) {
-			auto input_idx = execute_sel ? execute_sel->get_index(row_idx) : row_idx;
-			auto source_idx = source_format.sel ? source_format.sel->get_index(input_idx) : input_idx;
-			if (!source_format.validity.RowIsValid(source_idx)) {
-				result_validity.SetInvalid(row_idx);
-				continue;
-			}
-			hugeint_t scaled;
-			if (!Hugeint::TryMultiply(source_data[source_idx], scale_factor, scaled)) {
-				throw OutOfRangeException("Overflow in DECIMAL128 scale-up");
-			}
-			result_data[row_idx] = scaled;
-		}
-		SljitFinishFlatProjectionResult(result, count);
-		return;
-	}
 	if (plan.kind == SljitNativeRegionExpressionKind::STRING_SUBSTRING) {
 		UnifiedVectorFormat source_format;
 		input.data[plan.source_index].ToUnifiedFormat(source_format);
@@ -172,7 +144,6 @@ static void SljitExecuteProjectionExpression(SljitExecutableRegionExpression &ex
 		return;
 	}
 	D_ASSERT(plan.kind == SljitNativeRegionExpressionKind::CONSTANT ||
-	         plan.kind == SljitNativeRegionExpressionKind::DECIMAL128_SCALE_UP ||
 	         plan.kind == SljitNativeRegionExpressionKind::DECIMAL128_WIDENING_MULTIPLY ||
 	         plan.kind == SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS ||
 	         plan.kind == SljitNativeRegionExpressionKind::INTEGRAL_DECOMPRESS ||

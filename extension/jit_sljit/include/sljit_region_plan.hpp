@@ -28,7 +28,6 @@ enum class SljitNativeRegionOpKind : uint8_t {
 enum class SljitNativeRegionExpressionKind : uint8_t {
 	REFERENCE,
 	CONSTANT,
-	DECIMAL128_SCALE_UP,
 	DECIMAL128_WIDENING_MULTIPLY,
 	INTEGRAL_COMPRESS,
 	INTEGRAL_DECOMPRESS,

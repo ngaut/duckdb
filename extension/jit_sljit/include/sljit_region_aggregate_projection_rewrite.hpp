@@ -128,7 +128,6 @@ static bool RewriteSljitDirectPayloadSourcesThroughPartialProjection(
 		case SljitNativeRegionExpressionKind::CONSTANT:
 			break;
 		case SljitNativeRegionExpressionKind::REFERENCE:
-		case SljitNativeRegionExpressionKind::DECIMAL128_SCALE_UP:
 		case SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS:
 		case SljitNativeRegionExpressionKind::INTEGRAL_DECOMPRESS:
 		case SljitNativeRegionExpressionKind::STRING_COMPRESS:
