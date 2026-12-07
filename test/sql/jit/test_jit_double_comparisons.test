@@ -61,9 +61,23 @@ statement ok
 CREATE OR REPLACE TEMP TABLE w_{policy} AS
 SELECT k, count(*) AS c FROM t WHERE a / 4 > b - 1 GROUP BY k
 
+# packed loops compare whole lane groups of DOUBLEs: every operator, NaN constants, beside 32-bit comparisons
+statement ok
+CREATE OR REPLACE TEMP TABLE p_{policy} AS
+SELECT 'gt' AS q, count(*) AS c, sum(k) AS s FROM t WHERE a * 2 > b
+UNION ALL SELECT 'lt', count(*), sum(k) FROM t WHERE a * 2 < b
+UNION ALL SELECT 'ge', count(*), sum(k) FROM t WHERE a - b >= b * 0.5
+UNION ALL SELECT 'le', count(*), sum(k) FROM t WHERE a - b <= b * 0.5
+UNION ALL SELECT 'eq', count(*), sum(k) FROM t WHERE a * 1 = b * 1
+UNION ALL SELECT 'ne', count(*), sum(k) FROM t WHERE a * 1 <> b * 1
+UNION ALL SELECT 'gt_nan', count(*), sum(k) FROM t WHERE a * 1 > 'nan'::DOUBLE
+UNION ALL SELECT 'eq_nan', count(*), sum(k) FROM t WHERE a * 1 = 'nan'::DOUBLE
+UNION ALL SELECT 'lt_number', count(*), sum(k) FROM t WHERE a * 1 < 10.5
+UNION ALL SELECT 'mixed', count(*), sum(k) FROM t WHERE a * 2 > b AND k < 60 AND a - b < 1000.0
+
 endloop
 
-foreach result r s w
+foreach result r s w p
 
 query I
 SELECT count(*) FROM ((SELECT * FROM {result}_off EXCEPT ALL SELECT * FROM {result}_auto)

@@ -149,6 +149,8 @@ static const sljit_u8 freg_map[SLJIT_NUMBER_OF_FLOAT_REGISTERS + 3] = {
 #define FSUB_v		0x0ea0d400
 #define FMUL_v		0x2e20dc00
 #define FDIV_v		0x2e20fc00
+#define FCMEQ_v		0x0e20e400
+#define FCMGT_v		0x2ea0e400
 #define NOP		0xd503201f
 #define ORN		0xaa200000
 #define ORR		0xaa000000
@@ -3455,6 +3457,8 @@ SLJIT_API_FUNC_ATTRIBUTE sljit_s32 sljit_emit_simd_op2(struct sljit_compiler *co
 	case SLJIT_SIMD_OP2_SUB:
 	case SLJIT_SIMD_OP2_MUL:
 	case SLJIT_SIMD_OP2_DIV:
+	case SLJIT_SIMD_OP2_CMPGT:
+	case SLJIT_SIMD_OP2_CMPEQ:
 		if (type & SLJIT_SIMD_FLOAT) {
 			/* 64 bit elements fill a 128 bit register: a 64 bit register holds no pair. */
 			if (elem_size == 3 && reg_size != 4)
@@ -3471,19 +3475,22 @@ SLJIT_API_FUNC_ATTRIBUTE sljit_s32 sljit_emit_simd_op2(struct sljit_compiler *co
 			case SLJIT_SIMD_OP2_MUL:
 				ins = FMUL_v;
 				break;
-			default: /* SLJIT_SIMD_OP2_DIV */
+			case SLJIT_SIMD_OP2_DIV:
 				ins = FDIV_v;
+				break;
+			case SLJIT_SIMD_OP2_CMPGT:
+				ins = FCMGT_v;
+				break;
+			default: /* SLJIT_SIMD_OP2_CMPEQ */
+				ins = FCMEQ_v;
 				break;
 			}
 			if (elem_size == 3)
 				ins |= (sljit_ins)1 << 22;
 			break;
 		}
-		/* fallthrough */
-	case SLJIT_SIMD_OP2_CMPGT:
-	case SLJIT_SIMD_OP2_CMPEQ:
-		/* Integer element operations only. */
-		if ((type & SLJIT_SIMD_FLOAT) || SLJIT_SIMD_GET_OPCODE(type) == SLJIT_SIMD_OP2_DIV)
+		/* Integer element operations: no integer divide. */
+		if (SLJIT_SIMD_GET_OPCODE(type) == SLJIT_SIMD_OP2_DIV)
 			return SLJIT_ERR_UNSUPPORTED;
 		/* NEON has no 64-bit element integer multiply (no MUL.2d). */
 		if (SLJIT_SIMD_GET_OPCODE(type) == SLJIT_SIMD_OP2_MUL && elem_size == 3)

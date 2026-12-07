@@ -2353,9 +2353,11 @@ SLJIT_API_FUNC_ATTRIBUTE sljit_s32 sljit_emit_simd_sign(struct sljit_compiler *c
    the operation returns SLJIT_ERR_UNSUPPORTED in that case. Floating point
    with SLJIT_SIMD_FLOAT as SLJIT_SIMD_OP2_ADD */
 #define SLJIT_SIMD_OP2_MUL		0x000007
-/* Packed signed compare-greater: dst[i] = (src1[i] > src2[i]) ? all-ones : 0 */
+/* Packed signed compare-greater: dst[i] = (src1[i] > src2[i]) ? all-ones : 0; with SLJIT_SIMD_FLOAT the
+   ordered IEEE 754 comparison (false when either is NaN), where the architecture provides it */
 #define SLJIT_SIMD_OP2_CMPGT		0x000008
-/* Packed compare-equal: dst[i] = (src1[i] == src2[i]) ? all-ones : 0 */
+/* Packed compare-equal: dst[i] = (src1[i] == src2[i]) ? all-ones : 0; with SLJIT_SIMD_FLOAT the
+   ordered IEEE 754 comparison, where the architecture provides it */
 #define SLJIT_SIMD_OP2_CMPEQ		0x000009
 /* Packed IEEE 754 divide of 32 or 64 bit elements: dst[i] = src1[i] / src2[i];
    SLJIT_SIMD_FLOAT only */

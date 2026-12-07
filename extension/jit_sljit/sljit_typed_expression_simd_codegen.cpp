@@ -59,7 +59,8 @@ struct SljitSimd128Op2Capabilities {
 				    sljit_emit_simd_op2(compiler, type, SLJIT_VR0, SLJIT_VR0, SLJIT_VR1, 0) == SLJIT_SUCCESS;
 			}
 		}
-		for (auto operation : {SLJIT_SIMD_OP2_ADD, SLJIT_SIMD_OP2_SUB, SLJIT_SIMD_OP2_MUL, SLJIT_SIMD_OP2_DIV}) {
+		for (auto operation : {SLJIT_SIMD_OP2_ADD, SLJIT_SIMD_OP2_SUB, SLJIT_SIMD_OP2_MUL, SLJIT_SIMD_OP2_DIV,
+		                       SLJIT_SIMD_OP2_CMPGT, SLJIT_SIMD_OP2_CMPEQ}) {
 			auto type = SLJIT_SIMD_REG_128 | SLJIT_SIMD_ELEM_64 | SLJIT_SIMD_FLOAT | operation | SLJIT_SIMD_TEST;
 			float64_supported[operation] =
 			    sljit_emit_simd_op2(compiler, type, SLJIT_VR0, SLJIT_VR0, SLJIT_VR1, 0) == SLJIT_SUCCESS;
@@ -123,6 +124,24 @@ static bool SljitSimdFloat64Operation(ExecutionExpressionBinaryOp op, sljit_s32 
 		return false;
 	}
 	return SljitSimdCapabilities().float64_supported[packed_op];
+}
+
+//! Whether packed lanes compare DOUBLEs in DuckDB's order (SljitSimdDoubleGreaterMask, SljitSimdDoubleEqualMask): the
+//! ordered IEEE comparisons and the mask logic that ranks NaN
+static bool SljitSimdFloat64CompareSupported() {
+	auto &capabilities = SljitSimdCapabilities();
+	return capabilities.float64_supported[SLJIT_SIMD_OP2_CMPGT] &&
+	       capabilities.float64_supported[SLJIT_SIMD_OP2_CMPEQ] &&
+	       SljitSimd128Op2Supported(SLJIT_SIMD_ELEM_64, SLJIT_SIMD_OP2_AND) &&
+	       SljitSimd128Op2Supported(SLJIT_SIMD_ELEM_64, SLJIT_SIMD_OP2_OR) &&
+	       SljitSimd128Op2Supported(SLJIT_SIMD_ELEM_64, SLJIT_SIMD_OP2_XOR);
+}
+
+//! A comparison of two DOUBLE lanes
+static bool SljitSimdIsDoubleComparison(const ExecutionExpressionIR &node) {
+	return node.kind == ExecutionExpressionIRKind::BINARY && node.left &&
+	       SljitTypedExpressionTreeComparisonSupported(node.binary_op) &&
+	       SljitTypedExpressionTreeIs(*node.left, SljitTypedValueClass::DOUBLE);
 }
 
 // Packed-op capability for (element scale, op) on the current architecture.
@@ -335,19 +354,28 @@ static bool CheckSljitSimdEligibleMask(const ExecutionExpressionIR &node,
 		}
 		sljit_s32 comparison_scale = 0;
 		vector<int64_t> constants;
-		if (!CheckSljitSimdEligibleValue(*node.left, comparison_scale, constants, node_count, false) ||
-		    !CheckSljitSimdEligibleValue(*node.right, comparison_scale, constants, node_count, false)) {
+		const bool floating = SljitSimdIsDoubleComparison(node);
+		if (!CheckSljitSimdEligibleValue(*node.left, comparison_scale, constants, node_count, floating) ||
+		    !CheckSljitSimdEligibleValue(*node.right, comparison_scale, constants, node_count, floating)) {
 			return false;
 		}
 		if (comparison_scale != 2 && comparison_scale != 3) {
-			return false; // no integer reference to anchor the comparison width
+			return false; // no reference to anchor the comparison width
 		}
-		auto elem_type = SljitSimdElementTypeForScale(comparison_scale);
-		if (!SljitSimd128Op2Supported(elem_type, packed_op) ||
-		    (negate && !SljitSimd128Op2Supported(elem_type, SLJIT_SIMD_OP2_XOR))) {
-			return false;
+		if (floating) {
+			// a NaN lane's mask negates an equality, as do >=, <= and <>
+			if (!SljitSimdFloat64CompareSupported()) {
+				return false;
+			}
+			needs_all_ones = true;
+		} else {
+			auto elem_type = SljitSimdElementTypeForScale(comparison_scale);
+			if (!SljitSimd128Op2Supported(elem_type, packed_op) ||
+			    (negate && !SljitSimd128Op2Supported(elem_type, SLJIT_SIMD_OP2_XOR))) {
+				return false;
+			}
+			needs_all_ones = needs_all_ones || negate;
 		}
-		needs_all_ones = needs_all_ones || negate;
 		for (auto value : constants) {
 			distinct_constants.insert({value, comparison_scale});
 		}
@@ -383,7 +411,9 @@ static sljit_s32 SljitSimdSubtreeScale(const ExecutionExpressionIR &node) {
 	case ExecutionExpressionIRKind::REFERENCE:
 	case ExecutionExpressionIRKind::CAST: {
 		sljit_s32 scale;
-		return SljitSimdNodeScale(node, scale) ? scale : 0;
+		return SljitSimdValueLaneScale(node, SljitTypedExpressionTreeIs(node, SljitTypedValueClass::DOUBLE), scale)
+		           ? scale
+		           : 0;
 	}
 	case ExecutionExpressionIRKind::BINARY: {
 		auto left = node.left ? SljitSimdSubtreeScale(*node.left) : 0;
@@ -423,7 +453,8 @@ static void SljitSimdSimulateRegPressure(const ExecutionExpressionIR &node, idx_
 		SljitSimdSimulateRegPressure(*node.left, live, peak);
 		SljitSimdSimulateRegPressure(*node.right, live, peak);
 		live++; // destination allocated while both operand results are still live
-		peak = MaxValue<idx_t>(peak, live);
+		// a DOUBLE comparison ranks NaN through one mask per operand
+		peak = MaxValue<idx_t>(peak, live + (SljitSimdIsDoubleComparison(node) ? 2 : 0));
 		if (node.left->kind != ExecutionExpressionIRKind::CONSTANT) {
 			live--;
 		}
@@ -829,12 +860,108 @@ SljitSimdValue EmitSljitSimdValueExpr(struct sljit_compiler *compiler, const Exe
 
 // Emit one comparison at the given element scale / row offset, producing a mask
 // of that width.
+static constexpr sljit_s32 SLJIT_SIMD_DOUBLE_LANES = SLJIT_SIMD_REG_128 | SLJIT_SIMD_ELEM_64 | SLJIT_SIMD_FLOAT;
+
+//! Whether a DOUBLE lane of the operand may hold NaN: any operand but a constant number
+static bool SljitSimdDoubleMayBeNan(const ExecutionExpressionIR &operand) {
+	return operand.kind != ExecutionExpressionIRKind::CONSTANT || operand.constant.IsNull() ||
+	       Value::IsNan(operand.constant.GetValueUnsafe<double>());
+}
+
+//! dst: the lanes where x holds NaN, the one value an ordered comparison finds unequal to itself
+static void EmitSljitSimdDoubleNanMask(struct sljit_compiler *compiler, SljitSimdEmitContext &ctx, sljit_s32 dst,
+                                       sljit_s32 x) {
+	EmitSljitSimdOp2(compiler, SLJIT_SIMD_DOUBLE_LANES | SLJIT_SIMD_OP2_CMPEQ, SLJIT_VR(dst), SLJIT_VR(x), SLJIT_VR(x),
+	                 0);
+	EmitSljitSimdNot(compiler, ctx, dst);
+}
+
+//! dst: x > y in DuckDB's order, which ranks a NaN above every other value: the ordered comparison, or x NaN and y not
+static void EmitSljitSimdDoubleGreaterMask(struct sljit_compiler *compiler, SljitSimdEmitContext &ctx, sljit_s32 dst,
+                                           sljit_s32 x, bool x_may_be_nan, sljit_s32 y, bool y_may_be_nan) {
+	EmitSljitSimdOp2(compiler, SLJIT_SIMD_DOUBLE_LANES | SLJIT_SIMD_OP2_CMPGT, SLJIT_VR(dst), SLJIT_VR(x), SLJIT_VR(y),
+	                 0);
+	if (!x_may_be_nan) {
+		return;
+	}
+	auto nan_x = AllocSimdTemp(ctx);
+	EmitSljitSimdDoubleNanMask(compiler, ctx, nan_x, x);
+	if (y_may_be_nan) {
+		auto number_y = AllocSimdTemp(ctx);
+		EmitSljitSimdOp2(compiler, SLJIT_SIMD_DOUBLE_LANES | SLJIT_SIMD_OP2_CMPEQ, SLJIT_VR(number_y), SLJIT_VR(y),
+		                 SLJIT_VR(y), 0);
+		EmitSljitSimdOp2(compiler, ctx.simd_type | SLJIT_SIMD_OP2_AND, SLJIT_VR(nan_x), SLJIT_VR(nan_x),
+		                 SLJIT_VR(number_y), 0);
+		FreeSimdValue(ctx, {number_y, true});
+	}
+	EmitSljitSimdOp2(compiler, ctx.simd_type | SLJIT_SIMD_OP2_OR, SLJIT_VR(dst), SLJIT_VR(dst), SLJIT_VR(nan_x), 0);
+	FreeSimdValue(ctx, {nan_x, true});
+}
+
+//! dst: x = y in DuckDB's order, where every NaN equals every other: the ordered comparison, or both NaN
+static void EmitSljitSimdDoubleEqualMask(struct sljit_compiler *compiler, SljitSimdEmitContext &ctx, sljit_s32 dst,
+                                         sljit_s32 x, bool x_may_be_nan, sljit_s32 y, bool y_may_be_nan) {
+	EmitSljitSimdOp2(compiler, SLJIT_SIMD_DOUBLE_LANES | SLJIT_SIMD_OP2_CMPEQ, SLJIT_VR(dst), SLJIT_VR(x), SLJIT_VR(y),
+	                 0);
+	if (!x_may_be_nan || !y_may_be_nan) {
+		return;
+	}
+	auto nan_x = AllocSimdTemp(ctx);
+	auto nan_y = AllocSimdTemp(ctx);
+	EmitSljitSimdDoubleNanMask(compiler, ctx, nan_x, x);
+	EmitSljitSimdDoubleNanMask(compiler, ctx, nan_y, y);
+	EmitSljitSimdOp2(compiler, ctx.simd_type | SLJIT_SIMD_OP2_AND, SLJIT_VR(nan_x), SLJIT_VR(nan_x), SLJIT_VR(nan_y),
+	                 0);
+	EmitSljitSimdOp2(compiler, ctx.simd_type | SLJIT_SIMD_OP2_OR, SLJIT_VR(dst), SLJIT_VR(dst), SLJIT_VR(nan_x), 0);
+	FreeSimdValue(ctx, {nan_y, true});
+	FreeSimdValue(ctx, {nan_x, true});
+}
+
+//! A comparison of DOUBLE lanes in DuckDB's order, a total order: >=, <= and <> negate <, > and =
+static void EmitSljitSimdDoubleComparison(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
+                                          SljitSimdEmitContext &ctx, sljit_s32 dst, sljit_s32 left, sljit_s32 right) {
+	const bool left_nan = SljitSimdDoubleMayBeNan(*node.left);
+	const bool right_nan = SljitSimdDoubleMayBeNan(*node.right);
+	switch (node.binary_op) {
+	case ExecutionExpressionBinaryOp::COMPARE_GREATERTHAN:
+		EmitSljitSimdDoubleGreaterMask(compiler, ctx, dst, left, left_nan, right, right_nan);
+		return;
+	case ExecutionExpressionBinaryOp::COMPARE_LESSTHAN:
+		EmitSljitSimdDoubleGreaterMask(compiler, ctx, dst, right, right_nan, left, left_nan);
+		return;
+	case ExecutionExpressionBinaryOp::COMPARE_GREATERTHANOREQUALTO:
+		EmitSljitSimdDoubleGreaterMask(compiler, ctx, dst, right, right_nan, left, left_nan);
+		EmitSljitSimdNot(compiler, ctx, dst);
+		return;
+	case ExecutionExpressionBinaryOp::COMPARE_LESSTHANOREQUALTO:
+		EmitSljitSimdDoubleGreaterMask(compiler, ctx, dst, left, left_nan, right, right_nan);
+		EmitSljitSimdNot(compiler, ctx, dst);
+		return;
+	case ExecutionExpressionBinaryOp::COMPARE_EQUAL:
+		EmitSljitSimdDoubleEqualMask(compiler, ctx, dst, left, left_nan, right, right_nan);
+		return;
+	case ExecutionExpressionBinaryOp::COMPARE_NOTEQUAL:
+		EmitSljitSimdDoubleEqualMask(compiler, ctx, dst, left, left_nan, right, right_nan);
+		EmitSljitSimdNot(compiler, ctx, dst);
+		return;
+	default:
+		throw InternalException("Unsupported SLJIT SIMD DOUBLE comparison operator");
+	}
+}
+
 SljitSimdValue EmitSljitSimdComparisonAt(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
                                          SljitSimdEmitContext &ctx, sljit_s32 scale, sljit_sw row_offset) {
 	auto left = EmitSljitSimdValueExpr(compiler, *node.left, ctx, scale, row_offset);
 	auto right = EmitSljitSimdValueExpr(compiler, *node.right, ctx, scale, row_offset);
 	auto dst = AllocSimdTemp(ctx);
 	auto st = SljitSimdTypeForScale(scale);
+	if (SljitSimdIsDoubleComparison(node)) {
+		D_ASSERT(scale == 3);
+		EmitSljitSimdDoubleComparison(compiler, node, ctx, dst, left.reg, right.reg);
+		FreeSimdValue(ctx, left);
+		FreeSimdValue(ctx, right);
+		return {dst, true};
+	}
 	switch (node.binary_op) {
 	case ExecutionExpressionBinaryOp::COMPARE_GREATERTHAN: // left > right
 		EmitSljitSimdOp2(compiler, st | SLJIT_SIMD_OP2_CMPGT, SLJIT_VR(dst), SLJIT_VR(left.reg), SLJIT_VR(right.reg),
