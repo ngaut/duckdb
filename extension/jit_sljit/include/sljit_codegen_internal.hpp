@@ -19,15 +19,21 @@ namespace duckdb {
 
 struct SljitTypedExpressionTreeFloatCompare;
 
-//! One checked integer operation. Its jumps reach an error stub that hands both operands to DuckDB's own operator, so
-//! the error raised is exactly the one native execution raises.
+//! One checked integer operation or cast. Its jumps reach an error stub that hands the operands to DuckDB's own
+//! operator, or the value to DuckDB's cast, so the error raised is exactly the one native execution raises.
 struct SljitArithmeticOverflowSite {
 	SljitNativeIntegerKind kind = SljitNativeIntegerKind::INT64;
 	SljitNativeIntegerBinaryOp op = SljitNativeIntegerBinaryOp::ADD;
 	sljit_s32 left_reg = 0;
 	sljit_s32 right_reg = 0;
+	//! the register the operation's result overwrote, none (0) for a cast, whose check leaves its value in place
 	sljit_s32 result_reg = 0;
 	bool negation = false;
+	//! a cast of the value in left_reg from cast_source to cast_target, whose error has the identity cast_error_binding
+	bool cast = false;
+	LogicalTypeId cast_source = LogicalTypeId::INVALID;
+	LogicalTypeId cast_target = LogicalTypeId::INVALID;
+	idx_t cast_error_binding = DConstants::INVALID_INDEX;
 	vector<sljit_jump *> jumps;
 };
 
@@ -153,6 +159,10 @@ void EmitSljitTypedExpressionTreeDoubleBinary(struct sljit_compiler *compiler, E
 //! Negates the value in value_reg in place: flips a DOUBLE's sign, or subtracts an integer from zero, held in R1
 void EmitSljitTypedExpressionTreeNegate(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
                                         sljit_s32 value_reg, vector<SljitArithmeticOverflowSite> &overflows);
+//! An integral cast's check of the source value in value_reg against the target type's range; a value outside raises
+//! DuckDB's cast error (SljitTypedExpressionTreeCastCheck)
+void EmitSljitTypedExpressionTreeCastCheck(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
+                                           sljit_s32 value_reg, vector<SljitArithmeticOverflowSite> &overflows);
 void SetSljitJumpLabels(const vector<sljit_jump *> &jumps, sljit_label *label);
 void EmitLoadSljitTypedExpressionTreeFastSourceIndex(struct sljit_compiler *compiler, idx_t source_index,
                                                      sljit_s32 target, SljitTypedExpressionTreeFastIndexMode index_mode,

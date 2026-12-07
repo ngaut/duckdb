@@ -42,6 +42,21 @@ string NativeUnsignedIntegerTypeName(SljitNativeUnsignedIntegerWidth width) {
 	}
 }
 
+static thread_local optional_ptr<const vector<SljitCastErrorIdentity>> active_sljit_cast_errors;
+
+SljitCastErrorScope::SljitCastErrorScope(const vector<SljitCastErrorIdentity> &errors)
+    : previous(active_sljit_cast_errors) {
+	active_sljit_cast_errors = &errors;
+}
+
+SljitCastErrorScope::~SljitCastErrorScope() {
+	active_sljit_cast_errors = previous;
+}
+
+optional_ptr<const vector<SljitCastErrorIdentity>> SljitCastErrorScope::Active() {
+	return active_sljit_cast_errors;
+}
+
 void SljitBoundIntegerCastChain::ThrowCastError(int64_t source_value) const {
 	if (!chain || !runtime) {
 		throw InternalException("SLJIT cast error has no execution binding");

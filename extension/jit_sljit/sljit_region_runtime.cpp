@@ -21,10 +21,12 @@ namespace duckdb {
 
 class SljitTableFilterKernelState : public TableFilterKernelState {
 public:
-	SljitTableFilterKernelState(const SljitExecutableScanFilter &scan_filter_p, atomic<idx_t> &executed_rows_p,
+	SljitTableFilterKernelState(const SljitExecutableScanFilter &scan_filter_p,
+	                            const vector<SljitCastErrorIdentity> &cast_errors_p, atomic<idx_t> &executed_rows_p,
 	                            atomic<idx_t> &compressed_segments_p)
-	    : scan_filter(scan_filter_p), executed_rows(executed_rows_p), compressed_segments(compressed_segments_p),
-	      filter_selection(STANDARD_VECTOR_SIZE), alternate_selection(STANDARD_VECTOR_SIZE) {
+	    : scan_filter(scan_filter_p), cast_errors(cast_errors_p), executed_rows(executed_rows_p),
+	      compressed_segments(compressed_segments_p), filter_selection(STANDARD_VECTOR_SIZE),
+	      alternate_selection(STANDARD_VECTOR_SIZE) {
 		input.InitializeEmpty({scan_filter.input_type});
 	}
 
@@ -37,6 +39,7 @@ public:
 		if (approved_tuple_count == 0) {
 			return true;
 		}
+		SljitCastErrorScope cast_error_scope(cast_errors);
 		input.data[0].Reference(vector);
 		input.SetChildCardinality(scan_count);
 		auto input_count = approved_tuple_count;
@@ -76,6 +79,7 @@ public:
 
 private:
 	const SljitExecutableScanFilter &scan_filter;
+	const vector<SljitCastErrorIdentity> &cast_errors;
 	atomic<idx_t> &executed_rows;
 	atomic<idx_t> &compressed_segments;
 	DataChunk input;
@@ -142,7 +146,7 @@ bool SljitNativeRegionKernel::HasTableFilterKernel(idx_t filter_index) const {
 unique_ptr<TableFilterKernelState> SljitNativeRegionKernel::CreateTableFilterKernelState(idx_t filter_index) const {
 	for (auto &scan_filter : artifact->scan_filters) {
 		if (scan_filter.filter_index == filter_index) {
-			return make_uniq<SljitTableFilterKernelState>(scan_filter, executed_filter_rows,
+			return make_uniq<SljitTableFilterKernelState>(scan_filter, bindings.cast_errors, executed_filter_rows,
 			                                              compressed_string_match_segments);
 		}
 	}

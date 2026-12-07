@@ -137,6 +137,7 @@ static void AppendSljitExpressionTreeSemanticKey(SljitArtifactKeyWriter &key, co
 	key.Field("intrinsic", static_cast<uint8_t>(node.intrinsic));
 	key.Field("overflow", node.arithmetic_overflow_check);
 	key.Field("try_cast", node.try_cast);
+	key.Field("value_preserving_cast", node.value_preserving_cast);
 	key.Field("not_in", node.not_in);
 	key.Field("not_between", node.not_between);
 	key.Field("lower_inclusive", node.lower_inclusive);

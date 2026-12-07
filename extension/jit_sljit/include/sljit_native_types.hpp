@@ -342,6 +342,21 @@ struct SljitIntegerCastChain {
 class ExecutionRegionRuntime;
 const vector<SljitCastErrorIdentity> &SljitCastErrorBindings(ExecutionRegionRuntime &runtime);
 
+//! The cast error identities of the execution whose generated code runs on this thread: a typed tree's failing cast
+//! raises its error with them. Each entry into an execution's generated code holds one scope.
+class SljitCastErrorScope {
+public:
+	explicit SljitCastErrorScope(const vector<SljitCastErrorIdentity> &errors);
+	~SljitCastErrorScope();
+	SljitCastErrorScope(const SljitCastErrorScope &) = delete;
+	SljitCastErrorScope &operator=(const SljitCastErrorScope &) = delete;
+
+	static optional_ptr<const vector<SljitCastErrorIdentity>> Active();
+
+private:
+	optional_ptr<const vector<SljitCastErrorIdentity>> previous;
+};
+
 //! Cold error handling resolves the current query's identity; generated code retains no query metadata.
 struct SljitBoundIntegerCastChain {
 	optional_ptr<const SljitIntegerCastChain> chain;

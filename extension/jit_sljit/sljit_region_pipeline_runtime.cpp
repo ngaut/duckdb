@@ -229,6 +229,7 @@ void SljitNativeRegionKernel::RecordExecutedFilterRows(ExecutionRegionRuntime &r
 
 bool SljitNativeRegionKernel::TryExecuteFullPipeline(ExecutionRegionRuntime &runtime, ExecutionRegionResult &result) {
 	auto &local_state = runtime.LocalState().Cast<SljitNativeRegionLocalState>();
+	SljitCastErrorScope cast_errors(local_state.cast_errors);
 	auto executed = SljitTryExecuteAggregateStateSourceRecipe(
 	    *this, runtime, result, artifact->ops, bindings.source_distinct_counts, bindings.source_min_values,
 	    bindings.source_max_values, artifact->full_pipeline_recipe_plan, shared_predicate_classifications,

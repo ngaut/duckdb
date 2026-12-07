@@ -144,10 +144,73 @@ static void ExpandSljitTreeColumnSetPredicates(unique_ptr<ExecutionExpressionIR>
 	node = MakeSljitTreeConjunction(ExecutionExpressionConjunctionOp::AND, std::move(comparisons), node->not_between);
 }
 
+static unique_ptr<ExecutionExpressionIR> MakeSljitTreeConstant(Value constant, const LogicalType &type) {
+	auto node = make_uniq<ExecutionExpressionIR>();
+	node->kind = ExecutionExpressionIRKind::CONSTANT;
+	node->return_type = type;
+	node->physical_type = type.InternalType();
+	node->validity = constant.IsNull() ? ExecutionExpressionValidityKind::CONSTANT_NULL
+	                                   : ExecutionExpressionValidityKind::CONSTANT_VALID;
+	node->source = ExecutionExpressionSourceKind::CONSTANT;
+	node->exception_behavior = ExecutionExpressionExceptionKind::NONE;
+	node->constant = std::move(constant);
+	return node;
+}
+
+//! An integral TRY_CAST as the CASE it abbreviates: a value in the target type's range casts and keeps itself, any
+//! other is NULL. One whose target type holds every source value is a cast that cannot fail
+static void ExpandSljitTreeIntegralTryCasts(unique_ptr<ExecutionExpressionIR> &node) {
+	for (auto child : {&node->left, &node->right, &node->else_node}) {
+		if (*child) {
+			ExpandSljitTreeIntegralTryCasts(*child);
+		}
+	}
+	for (auto &child : node->children) {
+		ExpandSljitTreeIntegralTryCasts(child);
+	}
+	SljitTypedExpressionTreeCastCheck check;
+	if (!node->try_cast || !TryGetSljitTypedExpressionTreeCastCheck(*node, check)) {
+		return;
+	}
+	node->try_cast = false;
+	node->validity = ExecutionExpressionValidityKind::CHILD;
+	node->exception_behavior = ExecutionExpressionExceptionKind::NONE;
+	if (!check.Checks()) {
+		return;
+	}
+	node->value_preserving_cast = true;
+	auto &source = *node->left;
+	vector<unique_ptr<ExecutionExpressionIR>> bounds;
+	if (check.check_min) {
+		bounds.push_back(MakeSljitTreeComparison(
+		    ExecutionExpressionBinaryOp::COMPARE_GREATERTHANOREQUALTO, source,
+		    MakeSljitTreeConstant(Value::BIGINT(check.min).DefaultCastAs(source.return_type), source.return_type)));
+	}
+	if (check.check_max) {
+		bounds.push_back(MakeSljitTreeComparison(
+		    ExecutionExpressionBinaryOp::COMPARE_LESSTHANOREQUALTO, source,
+		    MakeSljitTreeConstant(Value::BIGINT(check.max).DefaultCastAs(source.return_type), source.return_type)));
+	}
+	auto guarded = make_uniq<ExecutionExpressionIR>();
+	guarded->kind = ExecutionExpressionIRKind::CASE;
+	guarded->return_type = node->return_type;
+	guarded->physical_type = node->physical_type;
+	guarded->validity = ExecutionExpressionValidityKind::SELECTED_BRANCH;
+	guarded->source = ExecutionExpressionSourceKind::DERIVED;
+	guarded->exception_behavior = ExecutionExpressionExceptionKind::NONE;
+	guarded->children.push_back(
+	    bounds.size() == 1 ? std::move(bounds[0])
+	                       : MakeSljitTreeConjunction(ExecutionExpressionConjunctionOp::AND, std::move(bounds), false));
+	guarded->else_node = MakeSljitTreeConstant(Value(node->return_type), node->return_type);
+	guarded->children.push_back(std::move(node));
+	node = std::move(guarded);
+}
+
 bool TryBuildSljitNativeTypedExpressionTreePlan(const ExecutionExpressionIR &root,
                                                 SljitNativeRegionExpressionPlan &expr) {
 	auto tree = root.Copy();
 	ExpandSljitTreeColumnSetPredicates(tree);
+	ExpandSljitTreeIntegralTryCasts(tree);
 	SljitWidenNarrowSignedComparisons(*tree);
 	if (!SljitTypedExpressionTreeIsSupported(*tree)) {
 		return false;

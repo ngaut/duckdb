@@ -99,8 +99,8 @@ SELECT count(*) FROM duckdb_jit_events() WHERE status = 'executed' AND jit_runti
 ----
 1
 
-# a user's narrowing cast whose key DuckDB bounds by statistics cannot fail: the key reads its source, and the cast's
-# projection goes
+# a user's narrowing cast whose key the statistics bound cannot fail: the cast and the expression below it are the
+# key's typed tree, which the perfect-hash lookup evaluates, and their projection goes
 statement ok
 FROM duckdb_jit_clear_events()
 
@@ -108,6 +108,6 @@ statement ok
 CREATE OR REPLACE TEMP TABLE traced AS SELECT (k % 8)::SMALLINT AS key, sum(id) FROM f GROUP BY key
 
 query I
-SELECT count(*) FROM duckdb_jit_events() WHERE status = 'compiled' AND reason LIKE '%execution:native-sljit-region-projection-aggregate-update%'
+SELECT count(*) FROM duckdb_jit_events() WHERE status = 'compiled' AND reason LIKE '%execution:native-sljit-region-aggregate-update%'
 ----
 1

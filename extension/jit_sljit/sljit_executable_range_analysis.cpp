@@ -98,18 +98,16 @@ static bool SljitExecutableRangeMultiply(const SljitExecutableInt128Range &left,
 	return true;
 }
 
+//! A remainder by a positive constant d keeps its dividend's sign and is smaller than d and the dividend in magnitude
 static bool SljitExecutableRangeModulo(const SljitExecutableInt128Range &left, const SljitExecutableInt128Range &right,
                                        const LogicalType &result_type, SljitExecutableInt128Range &result) {
-	if (left.min < 0 || right.min != right.max || right.min <= 0) {
+	if (right.min != right.max || right.min <= 0) {
 		return false;
 	}
+	const auto largest = right.max - hugeint_t(1);
 	result.type = result_type;
-	result.min = hugeint_t(0);
-	result.max = right.max;
-	if (!Hugeint::TrySubtractInPlace(result.max, hugeint_t(1))) {
-		return false;
-	}
-	result.max = MinValue(result.max, left.max);
+	result.min = left.min >= 0 ? hugeint_t(0) : MaxValue(-largest, left.min);
+	result.max = left.max <= 0 ? hugeint_t(0) : MinValue(largest, left.max);
 	return true;
 }
 

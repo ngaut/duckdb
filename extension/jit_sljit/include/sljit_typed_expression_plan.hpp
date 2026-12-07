@@ -109,6 +109,21 @@ bool TryReadSljitTypedExpressionTreeFloatCompareConstant(const ExecutionExpressi
 bool SljitTypedExpressionTreeIsDateShift(const ExecutionExpressionIR &node);
 bool SljitTypedExpressionTreeIsSupported(const ExecutionExpressionIR &node);
 bool SljitTypedExpressionTreeValueCastSupported(const ExecutionExpressionIR &node);
+//! The range an integral cast's value must lie in, as signed 64-bit integers, and which of its bounds the source's
+//! values may pass: none for a cast the planner or the statistics proved keeps every value
+struct SljitTypedExpressionTreeCastCheck {
+	int64_t min = 0;
+	int64_t max = 0;
+	bool check_min = false;
+	bool check_max = false;
+
+	bool Checks() const {
+		return check_min || check_max;
+	}
+};
+//! Whether the node is a cast between integral types whose source a register holds as a signed 64-bit integer
+bool TryGetSljitTypedExpressionTreeCastCheck(const ExecutionExpressionIR &node,
+                                             SljitTypedExpressionTreeCastCheck &check);
 bool SljitTypedExpressionTreeConstantDivisorReductionSupported(const ExecutionExpressionIR &node);
 //! IS [NOT] NULL of a source: it reads the source's validity, never its value, so the source may have any type
 bool SljitTypedExpressionTreeIsValidityRead(const ExecutionExpressionIR &node);

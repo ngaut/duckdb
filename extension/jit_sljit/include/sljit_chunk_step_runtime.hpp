@@ -52,6 +52,7 @@ public:
 	}
 
 	optional_ptr<DataChunk> ContinuesNatively(DataChunk &input, ExecutionSourceChunkProof proof) override {
+		SljitCastErrorScope cast_errors(SljitCastErrorBindings(runtime));
 		return native_continuation.ContinuesNatively(
 		    input, proof.table_filters_hold, proof.source_nanos,
 		    [&](const SljitExecutableNativeContinuation &plan) { return executor.HandsOverToNative(input, plan); },
@@ -65,15 +66,18 @@ public:
 	}
 
 	SinkResultType ExecuteChunk(DataChunk &input, ExecutionSourceChunkProof proof) override {
+		SljitCastErrorScope cast_errors(SljitCastErrorBindings(runtime));
 		return SljitChunkStepResult(executor.ExecuteChunk(input, proof.table_filters_hold, proof.deferred_columns),
 		                            result);
 	}
 
 	SinkResultType FlushChunks() override {
+		SljitCastErrorScope cast_errors(SljitCastErrorBindings(runtime));
 		return SljitChunkStepResult(executor.FlushChunks(), result);
 	}
 
 	SinkResultType FinishChunks() override {
+		SljitCastErrorScope cast_errors(SljitCastErrorBindings(runtime));
 		auto flushed = SljitChunkStepResult(executor.FlushChunks(), result);
 		kernel.RecordExecutedFilterRows(runtime);
 		return flushed;

@@ -273,6 +273,17 @@ static void SljitElideStatsProvenTreeChecks(ExecutionExpressionIR &node, const v
 	for (auto &child : node.children) {
 		SljitElideStatsProvenTreeChecks(*child, min_values, max_values);
 	}
+	SljitTypedExpressionTreeCastCheck check;
+	if (TryGetSljitTypedExpressionTreeCastCheck(node, check) && check.Checks()) {
+		SljitExecutableInt128Range range;
+		if (SljitExecutableExpressionTreeRange(*node.left, min_values, max_values, range) &&
+		    range.min >= hugeint_t(check.min) && range.max <= hugeint_t(check.max)) {
+			// every value fits the target type, so the cast raises nothing
+			node.value_preserving_cast = true;
+			node.exception_behavior = ExecutionExpressionExceptionKind::NONE;
+		}
+		return;
+	}
 	if (node.kind != ExecutionExpressionIRKind::BINARY || !node.arithmetic_overflow_check) {
 		return;
 	}

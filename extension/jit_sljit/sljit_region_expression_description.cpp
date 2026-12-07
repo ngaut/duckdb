@@ -10,6 +10,7 @@
 
 #include "sljit_native_plan.hpp"
 #include "sljit_native_util.hpp"
+#include "sljit_typed_expression_plan.hpp"
 
 namespace duckdb {
 
@@ -54,9 +55,14 @@ static string DescribeSljitExpressionTreeNode(const ExecutionExpressionIR &node)
 			break;
 		}
 		break;
-	case ExecutionExpressionIRKind::CAST:
+	case ExecutionExpressionIRKind::CAST: {
 		result = "cast:" + node.return_type.ToString();
+		SljitTypedExpressionTreeCastCheck check;
+		if (TryGetSljitTypedExpressionTreeCastCheck(node, check) && check.Checks()) {
+			result += ":checked";
+		}
 		break;
+	}
 	case ExecutionExpressionIRKind::CASE:
 		result = "case:" + node.return_type.ToString();
 		break;

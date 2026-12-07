@@ -61,10 +61,35 @@ static void RunNativeDateOverflowCheck(SljitNativeIntegerBinaryOp op, int64_t le
 }
 
 static constexpr sljit_sw SLJIT_OVERFLOW_NEGATION = 1 << 16;
+static constexpr sljit_sw SLJIT_OVERFLOW_CAST = 1 << 17;
+//! a cast's error identity, held in the operation's top bits; an unbound cast holds the largest one
+static constexpr idx_t SLJIT_OVERFLOW_CAST_BINDING_SHIFT = 40;
+static constexpr idx_t SLJIT_OVERFLOW_CAST_BINDING_LIMIT = (idx_t(1) << (63 - SLJIT_OVERFLOW_CAST_BINDING_SHIFT)) - 1;
 
 static sljit_sw SljitArithmeticOverflowOperation(const SljitArithmeticOverflowSite &site) {
+	if (site.cast) {
+		const auto binding = MinValue(site.cast_error_binding, SLJIT_OVERFLOW_CAST_BINDING_LIMIT);
+		return SLJIT_OVERFLOW_CAST | static_cast<sljit_sw>(site.cast_source) << 24 |
+		       static_cast<sljit_sw>(site.cast_target) << 32 |
+		       static_cast<sljit_sw>(binding) << SLJIT_OVERFLOW_CAST_BINDING_SHIFT;
+	}
 	return (site.negation ? SLJIT_OVERFLOW_NEGATION : 0) | static_cast<sljit_sw>(site.kind) << 8 |
 	       static_cast<sljit_sw>(site.op);
+}
+
+//! Replays the value through DuckDB's cast, which raises the error native execution raises for the cast's expression
+[[noreturn]] static void SljitNativeCastOverflow(const SljitNativeVectorInput &input, sljit_sw operation) {
+	auto cast_errors = SljitCastErrorScope::Active();
+	if (!cast_errors) {
+		throw InternalException("SLJIT cast error has no execution binding");
+	}
+	SljitIntegerCastChain chain;
+	chain.source_type = LogicalType(static_cast<LogicalTypeId>((operation >> 24) & 0xFF));
+	SljitIntegerCastStep step;
+	step.target_type = LogicalType(static_cast<LogicalTypeId>((operation >> 32) & 0xFF));
+	step.error_binding = static_cast<idx_t>(operation >> SLJIT_OVERFLOW_CAST_BINDING_SHIFT);
+	chain.steps.push_back(std::move(step));
+	chain.ThrowCastError(input.overflow_value, *cast_errors);
 }
 
 //! A negation is the subtraction of its operand from zero; DuckDB's negation rejects the operand
@@ -125,6 +150,9 @@ static void SLJIT_FUNC SljitNativeArithmeticOverflow(SljitNativeVectorInput *inp
 		const auto op = static_cast<SljitNativeIntegerBinaryOp>(operation & 0xFF);
 		const auto left = input->overflow_value;
 		const auto right = input->overflow_right_value;
+		if (operation & SLJIT_OVERFLOW_CAST) {
+			SljitNativeCastOverflow(*input, operation);
+		}
 		if (operation & SLJIT_OVERFLOW_NEGATION) {
 			RunNativeNegationCheck(kind, right);
 		} else {

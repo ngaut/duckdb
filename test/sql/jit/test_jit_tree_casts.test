@@ -1,0 +1,120 @@
+# name: test/sql/jit/test_jit_tree_casts.test
+# description: Typed trees cast between integral types: a value outside the target type raises DuckDB's cast error, TRY_CAST makes it NULL, and the statistics remove the check of a cast they prove
+# group: [jit]
+
+require jit_sljit
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+CREATE TABLE t AS
+SELECT i AS id,
+       (i % 1000)::INTEGER AS k,
+       CASE WHEN i % 7 = 0 THEN NULL ELSE (i * 7919) % 100003 END::BIGINT AS w,
+       CASE WHEN i % 5 = 0 THEN NULL ELSE (i % 300 - 150)::SMALLINT END AS s,
+       ((i * 37) % 70000)::BIGINT AS m,
+       CASE WHEN i = 150000 THEN 5000000000 ELSE i END::BIGINT AS big,
+       (i * 7919) % 1000 - 500 AS sk
+FROM range(300000) r(i)
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE OR REPLACE TEMP TABLE projected_{policy} AS
+SELECT id, id::INTEGER + 1 AS a, (w::INTEGER)::SMALLINT AS b, TRY_CAST(m AS SMALLINT) AS c,
+       TRY_CAST(big AS INTEGER) AS d, TRY_CAST(s AS UTINYINT) AS e, TRY_CAST(TRY_CAST(m AS SMALLINT) AS TINYINT) AS f,
+       CASE WHEN k > 500 THEN (m % 30000)::SMALLINT ELSE 0 END AS g
+FROM t WHERE w < 30000
+
+statement ok
+CREATE OR REPLACE TEMP TABLE aggregated_{policy} AS
+SELECT k % 7 AS grp, sum(w::INTEGER) AS a, count(TRY_CAST(m AS SMALLINT)) AS b, sum(TRY_CAST(w AS TINYINT)) AS c,
+       sum(CASE WHEN k > 500 THEN (m % 30000)::SMALLINT ELSE 0 END) AS d, sum((sk % 8)::TINYINT) AS e,
+       count(*) AS rows
+FROM t GROUP BY grp
+
+endloop
+
+foreach result projected aggregated
+
+query I
+SELECT count(*) FROM ((SELECT * FROM {result}_off EXCEPT ALL SELECT * FROM {result}_auto)
+                      UNION ALL (SELECT * FROM {result}_auto EXCEPT ALL SELECT * FROM {result}_off))
+----
+0
+
+endloop
+
+endloop
+
+# one thread reports the first failing row's error, which native execution reports too
+statement ok
+SET threads=1
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+statement error
+SELECT sum(x) FROM (SELECT big::INTEGER + 1 AS x FROM t)
+----
+Conversion Error: Type INT64 with value 5000000000 can't be cast because the value is out of range for the destination type INT32 when casting from source column big
+
+statement error
+SELECT k % 7 AS g, sum(big::INTEGER) FROM t GROUP BY g
+----
+Conversion Error: Type INT64 with value 5000000000 can't be cast because the value is out of range for the destination type INT32 when casting from source column big
+
+statement error
+SELECT max(x) FROM (SELECT (k * 1000)::SMALLINT AS x FROM t)
+----
+Conversion Error: Type INT32 with value 33000 can't be cast because the value is out of range for the destination type INT16
+
+# a remainder keeps its dividend's sign: sk % 200 - 100 reaches -299, which no TINYINT holds
+statement error
+SELECT sum((sk % 200 - 100)::TINYINT) FROM t
+----
+<REGEX>:Conversion Error: Type INT64 with value -[0-9]+ can't be cast because the value is out of range for the destination type INT8.*
+
+endloop
+
+# a cast whose source values the statistics bound checks nothing; one they do not bound checks its value
+statement ok
+SET jit_policy='auto'
+
+statement ok
+SET jit_dump_ir=true
+
+statement ok
+SET jit_event_log_size=1000
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+CREATE OR REPLACE TEMP TABLE traced AS
+SELECT id::INTEGER + 1 AS a, CASE WHEN big < 3000000000 THEN big::INTEGER END AS b FROM t
+
+query I
+SELECT count(*) FROM duckdb_jit_events()
+WHERE status = 'compiled'
+  AND ir LIKE '%tree=binary0:INTEGER(cast:INTEGER(ref#0:BIGINT),const:INTEGER)%'
+  AND ir LIKE '%cast:INTEGER:checked(ref#0:BIGINT)%'
+----
+1

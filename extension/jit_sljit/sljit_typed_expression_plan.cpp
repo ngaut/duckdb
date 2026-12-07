@@ -232,18 +232,6 @@ static bool SljitTypedExpressionTreeIntegralCompressSupported(const ExecutionExp
 	       !minimum.constant.IsNull() && SljitTypedExpressionTreeSameValue(source, minimum);
 }
 
-//! An INTEGER to BIGINT: the source's register already holds the sign-extended value
-static bool SljitTypedExpressionTreeInt64CastLogic(const ExecutionExpressionIR &node) {
-	if (node.kind != ExecutionExpressionIRKind::CAST || !SljitTypedExpressionTreeCastExceptionBehaviorIsSafe(node) ||
-	    !node.left) {
-		return false;
-	}
-	const auto value = SljitTypedExpressionTreeValue(node);
-	return value.value_class == SljitTypedValueClass::INTEGER && value.kind == SljitNativeIntegerKind::INT64 &&
-	       SljitTypedExpressionTreeIs(*node.left, SljitTypedValueClass::INTEGER) &&
-	       SljitTypedExpressionTreeIsSupported(*node.left);
-}
-
 //! An INTEGER/BIGINT, or a DECIMAL64 of at most 15 digits, to DOUBLE: DuckDB converts an integer exactly or to the
 //! nearest double, and a decimal as `raw / 10^scale` whenever |raw| <= 2^53, which 15 digits always are
 static bool SljitTypedExpressionTreeDoubleCastLogic(const ExecutionExpressionIR &node) {
@@ -325,18 +313,85 @@ static bool SljitTypedExpressionTreeIsIntegralNode(const ExecutionExpressionIR &
 	return value_class == SljitTypedValueClass::INTEGER || value_class == SljitTypedValueClass::MOVED_INTEGER;
 }
 
-//! A cast between integral types the planner proved keeps every value: the source's register already holds the value
-//! the target type stores, so the cast is a passthrough that cannot fail
-static bool SljitTypedExpressionTreeValuePreservingIntegralCastLogic(const ExecutionExpressionIR &node) {
-	return node.kind == ExecutionExpressionIRKind::CAST && !node.try_cast && node.value_preserving_cast && node.left &&
-	       SljitTypedExpressionTreeIsIntegralNode(node) && SljitTypedExpressionTreeIsIntegralNode(*node.left) &&
-	       SljitTypedExpressionTreeIsSupported(*node.left);
+//! The values of an integral kind as signed 64-bit integers: a UBIGINT's register holds the bits of values past
+//! INT64_MAX, so as a target it takes only the values a signed register holds
+static void GetSljitTypedExpressionTreeIntegralRange(SljitNativeIntegerKind kind, int64_t &min, int64_t &max) {
+	switch (kind) {
+	case SljitNativeIntegerKind::INT8:
+		min = NumericLimits<int8_t>::Minimum();
+		max = NumericLimits<int8_t>::Maximum();
+		return;
+	case SljitNativeIntegerKind::INT16:
+		min = NumericLimits<int16_t>::Minimum();
+		max = NumericLimits<int16_t>::Maximum();
+		return;
+	case SljitNativeIntegerKind::INT32:
+		min = NumericLimits<int32_t>::Minimum();
+		max = NumericLimits<int32_t>::Maximum();
+		return;
+	case SljitNativeIntegerKind::UINT8:
+		min = 0;
+		max = NumericLimits<uint8_t>::Maximum();
+		return;
+	case SljitNativeIntegerKind::UINT16:
+		min = 0;
+		max = NumericLimits<uint16_t>::Maximum();
+		return;
+	case SljitNativeIntegerKind::UINT32:
+		min = 0;
+		max = NumericLimits<uint32_t>::Maximum();
+		return;
+	case SljitNativeIntegerKind::UINT64:
+		min = 0;
+		max = NumericLimits<int64_t>::Maximum();
+		return;
+	default:
+		min = NumericLimits<int64_t>::Minimum();
+		max = NumericLimits<int64_t>::Maximum();
+		return;
+	}
+}
+
+bool TryGetSljitTypedExpressionTreeCastCheck(const ExecutionExpressionIR &node,
+                                             SljitTypedExpressionTreeCastCheck &check) {
+	check = SljitTypedExpressionTreeCastCheck();
+	if (node.kind != ExecutionExpressionIRKind::CAST || !node.left || !SljitTypedExpressionTreeIsIntegralNode(node) ||
+	    !SljitTypedExpressionTreeIsIntegralNode(*node.left)) {
+		return false;
+	}
+	if (node.value_preserving_cast) {
+		return true;
+	}
+	const auto source_kind = SljitTypedExpressionTreeValue(*node.left).kind;
+	if (source_kind == SljitNativeIntegerKind::UINT64) {
+		// a UBIGINT past INT64_MAX is no signed 64-bit integer the check could compare
+		return false;
+	}
+	int64_t source_min;
+	int64_t source_max;
+	GetSljitTypedExpressionTreeIntegralRange(source_kind, source_min, source_max);
+	GetSljitTypedExpressionTreeIntegralRange(SljitTypedExpressionTreeValue(node).kind, check.min, check.max);
+	check.check_min = check.min > source_min;
+	check.check_max = check.max < source_max;
+	return true;
+}
+
+//! A cast between integral types: the source's register holds the value the target type stores, so the cast only
+//! checks that it lies in the target type's range (SljitTypedExpressionTreeCastCheck), where DuckDB's cast fails
+static bool SljitTypedExpressionTreeIntegralCastLogic(const ExecutionExpressionIR &node) {
+	SljitTypedExpressionTreeCastCheck check;
+	if (node.try_cast || !TryGetSljitTypedExpressionTreeCastCheck(node, check) ||
+	    !SljitTypedExpressionTreeIsSupported(*node.left)) {
+		return false;
+	}
+	// a cast that may fail raises DuckDB's cast error, which the expression IR records
+	return check.Checks() ? node.exception_behavior == ExecutionExpressionExceptionKind::CAST
+	                      : SljitTypedExpressionTreeCastExceptionBehaviorIsSafe(node);
 }
 
 bool SljitTypedExpressionTreeValueCastSupported(const ExecutionExpressionIR &node) {
-	return SljitTypedExpressionTreeInt64CastLogic(node) ||
-	       SljitTypedExpressionTreeValuePreservingIntegralCastLogic(node) ||
-	       SljitTypedExpressionTreeDoubleCastLogic(node) || SljitTypedExpressionTreeIsNarrowSourceWideningCast(node) ||
+	return SljitTypedExpressionTreeIntegralCastLogic(node) || SljitTypedExpressionTreeDoubleCastLogic(node) ||
+	       SljitTypedExpressionTreeIsNarrowSourceWideningCast(node) ||
 	       SljitTypedExpressionTreeDecimal64WideningCastLogic(node) ||
 	       SljitTypedExpressionTreeInt32ToDecimal64ScaleZeroCastLogic(node) ||
 	       SljitTypedExpressionTreeNarrowDecimal128CastLogic(node);

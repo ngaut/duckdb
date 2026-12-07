@@ -317,6 +317,9 @@ static void ElideSljitNativeRegionStatsProvenChecks(SljitNativeRegionPlan &regio
 			for (auto &payload : op.AggregateUpdate().payloads) {
 				SljitElideStatsProvenChecks(payload, current_min_values, current_max_values);
 			}
+			for (auto &group_expression : op.AggregateUpdate().group_expressions) {
+				SljitElideStatsProvenChecks(group_expression, current_min_values, current_max_values);
+			}
 			break;
 		default:
 			break;

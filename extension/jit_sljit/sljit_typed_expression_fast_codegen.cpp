@@ -400,6 +400,7 @@ static void EmitSljitTypedExpressionTreeFastCastReg(struct sljit_compiler *compi
 	if (SljitTypedExpressionTreeValue(*node.left).kind == SljitNativeIntegerKind::INT32) {
 		sljit_emit_op1(compiler, SLJIT_MOV_S32, SLJIT_R2, 0, SLJIT_R2, 0);
 	}
+	EmitSljitTypedExpressionTreeCastCheck(compiler, node, SLJIT_R2, overflows);
 	if (SljitTypedExpressionTreeIs(node, SljitTypedValueClass::DOUBLE)) {
 		EmitSljitTypedExpressionTreeConvertToDouble(compiler, *node.left, SLJIT_R2);
 	}
@@ -910,6 +911,7 @@ static void EmitSljitTypedExpressionTreeNullableValueRegInternal(struct sljit_co
 		if (SljitTypedExpressionTreeValue(*node.left).kind == SljitNativeIntegerKind::INT32) {
 			sljit_emit_op1(compiler, SLJIT_MOV_S32, SLJIT_R2, 0, SLJIT_R2, 0);
 		}
+		EmitSljitTypedExpressionTreeCastCheck(compiler, node, SLJIT_R2, overflows);
 		if (SljitTypedExpressionTreeIs(node, SljitTypedValueClass::DOUBLE)) {
 			EmitSljitTypedExpressionTreeConvertToDouble(compiler, *node.left, SLJIT_R2);
 		}

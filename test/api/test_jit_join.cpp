@@ -1030,7 +1030,7 @@ TEST_CASE("JIT multi-join ungrouped aggregate uses remapped combined payload sou
 	    [](const ExecutionRegionEvent &event) { RequireHashProbeAggregateUpdateRuntimeOwnership(event); });
 }
 
-TEST_CASE("JIT perfect hash join materializes selection-only output before post-join projection", "[api][jit]") {
+TEST_CASE("JIT perfect hash join feeds a fused post-join projection its selection-only output", "[api][jit]") {
 	DuckDB db;
 	Connection con(db);
 	auto &manager = ExecutionRegionManager::Get(*con.context);
@@ -1073,19 +1073,18 @@ TEST_CASE("JIT perfect hash join materializes selection-only output before post-
 	REQUIRE_NO_FAIL(*diff);
 	REQUIRE(diff->Collection().GetValue(0, 0).GetValue<int64_t>() == 0);
 
+	// the cast of the product is one typed tree, so one projection reads the probe's selection without materializing it
 	RequireJitEvent(
 	    manager,
 	    [](const ExecutionRegionEvent &event) {
 		    return EventPhase(event) == "runtime" && EventStatus(event) == "executed" &&
 		           EventExecutionMode(event) == "native" &&
 		           event.jit_runtime.hash_join_probe_layout == "perfect_hash_table" &&
-		           StringUtil::Contains(EventGeneratedStageCountBreakdown(event),
-		                                "hash_join_probe.materialize_selection_output=");
+		           StringUtil::Contains(EventGeneratedStageCountBreakdown(event), "post_join_computed_projection=");
 	    },
 	    [](const ExecutionRegionEvent &event) {
 		    const auto stage_counts = EventGeneratedStageCountBreakdown(event);
-		    REQUIRE(StringUtil::Contains(stage_counts,
-		                                 "hash_join_probe.materialize_selection_output.dictionary_build_payload="));
+		    REQUIRE_FALSE(StringUtil::Contains(stage_counts, "materialize_selection_output"));
 		    REQUIRE(EventJitRuntimeDelegationCounts(event).empty());
 	    });
 }
