@@ -5038,8 +5038,10 @@ SLJIT_API_FUNC_ATTRIBUTE sljit_s32 sljit_emit_simd_op2(struct sljit_compiler *co
 			op |= EX86_PREF_66;
 		break;
 	case SLJIT_SIMD_OP2_ADD:
-		if (type & SLJIT_SIMD_FLOAT)
-			return SLJIT_ERR_UNSUPPORTED;
+		if (type & SLJIT_SIMD_FLOAT) {
+			op = ADDSD_x_xm | (elem_size == 3 ? EX86_PREF_66 : 0);
+			break;
+		}
 
 		switch (elem_size) {
 		case 0:
@@ -5060,8 +5062,10 @@ SLJIT_API_FUNC_ATTRIBUTE sljit_s32 sljit_emit_simd_op2(struct sljit_compiler *co
 		op |= EX86_PREF_66;
 		break;
 	case SLJIT_SIMD_OP2_SUB:
-		if (type & SLJIT_SIMD_FLOAT)
-			return SLJIT_ERR_UNSUPPORTED;
+		if (type & SLJIT_SIMD_FLOAT) {
+			op = SUBSD_x_xm | (elem_size == 3 ? EX86_PREF_66 : 0);
+			break;
+		}
 
 		switch (elem_size) {
 		case 0:
@@ -5082,8 +5086,10 @@ SLJIT_API_FUNC_ATTRIBUTE sljit_s32 sljit_emit_simd_op2(struct sljit_compiler *co
 		op |= EX86_PREF_66;
 		break;
 	case SLJIT_SIMD_OP2_MUL:
-		if (type & SLJIT_SIMD_FLOAT)
-			return SLJIT_ERR_UNSUPPORTED;
+		if (type & SLJIT_SIMD_FLOAT) {
+			op = MULSD_x_xm | (elem_size == 3 ? EX86_PREF_66 : 0);
+			break;
+		}
 
 		if (elem_size == 1)
 			op = PMULLW_x_xm | EX86_PREF_66;
@@ -5149,6 +5155,12 @@ SLJIT_API_FUNC_ATTRIBUTE sljit_s32 sljit_emit_simd_op2(struct sljit_compiler *co
 
 		op = PSHUFB_x_xm | EX86_PREF_66 | VEX_OP_0F38;
 		break;
+	case SLJIT_SIMD_OP2_DIV:
+		if (!(type & SLJIT_SIMD_FLOAT))
+			return SLJIT_ERR_UNSUPPORTED;
+
+		op = DIVSD_x_xm | (elem_size == 3 ? EX86_PREF_66 : 0);
+		break;
 	default:
 		return SLJIT_ERR_UNSUPPORTED;
 	}
@@ -5177,7 +5189,7 @@ SLJIT_API_FUNC_ATTRIBUTE sljit_s32 sljit_emit_simd_op2(struct sljit_compiler *co
 	if (dst_vreg != src1_vreg) {
 		if (dst_vreg == src2) {
 			if (opcode == SLJIT_SIMD_OP2_SHUFFLE || opcode == SLJIT_SIMD_OP2_SUB ||
-					opcode == SLJIT_SIMD_OP2_CMPGT) {
+					opcode == SLJIT_SIMD_OP2_CMPGT || opcode == SLJIT_SIMD_OP2_DIV) {
 				FAIL_IF(emit_simd_mov(compiler, type, TMP_FREG, src2));
 				FAIL_IF(emit_simd_mov(compiler, type, dst_vreg, src1_vreg));
 				src2 = TMP_FREG;

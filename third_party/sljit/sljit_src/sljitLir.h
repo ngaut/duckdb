@@ -2341,19 +2341,25 @@ SLJIT_API_FUNC_ATTRIBUTE sljit_s32 sljit_emit_simd_sign(struct sljit_compiler *c
 #define SLJIT_SIMD_OP2_XOR		0x000003
 /* Shuffle bytes of src1 using the indicies in src2 */
 #define SLJIT_SIMD_OP2_SHUFFLE		0x000004
-/* Packed integer add: dst[i] = src1[i] + src2[i] (per element) */
+/* Packed add: dst[i] = src1[i] + src2[i] (per element); IEEE 754 addition
+   of 32 or 64 bit elements when SLJIT_SIMD_FLOAT is set */
 #define SLJIT_SIMD_OP2_ADD		0x000005
-/* Packed integer subtract: dst[i] = src1[i] - src2[i] (per element) */
+/* Packed subtract: dst[i] = src1[i] - src2[i] (per element); floating point
+   with SLJIT_SIMD_FLOAT as SLJIT_SIMD_OP2_ADD */
 #define SLJIT_SIMD_OP2_SUB		0x000006
-/* Packed integer multiply (low half): dst[i] = src1[i] * src2[i].
-   Not all element sizes are available on every architecture (e.g. 64-bit
-   element multiply is unsupported on ARM NEON and pre-AVX-512 x86); the
-   operation returns SLJIT_ERR_UNSUPPORTED in that case. */
+/* Packed multiply (low half for integers): dst[i] = src1[i] * src2[i].
+   Not all integer element sizes are available on every architecture (e.g.
+   64-bit element multiply is unsupported on ARM NEON and pre-AVX-512 x86);
+   the operation returns SLJIT_ERR_UNSUPPORTED in that case. Floating point
+   with SLJIT_SIMD_FLOAT as SLJIT_SIMD_OP2_ADD */
 #define SLJIT_SIMD_OP2_MUL		0x000007
 /* Packed signed compare-greater: dst[i] = (src1[i] > src2[i]) ? all-ones : 0 */
 #define SLJIT_SIMD_OP2_CMPGT		0x000008
 /* Packed compare-equal: dst[i] = (src1[i] == src2[i]) ? all-ones : 0 */
 #define SLJIT_SIMD_OP2_CMPEQ		0x000009
+/* Packed IEEE 754 divide of 32 or 64 bit elements: dst[i] = src1[i] / src2[i];
+   SLJIT_SIMD_FLOAT only */
+#define SLJIT_SIMD_OP2_DIV		0x00000a
 
 /* Perform simd operations using vector registers.
 

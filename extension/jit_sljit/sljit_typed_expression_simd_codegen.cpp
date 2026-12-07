@@ -33,6 +33,8 @@ namespace {
 
 struct SljitSimd128Op2Capabilities {
 	bool supported[4][SLJIT_SIMD_OP2_CMPEQ + 1] {};
+	//! the operations on 64-bit IEEE lanes
+	bool float64_supported[SLJIT_SIMD_OP2_DIV + 1] {};
 
 	SljitSimd128Op2Capabilities() {
 		if (!GetSljitTargetCapabilities().simd_available) {
@@ -57,6 +59,11 @@ struct SljitSimd128Op2Capabilities {
 				    sljit_emit_simd_op2(compiler, type, SLJIT_VR0, SLJIT_VR0, SLJIT_VR1, 0) == SLJIT_SUCCESS;
 			}
 		}
+		for (auto operation : {SLJIT_SIMD_OP2_ADD, SLJIT_SIMD_OP2_SUB, SLJIT_SIMD_OP2_MUL, SLJIT_SIMD_OP2_DIV}) {
+			auto type = SLJIT_SIMD_REG_128 | SLJIT_SIMD_ELEM_64 | SLJIT_SIMD_FLOAT | operation | SLJIT_SIMD_TEST;
+			float64_supported[operation] =
+			    sljit_emit_simd_op2(compiler, type, SLJIT_VR0, SLJIT_VR0, SLJIT_VR1, 0) == SLJIT_SUCCESS;
+		}
 		sljit_free_compiler(compiler);
 	}
 };
@@ -80,6 +87,11 @@ static sljit_s32 SljitSimdElementTypeForScale(sljit_s32 scale) {
 	return scale == 2 ? SLJIT_SIMD_ELEM_32 : SLJIT_SIMD_ELEM_64;
 }
 
+static const SljitSimd128Op2Capabilities &SljitSimdCapabilities() {
+	static const SljitSimd128Op2Capabilities capabilities;
+	return capabilities;
+}
+
 } // namespace
 
 bool SljitSimd128Op2Supported(sljit_s32 elem_type, sljit_s32 operation) {
@@ -88,8 +100,29 @@ bool SljitSimd128Op2Supported(sljit_s32 elem_type, sljit_s32 operation) {
 	    operation > SLJIT_SIMD_OP2_CMPEQ) {
 		return false;
 	}
-	static const SljitSimd128Op2Capabilities capabilities;
-	return capabilities.supported[elem_idx][operation];
+	return SljitSimdCapabilities().supported[elem_idx][operation];
+}
+
+//! The packed operation on 64-bit IEEE lanes of a DOUBLE +, -, * or /, which round each lane as the scalar operation
+//! does
+static bool SljitSimdFloat64Operation(ExecutionExpressionBinaryOp op, sljit_s32 &packed_op) {
+	switch (op) {
+	case ExecutionExpressionBinaryOp::ADD:
+		packed_op = SLJIT_SIMD_OP2_ADD;
+		break;
+	case ExecutionExpressionBinaryOp::SUBTRACT:
+		packed_op = SLJIT_SIMD_OP2_SUB;
+		break;
+	case ExecutionExpressionBinaryOp::MULTIPLY:
+		packed_op = SLJIT_SIMD_OP2_MUL;
+		break;
+	case ExecutionExpressionBinaryOp::DIVIDE:
+		packed_op = SLJIT_SIMD_OP2_DIV;
+		break;
+	default:
+		return false;
+	}
+	return SljitSimdCapabilities().float64_supported[packed_op];
 }
 
 // Packed-op capability for (element scale, op) on the current architecture.
@@ -208,16 +241,27 @@ static bool TryGetSljitSimdColumnCast(const ExecutionExpressionIR &node, SljitSi
 	return true;
 }
 
+//! A value's packed lane: a signed integer one (SljitSimdNodeScale), or with floating a DOUBLE's 64-bit IEEE lane
+static bool SljitSimdValueLaneScale(const ExecutionExpressionIR &node, bool floating, sljit_s32 &scale) {
+	if (!floating) {
+		return SljitSimdNodeScale(node, scale);
+	}
+	scale = 3;
+	return SljitTypedExpressionTreeIs(node, SljitTypedValueClass::DOUBLE);
+}
+
 // Recursively validate a pure VALUE subtree (references, constants, add/sub/mul)
 // and resolve its single element width. `value_scale` is anchored by the first
 // reference; constants adapt and are collected for later width-tagged broadcast.
+// A floating value's lanes are DOUBLEs, which also divide; a comparison's operands
+// are integer lanes only, as its packed comparison is signed.
 static bool CheckSljitSimdEligibleValue(const ExecutionExpressionIR &node, sljit_s32 &value_scale,
-                                        vector<int64_t> &constants, idx_t &node_count) {
+                                        vector<int64_t> &constants, idx_t &node_count, bool floating) {
 	node_count++;
 	switch (node.kind) {
 	case ExecutionExpressionIRKind::REFERENCE: {
 		sljit_s32 scale;
-		if (!SljitSimdNodeScale(node, scale)) {
+		if (!SljitSimdValueLaneScale(node, floating, scale)) {
 			return false;
 		}
 		if (value_scale == 0) {
@@ -229,7 +273,7 @@ static bool CheckSljitSimdEligibleValue(const ExecutionExpressionIR &node, sljit
 	}
 	case ExecutionExpressionIRKind::CONSTANT: {
 		sljit_s32 scale;
-		if (!SljitSimdNodeScale(node, scale)) {
+		if (!SljitSimdValueLaneScale(node, floating, scale)) {
 			return false;
 		}
 		constants.push_back(SljitTypedExpressionTreeConstantValue(node));
@@ -237,7 +281,7 @@ static bool CheckSljitSimdEligibleValue(const ExecutionExpressionIR &node, sljit
 	}
 	case ExecutionExpressionIRKind::CAST: {
 		SljitSimdColumnCast cast;
-		if (!TryGetSljitSimdColumnCast(node, cast)) {
+		if (floating || !TryGetSljitSimdColumnCast(node, cast)) {
 			return false;
 		}
 		if (value_scale == 0) {
@@ -255,9 +299,14 @@ static bool CheckSljitSimdEligibleValue(const ExecutionExpressionIR &node, sljit
 		if (node.arithmetic_overflow_check) {
 			return false;
 		}
-		if (!CheckSljitSimdEligibleValue(*node.left, value_scale, constants, node_count) ||
-		    !CheckSljitSimdEligibleValue(*node.right, value_scale, constants, node_count)) {
+		if (!CheckSljitSimdEligibleValue(*node.left, value_scale, constants, node_count, floating) ||
+		    !CheckSljitSimdEligibleValue(*node.right, value_scale, constants, node_count, floating)) {
 			return false;
+		}
+		if (floating) {
+			sljit_s32 packed_op;
+			return SljitTypedExpressionTreeIs(node, SljitTypedValueClass::DOUBLE) &&
+			       SljitSimdFloat64Operation(node.binary_op, packed_op);
 		}
 		return SljitSimdPackedArithProfitable(value_scale, node.binary_op);
 	}
@@ -286,8 +335,8 @@ static bool CheckSljitSimdEligibleMask(const ExecutionExpressionIR &node,
 		}
 		sljit_s32 comparison_scale = 0;
 		vector<int64_t> constants;
-		if (!CheckSljitSimdEligibleValue(*node.left, comparison_scale, constants, node_count) ||
-		    !CheckSljitSimdEligibleValue(*node.right, comparison_scale, constants, node_count)) {
+		if (!CheckSljitSimdEligibleValue(*node.left, comparison_scale, constants, node_count, false) ||
+		    !CheckSljitSimdEligibleValue(*node.right, comparison_scale, constants, node_count, false)) {
 			return false;
 		}
 		if (comparison_scale != 2 && comparison_scale != 3) {
@@ -534,7 +583,8 @@ SljitTypedExpressionTreeSimdPlan TryPlanSljitTypedExpressionTreeSimdValue(const 
 	sljit_s32 value_scale = want_scale;
 	vector<int64_t> constants;
 	idx_t node_count = 0;
-	if (!CheckSljitSimdEligibleValue(root, value_scale, constants, node_count)) {
+	if (!CheckSljitSimdEligibleValue(root, value_scale, constants, node_count,
+	                                 SljitTypedExpressionTreeIs(root, SljitTypedValueClass::DOUBLE))) {
 		return plan;
 	}
 	if (value_scale != want_scale) {
@@ -743,6 +793,16 @@ SljitSimdValue EmitSljitSimdValueExpr(struct sljit_compiler *compiler, const Exe
 		auto right = EmitSljitSimdValueExpr(compiler, *node.right, ctx, scale, row_offset);
 		auto dst = AllocSimdTemp(ctx);
 		sljit_s32 op;
+		if (SljitTypedExpressionTreeIs(node, SljitTypedValueClass::DOUBLE)) {
+			if (!SljitSimdFloat64Operation(node.binary_op, op)) {
+				throw InternalException("Unsupported SLJIT SIMD DOUBLE operator");
+			}
+			EmitSljitSimdOp2(compiler, SLJIT_SIMD_REG_128 | SLJIT_SIMD_ELEM_64 | SLJIT_SIMD_FLOAT | op, SLJIT_VR(dst),
+			                 SLJIT_VR(left.reg), SLJIT_VR(right.reg), 0);
+			FreeSimdValue(ctx, left);
+			FreeSimdValue(ctx, right);
+			return {dst, true};
+		}
 		switch (node.binary_op) {
 		case ExecutionExpressionBinaryOp::ADD:
 			op = SLJIT_SIMD_OP2_ADD;
