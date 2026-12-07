@@ -1826,6 +1826,10 @@ static bool CombineProvenUniqueData(ClientContext &context, RadixHTGlobalSinkSta
 			gstate.deferred_proven_unique_data.emplace_back(std::move(data));
 			return true;
 		}
+		// the deferred rows are partitioned with this thread's: no range's rows stay in a deferred collection
+		for (auto &range : gstate.proven_unique_ranges) {
+			range.collection = DConstants::INVALID_INDEX;
+		}
 		to_repartition = std::move(gstate.deferred_proven_unique_data);
 		gstate.deferred_proven_unique_data.clear();
 	}
