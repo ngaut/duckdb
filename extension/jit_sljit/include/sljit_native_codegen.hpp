@@ -40,6 +40,14 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeTypedExpressionTree(const 
                                                                           SljitNativeVectorFunction &function,
                                                                           string &error,
                                                                           bool emit_flat_nullable_fast_path = true);
+//! What the select of a boolean tree runs that its runtime provides for: whether it runs a packed prefix
+//! (SljitTypedExpressionTreePackedPrefixPlan) before its residual, and the residual it reads per dictionary entry
+//! after the string matches' results (no nodes when it reads none)
+struct SljitTypedExpressionTreeSelectFacts {
+	bool packed_prefix = false;
+	SljitStringMatchFormula residual;
+};
+SljitTypedExpressionTreeSelectFacts GetSljitTypedExpressionTreeSelectFacts(const ExecutionExpressionIR &root);
 unique_ptr<ExecutionRegionCodeHandle>
 BuildSljitNativeTypedExpressionTreeSelect(const ExecutionExpressionIR &root, SljitNativeVectorFunction &function,
                                           string &error, bool emit_flat_nullable_fast_path = true);

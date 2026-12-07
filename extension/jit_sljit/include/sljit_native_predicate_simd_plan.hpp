@@ -50,9 +50,9 @@ SljitNativePredicatePartialSimdPlan TryPlanSljitNativePredicatePartialSimd(const
                                                                            const vector<bool> &source_not_null);
 
 struct SljitNativeRegionExpressionPlan;
-//! Whether a filter is a predicate the predicate kernel runs behind a packed prefix: its AND discards rows a lane group
-//! at a time before it reads any row alone, and a source filter so leaves the scan's other columns unread for the rows
-//! it rejects
-bool SljitPredicateFilterHasPackedPrefix(const SljitNativeRegionExpressionPlan &filter);
+//! Whether a filter that reads strings runs behind a packed prefix: its AND discards rows a lane group at a time
+//! before it reads any row's strings, and a source filter so leaves the scan's other columns unread for the rows it
+//! rejects
+bool SljitStringFilterHasPackedPrefix(const SljitNativeRegionExpressionPlan &filter);
 
 } // namespace duckdb

@@ -200,11 +200,6 @@ static bool SljitCompareSelectDecidesFlatRows(const SljitCompareSelectPlan &plan
 	       (GetSljitTargetCapabilities().IsArm64() && (plan.leaves.size() == 1 || plan.FloatLeafCount() > 0));
 }
 
-bool SljitTypedExpressionTreeFlatCompareSelectSupported(const ExecutionExpressionIR &root) {
-	SljitCompareSelectPlan plan;
-	return TryPlanSljitCompareSelect(root, plan) && SljitCompareSelectDecidesFlatRows(plan);
-}
-
 //! The registers the compare select keeps: the AND of a row's comparisons, the execute selection, then each column's
 //! data pointer and each integer column's value
 struct SljitCompareSelectRegisters {
@@ -390,6 +385,322 @@ void EmitStoreSljitTypedExpressionTreeTrueSelection(struct sljit_compiler *compi
 	               SLJIT_R2, 0);
 }
 
+//! The select's packed prefix (SljitTypedExpressionTreePackedPrefixPlan) over a batch whose rows are its sources' rows
+//! and hold no NULL in them: no execute selection, and the prefix sources without selections or NULLs of their own
+//! (the residual's sources may have both, as a dictionary string does). Each lane group's kept rows are appended to the
+//! output selection with no branch that depends on the rows, and the residual then narrows them in place. A batch's
+//! first groups sample how the prefix keeps rows: runs of uniform groups take the hybrid loop, whose branches predict
+//! them, and the residual row by row; others keep compacting. The rows past the last whole group run the whole
+//! predicate
+struct SljitSelectPackedPrefix {
+	SljitTypedExpressionTreePackedPrefixPlan plan;
+	vector<idx_t> prefix_sources;
+	//! the output selection, the count of rows in it, and the next row a residual pass tests
+	sljit_s32 output_selection = 0;
+	sljit_s32 match_count = 0;
+	sljit_s32 cursor = 0;
+	//! the compaction tables (GetSljitSimdCompactTables): a register, else the stack word `tables`
+	SljitOperand compact_tables;
+	//! A residual of string matches on one column (SljitStringMatchFormula) reads its outcome per dictionary entry
+	//! where the batch brings it (SljitNativeVectorInput::string_matches[pass_slot]): a row's dictionary entry looks
+	//! it up in that pass table, through the source's selection
+	SljitStringMatchFormula residual;
+	idx_t pass_slot = DConstants::INVALID_INDEX;
+	sljit_s32 pass_table = 0;
+	sljit_s32 dictionary_selection = 0;
+	//! stack words: the hybrid loop's mask block, the sample's scratch word, the sampled changes, the next row the
+	//! packed loops take, a residual pass's rows [start, end), the compaction tables and the residual's running AND
+	sljit_sw mask = 0;
+	sljit_sw sample = 0;
+	sljit_sw changes = 0;
+	sljit_sw next_row = 0;
+	sljit_sw start = 0;
+	sljit_sw end = 0;
+	sljit_sw tables = 0;
+	sljit_sw residual_value = 0;
+};
+
+static bool TryPlanSljitSelectPackedPrefix(const ExecutionExpressionIR &root, SljitKernelFrame &frame,
+                                           sljit_sw &local_size, SljitSelectPackedPrefix &prefix) {
+	prefix.plan = TryPlanSljitTypedExpressionTreePackedPrefix(root);
+	if (!prefix.plan.supported) {
+		return false;
+	}
+	prefix.output_selection = frame.AllocateRegister();
+	prefix.match_count = frame.AllocateRegister();
+	prefix.cursor = frame.AllocateRegister();
+	if (!prefix.output_selection || !prefix.match_count || !prefix.cursor) {
+		prefix.plan = SljitTypedExpressionTreePackedPrefixPlan();
+		return false;
+	}
+	const auto tables_register = frame.AllocateRegister();
+	CollectSljitTypedExpressionTreeReferences(*prefix.plan.packed_prefix, prefix.prefix_sources);
+	if (TryReadSljitStringMatchFormula(root, prefix.plan.residual_begin, root.children.size(), prefix.residual)) {
+		prefix.pass_table = frame.AllocateRegister();
+		prefix.dictionary_selection = frame.AllocateRegister();
+		if (prefix.pass_table && prefix.dictionary_selection) {
+			prefix.pass_slot = CollectSljitTypedExpressionTreeStringMatches({root}).size();
+		} else {
+			prefix.residual = SljitStringMatchFormula();
+		}
+	}
+	const auto word = NumericCast<sljit_sw>(sizeof(sljit_sw));
+	prefix.mask = AlignValue<sljit_sw, 16>(local_size);
+	prefix.sample = prefix.mask + 32;
+	prefix.changes = prefix.sample + word;
+	prefix.next_row = prefix.changes + word;
+	prefix.start = prefix.next_row + word;
+	prefix.end = prefix.start + word;
+	prefix.tables = prefix.end + word;
+	prefix.residual_value = prefix.tables + word;
+	local_size = prefix.residual_value + word;
+	prefix.compact_tables =
+	    tables_register ? SljitOperand::Register(tables_register) : SljitOperand::Stack(prefix.tables);
+	return true;
+}
+
+//! Appends row S1 to the output selection when the residual keeps it. A row without NULLs whose residual children
+//! after the first cannot throw evaluates them all and counts the outcome without a branch on it; others branch on
+//! each child in order
+static void EmitSljitSelectPackedPrefixResidualRow(struct sljit_compiler *compiler, const ExecutionExpressionIR &root,
+                                                   const SljitSelectPackedPrefix &prefix,
+                                                   vector<SljitArithmeticOverflowSite> &overflows,
+                                                   const SljitTreeRowAccess &access) {
+	if (access.index_mode != SljitTypedExpressionTreeFastIndexMode::FLAT) {
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S3, 0, SLJIT_S1, 0);
+	}
+	const auto begin = prefix.plan.residual_begin;
+	bool counts_outcome = !access.nullable;
+	for (idx_t child_idx = begin + 1; child_idx < root.children.size(); child_idx++) {
+		counts_outcome = counts_outcome && SljitExpressionIRCannotThrow(*root.children[child_idx]);
+	}
+	if (counts_outcome) {
+		vector<sljit_jump *> null_exits;
+		for (idx_t child_idx = begin; child_idx < root.children.size(); child_idx++) {
+			idx_t spill_index = 0;
+			EmitSljitTypedExpressionTreeValueReg(compiler, *root.children[child_idx], spill_index, overflows, access,
+			                                     null_exits);
+			if (child_idx > begin) {
+				sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_SP),
+				               prefix.residual_value);
+			}
+			if (child_idx + 1 < root.children.size()) {
+				sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), prefix.residual_value, SLJIT_R2, 0);
+			}
+		}
+		sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_MEM2(prefix.output_selection, prefix.match_count), 2, SLJIT_S1,
+		               0);
+		sljit_emit_op2(compiler, SLJIT_ADD, prefix.match_count, 0, prefix.match_count, 0, SLJIT_R2, 0);
+		// a NULL outcome keeps no row
+		SetSljitJumpLabels(null_exits, sljit_emit_label(compiler));
+		return;
+	}
+	vector<sljit_jump *> rejected;
+	for (idx_t child_idx = begin; child_idx < root.children.size(); child_idx++) {
+		idx_t spill_index = 0;
+		auto child_rejected = EmitSljitTypedExpressionTreeJumps(compiler, *root.children[child_idx], false, spill_index,
+		                                                        overflows, access);
+		rejected.insert(rejected.end(), child_rejected.begin(), child_rejected.end());
+	}
+	sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_MEM2(prefix.output_selection, prefix.match_count), 2, SLJIT_S1, 0);
+	sljit_emit_op2(compiler, SLJIT_ADD, prefix.match_count, 0, prefix.match_count, 0, SLJIT_IMM, 1);
+	SetSljitJumpLabels(rejected, sljit_emit_label(compiler));
+}
+
+//! Narrows the output selection's rows [start, match_count) in place, in order, to those the residual keeps; S1 is
+//! kept
+static void EmitSljitSelectPackedPrefixResidualPass(struct sljit_compiler *compiler, const ExecutionExpressionIR &root,
+                                                    const SljitSelectPackedPrefix &prefix,
+                                                    vector<SljitArithmeticOverflowSite> &overflows,
+                                                    const SljitTreeRowAccess &access) {
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), prefix.next_row, SLJIT_S1, 0);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), prefix.end, prefix.match_count, 0);
+	sljit_emit_op1(compiler, SLJIT_MOV, prefix.cursor, 0, SLJIT_MEM1(SLJIT_SP), prefix.start);
+	sljit_emit_op1(compiler, SLJIT_MOV, prefix.match_count, 0, prefix.cursor, 0);
+	auto no_rows = sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, prefix.cursor, 0, SLJIT_MEM1(SLJIT_SP), prefix.end);
+	auto loop = EmitSljitLoopHeadLabel(compiler);
+	sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_S1, 0, SLJIT_MEM2(prefix.output_selection, prefix.cursor), 2);
+	EmitSljitSelectPackedPrefixResidualRow(compiler, root, prefix, overflows, access);
+	sljit_emit_op2(compiler, SLJIT_ADD, prefix.cursor, 0, prefix.cursor, 0, SLJIT_IMM, 1);
+	sljit_set_label(sljit_emit_cmp(compiler, SLJIT_LESS, prefix.cursor, 0, SLJIT_MEM1(SLJIT_SP), prefix.end), loop);
+	sljit_set_label(no_rows, sljit_emit_label(compiler));
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_MEM1(SLJIT_SP), prefix.next_row);
+}
+
+//! Appends row S1 to the output selection when its dictionary entry passes: no compare and no branch
+static void EmitSljitSelectDictionaryResidualRow(struct sljit_compiler *compiler,
+                                                 const SljitSelectPackedPrefix &prefix) {
+	sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_R0, 0, SLJIT_MEM2(prefix.dictionary_selection, SLJIT_S1), 2);
+	sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R1, 0, SLJIT_MEM2(prefix.pass_table, SLJIT_R0), 0);
+	sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_MEM2(prefix.output_selection, prefix.match_count), 2, SLJIT_S1, 0);
+	sljit_emit_op2(compiler, SLJIT_ADD, prefix.match_count, 0, prefix.match_count, 0, SLJIT_R1, 0);
+}
+
+//! Narrows the output selection's rows [start, match_count) in place, in order, to those whose dictionary entry
+//! passes, with no branch that depends on the rows
+static void EmitSljitSelectDictionaryResidualPass(struct sljit_compiler *compiler,
+                                                  const SljitSelectPackedPrefix &prefix) {
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, prefix.match_count, 0);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R4, 0, SLJIT_MEM1(SLJIT_SP), prefix.start);
+	sljit_emit_op1(compiler, SLJIT_MOV, prefix.match_count, 0, SLJIT_R4, 0);
+	auto no_rows = sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_R4, 0, SLJIT_R2, 0);
+	auto loop = EmitSljitLoopHeadLabel(compiler);
+	sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_R0, 0, SLJIT_MEM2(prefix.output_selection, SLJIT_R4), 2);
+	sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_R1, 0, SLJIT_MEM2(prefix.dictionary_selection, SLJIT_R0), 2);
+	sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R1, 0, SLJIT_MEM2(prefix.pass_table, SLJIT_R1), 0);
+	sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_MEM2(prefix.output_selection, prefix.match_count), 2, SLJIT_R0, 0);
+	sljit_emit_op2(compiler, SLJIT_ADD, prefix.match_count, 0, prefix.match_count, 0, SLJIT_R1, 0);
+	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R4, 0, SLJIT_R4, 0, SLJIT_IMM, 1);
+	sljit_set_label(sljit_emit_cmp(compiler, SLJIT_LESS, SLJIT_R4, 0, SLJIT_R2, 0), loop);
+	sljit_set_label(no_rows, sljit_emit_label(compiler));
+}
+
+//! The packed prefix and its residual over a batch of the shape, from S1 = 0; a batch the prefix cannot run jumps to
+//! the returned jumps with S1 = 0 and nothing selected. Leaves the matches counted in selected_count and S1 at the
+//! first row the packed loops did not take
+static vector<sljit_jump *> EmitSljitSelectPackedPrefix(struct sljit_compiler *compiler,
+                                                        const ExecutionExpressionIR &root,
+                                                        const SljitSelectPackedPrefix &prefix, SljitRowShape shape,
+                                                        vector<SljitArithmeticOverflowSite> &overflows,
+                                                        const SljitTreeRowAccess &access) {
+	const auto &plan = prefix.plan;
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_IMM, 0);
+	vector<sljit_jump *> row_by_row;
+	row_by_row.push_back(
+	    sljit_emit_cmp(compiler, SLJIT_LESS, SLJIT_S2, 0, SLJIT_IMM, NumericCast<sljit_sw>(4 * plan.simd.lanes)));
+	sljit_emit_op1(compiler, SLJIT_MOV_P, prefix.output_selection, 0, SLJIT_MEM1(SLJIT_S0),
+	               offsetof(SljitNativeVectorInput, true_sel));
+	row_by_row.push_back(sljit_emit_cmp(compiler, SLJIT_EQUAL, prefix.output_selection, 0, SLJIT_IMM, 0));
+	if (shape == SljitRowShape::SELECTED_VALID || shape == SljitRowShape::SELECTED_NULLABLE) {
+		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
+		               offsetof(SljitNativeVectorInput, execute_sel));
+		row_by_row.push_back(sljit_emit_cmp(compiler, SLJIT_NOT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0));
+		auto no_selections = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_S4, 0, SLJIT_IMM, 0);
+		for (auto source_index : prefix.prefix_sources) {
+			sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S4),
+			               SljitPointerArrayOffset(source_index));
+			row_by_row.push_back(sljit_emit_cmp(compiler, SLJIT_NOT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0));
+		}
+		sljit_set_label(no_selections, sljit_emit_label(compiler));
+	}
+	if (access.nullable) {
+		for (auto source_index : prefix.prefix_sources) {
+			EmitLoadSljitNativeSourceValidity(compiler, source_index, SLJIT_R0);
+			row_by_row.push_back(sljit_emit_cmp(compiler, SLJIT_NOT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0));
+		}
+	}
+	sljit_emit_op1(compiler, SLJIT_MOV_P, prefix.compact_tables.operand, prefix.compact_tables.operand_w, SLJIT_IMM,
+	               reinterpret_cast<sljit_sw>(&GetSljitSimdCompactTables()));
+	auto emit_compaction = [&](sljit_sw sample_end_offset) {
+		EmitSljitTypedExpressionTreeSimdCompactLoop(compiler, *plan.packed_prefix, plan.simd, prefix.output_selection,
+		                                            prefix.match_count, prefix.compact_tables, sample_end_offset);
+	};
+	auto emit_passes = [&](bool dictionary) {
+		auto emit_residual_row = [&]() {
+			if (dictionary) {
+				EmitSljitSelectDictionaryResidualRow(compiler, prefix);
+			} else {
+				EmitSljitSelectPackedPrefixResidualRow(compiler, root, prefix, overflows, access);
+			}
+		};
+		auto emit_residual_pass = [&]() {
+			if (dictionary) {
+				EmitSljitSelectDictionaryResidualPass(compiler, prefix);
+			} else {
+				EmitSljitSelectPackedPrefixResidualPass(compiler, root, prefix, overflows, access);
+			}
+		};
+		sljit_emit_op1(compiler, SLJIT_MOV, prefix.match_count, 0, SLJIT_IMM, 0);
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), prefix.start, SLJIT_IMM, 0);
+		emit_compaction(prefix.sample);
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), prefix.changes, SLJIT_R4, 0);
+		emit_residual_pass();
+		auto random_rows = sljit_emit_cmp(compiler, SLJIT_GREATER, SLJIT_MEM1(SLJIT_SP), prefix.changes, SLJIT_IMM,
+		                                  SLJIT_SIMD_COMPACT_CLUSTERED_CHANGES);
+		EmitSljitTypedExpressionTreeSimdHybridFilterLoop(compiler, *plan.packed_prefix, plan.simd, prefix.mask,
+		                                                 emit_residual_row);
+		auto clustered_done = sljit_emit_jump(compiler, SLJIT_JUMP);
+		sljit_set_label(random_rows, sljit_emit_label(compiler));
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), prefix.start, prefix.match_count, 0);
+		emit_compaction(-1);
+		emit_residual_pass();
+		sljit_set_label(clustered_done, sljit_emit_label(compiler));
+	};
+	if (prefix.pass_slot != DConstants::INVALID_INDEX &&
+	    (shape == SljitRowShape::SELECTED_VALID || shape == SljitRowShape::SELECTED_NULLABLE)) {
+		// a batch with the residual's pass table whose source reads it through a selection looks rows up
+		vector<sljit_jump *> compare_rows;
+		sljit_emit_op1(compiler, SLJIT_MOV_P, prefix.pass_table, 0, SLJIT_MEM1(SLJIT_S0),
+		               offsetof(SljitNativeVectorInput, string_matches));
+		compare_rows.push_back(sljit_emit_cmp(compiler, SLJIT_EQUAL, prefix.pass_table, 0, SLJIT_IMM, 0));
+		sljit_emit_op1(compiler, SLJIT_MOV_P, prefix.pass_table, 0, SLJIT_MEM1(prefix.pass_table),
+		               SljitPointerArrayOffset(prefix.pass_slot));
+		compare_rows.push_back(sljit_emit_cmp(compiler, SLJIT_EQUAL, prefix.pass_table, 0, SLJIT_IMM, 0));
+		compare_rows.push_back(sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_S4, 0, SLJIT_IMM, 0));
+		sljit_emit_op1(compiler, SLJIT_MOV_P, prefix.dictionary_selection, 0, SLJIT_MEM1(SLJIT_S4),
+		               SljitPointerArrayOffset(prefix.residual.source_index));
+		compare_rows.push_back(sljit_emit_cmp(compiler, SLJIT_EQUAL, prefix.dictionary_selection, 0, SLJIT_IMM, 0));
+		emit_passes(true);
+		auto looked_up = sljit_emit_jump(compiler, SLJIT_JUMP);
+		SetSljitJumpLabels(compare_rows, sljit_emit_label(compiler));
+		emit_passes(false);
+		sljit_set_label(looked_up, sljit_emit_label(compiler));
+	} else {
+		emit_passes(false);
+	}
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_S0), offsetof(SljitNativeVectorInput, selected_count),
+	               prefix.match_count, 0);
+	return row_by_row;
+}
+
+//! How the select decides a batch's rows beyond its row loops: an AND of comparisons decides rows without a branch
+//! (those an execute selection names on every target, and a flat batch's where no packed loop beats it); a tree that
+//! packs whole runs a packed loop over a flat batch without NULLs; an AND whose leading children pack runs them as a
+//! packed prefix
+struct SljitTreeSelectStrategy {
+	SljitCompareSelectPlan compare_plan;
+	SljitCompareSelectRegisters compare_registers;
+	bool compare = false;
+	bool flat_compare = false;
+	SljitTypedExpressionTreeSimdPlan simd_plan;
+	SljitSelectPackedPrefix prefix;
+};
+
+static SljitTreeSelectStrategy PlanSljitTreeSelectStrategy(const ExecutionExpressionIR &root, bool fast_path_supported,
+                                                           SljitKernelFrame &frame, sljit_sw &local_size) {
+	SljitTreeSelectStrategy result;
+	if (!fast_path_supported) {
+		return result;
+	}
+	result.compare = TryPlanSljitCompareSelect(root, result.compare_plan) &&
+	                 TryPlanSljitCompareSelectRegisters(frame, result.compare_plan, result.compare_registers);
+	result.flat_compare = result.compare && SljitCompareSelectDecidesFlatRows(result.compare_plan);
+	if (result.flat_compare) {
+		return result;
+	}
+	result.simd_plan = TryPlanSljitTypedExpressionTreeSimd(root);
+	if (!result.simd_plan.supported && GetSljitNativeVectorRegisterLayout().HasOptionalInvariant()) {
+		TryPlanSljitSelectPackedPrefix(root, frame, local_size, result.prefix);
+	}
+	return result;
+}
+
+SljitTypedExpressionTreeSelectFacts GetSljitTypedExpressionTreeSelectFacts(const ExecutionExpressionIR &root) {
+	SljitTypedExpressionTreeSelectFacts result;
+	const auto tree_plan = BuildSljitTypedExpressionTreePlan(root);
+	if (!tree_plan.supported) {
+		return result;
+	}
+	SljitKernelFrame frame(5, GetSljitNativeVectorRegisterLayout().saved_register_count);
+	sljit_sw local_size = 0;
+	auto strategy = PlanSljitTreeSelectStrategy(root, tree_plan.fast_path.fast_path_supported, frame, local_size);
+	result.packed_prefix = strategy.prefix.plan.supported;
+	if (strategy.prefix.pass_slot != DConstants::INVALID_INDEX) {
+		result.residual = std::move(strategy.prefix.residual);
+	}
+	return result;
+}
+
 unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeTypedExpressionTreeSelect(const ExecutionExpressionIR &root,
                                                                                 SljitNativeVectorFunction &function,
                                                                                 string &error,
@@ -409,21 +720,25 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeTypedExpressionTreeSelect(
 	const auto &fast_path = tree_plan.fast_path;
 	auto local_size = SljitTypedExpressionTreeSpillSize(tree_plan.node_count);
 
-	// A packed-lane loop can only run under the flat all-valid fast path (it has
-	// no per-lane null handling). Reserve a 16-byte, 16-aligned scratch slot for
-	// the lane mask above the scalar spill area.
-	// an AND of comparisons decides rows without a branch: those an execute selection names on every target, and a flat
-	// batch's where no packed loop beats it
+	// string matches read their dictionary's results where the batch brings them
+	vector<SljitTypedExpressionTreeLoopHoist> hoists;
+	AppendSljitTypedExpressionTreeStringMatchHoists({root}, hoists, local_size);
 	SljitKernelFrame frame(5, GetSljitNativeVectorRegisterLayout().saved_register_count);
-	SljitCompareSelectPlan compare_plan;
-	SljitCompareSelectRegisters compare_registers;
-	const auto compare = fast_path.fast_path_supported && TryPlanSljitCompareSelect(root, compare_plan) &&
-	                     TryPlanSljitCompareSelectRegisters(frame, compare_plan, compare_registers);
-	const auto flat_compare = compare && SljitCompareSelectDecidesFlatRows(compare_plan);
-	auto simd_plan = fast_path.fast_path_supported && !flat_compare ? TryPlanSljitTypedExpressionTreeSimd(root)
-	                                                                : SljitTypedExpressionTreeSimdPlan();
+	auto strategy = PlanSljitTreeSelectStrategy(root, fast_path.fast_path_supported, frame, local_size);
+	const auto &compare_plan = strategy.compare_plan;
+	const auto &compare_registers = strategy.compare_registers;
+	const auto compare = strategy.compare;
+	const auto flat_compare = strategy.flat_compare;
+	const auto &simd_plan = strategy.simd_plan;
+	const auto &prefix = strategy.prefix;
 	sljit_sw simd_mask_offset = 0;
 	sljit_s32 simd_scratches = 5;
+	if (prefix.plan.supported) {
+		const auto &prefix_simd = prefix.plan.simd;
+		const auto vector_regs = prefix_simd.constant_count + (prefix_simd.needs_all_ones ? 1 : 0) +
+		                         prefix_simd.max_live_temps + SLJIT_SIMD_COMPACT_VECTOR_REGISTERS;
+		simd_scratches = 5 | SLJIT_ENTER_VECTOR(NumericCast<sljit_s32>(vector_regs));
+	}
 	if (simd_plan.supported) {
 		simd_mask_offset = (local_size + 15) & ~sljit_sw(15);
 		local_size = simd_mask_offset + 16;
@@ -447,12 +762,14 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeTypedExpressionTreeSelect(
 	EmitInitSljitNativeExpressionVectorLoop(compiler);
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_S0), offsetof(SljitNativeVectorInput, selected_count),
 	               SLJIT_IMM, 0);
+	EmitSljitTypedExpressionTreeConstantHoists(compiler, hoists);
 
 	vector<SljitArithmeticOverflowSite> overflows;
 	SljitRowShapeLoops loops(compiler, overflows);
 	loops.predicate = &root;
 	loops.flat_nullable_shape = emit_flat_nullable_fast_path;
 	loops.logical_shape = true;
+	loops.hoists = hoists.empty() ? nullptr : &hoists;
 	loops.prelude = [&](SljitRowShape) {
 		// full lane groups packed, S1 left at the first row of the scalar remainder
 		if (simd_plan.supported) {
@@ -460,6 +777,15 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeTypedExpressionTreeSelect(
 		}
 	};
 	loops.emit_shape = [&](SljitRowShape shape, vector<sljit_jump *> &exits) {
+		if (prefix.plan.supported &&
+		    (shape == SljitRowShape::FLAT_VALID || shape == SljitRowShape::FLAT_NULLABLE ||
+		     shape == SljitRowShape::SELECTED_VALID || shape == SljitRowShape::SELECTED_NULLABLE)) {
+			auto row_by_row =
+			    EmitSljitSelectPackedPrefix(compiler, root, prefix, shape, overflows, loops.Access(shape));
+			SetSljitJumpLabels(row_by_row, sljit_emit_label(compiler));
+			exits = loops.EmitShapeLoop(shape);
+			return true;
+		}
 		switch (shape) {
 		case SljitRowShape::FLAT_VALID:
 			if (!flat_compare) {

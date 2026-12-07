@@ -162,7 +162,7 @@ void SljitSourceVectorScratch::Resize(idx_t source_count) {
 	data.assign(source_count, nullptr);
 	selections.assign(source_count, nullptr);
 	validity.assign(source_count, nullptr);
-	validity_only.assign(source_count, false);
+	validity_only.assign(source_count, 0);
 }
 
 void SljitSourceVectorScratch::SetValidityOnly(const vector<bool> &sources) {
@@ -276,20 +276,30 @@ void SljitSourceVectorScratch::PrepareTypedExpressionSource(DataChunk &input, id
                                                             const SelectionVector *execute_sel, idx_t count,
                                                             const char *out_of_range_error,
                                                             bool source_known_not_null) {
-	if (input_index < input.ColumnCount() && input.data[input_index].GetVectorType() == VectorType::FLAT_VECTOR &&
-	    PrepareFlatSource(input, input_index, source_idx, FlatVector::GetData(input.data[input_index]), count,
-	                      out_of_range_error, source_known_not_null, execute_sel)) {
-		return;
-	}
-	if (input_index < input.ColumnCount() && input.data[input_index].GetVectorType() == VectorType::DICTIONARY_VECTOR &&
-	    PrepareDictionarySource(input, input_index, source_idx, nullptr, count, out_of_range_error,
-	                            source_known_not_null, execute_sel)) {
-		return;
-	}
-	if (input_index < input.ColumnCount() && input.data[input_index].GetVectorType() == VectorType::CONSTANT_VECTOR &&
-	    PrepareConstantSource(input, input_index, source_idx, nullptr, count, out_of_range_error,
-	                          source_known_not_null)) {
-		return;
+	if (input_index < input.ColumnCount()) {
+		auto &source = input.data[input_index];
+		switch (source.GetVectorType()) {
+		case VectorType::FLAT_VECTOR:
+			if (PrepareFlatSource(input, input_index, source_idx, FlatVector::GetData(source), count,
+			                      out_of_range_error, source_known_not_null, execute_sel)) {
+				return;
+			}
+			break;
+		case VectorType::DICTIONARY_VECTOR:
+			if (PrepareDictionarySource(input, input_index, source_idx, nullptr, count, out_of_range_error,
+			                            source_known_not_null, execute_sel)) {
+				return;
+			}
+			break;
+		case VectorType::CONSTANT_VECTOR:
+			if (PrepareConstantSource(input, input_index, source_idx, nullptr, count, out_of_range_error,
+			                          source_known_not_null)) {
+				return;
+			}
+			break;
+		default:
+			break;
+		}
 	}
 	auto &format = PrepareFormat(input, input_index, source_idx, out_of_range_error);
 	// a typed expression reads each source's values in place, whatever their type

@@ -307,6 +307,105 @@ static bool TryReadSljitStringMatch(const ExecutionExpressionIR &node, SljitStri
 	return true;
 }
 
+static bool TryReadSljitStringMatchFormulaNode(const ExecutionExpressionIR &node, SljitStringMatchFormula &formula,
+                                               bool &has_source, idx_t &node_index) {
+	node_index = formula.nodes.size();
+	formula.nodes.emplace_back();
+	SljitStringMatch match;
+	if (TryReadSljitStringMatch(node, match)) {
+		if (has_source && match.source_index != formula.source_index) {
+			return false;
+		}
+		has_source = true;
+		formula.source_index = match.source_index;
+		formula.nodes[node_index].match = std::move(match);
+		return true;
+	}
+	vector<reference<const ExecutionExpressionIR>> children;
+	if (node.kind == ExecutionExpressionIRKind::CONJUNCTION) {
+		formula.nodes[node_index].kind = node.conjunction_op == ExecutionExpressionConjunctionOp::AND
+		                                     ? SljitStringMatchFormula::NodeKind::AND
+		                                     : SljitStringMatchFormula::NodeKind::OR;
+		for (auto &child : node.children) {
+			children.push_back(*child);
+		}
+	} else if (node.kind == ExecutionExpressionIRKind::UNARY && node.unary_op == ExecutionExpressionUnaryOp::NOT &&
+	           node.left) {
+		formula.nodes[node_index].kind = SljitStringMatchFormula::NodeKind::NOT;
+		children.push_back(*node.left);
+	} else {
+		return false;
+	}
+	for (auto &child : children) {
+		idx_t child_index;
+		if (!TryReadSljitStringMatchFormulaNode(child.get(), formula, has_source, child_index)) {
+			return false;
+		}
+		formula.nodes[node_index].children.push_back(child_index);
+	}
+	return true;
+}
+
+bool TryReadSljitStringMatchFormula(const ExecutionExpressionIR &root, idx_t begin, idx_t end,
+                                    SljitStringMatchFormula &formula) {
+	formula = SljitStringMatchFormula();
+	formula.nodes.emplace_back();
+	formula.nodes[0].kind = SljitStringMatchFormula::NodeKind::AND;
+	bool has_source = false;
+	for (idx_t child_idx = begin; child_idx < end; child_idx++) {
+		idx_t child_index;
+		if (!TryReadSljitStringMatchFormulaNode(*root.children[child_idx], formula, has_source, child_index)) {
+			return false;
+		}
+		formula.nodes[0].children.push_back(child_index);
+	}
+	return has_source;
+}
+
+//! TRUE, FALSE or NULL
+enum class SljitStringMatchTruth : uint8_t { FALSE_VALUE, TRUE_VALUE, NULL_VALUE };
+
+static SljitStringMatchTruth SljitStringMatchFormulaTruth(const SljitStringMatchFormula &formula, idx_t node_index,
+                                                          const string_t &value, bool valid) {
+	using Truth = SljitStringMatchTruth;
+	auto &node = formula.nodes[node_index];
+	switch (node.kind) {
+	case SljitStringMatchFormula::NodeKind::MATCH:
+		if (!valid) {
+			return Truth::NULL_VALUE;
+		}
+		if (node.match.Matches(value)) {
+			return node.match.negated ? Truth::FALSE_VALUE : Truth::TRUE_VALUE;
+		}
+		if (node.match.list_has_null) {
+			return Truth::NULL_VALUE;
+		}
+		return node.match.negated ? Truth::TRUE_VALUE : Truth::FALSE_VALUE;
+	case SljitStringMatchFormula::NodeKind::NOT: {
+		auto child = SljitStringMatchFormulaTruth(formula, node.children[0], value, valid);
+		return child == Truth::NULL_VALUE ? child : child == Truth::TRUE_VALUE ? Truth::FALSE_VALUE : Truth::TRUE_VALUE;
+	}
+	default: {
+		// AND: FALSE decides, OR: TRUE decides; otherwise a NULL child makes it NULL
+		const bool is_and = node.kind == SljitStringMatchFormula::NodeKind::AND;
+		const auto deciding = is_and ? Truth::FALSE_VALUE : Truth::TRUE_VALUE;
+		bool saw_null = false;
+		for (auto child_index : node.children) {
+			auto child = SljitStringMatchFormulaTruth(formula, child_index, value, valid);
+			if (child == deciding) {
+				return deciding;
+			}
+			saw_null = saw_null || child == Truth::NULL_VALUE;
+		}
+		return saw_null ? Truth::NULL_VALUE : is_and ? Truth::TRUE_VALUE : Truth::FALSE_VALUE;
+	}
+	}
+}
+
+bool SljitStringMatchFormula::Passes(const string_t &value, bool valid) const {
+	return SljitStringMatchFormulaTruth(*this, 0, value, valid) == SljitStringMatchTruth::TRUE_VALUE;
+}
+
 bool TryReadSljitTypedExpressionTreeFloatCompareConstant(const ExecutionExpressionIR &node,
                                                          SljitTypedExpressionTreeFloatCompare &compare) {
 	if (node.kind != ExecutionExpressionIRKind::BINARY ||

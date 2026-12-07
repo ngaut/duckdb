@@ -57,8 +57,8 @@ static bool SljitExecuteGeneratedFilterPrimitive(ExecutionRegionRuntime &runtime
 	// Rows-weighted SIMD coverage: traces answer "how much filter input ran
 	// through the packed prefix" without a dedicated benchmark.
 	RecordSljitRegionRuntimePath(runtime, filter_op.Kind(),
-	                             filter_op.Filter()->expression.predicate_partial_simd ? "selection.partial_simd"
-	                                                                                   : "selection.scalar",
+	                             filter_op.Filter()->expression.select_packed_prefix ? "selection.partial_simd"
+	                                                                                 : "selection.scalar",
 	                             input.count);
 	if (selected_count == 0) {
 		return false;

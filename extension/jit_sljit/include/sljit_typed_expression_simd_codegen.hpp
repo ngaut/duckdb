@@ -63,6 +63,22 @@ SljitTypedExpressionTreeSimdPlan TryPlanSljitTypedExpressionTreeSimd(const Execu
 // terminals vectorize too.
 bool SljitTypedExpressionTreeSimdHybridFilterProfitable(const SljitTypedExpressionTreeSimdPlan &plan);
 
+//! An AND whose leading children run packed and whose other children, the residual, decide the rows the packed ones
+//! keep, one at a time. The prefix keeps the AND's order: children are taken from its start while they pack
+struct SljitTypedExpressionTreePackedPrefixPlan {
+	bool supported = false;
+	//! the AND of the packed children (the child alone when there is one)
+	unique_ptr<ExecutionExpressionIR> packed_prefix;
+	SljitTypedExpressionTreeSimdPlan simd;
+	//! the residual's first child in the AND
+	idx_t residual_begin = 0;
+};
+//! The packed prefix of an AND whose prefix pays for its lane dispatch
+//! (SljitTypedExpressionTreeSimdHybridFilterProfitable) and whose residual is not empty
+SljitTypedExpressionTreePackedPrefixPlan TryPlanSljitTypedExpressionTreePackedPrefix(const ExecutionExpressionIR &root);
+//! The AND of the children [begin, end) of an AND (the child alone when there is one)
+unique_ptr<ExecutionExpressionIR> CopySljitConjunctionRange(const ExecutionExpressionIR &root, idx_t begin, idx_t end);
+
 // Emits the packed-lane predicate loop for a boolean select. Assumes the flat
 // all-valid fast path context (S1 = flat row base = 0 on entry, S2 = count,
 // S5 = source_data_array). Uses S3/S4 as a packed-loop-local output cursor,

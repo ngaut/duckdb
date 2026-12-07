@@ -80,7 +80,8 @@ private:
 	vector<const_data_ptr_t> data;
 	vector<const sel_t *> selections;
 	vector<const validity_t *> validity;
-	vector<bool> validity_only;
+	//! per source, whether the kernel reads only its validity (one byte each: reset every batch)
+	vector<uint8_t> validity_only;
 };
 
 } // namespace duckdb

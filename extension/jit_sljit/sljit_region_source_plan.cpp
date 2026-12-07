@@ -202,7 +202,7 @@ static bool SljitPreferStorageFilters(const ExecutionRegionNode &node, const Exe
 	    contract.compressed_storage &&
 	    node.source->estimated_source_cardinality * 2 >= contract.estimated_source_cardinality &&
 	    // the generated filter is the first generated op; a projection repair may follow it
-	    (generated_filter_ops.empty() || !SljitPredicateFilterHasPackedPrefix(generated_filter_ops[0].Filter()));
+	    (generated_filter_ops.empty() || !SljitStringFilterHasPackedPrefix(generated_filter_ops[0].Filter()));
 	const auto distinct_count_limit = contract.estimated_source_cardinality / STANDARD_VECTOR_SIZE;
 	for (auto &filter : node.source->filters) {
 		if (SljitSourceFilterIsConstantTrue(filter)) {

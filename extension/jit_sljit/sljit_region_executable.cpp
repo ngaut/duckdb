@@ -8,6 +8,7 @@
 #include "sljit_full_pipeline_primitive_contract.hpp"
 #include "sljit_full_pipeline_recipe.hpp"
 #include "sljit_join_probe_codegen.hpp"
+#include "sljit_native_plan.hpp"
 #include "sljit_projection_source_runtime.hpp"
 #include "sljit_string_set_case_projection_runtime.hpp"
 
@@ -409,9 +410,10 @@ bool BuildSljitExecutableRegion(const SljitNativeRegionPlan &region, SljitExecut
 		executable_filter.filter_index = scan_filter.filter_index;
 		executable_filter.input_type = scan_filter.input_type;
 		executable_filter.filter = std::move(filter_op.Filter());
-		if (executable_filter.filter->expression.plan.predicate) {
-			TryBuildSljitStringPatternAutomaton(*executable_filter.filter->expression.plan.predicate,
-			                                    executable_filter.string_pattern);
+		auto &filter_plan = executable_filter.filter->expression.plan;
+		unique_ptr<SljitNativePredicate> pattern;
+		if (filter_plan.expression_tree && TryBuildNativePredicate(*filter_plan.expression_tree, pattern)) {
+			TryBuildSljitStringPatternAutomaton(*pattern, executable_filter.string_pattern);
 		}
 		executable.scan_filters.push_back(std::move(executable_filter));
 	}

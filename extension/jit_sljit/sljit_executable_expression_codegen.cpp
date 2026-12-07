@@ -8,6 +8,7 @@
 
 #include "sljit_executable_expression_codegen.hpp"
 
+#include "sljit_codegen_internal.hpp"
 #include "sljit_native_codegen.hpp"
 #include "sljit_native_util.hpp"
 
@@ -109,11 +110,11 @@ bool SljitCompilePreparedExecutableRegionExpression(SljitExecutableRegionExpress
 		if (require_boolean) {
 			if (!build_predicate_select([&](SljitNativePredicateFunction &function) {
 				    return BuildSljitNativePredicate(*semantic.predicate, false, function, error,
-				                                     semantic.expression_tree.get(), &expr.predicate_partial_simd);
+				                                     semantic.expression_tree.get(), &expr.select_packed_prefix);
 			    })) {
 				return false;
 			}
-			if (expr.predicate_partial_simd) {
+			if (expr.select_packed_prefix) {
 				// without it the residual still runs row by row
 				SljitNativePredicateFunction function = nullptr;
 				idx_t source_index = DConstants::INVALID_INDEX;
@@ -143,6 +144,18 @@ bool SljitCompilePreparedExecutableRegionExpression(SljitExecutableRegionExpress
 			return false;
 		}
 		if (require_boolean) {
+			auto select_facts = GetSljitTypedExpressionTreeSelectFacts(*semantic.expression_tree);
+			expr.select_packed_prefix = select_facts.packed_prefix;
+			expr.select_residual = std::move(select_facts.residual);
+			expr.select_string_matches.clear();
+			for (auto &node : CollectSljitTypedExpressionTreeStringMatches({*semantic.expression_tree})) {
+				SljitStringMatch match;
+				TryReadSljitStringMatch(node.get(), match);
+				expr.select_string_matches.push_back(std::move(match));
+			}
+			expr.select_match_only_sources =
+			    CollectSljitTypedExpressionTreeStringMatchOnlySources(semantic.expression_tree.get(), {});
+			std::sort(expr.select_match_only_sources.begin(), expr.select_match_only_sources.end());
 			return build_select([&](SljitNativeVectorFunction &function) {
 				return BuildSljitNativeTypedExpressionTreeSelect(*semantic.expression_tree, function, error,
 				                                                 semantic.emit_flat_nullable_fast_path);

@@ -586,6 +586,52 @@ bool SljitTypedExpressionTreeSimdHybridFilterProfitable(const SljitTypedExpressi
 	return plan.scalar_operation_count >= (plan.root_is_conjunction ? 3 : 2);
 }
 
+unique_ptr<ExecutionExpressionIR> CopySljitConjunctionRange(const ExecutionExpressionIR &root, idx_t begin, idx_t end) {
+	D_ASSERT(root.kind == ExecutionExpressionIRKind::CONJUNCTION);
+	D_ASSERT(begin < end);
+	D_ASSERT(end <= root.children.size());
+	if (end - begin == 1) {
+		return root.children[begin]->Copy();
+	}
+	auto result = root.Copy();
+	result->left.reset();
+	result->right.reset();
+	result->else_node.reset();
+	result->children.clear();
+	result->children.reserve(end - begin);
+	for (idx_t child_idx = begin; child_idx < end; child_idx++) {
+		result->children.push_back(root.children[child_idx]->Copy());
+	}
+	return result;
+}
+
+SljitTypedExpressionTreePackedPrefixPlan
+TryPlanSljitTypedExpressionTreePackedPrefix(const ExecutionExpressionIR &root) {
+	SljitTypedExpressionTreePackedPrefixPlan result;
+	if (root.kind != ExecutionExpressionIRKind::CONJUNCTION ||
+	    root.conjunction_op != ExecutionExpressionConjunctionOp::AND || root.children.size() < 2) {
+		return result;
+	}
+	idx_t prefix_count = 0;
+	while (prefix_count < root.children.size() &&
+	       TryPlanSljitTypedExpressionTreeSimd(*root.children[prefix_count]).supported) {
+		prefix_count++;
+	}
+	if (prefix_count == 0 || prefix_count == root.children.size()) {
+		return result;
+	}
+	auto packed_prefix = CopySljitConjunctionRange(root, 0, prefix_count);
+	auto simd = TryPlanSljitTypedExpressionTreeSimd(*packed_prefix);
+	if (!SljitTypedExpressionTreeSimdHybridFilterProfitable(simd)) {
+		return result;
+	}
+	result.supported = true;
+	result.packed_prefix = std::move(packed_prefix);
+	result.simd = std::move(simd);
+	result.residual_begin = prefix_count;
+	return result;
+}
+
 // A pure integer value expression: references, casts of them, constants and add/sub/mul only.
 // Excludes comparisons/conjunctions (which produce -1/0 masks, not values) so a
 // SUM payload never accumulates a boolean mask.

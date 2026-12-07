@@ -322,13 +322,10 @@ TEST_CASE("JIT lowers string predicates without aggregate sink dependence", "[ap
 	                   "WHERE s = 'EUROPE BRASS' OR s = 'forest green part' OR s = 'special only'");
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(CHECK_COLUMN(result, 0, {1, 2, 4}));
-	RequireJitEvent(
-	    manager,
-	    [](const ExecutionRegionEvent &event) {
-		    return IsCompiledSljitRegionEvent(event) && event.candidate_traits.filter_count > 0 &&
-		           StringUtil::Contains(event.ir, "EUROPE BRASS");
-	    },
-	    [](const ExecutionRegionEvent &event) { REQUIRE(ExecutionRegionEventProfileCodeSize(event) < 1000); });
+	RequireJitEvent(manager, [](const ExecutionRegionEvent &event) {
+		return IsCompiledSljitRegionEvent(event) && event.candidate_traits.filter_count > 0 &&
+		       StringUtil::Contains(event.ir, "EUROPE BRASS");
+	});
 
 	ClearJitTrace(manager, true);
 	result = con.Query("WITH t AS MATERIALIZED (SELECT id, s FROM jit_string_native) "

@@ -28,6 +28,21 @@ namespace duckdb {
 
 struct SljitFullPipelineRecipePlan;
 
+struct SljitCombinedSourceFacts {
+	//! numbered as the compiled kernel numbers SljitNativeVectorInput::string_matches
+	vector<SljitStringMatch> string_matches;
+	//! the input sources the kernel reads only through string matches whose NULL result decides as FALSE would: a batch
+	//! with their dictionary results reads no other row of them on its fast path
+	vector<bool> match_only_sources;
+	//! The kernel runs rows with NULLs on its fast loops, which check each source a leaf reads: a match_only source's
+	//! dictionary results decide its NULL rows, so it keeps no validity
+	bool fast_null_rows = false;
+	//! the input sources the kernel reads only through IS [NOT] NULL, which reads their validity bits on every row:
+	//! their NULLs leave a batch on the loops for rows without NULLs
+	//! (CollectSljitTypedExpressionTreeValidityOnlySources)
+	vector<bool> validity_only_sources;
+};
+
 struct SljitExecutableRegionExpression {
 	SljitNativeRegionExpressionPlan plan;
 	vector<idx_t> input_source_indices;
@@ -37,11 +52,18 @@ struct SljitExecutableRegionExpression {
 	vector<bool> input_source_validity_only;
 	SljitCompiledFunction<SljitNativeVectorFunction> vector;
 	SljitCompiledFunction<SljitNativeVectorFunction> select;
+	//! the string matches the select reads per dictionary entry, numbered as its kernel numbers them
+	duckdb::vector<SljitStringMatch> select_string_matches;
+	//! the sources, in order, that the select reads only through string matches whose NULL result decides as FALSE
+	//! would: a batch that brings their dictionary results reads no validity of theirs
+	duckdb::vector<idx_t> select_match_only_sources;
+	//! the residual of the select's packed prefix that it reads per dictionary entry, after the matches' results (no
+	//! nodes when it reads none)
+	SljitStringMatchFormula select_residual;
 	SljitCompiledFunction<SljitNativePredicateFunction> predicate;
 	SljitCompiledFunction<SljitNativePredicateFunction> predicate_select;
-	//! The selection predicate emitted a packed-SIMD prefix (scalar residual
-	//! remains); recorded so traces report rows-weighted SIMD coverage.
-	bool predicate_partial_simd = false;
+	//! The selection kernel runs a packed prefix before its residual; traces report the rows it saw
+	bool select_packed_prefix = false;
 	//! The partial-SIMD residual that reads one source, run over that source's dictionary: its result per entry lets
 	//! the selection predicate look rows up instead of evaluating them
 	SljitCompiledFunction<SljitNativePredicateFunction> predicate_residual_dictionary;
@@ -177,20 +199,6 @@ enum class SljitFilteredAggregateKernelKind : uint8_t { NONE, UNGROUPED_PAYLOAD,
 
 //! What an ungrouped kernel over combined input sources knows of how it reads each source: the string matches whose
 //! results a batch computes once per dictionary entry, and the sources it reads only for their validity
-struct SljitCombinedSourceFacts {
-	//! numbered as the compiled kernel numbers SljitNativeVectorInput::string_matches
-	vector<SljitStringMatch> string_matches;
-	//! the input sources the kernel reads only through string matches whose NULL result decides as FALSE would: a batch
-	//! with their dictionary results reads no other row of them on its fast path
-	vector<bool> match_only_sources;
-	//! The kernel runs rows with NULLs on its fast loops, which check each source a leaf reads: a match_only source's
-	//! dictionary results decide its NULL rows, so it keeps no validity
-	bool fast_null_rows = false;
-	//! the input sources the kernel reads only through IS [NOT] NULL, which reads their validity bits on every row:
-	//! their NULLs leave a batch on the loops for rows without NULLs
-	//! (CollectSljitTypedExpressionTreeValidityOnlySources)
-	vector<bool> validity_only_sources;
-};
 
 struct SljitExecutableFilteredAggregateUpdate {
 	SljitExecutableRegionExpression filter;

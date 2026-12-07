@@ -8,6 +8,7 @@
 #include "sljit_projection_perfect_hash_aggregate_descriptor.hpp"
 #include "sljit_region_kernel.hpp"
 #include "sljit_region_plan_internal.hpp"
+#include "sljit_typed_expression_plan.hpp"
 #include "duckdb/execution/execution_region_telemetry.hpp"
 #include "duckdb/execution/execution_contract.hpp"
 #include "duckdb/execution/operator/aggregate/physical_hash_aggregate.hpp"
@@ -917,4 +918,93 @@ TEST_CASE("JIT aggregate sinks expose ready native state-update contracts", "[ap
 		REQUIRE(StringUtil::Contains(event.ir, "primitive_payloads=native:reference"));
 	}
 	REQUIRE(found_aggregate_update);
+}
+
+//! A BOOLEAN node of the given kind over children
+static unique_ptr<ExecutionExpressionIR> MakeStringFormulaBoolean(ExecutionExpressionIRKind kind) {
+	auto node = make_uniq<ExecutionExpressionIR>();
+	node->kind = kind;
+	node->return_type = LogicalType::BOOLEAN;
+	node->physical_type = PhysicalType::BOOL;
+	node->validity = ExecutionExpressionValidityKind::THREE_VALUED_BOOLEAN;
+	node->source = ExecutionExpressionSourceKind::DERIVED;
+	node->exception_behavior = ExecutionExpressionExceptionKind::NONE;
+	return node;
+}
+
+static unique_ptr<ExecutionExpressionIR> MakeStringFormulaLeaf(const Value &value) {
+	auto node = make_uniq<ExecutionExpressionIR>();
+	if (value.type().id() == LogicalTypeId::SQLNULL || !value.IsNull()) {
+		node->kind = ExecutionExpressionIRKind::CONSTANT;
+		node->source = ExecutionExpressionSourceKind::CONSTANT;
+		node->constant = value;
+	}
+	node->return_type = LogicalType::VARCHAR;
+	node->physical_type = PhysicalType::VARCHAR;
+	node->validity = ExecutionExpressionValidityKind::SOURCE;
+	node->exception_behavior = ExecutionExpressionExceptionKind::NONE;
+	return node;
+}
+
+static unique_ptr<ExecutionExpressionIR> MakeStringFormulaColumn() {
+	auto node = MakeStringFormulaLeaf(Value());
+	node->kind = ExecutionExpressionIRKind::REFERENCE;
+	node->source = ExecutionExpressionSourceKind::VECTOR;
+	node->ref_index = 0;
+	return node;
+}
+
+TEST_CASE("JIT string matches read one column's tests and decide entries by three-valued logic", "[api][jit]") {
+	// d >= 10 AND NOT (s IN ('MAIL', NULL) AND s <> 'SHIP'): the formula is the AND's children after the first
+	auto in_list = MakeStringFormulaBoolean(ExecutionExpressionIRKind::IN_LIST);
+	in_list->children.push_back(MakeStringFormulaColumn());
+	in_list->children.push_back(MakeStringFormulaLeaf(Value("MAIL")));
+	in_list->children.push_back(MakeStringFormulaLeaf(Value(LogicalType::VARCHAR)));
+	auto not_ship = MakeStringFormulaBoolean(ExecutionExpressionIRKind::BINARY);
+	not_ship->binary_op = ExecutionExpressionBinaryOp::COMPARE_NOTEQUAL;
+	not_ship->left = MakeStringFormulaColumn();
+	not_ship->right = MakeStringFormulaLeaf(Value("SHIP"));
+	auto both = MakeStringFormulaBoolean(ExecutionExpressionIRKind::CONJUNCTION);
+	both->conjunction_op = ExecutionExpressionConjunctionOp::AND;
+	both->children.push_back(std::move(in_list));
+	both->children.push_back(std::move(not_ship));
+	auto negated = MakeStringFormulaBoolean(ExecutionExpressionIRKind::UNARY);
+	negated->unary_op = ExecutionExpressionUnaryOp::NOT;
+	negated->left = std::move(both);
+	auto root = MakeStringFormulaBoolean(ExecutionExpressionIRKind::CONJUNCTION);
+	root->conjunction_op = ExecutionExpressionConjunctionOp::AND;
+	root->children.push_back(MakeStringFormulaBoolean(ExecutionExpressionIRKind::CONSTANT));
+	root->children.push_back(std::move(negated));
+
+	SljitStringMatchFormula formula;
+	REQUIRE(TryReadSljitStringMatchFormula(*root, 1, 2, formula));
+	REQUIRE(formula.source_index == 0);
+	// SHIP: NOT (NULL AND FALSE) = TRUE; AIR: NOT (NULL AND TRUE) = NULL; MAIL: NOT (TRUE AND TRUE) = FALSE
+	REQUIRE(formula.Passes(string_t("SHIP"), true));
+	REQUIRE_FALSE(formula.Passes(string_t("AIR"), true));
+	REQUIRE_FALSE(formula.Passes(string_t("MAIL"), true));
+	REQUIRE_FALSE(formula.Passes(string_t("SHIP"), false));
+
+	// s IN ('MAIL', NULL) alone: MAIL is TRUE, any other string NULL
+	REQUIRE(TryReadSljitStringMatchFormula(*root->children[1]->left, 0, 1, formula));
+	REQUIRE(formula.Passes(string_t("MAIL"), true));
+	REQUIRE_FALSE(formula.Passes(string_t("SHIP"), true));
+	// an OR of equalities on one column is one match of all their constants
+	auto any_of = MakeStringFormulaBoolean(ExecutionExpressionIRKind::CONJUNCTION);
+	any_of->conjunction_op = ExecutionExpressionConjunctionOp::OR;
+	for (auto constant : {"MAIL", "SHIP", "AIR"}) {
+		auto equal = MakeStringFormulaBoolean(ExecutionExpressionIRKind::BINARY);
+		equal->binary_op = ExecutionExpressionBinaryOp::COMPARE_EQUAL;
+		equal->left = MakeStringFormulaColumn();
+		equal->right = MakeStringFormulaLeaf(Value(constant));
+		any_of->children.push_back(std::move(equal));
+	}
+	SljitStringMatch match;
+	REQUIRE(TryReadSljitStringMatch(*any_of, match));
+	REQUIRE(match.constants.size() == 3);
+	REQUIRE_FALSE(match.negated);
+	// a residual over a second column, or a test that is no string match, has no formula
+	root->children[1]->left->children[1]->left->ref_index = 1;
+	REQUIRE_FALSE(TryReadSljitStringMatchFormula(*root, 1, 2, formula));
+	REQUIRE_FALSE(TryReadSljitStringMatchFormula(*root, 0, 1, formula));
 }

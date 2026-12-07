@@ -1,0 +1,163 @@
+# name: test/sql/jit/test_jit_select_packed_prefix_residuals.test
+# description: A tree filter runs its packed prefix and decides the residual per row or per dictionary entry
+# group: [jit]
+
+# The leading numeric conjuncts pack; the string residual after them runs on the rows they keep, looked up in a pass
+# table per dictionary entry when the residual is AND, OR and NOT of string tests on one column (three-valued: a NULL
+# string or a NULL list item makes a test NULL). Every form must give DuckDB's rows, for dictionary-compressed and flat
+# strings, NULLs, random and clustered prefixes, batches too short to pack, and inputs a join selects.
+
+require jit_sljit
+
+load {TEST_DIR}/jit_select_packed_prefix_residuals.db
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+CREATE TABLE r AS
+SELECT i::BIGINT AS id,
+       (hash(i) % 100)::INTEGER AS d,
+       (i % 1000)::INTEGER AS c,
+       (hash(i * 3) % 1000)::BIGINT AS b,
+       CASE hash(i * 5) % 9 WHEN 0 THEN NULL WHEN 1 THEN 'MAIL' WHEN 2 THEN 'SHIP' WHEN 3 THEN 'TRUCK'
+            WHEN 4 THEN 'a dictionary entry longer than twelve bytes' WHEN 5 THEN 'RAIL'
+            WHEN 6 THEN 'AIR' ELSE 'REG AIR' END AS s,
+       CASE hash(i * 11) % 4 WHEN 0 THEN 'north' WHEN 1 THEN 'south' WHEN 2 THEN NULL ELSE 'east' END AS t,
+       'value_' || (hash(i * 7) % 1000003)::VARCHAR AS hs
+FROM range(300000) tbl(i)
+
+statement ok
+CHECKPOINT
+
+statement ok
+CREATE TEMP TABLE r_flat AS SELECT * FROM r
+
+statement ok
+CREATE TABLE tiny AS SELECT * FROM r WHERE id < 11
+
+statement ok
+CREATE TABLE keys AS SELECT i::BIGINT AS k FROM range(0, 300000, 3) tbl(i)
+
+statement ok
+CREATE MACRO residuals(tbl) AS TABLE
+SELECT 1 AS q, d % 7 AS g, count(*) AS n, sum(b) AS v FROM query_table(tbl)
+WHERE d >= 10 AND d < 60 AND s IN ('MAIL', 'SHIP') GROUP BY ALL
+UNION ALL
+SELECT 2, d % 7, count(*), sum(b) FROM query_table(tbl)
+WHERE d >= 10 AND d < 60 AND s NOT IN ('MAIL', 'SHIP') GROUP BY ALL
+UNION ALL
+SELECT 3, d % 7, count(*), sum(b) FROM query_table(tbl)
+WHERE d >= 10 AND d < 60 AND s IN ('MAIL', NULL) GROUP BY ALL
+UNION ALL
+SELECT 4, d % 7, count(*), sum(b) FROM query_table(tbl)
+WHERE d >= 10 AND d < 60 AND NOT (s IN ('MAIL', NULL)) GROUP BY ALL
+UNION ALL
+SELECT 5, d % 7, count(*), sum(b) FROM query_table(tbl)
+WHERE d >= 10 AND d < 60 AND s NOT IN ('MAIL', NULL) GROUP BY ALL
+UNION ALL
+SELECT 6, d % 7, count(*), sum(b) FROM query_table(tbl)
+WHERE d >= 10 AND d < 60 AND s <> 'MAIL' AND s <> 'AIR' GROUP BY ALL
+UNION ALL
+SELECT 7, d % 7, count(*), sum(b) FROM query_table(tbl)
+WHERE d >= 10 AND d < 60 AND NOT (s = 'MAIL' OR prefix(s, 'RE')) GROUP BY ALL
+UNION ALL
+SELECT 8, d % 7, count(*), sum(b) FROM query_table(tbl)
+WHERE d >= 10 AND d < 60 AND (s = 'MAIL' OR b < 100) GROUP BY ALL
+UNION ALL
+SELECT 9, d % 7, count(*), sum(b) FROM query_table(tbl)
+WHERE d >= 10 AND d < 60 AND s IN ('MAIL', 'AIR') AND t = 'north' GROUP BY ALL
+UNION ALL
+SELECT 10, d % 7, count(*), sum(b) FROM query_table(tbl)
+WHERE d >= 10 AND d < 60 AND (suffix(s, 'AIR') OR s = 'a dictionary entry longer than twelve bytes') GROUP BY ALL
+UNION ALL
+SELECT 11, d % 7, count(*), sum(b) FROM query_table(tbl)
+WHERE d >= 10 AND d < 60 AND NOT (s <> 'TRUCK') GROUP BY ALL
+UNION ALL
+SELECT 12, d % 7, count(*), sum(b) FROM query_table(tbl)
+WHERE c >= 100 AND c < 400 AND s IN ('MAIL', 'SHIP', 'AIR') GROUP BY ALL
+UNION ALL
+SELECT 13, d % 7, count(*), sum(b) FROM query_table(tbl)
+WHERE d >= 10 AND d < 60 AND hs IN ('value_17', 'value_99', 'value_123') GROUP BY ALL
+UNION ALL
+SELECT 14, d % 7, count(*), sum(b) FROM query_table(tbl)
+WHERE d >= 10 AND d < 60 AND (s = 'MAIL') IS NOT TRUE GROUP BY ALL
+
+statement ok
+CREATE MACRO joined() AS TABLE
+SELECT d % 7 AS g, count(*) AS n, sum(b) AS v FROM r JOIN keys ON id = k
+WHERE d >= 10 AND d < 60 AND s NOT IN ('MAIL', 'SHIP') GROUP BY ALL
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+foreach tbl r r_flat tiny
+
+statement ok
+SET jit_policy='off'
+
+statement ok
+CREATE OR REPLACE TABLE expected AS FROM residuals('{tbl}')
+
+statement ok
+SET jit_policy='auto'
+
+statement ok
+CREATE OR REPLACE TABLE actual AS FROM residuals('{tbl}')
+
+query I
+SELECT count(*) FROM ((FROM expected EXCEPT ALL FROM actual) UNION ALL (FROM actual EXCEPT ALL FROM expected))
+----
+0
+
+endloop
+
+statement ok
+SET jit_policy='off'
+
+statement ok
+CREATE OR REPLACE TABLE expected AS FROM joined()
+
+statement ok
+SET jit_policy='auto'
+
+statement ok
+CREATE OR REPLACE TABLE actual AS FROM joined()
+
+query I
+SELECT count(*) FROM ((FROM expected EXCEPT ALL FROM actual) UNION ALL (FROM actual EXCEPT ALL FROM expected))
+----
+0
+
+endloop
+
+# the residual of string tests on one column runs behind the packed prefix
+statement ok
+SET threads=1
+
+statement ok
+SET jit_trace_runtime=true
+
+statement ok
+SET jit_event_log_size=1000
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+CREATE OR REPLACE TABLE actual AS SELECT d % 7 AS g, count(*) AS n FROM r
+WHERE d >= 10 AND d < 60 AND s <> 'MAIL' AND s <> 'AIR' GROUP BY ALL
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%selection.partial_simd=%'
+----
+true

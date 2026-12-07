@@ -112,6 +112,25 @@ struct SljitStringMatch {
 	//! Whether the string matches a constant
 	bool Matches(const string_t &value) const;
 };
+//! An AND, OR and NOT of string matches on one string column, decided for a string by three-valued logic: a NULL
+//! string makes each match NULL
+struct SljitStringMatchFormula {
+	enum class NodeKind : uint8_t { MATCH, AND, OR, NOT };
+	struct Node {
+		NodeKind kind = NodeKind::MATCH;
+		SljitStringMatch match;
+		vector<idx_t> children;
+	};
+	//! nodes[0] is the formula
+	vector<Node> nodes;
+	idx_t source_index = 0;
+
+	//! Whether the formula is TRUE for the string (a NULL one when it is not valid)
+	bool Passes(const string_t &value, bool valid) const;
+};
+//! The formula of the AND of root's children [begin, end), when each is one of string matches on one column
+bool TryReadSljitStringMatchFormula(const ExecutionExpressionIR &root, idx_t begin, idx_t end,
+                                    SljitStringMatchFormula &formula);
 //! The most constants a string match tests, one after another
 static constexpr idx_t SLJIT_STRING_MATCH_MAX_CONSTANTS = 16;
 bool TryReadSljitStringMatch(const ExecutionExpressionIR &node, SljitStringMatch &match);
@@ -163,9 +182,6 @@ bool SljitTypedExpressionTreeConstantDivisorReductionSupported(const ExecutionEx
 //! IS [NOT] NULL of a source: it reads the source's validity, never its value, so the source may have any type
 bool SljitTypedExpressionTreeIsValidityRead(const ExecutionExpressionIR &node);
 bool SljitTypedExpressionTreeFastPathSupported(const ExecutionExpressionIR &node);
-//! Whether the typed selector decides the predicate's flat rows without a branch per row: one comparison, or an AND
-//! of integer and floating point comparisons, over at most two columns
-bool SljitTypedExpressionTreeFlatCompareSelectSupported(const ExecutionExpressionIR &root);
 //! Whether the fast emitters evaluate the node given a target for the rows whose value is NULL: a fast-path node, or a
 //! CASE whose conditions take the fast path and whose results are NULL constants or again such nodes, such as an
 //! aggregate payload CASE WHEN c THEN x END, whose NULL rows leave the aggregate's state alone

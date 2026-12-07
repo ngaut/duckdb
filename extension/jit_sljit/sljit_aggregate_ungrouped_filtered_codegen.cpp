@@ -230,23 +230,12 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 	unique_ptr<ExecutionExpressionIR> packed_prefix;
 	SljitTypedExpressionTreeSimdPlan prefix_plan;
 	idx_t residual_begin = 0;
-	if (!simd_plan.supported && codegen_plan.fast_path_supported && double_sum_count == 0 &&
-	    predicate.kind == ExecutionExpressionIRKind::CONJUNCTION &&
-	    predicate.conjunction_op == ExecutionExpressionConjunctionOp::AND) {
-		while (residual_begin < predicate.children.size() &&
-		       TryPlanSljitTypedExpressionTreeSimd(*predicate.children[residual_begin]).supported) {
-			residual_begin++;
-		}
-		if (residual_begin > 0 && residual_begin < predicate.children.size()) {
-			packed_prefix = predicate.Copy();
-			packed_prefix->children.resize(residual_begin);
-			if (residual_begin == 1) {
-				packed_prefix = std::move(packed_prefix->children[0]);
-			}
-			prefix_plan = TryPlanSljitTypedExpressionTreeSimd(*packed_prefix);
-			if (!SljitTypedExpressionTreeSimdHybridFilterProfitable(prefix_plan)) {
-				packed_prefix.reset();
-			}
+	if (!simd_plan.supported && codegen_plan.fast_path_supported && double_sum_count == 0) {
+		auto prefix = TryPlanSljitTypedExpressionTreePackedPrefix(predicate);
+		if (prefix.supported) {
+			packed_prefix = std::move(prefix.packed_prefix);
+			prefix_plan = std::move(prefix.simd);
+			residual_begin = prefix.residual_begin;
 		}
 	}
 	// The nullable variant runs the same packed loops with a lane-expanded validity
