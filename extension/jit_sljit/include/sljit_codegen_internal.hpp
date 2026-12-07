@@ -59,13 +59,13 @@ struct SljitOperand {
 //! register, or a wide constant held in a stack slot (an arm64 64-bit immediate takes up to four instructions; the
 //! slot is one load)
 struct SljitTypedExpressionTreeLoopHoist {
-	//! the source whose data pointer this holds; INVALID_INDEX for a constant or a string comparison's matches
+	//! the source whose data pointer this holds; INVALID_INDEX for a constant or a string match's results
 	idx_t source_index = DConstants::INVALID_INDEX;
 	int64_t constant = 0;
-	//! a string comparison with a constant whose result for each dictionary entry this holds (the batch's
-	//! SljitNativeVectorInput::string_matches[string_compare_index]: FALSE for a NULL entry), or nullptr
-	const ExecutionExpressionIR *string_compare = nullptr;
-	idx_t string_compare_index = 0;
+	//! a string match (SljitStringMatch, without a NULL list item) whose result for each dictionary entry this holds
+	//! (the batch's SljitNativeVectorInput::string_matches[string_match_index]: FALSE for a NULL entry), or nullptr
+	const ExecutionExpressionIR *string_match = nullptr;
+	idx_t string_match_index = 0;
 	//! a source whose selection this holds for the batch: its own, the common one, or the identity
 	idx_t selection_source = DConstants::INVALID_INDEX;
 	SljitOperand location = SljitOperand::Register(0);
@@ -80,26 +80,26 @@ SljitOperand SljitTypedExpressionTreeConstantOperand(const vector<SljitTypedExpr
 void AppendSljitTypedExpressionTreeConstantHoists(const vector<reference<const ExecutionExpressionIR>> &expressions,
                                                   vector<SljitTypedExpressionTreeLoopHoist> &hoists,
                                                   sljit_sw &local_size);
-//! The comparisons of a string source with a constant in these expressions, in the order their matches are numbered
+//! The string matches without a NULL list item in these expressions, in the order their results are numbered
 vector<reference<const ExecutionExpressionIR>>
-CollectSljitTypedExpressionTreeStringCompares(const vector<reference<const ExecutionExpressionIR>> &expressions);
-//! The sources the predicate and payloads read only through comparisons with a constant whose NULL result decides as
-//! FALSE would: under AND and OR in the predicate, or in a CASE condition
+CollectSljitTypedExpressionTreeStringMatches(const vector<reference<const ExecutionExpressionIR>> &expressions);
+//! The sources the predicate and payloads read only through string matches without a NULL list item whose NULL result
+//! decides as FALSE would: under AND and OR in the predicate, or in a CASE condition
 vector<idx_t>
-CollectSljitTypedExpressionTreeStringCompareOnlySources(const ExecutionExpressionIR &predicate,
-                                                        const vector<reference<const ExecutionExpressionIR>> &payloads);
-//! Gives each string comparison with a constant a stack slot past local_size for the matches of its dictionary
-void AppendSljitTypedExpressionTreeStringCompareHoists(
-    const vector<reference<const ExecutionExpressionIR>> &expressions,
-    vector<SljitTypedExpressionTreeLoopHoist> &hoists, sljit_sw &local_size);
+CollectSljitTypedExpressionTreeStringMatchOnlySources(const ExecutionExpressionIR &predicate,
+                                                      const vector<reference<const ExecutionExpressionIR>> &payloads);
+//! Gives each string match without a NULL list item a stack slot past local_size for its dictionary's results
+void AppendSljitTypedExpressionTreeStringMatchHoists(const vector<reference<const ExecutionExpressionIR>> &expressions,
+                                                     vector<SljitTypedExpressionTreeLoopHoist> &hoists,
+                                                     sljit_sw &local_size);
 //! Gives each source a stack slot past local_size for the selection a selected row reads it through
 void AppendSljitTypedExpressionTreeSelectionHoists(const vector<idx_t> &sources,
                                                    vector<SljitTypedExpressionTreeLoopHoist> &hoists,
                                                    sljit_sw &local_size);
-//! The hoist of a string comparison's matches, or nullptr
+//! The hoist of a string match's dictionary results, or nullptr
 const SljitTypedExpressionTreeLoopHoist *
-FindSljitTypedExpressionTreeStringCompareHoist(const vector<SljitTypedExpressionTreeLoopHoist> *hoists,
-                                               const ExecutionExpressionIR &node);
+FindSljitTypedExpressionTreeStringMatchHoist(const vector<SljitTypedExpressionTreeLoopHoist> *hoists,
+                                             const ExecutionExpressionIR &node);
 //! Stores the hoisted constants and string matches into their slots; data pointers are loaded by the kernel that
 //! owns their sources
 //! The sign-extending load of a narrow signed integer column, and its element scale
@@ -183,17 +183,19 @@ CollectSljitTypedExpressionTreeValidityOnlySources(const vector<reference<const 
 sljit_jump *EmitJumpIfSljitTypedExpressionTreeFastSourceNull(struct sljit_compiler *compiler, idx_t source_index,
                                                              SljitTypedExpressionTreeFastIndexMode index_mode,
                                                              const vector<SljitTypedExpressionTreeLoopHoist> *hoists);
-void EmitSljitTypedExpressionTreeFastStringPrefixReg(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
-                                                     SljitTypedExpressionTreeFastIndexMode index_mode,
-                                                     const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists);
-void EmitSljitTypedExpressionTreeFastStringCompareReg(struct sljit_compiler *compiler,
-                                                      const ExecutionExpressionIR &node,
-                                                      SljitTypedExpressionTreeFastIndexMode index_mode,
-                                                      const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists);
-vector<sljit_jump *> EmitSljitTypedExpressionTreeStringPrefixJumpIfTrue(struct sljit_compiler *compiler,
-                                                                        const ExecutionExpressionIR &node);
-vector<sljit_jump *> EmitSljitTypedExpressionTreeStringCompareJumpIfTrue(struct sljit_compiler *compiler,
-                                                                         const ExecutionExpressionIR &node);
+//! The jumps for each outcome of a string match at a row whose string is valid: TRUE, FALSE, and NULL where its list
+//! holds a NULL. A match without a NULL list item reads its dictionary's results where the batch has them. Clobbers
+//! R0-R4
+void EmitSljitTypedExpressionTreeStringMatchJumps(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
+                                                  SljitTypedExpressionTreeFastIndexMode index_mode,
+                                                  const vector<SljitTypedExpressionTreeLoopHoist> *hoists,
+                                                  vector<sljit_jump *> &true_jumps, vector<sljit_jump *> &false_jumps,
+                                                  vector<sljit_jump *> &null_jumps);
+//! R2 = a string match's outcome, 1 or 0, at a row whose string is valid; its list holds no NULL. A dictionary result
+//! the batch computed loads without a jump on it. Clobbers R0-R4
+void EmitSljitTypedExpressionTreeStringMatchReg(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
+                                                SljitTypedExpressionTreeFastIndexMode index_mode,
+                                                const vector<SljitTypedExpressionTreeLoopHoist> *hoists);
 //! Loads a DOUBLE/FLOAT comparison's column value at the row (a FLOAT widened) into FR0
 void EmitLoadSljitTypedExpressionTreeFloatValue(struct sljit_compiler *compiler,
                                                 const SljitTypedExpressionTreeFloatCompare &compare, sljit_s32 data_reg,

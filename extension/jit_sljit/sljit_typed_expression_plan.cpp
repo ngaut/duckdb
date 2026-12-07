@@ -8,9 +8,13 @@
 
 #include "sljit_typed_expression_plan.hpp"
 
+#include "sljit_native_plan.hpp"
+
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/common/types/string_type.hpp"
 #include "duckdb/common/types/value.hpp"
+
+#include <cstring>
 
 namespace duckdb {
 
@@ -143,43 +147,149 @@ bool SljitTypedExpressionTreeReadsStrings(const ExecutionExpressionIR &node) {
 	return false;
 }
 
-bool TryReadSljitTypedExpressionTreeStringPrefixConstant(const ExecutionExpressionIR &node, idx_t &source_index,
-                                                         string &prefix) {
-	if (node.kind != ExecutionExpressionIRKind::INTRINSIC ||
-	    node.intrinsic != ExecutionExpressionIntrinsicKind::STRING_PREFIX ||
-	    node.return_type.id() != LogicalTypeId::BOOLEAN || node.children.size() != 2 || !node.children[0] ||
-	    !node.children[1] || node.children[0]->kind != ExecutionExpressionIRKind::REFERENCE ||
-	    node.children[0]->return_type.id() != LogicalTypeId::VARCHAR ||
-	    node.children[1]->kind != ExecutionExpressionIRKind::CONSTANT ||
-	    node.children[1]->return_type.id() != LogicalTypeId::VARCHAR || node.children[1]->constant.IsNull()) {
-		return false;
+bool SljitStringMatch::Matches(const string_t &value) const {
+	const auto data = value.GetData();
+	const auto size = value.GetSize();
+	for (auto &constant : constants) {
+		const auto length = constant.size();
+		switch (kind) {
+		case SljitStringMatchKind::EQUALS:
+			if (size == length && memcmp(data, constant.data(), length) == 0) {
+				return true;
+			}
+			break;
+		case SljitStringMatchKind::STARTS_WITH:
+			if (size >= length && memcmp(data, constant.data(), length) == 0) {
+				return true;
+			}
+			break;
+		case SljitStringMatchKind::ENDS_WITH:
+			if (size >= length && memcmp(data + size - length, constant.data(), length) == 0) {
+				return true;
+			}
+			break;
+		}
 	}
-	source_index = node.children[0]->ref_index;
-	prefix = StringValue::Get(node.children[1]->constant);
+	return false;
+}
+
+static bool SljitStringMatchIsAscii(const string &value) {
+	for (auto character : value) {
+		if (static_cast<unsigned char>(character) >= 0x80) {
+			return false;
+		}
+	}
 	return true;
 }
 
-bool TryReadSljitTypedExpressionTreeStringCompareConstant(const ExecutionExpressionIR &node, idx_t &source_index,
-                                                          string &constant, bool &compare_equal) {
-	if (node.kind != ExecutionExpressionIRKind::BINARY || node.return_type.id() != LogicalTypeId::BOOLEAN ||
-	    (node.binary_op != ExecutionExpressionBinaryOp::COMPARE_EQUAL &&
-	     node.binary_op != ExecutionExpressionBinaryOp::COMPARE_NOTEQUAL) ||
-	    !node.left || !node.right) {
+//! The string a match tests: a VARCHAR column, or the first n characters of one (substring(s, 1, n)), which equal a
+//! constant of n ASCII bytes exactly when the column starts with it
+static bool TryReadSljitStringMatchSubject(const ExecutionExpressionIR &node, SljitStringMatch &match,
+                                           idx_t &substring_length) {
+	if (node.kind == ExecutionExpressionIRKind::REFERENCE && node.return_type.id() == LogicalTypeId::VARCHAR) {
+		match.kind = SljitStringMatchKind::EQUALS;
+		match.source_index = node.ref_index;
+		return true;
+	}
+	if (TryReadNativeStringSubstringReference(node, match.source_index, substring_length)) {
+		match.kind = SljitStringMatchKind::STARTS_WITH;
+		return true;
+	}
+	return false;
+}
+
+//! Adds a constant the subject is compared with; a NULL one marks the list
+static bool TryAddSljitStringMatchConstant(const ExecutionExpressionIR &node, SljitStringMatch &match,
+                                           idx_t substring_length) {
+	if (node.kind != ExecutionExpressionIRKind::CONSTANT || node.return_type.id() != LogicalTypeId::VARCHAR) {
 		return false;
 	}
-	auto try_read = [&](const ExecutionExpressionIR &reference, const ExecutionExpressionIR &constant_node) {
-		if (reference.kind != ExecutionExpressionIRKind::REFERENCE ||
-		    reference.return_type.id() != LogicalTypeId::VARCHAR ||
-		    constant_node.kind != ExecutionExpressionIRKind::CONSTANT ||
-		    constant_node.return_type.id() != LogicalTypeId::VARCHAR || constant_node.constant.IsNull()) {
+	if (node.constant.IsNull()) {
+		match.list_has_null = true;
+		return true;
+	}
+	auto constant = StringValue::Get(node.constant);
+	if (match.kind == SljitStringMatchKind::STARTS_WITH &&
+	    (constant.size() != substring_length || !SljitStringMatchIsAscii(constant))) {
+		return false;
+	}
+	match.constants.push_back(std::move(constant));
+	return true;
+}
+
+bool TryReadSljitStringMatch(const ExecutionExpressionIR &node, SljitStringMatch &match) {
+	match = SljitStringMatch();
+	if (node.return_type.id() != LogicalTypeId::BOOLEAN) {
+		return false;
+	}
+	idx_t substring_length = 0;
+	switch (node.kind) {
+	case ExecutionExpressionIRKind::BINARY: {
+		if ((node.binary_op != ExecutionExpressionBinaryOp::COMPARE_EQUAL &&
+		     node.binary_op != ExecutionExpressionBinaryOp::COMPARE_NOTEQUAL) ||
+		    !node.left || !node.right) {
 			return false;
 		}
-		source_index = reference.ref_index;
-		constant = StringValue::Get(constant_node.constant);
-		compare_equal = node.binary_op == ExecutionExpressionBinaryOp::COMPARE_EQUAL;
-		return true;
-	};
-	return try_read(*node.left, *node.right) || try_read(*node.right, *node.left);
+		match.negated = node.binary_op == ExecutionExpressionBinaryOp::COMPARE_NOTEQUAL;
+		const bool subject_left = TryReadSljitStringMatchSubject(*node.left, match, substring_length);
+		if (!subject_left && !TryReadSljitStringMatchSubject(*node.right, match, substring_length)) {
+			return false;
+		}
+		// a comparison with NULL is NULL at every row: a match of no constant whose miss is NULL
+		if (!TryAddSljitStringMatchConstant(subject_left ? *node.right : *node.left, match, substring_length)) {
+			return false;
+		}
+		break;
+	}
+	case ExecutionExpressionIRKind::CONJUNCTION:
+		// an OR of matches of one kind on one column, none negated, is the match of all their constants (DuckDB writes
+		// a short IN list so)
+		if (node.conjunction_op != ExecutionExpressionConjunctionOp::OR || node.children.size() < 2) {
+			return false;
+		}
+		for (idx_t child_idx = 0; child_idx < node.children.size(); child_idx++) {
+			SljitStringMatch child;
+			if (!TryReadSljitStringMatch(*node.children[child_idx], child) || child.negated ||
+			    (child_idx > 0 && (child.kind != match.kind || child.source_index != match.source_index)) ||
+			    match.constants.size() + child.constants.size() > SLJIT_STRING_MATCH_MAX_CONSTANTS) {
+				return false;
+			}
+			match.kind = child.kind;
+			match.source_index = child.source_index;
+			match.list_has_null = match.list_has_null || child.list_has_null;
+			match.constants.insert(match.constants.end(), child.constants.begin(), child.constants.end());
+		}
+		break;
+	case ExecutionExpressionIRKind::IN_LIST:
+		if (node.children.size() < 2 || node.children.size() > SLJIT_STRING_MATCH_MAX_CONSTANTS + 1 ||
+		    !TryReadSljitStringMatchSubject(*node.children[0], match, substring_length)) {
+			return false;
+		}
+		match.negated = node.not_in;
+		for (idx_t child_idx = 1; child_idx < node.children.size(); child_idx++) {
+			if (!TryAddSljitStringMatchConstant(*node.children[child_idx], match, substring_length)) {
+				return false;
+			}
+		}
+		break;
+	case ExecutionExpressionIRKind::INTRINSIC:
+		// prefix() and suffix() of a NULL constant are NULL at every row too
+		if ((node.intrinsic != ExecutionExpressionIntrinsicKind::STRING_PREFIX &&
+		     node.intrinsic != ExecutionExpressionIntrinsicKind::STRING_SUFFIX) ||
+		    node.children.size() != 2 || node.children[0]->kind != ExecutionExpressionIRKind::REFERENCE ||
+		    node.children[0]->return_type.id() != LogicalTypeId::VARCHAR ||
+		    !TryAddSljitStringMatchConstant(*node.children[1], match, substring_length)) {
+			return false;
+		}
+		match.kind = node.intrinsic == ExecutionExpressionIntrinsicKind::STRING_PREFIX
+		                 ? SljitStringMatchKind::STARTS_WITH
+		                 : SljitStringMatchKind::ENDS_WITH;
+		match.source_index = node.children[0]->ref_index;
+		break;
+	default:
+		return false;
+	}
+	return true;
 }
 
 bool TryReadSljitTypedExpressionTreeFloatCompareConstant(const ExecutionExpressionIR &node,
@@ -466,7 +576,42 @@ bool SljitTypedExpressionTreeConstantDivisorReductionSupported(const ExecutionEx
 	return SljitTypedExpressionTreeIsSupported(*node.left);
 }
 
+//! The string matches the tree kernels evaluate: = and <> of a column and a constant, prefix(), and an OR of them. An
+//! IN list, a NULL item, suffix() and substring() stay with the predicate compiler, whose packed prefix and
+//! per-dictionary-entry strategies the tree kernels lack
+static bool SljitTypedExpressionTreeEvaluatesStringMatch(const ExecutionExpressionIR &node) {
+	switch (node.kind) {
+	case ExecutionExpressionIRKind::BINARY:
+		return node.left->kind == ExecutionExpressionIRKind::REFERENCE ||
+		       node.right->kind == ExecutionExpressionIRKind::REFERENCE;
+	case ExecutionExpressionIRKind::INTRINSIC:
+		return node.intrinsic == ExecutionExpressionIntrinsicKind::STRING_PREFIX;
+	case ExecutionExpressionIRKind::CONJUNCTION:
+		for (auto &child : node.children) {
+			if (!SljitTypedExpressionTreeEvaluatesStringMatch(*child)) {
+				return false;
+			}
+		}
+		return true;
+	default:
+		return false;
+	}
+}
+
+static bool TryReadSljitTypedExpressionTreeStringMatch(const ExecutionExpressionIR &node, bool &supported) {
+	SljitStringMatch match;
+	if (!TryReadSljitStringMatch(node, match)) {
+		return false;
+	}
+	supported = !match.list_has_null && SljitTypedExpressionTreeEvaluatesStringMatch(node);
+	return true;
+}
+
 bool SljitTypedExpressionTreeIsSupported(const ExecutionExpressionIR &node) {
+	bool string_match_supported;
+	if (TryReadSljitTypedExpressionTreeStringMatch(node, string_match_supported)) {
+		return string_match_supported;
+	}
 	switch (node.kind) {
 	case ExecutionExpressionIRKind::REFERENCE:
 	case ExecutionExpressionIRKind::CONSTANT:
@@ -497,13 +642,8 @@ bool SljitTypedExpressionTreeIsSupported(const ExecutionExpressionIR &node) {
 			return false;
 		}
 		{
-			idx_t source_index;
-			string string_constant;
-			bool compare_equal;
 			SljitTypedExpressionTreeFloatCompare float_compare;
-			if (TryReadSljitTypedExpressionTreeStringCompareConstant(node, source_index, string_constant,
-			                                                         compare_equal) ||
-			    TryReadSljitTypedExpressionTreeFloatCompareConstant(node, float_compare)) {
+			if (TryReadSljitTypedExpressionTreeFloatCompareConstant(node, float_compare)) {
 				return true;
 			}
 		}
@@ -566,11 +706,8 @@ bool SljitTypedExpressionTreeIsSupported(const ExecutionExpressionIR &node) {
 		}
 		return true;
 	case ExecutionExpressionIRKind::INTRINSIC: {
-		idx_t source_index;
-		string prefix;
 		SljitTypedExpressionTreeIntegralCompression compression;
-		return TryReadSljitTypedExpressionTreeStringPrefixConstant(node, source_index, prefix) ||
-		       SljitTypedExpressionTreeDateYearSupported(node) ||
+		return SljitTypedExpressionTreeDateYearSupported(node) ||
 		       TryGetSljitTypedExpressionTreeIntegralCompression(node, compression) ||
 		       SljitTypedExpressionTreeReadsTable(node);
 	}
@@ -590,14 +727,14 @@ bool SljitTypedExpressionTreeFastPathSupported(const ExecutionExpressionIR &node
 	if (SljitTypedExpressionTreeIsValidityRead(node)) {
 		return SljitTypedExpressionTreeIsSupported(node);
 	}
+	// the fast emitters test a string source in place
+	bool string_match_supported;
+	if (TryReadSljitTypedExpressionTreeStringMatch(node, string_match_supported)) {
+		return string_match_supported;
+	}
 	if (node.kind == ExecutionExpressionIRKind::INTRINSIC) {
 		if (SljitTypedExpressionTreeReadsTable(node)) {
 			return SljitTypedExpressionTreeFastPathSupported(*node.children[0]);
-		}
-		idx_t source_index;
-		string prefix;
-		if (TryReadSljitTypedExpressionTreeStringPrefixConstant(node, source_index, prefix)) {
-			return true;
 		}
 		SljitTypedExpressionTreeIntegralCompression compression;
 		if (TryGetSljitTypedExpressionTreeIntegralCompression(node, compression)) {
@@ -612,14 +749,10 @@ bool SljitTypedExpressionTreeFastPathSupported(const ExecutionExpressionIR &node
 		return true;
 	}
 	{
-		// the fast emitters compare a string or floating-point source with a constant in place; the source itself is
-		// no fast value
-		idx_t source_index;
-		string constant;
-		bool compare_equal;
+		// the fast emitters compare a floating-point source with a constant in place; the source itself is no fast
+		// value
 		SljitTypedExpressionTreeFloatCompare float_compare;
-		if (TryReadSljitTypedExpressionTreeStringCompareConstant(node, source_index, constant, compare_equal) ||
-		    TryReadSljitTypedExpressionTreeFloatCompareConstant(node, float_compare)) {
+		if (TryReadSljitTypedExpressionTreeFloatCompareConstant(node, float_compare)) {
 			return true;
 		}
 	}
@@ -707,6 +840,10 @@ bool SljitTypedExpressionTreeFastNullExitSupported(const ExecutionExpressionIR &
 }
 
 bool SljitTypedExpressionTreeIsNullStrict(const ExecutionExpressionIR &node) {
+	SljitStringMatch string_match;
+	if (TryReadSljitStringMatch(node, string_match)) {
+		return !string_match.list_has_null;
+	}
 	switch (node.kind) {
 	case ExecutionExpressionIRKind::CONSTANT:
 		return !node.constant.IsNull();

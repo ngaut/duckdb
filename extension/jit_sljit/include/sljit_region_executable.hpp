@@ -17,6 +17,7 @@
 #include "sljit_predicate_string_runtime.hpp"
 
 #include "sljit_region_plan.hpp"
+#include "sljit_typed_expression_plan.hpp"
 
 #include "duckdb/execution/execution_aggregate_runtime.hpp"
 #include "duckdb/execution/execution_region_kernel.hpp"
@@ -174,23 +175,16 @@ enum class SljitAggregatePayloadSourceLayout : uint8_t { DIRECT_PER_LANE, FUSED_
 
 enum class SljitFilteredAggregateKernelKind : uint8_t { NONE, UNGROUPED_PAYLOAD, PERFECT_HASH_GROUPED };
 
-//! A comparison of a string source with a constant, whose result a batch computes once per dictionary entry
-struct SljitStringCompareMatches {
-	idx_t source = DConstants::INVALID_INDEX;
-	string constant;
-	bool compare_equal = true;
-};
-
-//! What an ungrouped kernel over combined input sources knows of how it reads each source: the string comparisons it
-//! computes once per dictionary entry, and the sources it reads only for their validity
+//! What an ungrouped kernel over combined input sources knows of how it reads each source: the string matches whose
+//! results a batch computes once per dictionary entry, and the sources it reads only for their validity
 struct SljitCombinedSourceFacts {
 	//! numbered as the compiled kernel numbers SljitNativeVectorInput::string_matches
-	vector<SljitStringCompareMatches> compares;
-	//! the input sources the kernel reads only through compares whose NULL result decides as FALSE would: a batch with
-	//! their dictionary results reads no other row of them on its fast path
-	vector<bool> compare_only_sources;
-	//! The kernel runs rows with NULLs on its fast loops, which check each source a leaf reads: a compare_only source's
-	//! match results decide its NULL rows, so it keeps no validity
+	vector<SljitStringMatch> string_matches;
+	//! the input sources the kernel reads only through string matches whose NULL result decides as FALSE would: a batch
+	//! with their dictionary results reads no other row of them on its fast path
+	vector<bool> match_only_sources;
+	//! The kernel runs rows with NULLs on its fast loops, which check each source a leaf reads: a match_only source's
+	//! dictionary results decide its NULL rows, so it keeps no validity
 	bool fast_null_rows = false;
 	//! the input sources the kernel reads only through IS [NOT] NULL, which reads their validity bits on every row:
 	//! their NULLs leave a batch on the loops for rows without NULLs

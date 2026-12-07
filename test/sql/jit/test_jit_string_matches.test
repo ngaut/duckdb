@@ -1,0 +1,134 @@
+# name: test/sql/jit/test_jit_string_matches.test
+# description: String matches - =, <>, IN and NOT IN with and without a NULL item, prefix(), suffix() and substring(s, 1, n) IN - give DuckDB's results on NULL, empty, inline and long strings, over dictionary and flat columns, as values, CASE conditions, aggregate FILTERs and filters; the typed trees evaluate =, <>, prefix() and an OR of them
+# group: [jit]
+
+require jit_sljit
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+# d: a few distinct strings (a dictionary), f: distinct strings of every length (flat), both with NULLs and ''
+statement ok
+CREATE TABLE s AS
+SELECT i AS id, (i % 97)::INTEGER AS k,
+       CASE i % 9
+           WHEN 0 THEN NULL
+           WHEN 1 THEN ''
+           WHEN 2 THEN 'AIR'
+           WHEN 3 THEN 'AIR REG'
+           WHEN 4 THEN 'MAIL'
+           WHEN 5 THEN 'DELIVER IN PERSON'
+           WHEN 6 THEN 'DELIVER IN PERSONS'
+           WHEN 7 THEN 'TRUCK'
+           ELSE 'SHIP'
+       END AS d,
+       CASE WHEN i % 13 = 0 THEN NULL
+            ELSE repeat(chr(65 + (i % 5)::INTEGER), (i % 23)::INTEGER) || (i % 1000)::VARCHAR
+       END AS f
+FROM range(30011) t(i)
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE OR REPLACE TEMP TABLE v_{policy} AS
+SELECT id, d = 'AIR' AS eq, d <> 'MAIL' AS ne, d = '' AS eq_empty, d IN ('AIR', 'MAIL', 'DELIVER IN PERSON') AS in3,
+       d NOT IN ('TRUCK', 'SHIP') AS not_in2, d IN ('AIR', NULL) AS in_null, d NOT IN ('AIR', NULL) AS not_in_null,
+       prefix(d, 'DELIVER') AS pre, prefix(d, '') AS pre_empty, suffix(d, 'REG') AS suf, suffix(d, 'PERSONS') AS suf_long,
+       substring(d, 1, 3) IN ('AIR', 'MAI') AS sub_in, substring(d, 1, 2) = 'TR' AS sub_eq,
+       f = 'AA1' AS f_eq, f IN ('BBBBBBBBBBBBBBBB16', 'CCCC2', 'DDDDDDDDDDDDDDDDDDDD999') AS f_in,
+       prefix(f, 'EEEEEEEEEEEE') AS f_pre, suffix(f, '99') AS f_suf, f NOT IN ('A0', NULL) AS f_not_in_null,
+       CASE WHEN d IN ('AIR', 'AIR REG') THEN k ELSE -k END AS case_in,
+       CASE WHEN prefix(f, 'C') AND k > 10 THEN k * 2 WHEN suffix(f, '7') THEN k END AS case_pre
+FROM s
+
+statement ok
+CREATE OR REPLACE TEMP TABLE a_{policy} AS
+SELECT count(*) AS c, sum(k) FILTER (WHERE d IN ('AIR', 'MAIL')) AS s1, count(*) FILTER (WHERE d <> 'SHIP') AS s2,
+       sum(k) FILTER (WHERE prefix(d, 'DELIVER') OR suffix(f, '5')) AS s3,
+       count(*) FILTER (WHERE d NOT IN ('AIR', NULL)) AS s4, sum(k) FILTER (WHERE substring(f, 1, 2) IN ('BB', 'CC')) AS s5,
+       sum(CASE WHEN d = 'TRUCK' THEN k END) AS s6
+FROM s WHERE k > 3
+
+statement ok
+CREATE OR REPLACE TEMP TABLE w_{policy} AS
+SELECT 'in' AS q, count(*) AS c, sum(k) AS s FROM s WHERE d IN ('AIR', 'MAIL') AND k < 60
+UNION ALL SELECT 'not_in', count(*), sum(k) FROM s WHERE d NOT IN ('AIR', 'MAIL') AND k < 60
+UNION ALL SELECT 'in_null', count(*), sum(k) FROM s WHERE d IN ('AIR', NULL) OR k = 5
+UNION ALL SELECT 'not_in_null', count(*), sum(k) FROM s WHERE NOT (d NOT IN ('AIR', NULL)) OR k = 7
+UNION ALL SELECT 'pre', count(*), sum(k) FROM s WHERE prefix(f, 'DDD') AND k > 20
+UNION ALL SELECT 'suf', count(*), sum(k) FROM s WHERE suffix(d, 'PERSON') OR suffix(f, '00')
+UNION ALL SELECT 'sub', count(*), sum(k) FROM s WHERE substring(d, 1, 4) IN ('MAIL', 'SHIP', 'DELI') AND k % 2 = 0
+UNION ALL SELECT 'ne', count(*), sum(k) FROM s WHERE d <> '' AND f <> 'AA1'
+
+statement ok
+CREATE OR REPLACE TEMP TABLE g_{policy} AS
+SELECT k % 7 AS g, count(*) FILTER (WHERE d IN ('AIR', 'TRUCK', 'SHIP')) AS c, sum(k) FILTER (WHERE prefix(f, 'A')) AS s
+FROM s GROUP BY ALL
+
+endloop
+
+foreach result v a w g
+
+query I
+SELECT count(*) FROM ((SELECT * FROM {result}_off EXCEPT ALL SELECT * FROM {result}_auto)
+                      UNION ALL (SELECT * FROM {result}_auto EXCEPT ALL SELECT * FROM {result}_off))
+----
+0
+
+endloop
+
+endloop
+
+# every outcome appears: TRUE, FALSE and NULL, the latter both from a NULL string and from a NULL list item
+query IIIIII
+SELECT count(*) FILTER (WHERE in_null), count(*) FILTER (WHERE NOT in_null), count(*) FILTER (WHERE in_null IS NULL),
+       count(*) FILTER (WHERE not_in_null IS NULL), count(*) FILTER (WHERE f_not_in_null IS NULL),
+       count(*) FILTER (WHERE suf_long)
+FROM v_auto
+----
+3335	0	26676	26676	30010	3334
+
+# =, <>, prefix() and an OR of equalities run in the typed trees
+statement ok
+SET threads=1
+
+statement ok
+SET jit_policy='auto'
+
+statement ok
+SET jit_dump_ir=true
+
+statement ok
+SET jit_event_log_size=1000
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+CREATE OR REPLACE TEMP TABLE traced AS
+SELECT sum(k) FILTER (WHERE d = 'AIR' OR d = 'MAIL' OR d = 'SHIP') AS a, count(*) FILTER (WHERE prefix(d, 'DEL')) AS b,
+       count(*) FILTER (WHERE d <> 'TRUCK') AS c
+FROM s
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE status = 'compiled'
+  AND ir LIKE '%tree=%node5:BOOLEAN(binary6:BOOLEAN(ref#0:VARCHAR,const:VARCHAR),binary6:BOOLEAN(ref#0:VARCHAR,const:VARCHAR),binary6:BOOLEAN(ref#0:VARCHAR,const:VARCHAR))%'
+  AND ir LIKE '%tree=%string_prefix:BOOLEAN(ref#0:VARCHAR,const:VARCHAR)%'
+  AND ir LIKE '%tree=%binary7:BOOLEAN(ref#0:VARCHAR,const:VARCHAR)%'
+----
+true

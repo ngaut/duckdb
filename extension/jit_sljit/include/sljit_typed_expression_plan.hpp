@@ -94,10 +94,25 @@ bool SljitTypedExpressionTreeIsNarrowSignedReference(const ExecutionExpressionIR
 bool SljitTypedExpressionTreeIsNarrowSourceWideningCast(const ExecutionExpressionIR &node);
 //! Whether some node of the tree is a string: a column or constant the tree compares
 bool SljitTypedExpressionTreeReadsStrings(const ExecutionExpressionIR &node);
-bool TryReadSljitTypedExpressionTreeStringPrefixConstant(const ExecutionExpressionIR &node, idx_t &source_index,
-                                                         string &prefix);
-bool TryReadSljitTypedExpressionTreeStringCompareConstant(const ExecutionExpressionIR &node, idx_t &source_index,
-                                                          string &constant, bool &compare_equal);
+//! How a string match tests a string against its constants, byte by byte
+enum class SljitStringMatchKind : uint8_t { EQUALS, STARTS_WITH, ENDS_WITH };
+//! A string column tested against constants: equal to one (=, <>, IN, NOT IN), starting with one (prefix(), and
+//! substring(s, 1, n) compared with constants of n ASCII bytes), or ending with it (suffix()). A string that matches a
+//! constant is the inverse of `negated`, one that matches none is `negated`, unless the list holds a NULL, which makes
+//! a miss NULL; a NULL string is NULL
+struct SljitStringMatch {
+	SljitStringMatchKind kind = SljitStringMatchKind::EQUALS;
+	idx_t source_index = 0;
+	vector<string> constants;
+	bool negated = false;
+	bool list_has_null = false;
+
+	//! Whether the string matches a constant
+	bool Matches(const string_t &value) const;
+};
+//! The most constants a string match tests, one after another
+static constexpr idx_t SLJIT_STRING_MATCH_MAX_CONSTANTS = 16;
+bool TryReadSljitStringMatch(const ExecutionExpressionIR &node, SljitStringMatch &match);
 //! A comparison of a DOUBLE or FLOAT column with a constant of its type that is no NaN, read as `column op constant`
 struct SljitTypedExpressionTreeFloatCompare {
 	idx_t source_index = 0;

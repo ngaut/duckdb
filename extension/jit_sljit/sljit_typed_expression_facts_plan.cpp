@@ -76,6 +76,12 @@ SljitTypedExpressionTreeFastPathPlan BuildSljitTypedExpressionTreeFastPathPlan(c
 }
 
 void CollectSljitTypedExpressionTreeTrueFacts(const ExecutionExpressionIR &node, vector<idx_t> &known_valid_sources) {
+	SljitStringMatch string_match;
+	if (TryReadSljitStringMatch(node, string_match)) {
+		// a NULL string matches nothing: its match is NULL
+		AddSljitTypedKnownValidSource(known_valid_sources, string_match.source_index);
+		return;
+	}
 	if (node.kind == ExecutionExpressionIRKind::UNARY && node.left &&
 	    node.unary_op == ExecutionExpressionUnaryOp::IS_NOT_NULL &&
 	    node.left->kind == ExecutionExpressionIRKind::REFERENCE) {

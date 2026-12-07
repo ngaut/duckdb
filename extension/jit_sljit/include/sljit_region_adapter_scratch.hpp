@@ -109,7 +109,7 @@ struct SljitAggregatePayloadAdapterScratch {
 	vector<vector<uint8_t>> string_match_storage;
 	vector<const uint8_t *> string_matches;
 	//! per input source of a filtered kernel, whether the batch prepares it as valid
-	vector<bool> string_compared_valid_sources;
+	vector<bool> string_matched_valid_sources;
 };
 
 struct SljitProjectionAdapterScratch {

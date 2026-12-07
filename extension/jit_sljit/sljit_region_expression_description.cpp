@@ -66,6 +66,9 @@ static string DescribeSljitExpressionTreeNode(const ExecutionExpressionIR &node)
 	case ExecutionExpressionIRKind::CASE:
 		result = "case:" + node.return_type.ToString();
 		break;
+	case ExecutionExpressionIRKind::IN_LIST:
+		result = string(node.not_in ? "not_in:" : "in:") + node.return_type.ToString();
+		break;
 	default:
 		result = "node" + std::to_string(static_cast<uint8_t>(node.kind)) + ":" + node.return_type.ToString();
 		break;

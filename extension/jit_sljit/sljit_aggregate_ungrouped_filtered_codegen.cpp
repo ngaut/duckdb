@@ -305,7 +305,7 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 			}
 		}
 		AppendSljitTypedExpressionTreeConstantHoists(expressions, data_hoists, local_size);
-		AppendSljitTypedExpressionTreeStringCompareHoists(expressions, data_hoists, local_size);
+		AppendSljitTypedExpressionTreeStringMatchHoists(expressions, data_hoists, local_size);
 		vector<idx_t> sources;
 		for (auto &expression : expressions) {
 			CollectSljitTypedExpressionTreeReferences(expression.get(), sources);

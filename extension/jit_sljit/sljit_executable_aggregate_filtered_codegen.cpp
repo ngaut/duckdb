@@ -180,17 +180,16 @@ static bool SljitTryBuildUngroupedFilteredAggregateKernel(const SljitExecutableR
 				expressions.push_back(*payload.expression_tree);
 			}
 		}
-		for (auto &compare : CollectSljitTypedExpressionTreeStringCompares(expressions)) {
-			SljitStringCompareMatches matches;
-			TryReadSljitTypedExpressionTreeStringCompareConstant(compare.get(), matches.source, matches.constant,
-			                                                     matches.compare_equal);
-			kernel.source_facts.compares.push_back(std::move(matches));
+		for (auto &node : CollectSljitTypedExpressionTreeStringMatches(expressions)) {
+			SljitStringMatch match;
+			TryReadSljitStringMatch(node.get(), match);
+			kernel.source_facts.string_matches.push_back(std::move(match));
 		}
-		kernel.source_facts.compare_only_sources.assign(combined_sources.size(), false);
+		kernel.source_facts.match_only_sources.assign(combined_sources.size(), false);
 		vector<reference<const ExecutionExpressionIR>> payload_expressions(expressions.begin() + 1, expressions.end());
-		for (auto source_index : CollectSljitTypedExpressionTreeStringCompareOnlySources(
+		for (auto source_index : CollectSljitTypedExpressionTreeStringMatchOnlySources(
 		         *kernel.filter.plan.expression_tree, payload_expressions)) {
-			kernel.source_facts.compare_only_sources[source_index] = true;
+			kernel.source_facts.match_only_sources[source_index] = true;
 		}
 		kernel.source_facts.validity_only_sources =
 		    SljitCollectValidityOnlySources(kernel.filter.plan.expression_tree.get(), codegen_payloads,

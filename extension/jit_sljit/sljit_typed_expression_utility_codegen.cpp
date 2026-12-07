@@ -206,7 +206,7 @@ SljitOperand SljitTypedExpressionTreeConstantOperand(const vector<SljitTypedExpr
                                                      int64_t value) {
 	if (hoists) {
 		for (auto &hoist : *hoists) {
-			if (hoist.source_index == DConstants::INVALID_INDEX && !hoist.string_compare &&
+			if (hoist.source_index == DConstants::INVALID_INDEX && !hoist.string_match &&
 			    hoist.selection_source == DConstants::INVALID_INDEX && hoist.constant == value) {
 				return hoist.location;
 			}
@@ -235,7 +235,7 @@ bool SljitTypedExpressionTreeIsRemainderTest(const ExecutionExpressionIR &node) 
 static void AddSljitTypedExpressionTreeConstantHoist(int64_t value, vector<SljitTypedExpressionTreeLoopHoist> &hoists,
                                                      sljit_sw &local_size) {
 	for (auto &hoist : hoists) {
-		if (hoist.source_index == DConstants::INVALID_INDEX && !hoist.string_compare &&
+		if (hoist.source_index == DConstants::INVALID_INDEX && !hoist.string_match &&
 		    hoist.selection_source == DConstants::INVALID_INDEX && hoist.constant == value) {
 			return;
 		}
@@ -308,48 +308,47 @@ void AppendSljitTypedExpressionTreeConstantHoists(const vector<reference<const E
 	}
 }
 
-static void CollectSljitTypedExpressionTreeStringCompares(const ExecutionExpressionIR &node,
-                                                          vector<reference<const ExecutionExpressionIR>> &result) {
-	idx_t source_index;
-	string constant;
-	bool compare_equal;
-	if (TryReadSljitTypedExpressionTreeStringCompareConstant(node, source_index, constant, compare_equal)) {
+//! A string match whose result a dictionary entry holds: one without a NULL list item, which a miss would make NULL
+static bool SljitTypedExpressionTreeTabulatesStringMatch(const ExecutionExpressionIR &node, SljitStringMatch &match) {
+	return TryReadSljitStringMatch(node, match) && !match.list_has_null;
+}
+
+static void CollectSljitTypedExpressionTreeStringMatches(const ExecutionExpressionIR &node,
+                                                         vector<reference<const ExecutionExpressionIR>> &result) {
+	SljitStringMatch match;
+	if (SljitTypedExpressionTreeTabulatesStringMatch(node, match)) {
 		result.push_back(node);
 		return;
 	}
 	for (auto child : {node.left.get(), node.right.get(), node.else_node.get()}) {
 		if (child) {
-			CollectSljitTypedExpressionTreeStringCompares(*child, result);
+			CollectSljitTypedExpressionTreeStringMatches(*child, result);
 		}
 	}
 	for (auto &child : node.children) {
 		if (child) {
-			CollectSljitTypedExpressionTreeStringCompares(*child, result);
+			CollectSljitTypedExpressionTreeStringMatches(*child, result);
 		}
 	}
 }
 
 vector<reference<const ExecutionExpressionIR>>
-CollectSljitTypedExpressionTreeStringCompares(const vector<reference<const ExecutionExpressionIR>> &expressions) {
+CollectSljitTypedExpressionTreeStringMatches(const vector<reference<const ExecutionExpressionIR>> &expressions) {
 	vector<reference<const ExecutionExpressionIR>> result;
 	for (auto &expression : expressions) {
-		CollectSljitTypedExpressionTreeStringCompares(expression.get(), result);
+		CollectSljitTypedExpressionTreeStringMatches(expression.get(), result);
 	}
 	return result;
 }
 
-//! Splits the sources a node reads into those it reads at a string comparison whose NULL result decides as FALSE
-//! would, and the rest. A filter decides NULL as FALSE, and so does a CASE condition; AND and OR pass that on to their
-//! children.
-static void CollectSljitTypedExpressionTreeStringCompareReads(const ExecutionExpressionIR &node,
-                                                              bool null_decides_false, vector<idx_t> &compared,
-                                                              vector<idx_t> &other) {
-	idx_t source_index;
-	string constant;
-	bool compare_equal;
-	if (null_decides_false &&
-	    TryReadSljitTypedExpressionTreeStringCompareConstant(node, source_index, constant, compare_equal)) {
-		compared.push_back(source_index);
+//! Splits the sources a node reads into those it reads at a string match its dictionary results decide, whose NULL
+//! result decides as FALSE would, and the rest. A filter decides NULL as FALSE, and so does a CASE condition; AND and
+//! OR pass that on to their children.
+static void CollectSljitTypedExpressionTreeStringMatchReads(const ExecutionExpressionIR &node, bool null_decides_false,
+                                                            vector<idx_t> &compared, vector<idx_t> &other) {
+	SljitStringMatch match;
+	if (null_decides_false && SljitTypedExpressionTreeTabulatesStringMatch(node, match)) {
+		compared.push_back(match.source_index);
 		return;
 	}
 	if (node.kind == ExecutionExpressionIRKind::REFERENCE) {
@@ -360,23 +359,24 @@ static void CollectSljitTypedExpressionTreeStringCompareReads(const ExecutionExp
 	for (idx_t child_idx = 0; child_idx < node.children.size(); child_idx++) {
 		// the even children of a CASE are its conditions
 		const bool condition = node.kind == ExecutionExpressionIRKind::CASE && child_idx % 2 == 0;
-		CollectSljitTypedExpressionTreeStringCompareReads(*node.children[child_idx], children_decide_false || condition,
-		                                                  compared, other);
+		CollectSljitTypedExpressionTreeStringMatchReads(*node.children[child_idx], children_decide_false || condition,
+		                                                compared, other);
 	}
 	for (auto child : {node.left.get(), node.right.get(), node.else_node.get()}) {
 		if (child) {
-			CollectSljitTypedExpressionTreeStringCompareReads(*child, false, compared, other);
+			CollectSljitTypedExpressionTreeStringMatchReads(*child, false, compared, other);
 		}
 	}
 }
 
-vector<idx_t> CollectSljitTypedExpressionTreeStringCompareOnlySources(
-    const ExecutionExpressionIR &predicate, const vector<reference<const ExecutionExpressionIR>> &payloads) {
+vector<idx_t>
+CollectSljitTypedExpressionTreeStringMatchOnlySources(const ExecutionExpressionIR &predicate,
+                                                      const vector<reference<const ExecutionExpressionIR>> &payloads) {
 	vector<idx_t> compared;
 	vector<idx_t> other;
-	CollectSljitTypedExpressionTreeStringCompareReads(predicate, true, compared, other);
+	CollectSljitTypedExpressionTreeStringMatchReads(predicate, true, compared, other);
 	for (auto &payload : payloads) {
-		CollectSljitTypedExpressionTreeStringCompareReads(payload.get(), false, compared, other);
+		CollectSljitTypedExpressionTreeStringMatchReads(payload.get(), false, compared, other);
 	}
 	vector<idx_t> result;
 	for (auto source_index : compared) {
@@ -429,14 +429,14 @@ void AppendSljitTypedExpressionTreeSelectionHoists(const vector<idx_t> &sources,
 	}
 }
 
-void AppendSljitTypedExpressionTreeStringCompareHoists(
-    const vector<reference<const ExecutionExpressionIR>> &expressions,
-    vector<SljitTypedExpressionTreeLoopHoist> &hoists, sljit_sw &local_size) {
-	auto compares = CollectSljitTypedExpressionTreeStringCompares(expressions);
+void AppendSljitTypedExpressionTreeStringMatchHoists(const vector<reference<const ExecutionExpressionIR>> &expressions,
+                                                     vector<SljitTypedExpressionTreeLoopHoist> &hoists,
+                                                     sljit_sw &local_size) {
+	auto compares = CollectSljitTypedExpressionTreeStringMatches(expressions);
 	for (idx_t compare_idx = 0; compare_idx < compares.size(); compare_idx++) {
 		SljitTypedExpressionTreeLoopHoist hoist;
-		hoist.string_compare = &compares[compare_idx].get();
-		hoist.string_compare_index = compare_idx;
+		hoist.string_match = &compares[compare_idx].get();
+		hoist.string_match_index = compare_idx;
 		hoist.location = SljitOperand::Stack(local_size);
 		local_size += NumericCast<sljit_sw>(sizeof(sljit_sw));
 		hoists.push_back(hoist);
@@ -444,13 +444,13 @@ void AppendSljitTypedExpressionTreeStringCompareHoists(
 }
 
 const SljitTypedExpressionTreeLoopHoist *
-FindSljitTypedExpressionTreeStringCompareHoist(const vector<SljitTypedExpressionTreeLoopHoist> *hoists,
-                                               const ExecutionExpressionIR &node) {
+FindSljitTypedExpressionTreeStringMatchHoist(const vector<SljitTypedExpressionTreeLoopHoist> *hoists,
+                                             const ExecutionExpressionIR &node) {
 	if (!hoists) {
 		return nullptr;
 	}
 	for (auto &hoist : *hoists) {
-		if (hoist.string_compare == &node) {
+		if (hoist.string_match == &node) {
 			return &hoist;
 		}
 	}
@@ -459,7 +459,7 @@ FindSljitTypedExpressionTreeStringCompareHoist(const vector<SljitTypedExpression
 
 void EmitSljitTypedExpressionTreeConstantHoists(struct sljit_compiler *compiler,
                                                 const vector<SljitTypedExpressionTreeLoopHoist> &hoists) {
-	vector<reference<const SljitTypedExpressionTreeLoopHoist>> string_compares;
+	vector<reference<const SljitTypedExpressionTreeLoopHoist>> string_matches;
 	for (auto &hoist : hoists) {
 		if (hoist.selection_source != DConstants::INVALID_INDEX) {
 			// as EmitLoadSljitExpressionTreeSourceIndex resolves it: the source's own selection, else the common one,
@@ -479,25 +479,25 @@ void EmitSljitTypedExpressionTreeConstantHoists(struct sljit_compiler *compiler,
 			sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_R0, 0);
 			sljit_set_label(no_common_selection, sljit_emit_label(compiler));
 			sljit_emit_op1(compiler, SLJIT_MOV_P, hoist.location.operand, hoist.location.operand_w, SLJIT_R1, 0);
-		} else if (hoist.string_compare) {
-			string_compares.push_back(hoist);
+		} else if (hoist.string_match) {
+			string_matches.push_back(hoist);
 		} else if (hoist.source_index == DConstants::INVALID_INDEX) {
 			sljit_emit_op1(compiler, SLJIT_MOV, hoist.location.operand, hoist.location.operand_w, SLJIT_IMM,
 			               NumericCast<sljit_sw>(hoist.constant));
 		}
 	}
-	if (string_compares.empty()) {
+	if (string_matches.empty()) {
 		return;
 	}
-	// a batch without matches for a comparison (its source is no small dictionary) compares its rows
+	// a batch without results for a match (its source is no small dictionary) matches its rows
 	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
 	               offsetof(SljitNativeVectorInput, string_matches));
-	for (auto &hoist_ref : string_compares) {
+	for (auto &hoist_ref : string_matches) {
 		auto &hoist = hoist_ref.get();
 		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_IMM, 0);
 		auto no_matches = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
 		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_R0),
-		               SljitPointerArrayOffset(hoist.string_compare_index));
+		               SljitPointerArrayOffset(hoist.string_match_index));
 		sljit_set_label(no_matches, sljit_emit_label(compiler));
 		sljit_emit_op1(compiler, SLJIT_MOV_P, hoist.location.operand, hoist.location.operand_w, SLJIT_R1, 0);
 	}

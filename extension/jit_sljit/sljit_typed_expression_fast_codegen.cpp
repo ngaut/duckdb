@@ -274,9 +274,13 @@ static void EmitSljitTypedExpressionTreeFastBinaryOpReg(struct sljit_compiler *c
 	}
 }
 
+static bool SljitTypedExpressionTreeFastIsStringMatch(const ExecutionExpressionIR &node);
+
+//! An operation on two leaves; a string compared with a constant is a string match instead
 static bool SljitTypedExpressionTreeFastIsLeafBinary(const ExecutionExpressionIR &node) {
 	return node.kind == ExecutionExpressionIRKind::BINARY && node.left && node.right &&
-	       SljitTypedExpressionTreeFastIsLeaf(*node.left) && SljitTypedExpressionTreeFastIsLeaf(*node.right);
+	       SljitTypedExpressionTreeFastIsLeaf(*node.left) && SljitTypedExpressionTreeFastIsLeaf(*node.right) &&
+	       !SljitTypedExpressionTreeFastIsStringMatch(node);
 }
 
 static void
@@ -299,11 +303,25 @@ EmitSljitTypedExpressionTreeFastLeafBinaryReg(struct sljit_compiler *compiler, c
 	EmitSljitTypedExpressionTreeFastBinaryOpReg(compiler, node, target, SLJIT_R3, target, overflows, data_hoists);
 }
 
-static bool SljitTypedExpressionTreeFastIsStringCompare(const ExecutionExpressionIR &node) {
-	idx_t source_index;
-	string constant;
-	bool compare_equal;
-	return TryReadSljitTypedExpressionTreeStringCompareConstant(node, source_index, constant, compare_equal);
+static bool SljitTypedExpressionTreeFastIsStringMatch(const ExecutionExpressionIR &node) {
+	SljitStringMatch match;
+	return TryReadSljitStringMatch(node, match);
+}
+
+//! The jumps where a string match at a row whose string is valid is `when`; the other outcome runs on. Its list holds
+//! no NULL
+static vector<sljit_jump *>
+EmitSljitTypedExpressionTreeFastStringMatchJumps(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
+                                                 bool when, SljitTypedExpressionTreeFastIndexMode index_mode,
+                                                 const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists) {
+	vector<sljit_jump *> true_jumps;
+	vector<sljit_jump *> false_jumps;
+	vector<sljit_jump *> null_jumps;
+	EmitSljitTypedExpressionTreeStringMatchJumps(compiler, node, index_mode, data_hoists, true_jumps, false_jumps,
+	                                             null_jumps);
+	D_ASSERT(null_jumps.empty());
+	SetSljitJumpLabels(when ? false_jumps : true_jumps, sljit_emit_label(compiler));
+	return when ? true_jumps : false_jumps;
 }
 
 //! Jumps when a DOUBLE/FLOAT comparison with a constant is `when` at the row. Clobbers R0, R1, FR0 and FR1.
@@ -358,10 +376,6 @@ static void EmitSljitTypedExpressionTreeFastBinaryReg(struct sljit_compiler *com
                                                       vector<SljitArithmeticOverflowSite> &overflows,
                                                       SljitTypedExpressionTreeFastIndexMode index_mode,
                                                       const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists) {
-	if (SljitTypedExpressionTreeFastIsStringCompare(node)) {
-		EmitSljitTypedExpressionTreeFastStringCompareReg(compiler, node, index_mode, data_hoists);
-		return;
-	}
 	SljitTypedExpressionTreeFloatCompare float_compare;
 	if (TryReadSljitTypedExpressionTreeFloatCompareConstant(node, float_compare)) {
 		auto is_true =
@@ -516,7 +530,7 @@ static bool SljitTypedExpressionTreeFastCaseSelects(const ExecutionExpressionIR 
 	SljitTypedExpressionTreeFloatCompare float_compare;
 	return condition.kind == ExecutionExpressionIRKind::BINARY && condition.left && condition.right &&
 	       SljitTypedExpressionTreeComparisonSupported(condition.binary_op) &&
-	       !SljitTypedExpressionTreeFastIsStringCompare(condition) &&
+	       !SljitTypedExpressionTreeFastIsStringMatch(condition) &&
 	       !SljitTypedExpressionTreeFastIsDoubleCompare(condition) &&
 	       !TryReadSljitTypedExpressionTreeFloatCompareConstant(condition, float_compare) &&
 	       SljitTypedExpressionTreeFastIsLeaf(*node.children[1]) && SljitTypedExpressionTreeFastIsLeaf(*node.else_node);
@@ -584,6 +598,10 @@ EmitSljitTypedExpressionTreeFastValueRegInternal(struct sljit_compiler *compiler
                                                  idx_t &spill_index, vector<SljitArithmeticOverflowSite> &overflows,
                                                  SljitTypedExpressionTreeFastIndexMode index_mode,
                                                  const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists) {
+	if (SljitTypedExpressionTreeFastIsStringMatch(node)) {
+		EmitSljitTypedExpressionTreeStringMatchReg(compiler, node, index_mode, data_hoists);
+		return;
+	}
 	switch (node.kind) {
 	case ExecutionExpressionIRKind::CONSTANT:
 	case ExecutionExpressionIRKind::REFERENCE:
@@ -620,8 +638,7 @@ EmitSljitTypedExpressionTreeFastValueRegInternal(struct sljit_compiler *compiler
 			                                                    data_hoists);
 			return;
 		}
-		EmitSljitTypedExpressionTreeFastStringPrefixReg(compiler, node, index_mode, data_hoists);
-		return;
+		throw InternalException("Unsupported SLJIT typed expression-tree fast intrinsic");
 	default:
 		throw InternalException("Unsupported SLJIT typed expression-tree fast node kind");
 	}
@@ -774,8 +791,7 @@ EmitSljitTypedExpressionTreeFastLeafJumps(struct sljit_compiler *compiler, const
 		return {
 		    EmitSljitTypedExpressionTreeFastFloatCompareJump(compiler, float_compare, when, index_mode, data_hoists)};
 	}
-	if (node.kind == ExecutionExpressionIRKind::BINARY && SljitTypedExpressionTreeComparisonSupported(node.binary_op) &&
-	    !SljitTypedExpressionTreeFastIsStringCompare(node)) {
+	if (node.kind == ExecutionExpressionIRKind::BINARY && SljitTypedExpressionTreeComparisonSupported(node.binary_op)) {
 		auto operands = EmitSljitTypedExpressionTreeFastBinaryOperands(compiler, node, spill_index, overflows,
 		                                                               index_mode, data_hoists);
 		if (SljitTypedExpressionTreeFastIsDoubleCompare(node)) {
@@ -795,6 +811,9 @@ static vector<sljit_jump *> EmitSljitTypedExpressionTreeFastJumpsInternal(
     struct sljit_compiler *compiler, const ExecutionExpressionIR &node, bool when, idx_t &spill_index,
     vector<SljitArithmeticOverflowSite> &overflows, SljitTypedExpressionTreeFastIndexMode index_mode,
     const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists) {
+	if (SljitTypedExpressionTreeFastIsStringMatch(node)) {
+		return EmitSljitTypedExpressionTreeFastStringMatchJumps(compiler, node, when, index_mode, data_hoists);
+	}
 	if (node.kind == ExecutionExpressionIRKind::CONJUNCTION && !node.children.empty()) {
 		// the outcome one child decides alone: true for OR, false for AND
 		const bool decisive = node.conjunction_op == ExecutionExpressionConjunctionOp::OR;
@@ -1036,6 +1055,14 @@ EmitSljitTypedExpressionTreeNullableBoolOutcomes(struct sljit_compiler *compiler
 		    compiler, node, !fallthrough, spill_index, overflows, row.index_mode, row.hoists);
 		return result;
 	}
+	if (SljitTypedExpressionTreeFastIsStringMatch(node)) {
+		// one the strict path above leaves: an OR of matches (a conjunction), or a list with a NULL item, whose miss is
+		// NULL
+		EmitSljitTypedExpressionTreeNullableSourceChecks(compiler, node, row, result.null_jumps);
+		EmitSljitTypedExpressionTreeStringMatchJumps(compiler, node, row.index_mode, row.hoists, result.true_jumps,
+		                                             result.false_jumps, result.null_jumps);
+		return result;
+	}
 	switch (node.kind) {
 	case ExecutionExpressionIRKind::CONSTANT:
 		D_ASSERT(node.constant.IsNull());
@@ -1170,7 +1197,8 @@ vector<sljit_jump *> EmitSljitTypedExpressionTreeJumps(struct sljit_compiler *co
 
 bool SljitTypedExpressionTreeFoldsConjunction(const ExecutionExpressionIR &node) {
 	return node.kind == ExecutionExpressionIRKind::CONJUNCTION && node.children.size() > 1 &&
-	       SljitTypedExpressionTreeFastPathSupported(node) && SljitTypedExpressionTreeConjunctionFolds(node);
+	       !SljitTypedExpressionTreeFastIsStringMatch(node) && SljitTypedExpressionTreeFastPathSupported(node) &&
+	       SljitTypedExpressionTreeConjunctionFolds(node);
 }
 
 vector<sljit_jump *> EmitSljitTypedExpressionTreeFoldedJumps(struct sljit_compiler *compiler,
