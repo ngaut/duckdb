@@ -125,13 +125,13 @@ bool TryPlanSljitPredicatePartialSimdRegisters(bool dictionary_residual, SljitPr
 //! block, then words the passes keep across residual rows that may call helpers
 struct SljitPartialSimdStack {
 	explicit SljitPartialSimdStack(sljit_sw base)
-	    : mask(AlignValue<sljit_sw, 16>(base)), next_row(mask + 32), match_end(next_row + 8), flips(match_end + 8),
-	      start(flips + 8), end(start + 8) {
+	    : mask(AlignValue<sljit_sw, 16>(base)), next_row(mask + 32), match_end(next_row + 8), changes(match_end + 8),
+	      start(changes + 8), end(start + 8) {
 	}
 	sljit_sw mask;
 	sljit_sw next_row;
 	sljit_sw match_end;
-	sljit_sw flips;
+	sljit_sw changes;
 	sljit_sw start;
 	sljit_sw end;
 };
@@ -193,9 +193,10 @@ static void EmitSljitPartialSimdResidualPass(struct sljit_compiler *compiler, co
 }
 
 //! The packed prefix and its residual over the rows from S1 on, leaving the matches in the output selection's first
-//! match_count rows. The chunk's first groups are compacted and their residual run while they count how often a group
-//! with a match follows one without or the reverse; then rows whose groups rarely flip are clustered and run the
-//! hybrid loop, whose branches predict well, and others keep compacting and run the residual over the new matches
+//! match_count rows. The chunk's first groups are compacted and their residual run while they count the changes the
+//! rows show (SLJIT_SIMD_COMPACT_CLUSTERED_CHANGES); then rows in runs of uniform groups run the hybrid loop, whose
+//! branches predict them, and others keep compacting and run the residual over the new matches: a mixed group's lanes
+//! pass at random, and so would the hybrid loop's branch on each
 static void EmitSljitPartialSimdPrefix(struct sljit_compiler *compiler, const SljitNativePredicatePartialSimdPlan &plan,
                                        const SljitPredicatePartialSimdRegisters &registers,
                                        const SljitPartialSimdStack &stack, bool dictionary,
@@ -218,10 +219,10 @@ static void EmitSljitPartialSimdPrefix(struct sljit_compiler *compiler, const Sl
 	sljit_emit_op1(compiler, SLJIT_MOV, registers.match_count, 0, SLJIT_IMM, 0);
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), stack.start, SLJIT_IMM, 0);
 	emit_compaction(stack.end);
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), stack.flips, SLJIT_R4, 0);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), stack.changes, SLJIT_R4, 0);
 	emit_residual_pass();
-	auto random_rows = sljit_emit_cmp(compiler, SLJIT_GREATER, SLJIT_MEM1(SLJIT_SP), stack.flips, SLJIT_IMM,
-	                                  SLJIT_SIMD_COMPACT_CLUSTERED_FLIPS);
+	auto random_rows = sljit_emit_cmp(compiler, SLJIT_GREATER, SLJIT_MEM1(SLJIT_SP), stack.changes, SLJIT_IMM,
+	                                  SLJIT_SIMD_COMPACT_CLUSTERED_CHANGES);
 	if (dictionary) {
 		EmitSljitTypedExpressionTreeSimdHybridFilterLoop(compiler, *plan.packed_prefix, plan.simd, stack.mask, [&]() {
 			EmitSljitPartialSimdDictionaryResidualRow(compiler, registers);

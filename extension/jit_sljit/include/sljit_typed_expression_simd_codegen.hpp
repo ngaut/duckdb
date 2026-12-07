@@ -151,18 +151,20 @@ struct SljitSimdCompactTables {
 const SljitSimdCompactTables &GetSljitSimdCompactTables();
 //! The vector registers EmitSljitTypedExpressionTreeSimdCompactLoop needs beyond the predicate's
 static constexpr sljit_s32 SLJIT_SIMD_COMPACT_VECTOR_REGISTERS = 2;
-//! The groups a sampling compaction runs, and the most groups in that sample whose state, holding a match or not,
-//! may differ from the group before while the rows still count as clustered
+//! The groups a sampling compaction runs, and the most changes the rows may show in that sample while they still
+//! count as clustered: a group whose state, holding a match or not, differs from the one before, and a mixed group
+//! (some rows kept, some not). The hybrid loop's branches predict runs of uniform groups only; the end of a run
+//! shows both changes
 static constexpr idx_t SLJIT_SIMD_COMPACT_SAMPLE_GROUPS = 16;
-static constexpr sljit_sw SLJIT_SIMD_COMPACT_CLUSTERED_FLIPS = 1;
+static constexpr sljit_sw SLJIT_SIMD_COMPACT_CLUSTERED_CHANGES = 2;
 // Appends the rows of each packed group the predicate keeps to output_selection at count, advancing count, with no
 // branch that depends on the rows: a table indexed by the group's lane mask gives the passing lanes in order
 // (`tables`, a register or a stack slot, holds GetSljitSimdCompactTables()). At random selectivities the hybrid loop's
 // group classification and per-lane branches mispredict on most groups that hold a match; on clustered rows they
 // predict well and skip empty groups for free. With sample_end_offset >= 0 the loop runs at most
-// SLJIT_SIMD_COMPACT_SAMPLE_GROUPS groups and leaves in R4 how many of them flipped between holding a match and not
-// (the stack word there is scratch). Assumes flat, all-valid rows and an output selection with room for the input's
-// rows; advances S1 past the groups it ran.
+// SLJIT_SIMD_COMPACT_SAMPLE_GROUPS groups and leaves in R4 the changes they showed
+// (SLJIT_SIMD_COMPACT_CLUSTERED_CHANGES; the stack word there is scratch). Assumes flat, all-valid rows and an output
+// selection with room for the input's rows; advances S1 past the groups it ran.
 void EmitSljitTypedExpressionTreeSimdCompactLoop(struct sljit_compiler *compiler,
                                                  const ExecutionExpressionIR &predicate,
                                                  const SljitTypedExpressionTreeSimdPlan &plan,

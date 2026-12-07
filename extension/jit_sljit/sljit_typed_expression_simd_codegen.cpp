@@ -1795,12 +1795,18 @@ void EmitSljitTypedExpressionTreeSimdCompactLoop(struct sljit_compiler *compiler
 	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_S1, 0, SLJIT_S1, 0, SLJIT_IMM, plan.lanes);
 	sljit_jump *sample_done = nullptr;
 	if (sample) {
-		// R4 counts the groups whose state, holding a match or not, differs from the group before (R2)
+		// R4 counts the groups whose state, holding a match or not, differs from the group before (R2), and the mixed
+		// groups: a lane mask above zero and below all lanes, so mask - 1 < all lanes - 1 unsigned
 		sljit_emit_op2u(compiler, SLJIT_SUB | SLJIT_SET_Z, SLJIT_R3, 0, SLJIT_IMM, 0);
 		sljit_emit_op_flags(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_NOT_ZERO);
 		sljit_emit_op2(compiler, SLJIT_XOR, SLJIT_R1, 0, SLJIT_R0, 0, SLJIT_R2, 0);
 		sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R4, 0, SLJIT_R4, 0, SLJIT_R1, 0);
 		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_R0, 0);
+		sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R0, 0, SLJIT_R3, 0, SLJIT_IMM, 1);
+		sljit_emit_op2u(compiler, SLJIT_SUB | SLJIT_SET_LESS, SLJIT_R0, 0, SLJIT_IMM,
+		                NumericCast<sljit_sw>((sljit_sw(1) << plan.lanes) - 2));
+		sljit_emit_op_flags(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_LESS);
+		sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R4, 0, SLJIT_R4, 0, SLJIT_R0, 0);
 		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_SP), sample_end_offset);
 		sample_done = sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_S1, 0, SLJIT_R1, 0);
 	}
