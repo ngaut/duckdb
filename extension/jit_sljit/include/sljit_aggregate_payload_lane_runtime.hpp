@@ -10,6 +10,9 @@
 
 #include "sljit_aggregate_payload_lane_contract.hpp"
 #include "sljit_region_runtime_state.hpp"
+#include "sljit_typed_expression_plan.hpp"
+
+#include "duckdb/common/vector/dictionary_vector.hpp"
 
 namespace duckdb {
 
@@ -169,6 +172,69 @@ static void SljitBindFusedAggregatePayloadSources(SljitNativeVectorInput &native
 static void SljitExecuteNativeAggregatePayloadFunction(SljitNativeAggregateUpdateFunction function,
                                                        SljitNativeVectorInput &native_input) {
 	SljitExecuteNativeFunction(function, native_input);
+}
+
+//! Whether a batch matches a string source once per entry of its dictionary: the source is a dictionary vector whose
+//! dictionary is flat and no larger than the batch
+static bool SljitStringMatchHasDictionary(const Vector &source, idx_t count) {
+	if (source.GetVectorType() != VectorType::DICTIONARY_VECTOR) {
+		return false;
+	}
+	auto dictionary_size = DictionaryVector::DictionarySize(source);
+	return dictionary_size.IsValid() && dictionary_size.GetIndex() <= count &&
+	       DictionaryVector::Child(source).GetVectorType() == VectorType::FLAT_VECTOR;
+}
+
+//! A string match's result for each entry of its source's dictionary in this batch, FALSE for a NULL entry, when the
+//! batch matches that source per entry and its dictionary is the data the kernel indexes; nullptr otherwise. A
+//! storage dictionary keeps its id across batches: the results computed for it are kept for the next batch
+static const uint8_t *SljitStringMatchDictionaryResults(const Vector &source, const_data_ptr_t source_data,
+                                                        const SljitStringMatch &match, idx_t count,
+                                                        SljitStringMatchDictionaryCache &cache) {
+	D_ASSERT(!match.list_has_null);
+	if (!SljitStringMatchHasDictionary(source, count)) {
+		return nullptr;
+	}
+	auto &dictionary = DictionaryVector::Child(source);
+	auto entries = FlatVector::GetData<string_t>(dictionary);
+	if (const_data_ptr_cast(entries) != source_data) {
+		return nullptr;
+	}
+	const auto entry_count = DictionaryVector::DictionarySize(source).GetIndex();
+	const auto &dictionary_id = DictionaryVector::DictionaryId(source);
+	if (!dictionary_id.empty() && cache.match == &match && cache.dictionary_id == dictionary_id &&
+	    cache.results.size() == entry_count) {
+		return cache.results.data();
+	}
+	auto &validity = FlatVector::Validity(dictionary);
+	cache.results.resize(entry_count);
+	for (idx_t entry_idx = 0; entry_idx < entry_count; entry_idx++) {
+		cache.results[entry_idx] = validity.RowIsValid(entry_idx) && match.Matches(entries[entry_idx]) != match.negated;
+	}
+	cache.match = &match;
+	cache.dictionary_id = dictionary_id;
+	return cache.results.data();
+}
+
+//! The batch's results of a kernel's string matches, numbered as the kernel numbers them, kept in caches: nullptr for
+//! a match whose source is no small dictionary in this batch, and nullptr for a kernel without matches
+static const uint8_t *const *SljitBindStringMatchResults(const vector<SljitStringMatch> &matches, DataChunk &input,
+                                                         const vector<idx_t> &source_indices,
+                                                         const const_data_ptr_t *source_data, idx_t count,
+                                                         vector<SljitStringMatchDictionaryCache> &caches,
+                                                         vector<const uint8_t *> &results) {
+	if (matches.empty()) {
+		return nullptr;
+	}
+	caches.resize(matches.size());
+	results.resize(matches.size());
+	for (idx_t match_idx = 0; match_idx < matches.size(); match_idx++) {
+		auto &match = matches[match_idx];
+		results[match_idx] =
+		    SljitStringMatchDictionaryResults(input.data[source_indices[match.source_index]],
+		                                      source_data[match.source_index], match, count, caches[match_idx]);
+	}
+	return results.data();
 }
 
 } // namespace duckdb

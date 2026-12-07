@@ -130,13 +130,15 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativePerfectHashGroupedFusedAgg
     const vector<ExecutionRegionGroupInput> &groups, const vector<SljitNativeRegionExpressionPlan> &group_expressions,
     const ExecutionRegionAggregateContract &contract, const vector<bool> &source_not_null,
     const vector<Value> &source_min_values, const vector<Value> &source_max_values,
-    SljitNativeAggregateUpdateFunction &function, SljitPerfectHashGroupWitness &group_witness, string &error);
+    SljitNativeAggregateUpdateFunction &function, SljitPerfectHashGroupWitness &group_witness,
+    vector<SljitStringMatch> &string_matches, string &error);
 unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredPerfectHashGroupedFusedAggregateUpdate(
     const ExecutionExpressionIR &predicate, const vector<SljitNativeRegionExpressionPlan> &payloads,
     const vector<ExecutionRegionAggregateInput> &aggregates, const vector<ExecutionRegionGroupInput> &groups,
     const vector<SljitNativeRegionExpressionPlan> &group_expressions, const ExecutionRegionAggregateContract &contract,
     const vector<bool> &source_not_null, const vector<Value> &source_min_values, const vector<Value> &source_max_values,
-    SljitNativeAggregateUpdateFunction &function, SljitPerfectHashGroupWitness &group_witness, string &error);
+    SljitNativeAggregateUpdateFunction &function, SljitPerfectHashGroupWitness &group_witness,
+    vector<SljitStringMatch> &string_matches, string &error);
 unique_ptr<ExecutionRegionCodeHandle>
 BuildSljitNativeErrorGuardedReference(idx_t value_size, SljitNativeIntegerCompareOp guard_compare_op,
                                       bool guard_constant_on_left, SljitNativeVectorFunction &function, string &error);

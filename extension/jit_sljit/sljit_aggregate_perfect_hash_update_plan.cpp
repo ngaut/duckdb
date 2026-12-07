@@ -292,7 +292,22 @@ bool TryBuildSljitPerfectHashFusedUpdatePlan(
 	if (result.dedicated_reduction_state_register) {
 		result.saved_register_count = registers.saved_register_count;
 	}
-	PlanSljitPerfectHashLoopRegisters(payloads, SljitPerfectHashRowExpressions(result.group_plans, predicate), result);
+	auto row_expressions = SljitPerfectHashRowExpressions(result.group_plans, predicate);
+	PlanSljitPerfectHashLoopRegisters(payloads, row_expressions, result);
+	// a string match reads its batch's dictionary results from a stack slot past the other locals
+	for (auto &payload : payloads) {
+		if (payload.expression_tree) {
+			row_expressions.push_back(*payload.expression_tree);
+		}
+	}
+	AppendSljitTypedExpressionTreeStringMatchHoists(row_expressions, result.slot_hoists, result.local_size);
+	result.source_data_hoists.insert(result.source_data_hoists.end(), result.slot_hoists.begin(),
+	                                 result.slot_hoists.end());
+	for (auto &node : CollectSljitTypedExpressionTreeStringMatches(row_expressions)) {
+		SljitStringMatch match;
+		TryReadSljitStringMatch(node.get(), match);
+		result.string_matches.push_back(std::move(match));
+	}
 	return true;
 }
 

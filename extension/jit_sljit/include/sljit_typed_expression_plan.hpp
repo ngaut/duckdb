@@ -103,7 +103,9 @@ enum class SljitStringMatchKind : uint8_t { EQUALS, STARTS_WITH, ENDS_WITH };
 struct SljitStringMatch {
 	SljitStringMatchKind kind = SljitStringMatchKind::EQUALS;
 	idx_t source_index = 0;
+	//! the constants that are no NULL; empty after a read of the match's shape alone
 	vector<string> constants;
+	idx_t constant_count = 0;
 	bool negated = false;
 	bool list_has_null = false;
 
@@ -113,6 +115,8 @@ struct SljitStringMatch {
 //! The most constants a string match tests, one after another
 static constexpr idx_t SLJIT_STRING_MATCH_MAX_CONSTANTS = 16;
 bool TryReadSljitStringMatch(const ExecutionExpressionIR &node, SljitStringMatch &match);
+//! Reads a string match without copying its constants
+bool TryReadSljitStringMatchShape(const ExecutionExpressionIR &node, SljitStringMatch &match);
 //! A comparison of a DOUBLE or FLOAT column with a constant of its type that is no NaN, read as `column op constant`
 struct SljitTypedExpressionTreeFloatCompare {
 	idx_t source_index = 0;

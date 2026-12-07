@@ -200,7 +200,7 @@ static bool TryReadSljitStringMatchSubject(const ExecutionExpressionIR &node, Sl
 
 //! Adds a constant the subject is compared with; a NULL one marks the list
 static bool TryAddSljitStringMatchConstant(const ExecutionExpressionIR &node, SljitStringMatch &match,
-                                           idx_t substring_length) {
+                                           idx_t substring_length, bool copy_constants) {
 	if (node.kind != ExecutionExpressionIRKind::CONSTANT || node.return_type.id() != LogicalTypeId::VARCHAR) {
 		return false;
 	}
@@ -208,16 +208,29 @@ static bool TryAddSljitStringMatchConstant(const ExecutionExpressionIR &node, Sl
 		match.list_has_null = true;
 		return true;
 	}
-	auto constant = StringValue::Get(node.constant);
+	auto &constant = StringValue::Get(node.constant);
 	if (match.kind == SljitStringMatchKind::STARTS_WITH &&
 	    (constant.size() != substring_length || !SljitStringMatchIsAscii(constant))) {
 		return false;
 	}
-	match.constants.push_back(std::move(constant));
+	match.constant_count++;
+	if (copy_constants) {
+		match.constants.push_back(constant);
+	}
 	return true;
 }
 
+static bool TryReadSljitStringMatch(const ExecutionExpressionIR &node, SljitStringMatch &match, bool copy_constants);
+
 bool TryReadSljitStringMatch(const ExecutionExpressionIR &node, SljitStringMatch &match) {
+	return TryReadSljitStringMatch(node, match, true);
+}
+
+bool TryReadSljitStringMatchShape(const ExecutionExpressionIR &node, SljitStringMatch &match) {
+	return TryReadSljitStringMatch(node, match, false);
+}
+
+static bool TryReadSljitStringMatch(const ExecutionExpressionIR &node, SljitStringMatch &match, bool copy_constants) {
 	match = SljitStringMatch();
 	if (node.return_type.id() != LogicalTypeId::BOOLEAN) {
 		return false;
@@ -236,7 +249,8 @@ bool TryReadSljitStringMatch(const ExecutionExpressionIR &node, SljitStringMatch
 			return false;
 		}
 		// a comparison with NULL is NULL at every row: a match of no constant whose miss is NULL
-		if (!TryAddSljitStringMatchConstant(subject_left ? *node.right : *node.left, match, substring_length)) {
+		if (!TryAddSljitStringMatchConstant(subject_left ? *node.right : *node.left, match, substring_length,
+		                                    copy_constants)) {
 			return false;
 		}
 		break;
@@ -249,14 +263,15 @@ bool TryReadSljitStringMatch(const ExecutionExpressionIR &node, SljitStringMatch
 		}
 		for (idx_t child_idx = 0; child_idx < node.children.size(); child_idx++) {
 			SljitStringMatch child;
-			if (!TryReadSljitStringMatch(*node.children[child_idx], child) || child.negated ||
+			if (!TryReadSljitStringMatch(*node.children[child_idx], child, copy_constants) || child.negated ||
 			    (child_idx > 0 && (child.kind != match.kind || child.source_index != match.source_index)) ||
-			    match.constants.size() + child.constants.size() > SLJIT_STRING_MATCH_MAX_CONSTANTS) {
+			    match.constant_count + child.constant_count > SLJIT_STRING_MATCH_MAX_CONSTANTS) {
 				return false;
 			}
 			match.kind = child.kind;
 			match.source_index = child.source_index;
 			match.list_has_null = match.list_has_null || child.list_has_null;
+			match.constant_count += child.constant_count;
 			match.constants.insert(match.constants.end(), child.constants.begin(), child.constants.end());
 		}
 		break;
@@ -267,7 +282,7 @@ bool TryReadSljitStringMatch(const ExecutionExpressionIR &node, SljitStringMatch
 		}
 		match.negated = node.not_in;
 		for (idx_t child_idx = 1; child_idx < node.children.size(); child_idx++) {
-			if (!TryAddSljitStringMatchConstant(*node.children[child_idx], match, substring_length)) {
+			if (!TryAddSljitStringMatchConstant(*node.children[child_idx], match, substring_length, copy_constants)) {
 				return false;
 			}
 		}
@@ -278,7 +293,7 @@ bool TryReadSljitStringMatch(const ExecutionExpressionIR &node, SljitStringMatch
 		     node.intrinsic != ExecutionExpressionIntrinsicKind::STRING_SUFFIX) ||
 		    node.children.size() != 2 || node.children[0]->kind != ExecutionExpressionIRKind::REFERENCE ||
 		    node.children[0]->return_type.id() != LogicalTypeId::VARCHAR ||
-		    !TryAddSljitStringMatchConstant(*node.children[1], match, substring_length)) {
+		    !TryAddSljitStringMatchConstant(*node.children[1], match, substring_length, copy_constants)) {
 			return false;
 		}
 		match.kind = node.intrinsic == ExecutionExpressionIntrinsicKind::STRING_PREFIX
@@ -600,7 +615,7 @@ static bool SljitTypedExpressionTreeEvaluatesStringMatch(const ExecutionExpressi
 
 static bool TryReadSljitTypedExpressionTreeStringMatch(const ExecutionExpressionIR &node, bool &supported) {
 	SljitStringMatch match;
-	if (!TryReadSljitStringMatch(node, match)) {
+	if (!TryReadSljitStringMatchShape(node, match)) {
 		return false;
 	}
 	supported = !match.list_has_null && SljitTypedExpressionTreeEvaluatesStringMatch(node);
@@ -841,7 +856,7 @@ bool SljitTypedExpressionTreeFastNullExitSupported(const ExecutionExpressionIR &
 
 bool SljitTypedExpressionTreeIsNullStrict(const ExecutionExpressionIR &node) {
 	SljitStringMatch string_match;
-	if (TryReadSljitStringMatch(node, string_match)) {
+	if (TryReadSljitStringMatchShape(node, string_match)) {
 		return !string_match.list_has_null;
 	}
 	switch (node.kind) {

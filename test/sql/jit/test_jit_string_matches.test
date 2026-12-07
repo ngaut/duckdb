@@ -4,6 +4,9 @@
 
 require jit_sljit
 
+# a stored table: its few distinct strings come back as dictionary vectors, whose matches a batch computes per entry
+load {TEST_DIR}/jit_string_matches.db
+
 statement ok
 SET jit_measure_native_legs=false
 
@@ -32,6 +35,9 @@ SELECT i AS id, (i % 97)::INTEGER AS k,
             ELSE repeat(chr(65 + (i % 5)::INTEGER), (i % 23)::INTEGER) || (i % 1000)::VARCHAR
        END AS f
 FROM range(30011) t(i)
+
+statement ok
+CHECKPOINT
 
 foreach threads 1 4
 
@@ -76,12 +82,20 @@ UNION ALL SELECT 'ne', count(*), sum(k) FROM s WHERE d <> '' AND f <> 'AA1'
 
 statement ok
 CREATE OR REPLACE TEMP TABLE g_{policy} AS
-SELECT k % 7 AS g, count(*) FILTER (WHERE d IN ('AIR', 'TRUCK', 'SHIP')) AS c, sum(k) FILTER (WHERE prefix(f, 'A')) AS s
+SELECT k % 7 AS g, count(*) FILTER (WHERE d IN ('AIR', 'TRUCK', 'SHIP')) AS c, sum(k) FILTER (WHERE prefix(f, 'A')) AS s,
+       count(*) FILTER (WHERE d = 'AIR' OR d = 'MAIL') AS c2, sum(k) FILTER (WHERE d <> 'SHIP') AS s2,
+       sum(CASE WHEN prefix(d, 'DELIVER') THEN k END) AS s3, count(*) FILTER (WHERE d = '') AS c3
 FROM s GROUP BY ALL
+
+statement ok
+CREATE OR REPLACE TEMP TABLE u_{policy} AS
+SELECT count(*) FILTER (WHERE d = 'AIR' OR d = 'MAIL') AS c, sum(k) FILTER (WHERE d <> 'SHIP') AS s,
+       sum(CASE WHEN prefix(d, 'DELIVER') THEN k END) AS s3, count(*) FILTER (WHERE d = '') AS c3
+FROM s WHERE k < 90
 
 endloop
 
-foreach result v a w g
+foreach result v a w g u
 
 query I
 SELECT count(*) FROM ((SELECT * FROM {result}_off EXCEPT ALL SELECT * FROM {result}_auto)

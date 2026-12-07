@@ -191,6 +191,15 @@ void EmitSljitTypedExpressionTreeStringMatchJumps(struct sljit_compiler *compile
                                                   const vector<SljitTypedExpressionTreeLoopHoist> *hoists,
                                                   vector<sljit_jump *> &true_jumps, vector<sljit_jump *> &false_jumps,
                                                   vector<sljit_jump *> &null_jumps);
+//! The jumps where a string match without a NULL list item is `when` at a row whose string is valid, comparing the
+//! row's string (no dictionary results); the other outcome runs on. Clobbers R0-R4
+vector<sljit_jump *>
+EmitSljitTypedExpressionTreeStringMatchRowJumps(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
+                                                bool when, SljitTypedExpressionTreeFastIndexMode index_mode,
+                                                const vector<SljitTypedExpressionTreeLoopHoist> *hoists);
+//! Whether the kernel reads the batch's dictionary results for this string match
+bool SljitTypedExpressionTreeReadsStringMatchResults(const ExecutionExpressionIR &node,
+                                                     const vector<SljitTypedExpressionTreeLoopHoist> *hoists);
 //! R2 = a string match's outcome, 1 or 0, at a row whose string is valid; its list holds no NULL. A dictionary result
 //! the batch computed loads without a jump on it. Clobbers R0-R4
 void EmitSljitTypedExpressionTreeStringMatchReg(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,

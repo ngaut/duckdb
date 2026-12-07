@@ -250,6 +250,11 @@ static void SljitExecuteFusedPerfectHashGroupedPrimitiveAggregatePayloadUpdate(
 	native_input.perfect_hash_tuple_size = layout.tuple_size;
 	native_input.count = count;
 	native_input.has_error = false;
+	if (uses_combined_payload_sources) {
+		native_input.string_matches = SljitBindStringMatchResults(
+		    combined_payload_source_facts.string_matches, input, combined_payload_sources, payload_sources.DataArray(),
+		    count, adapter_scratch.string_match_storage, adapter_scratch.string_matches);
+	}
 	if (group_witness.deferred) {
 		auto &marks = *layout.deferred_group_marks;
 		marks.pending = true;

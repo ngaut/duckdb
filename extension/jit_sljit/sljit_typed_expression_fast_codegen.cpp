@@ -305,23 +305,20 @@ EmitSljitTypedExpressionTreeFastLeafBinaryReg(struct sljit_compiler *compiler, c
 
 static bool SljitTypedExpressionTreeFastIsStringMatch(const ExecutionExpressionIR &node) {
 	SljitStringMatch match;
-	return TryReadSljitStringMatch(node, match);
+	return TryReadSljitStringMatchShape(node, match);
 }
 
 //! The jumps where a string match at a row whose string is valid is `when`; the other outcome runs on. Its list holds
-//! no NULL
+//! no NULL. A match whose dictionary results the kernel reads loads its outcome and branches once on it
 static vector<sljit_jump *>
 EmitSljitTypedExpressionTreeFastStringMatchJumps(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
                                                  bool when, SljitTypedExpressionTreeFastIndexMode index_mode,
                                                  const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists) {
-	vector<sljit_jump *> true_jumps;
-	vector<sljit_jump *> false_jumps;
-	vector<sljit_jump *> null_jumps;
-	EmitSljitTypedExpressionTreeStringMatchJumps(compiler, node, index_mode, data_hoists, true_jumps, false_jumps,
-	                                             null_jumps);
-	D_ASSERT(null_jumps.empty());
-	SetSljitJumpLabels(when ? false_jumps : true_jumps, sljit_emit_label(compiler));
-	return when ? true_jumps : false_jumps;
+	if (SljitTypedExpressionTreeReadsStringMatchResults(node, data_hoists)) {
+		EmitSljitTypedExpressionTreeStringMatchReg(compiler, node, index_mode, data_hoists);
+		return {sljit_emit_cmp(compiler, when ? SLJIT_NOT_EQUAL : SLJIT_EQUAL, SLJIT_R2, 0, SLJIT_IMM, 0)};
+	}
+	return EmitSljitTypedExpressionTreeStringMatchRowJumps(compiler, node, when, index_mode, data_hoists);
 }
 
 //! Jumps when a DOUBLE/FLOAT comparison with a constant is `when` at the row. Clobbers R0, R1, FR0 and FR1.

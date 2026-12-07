@@ -16,9 +16,10 @@ namespace duckdb {
 
 //! How a row reads the expression sources: SELECTED rows hold the source selections in S4, loaded here
 static SljitTreeRowAccess
-EmitSljitPerfectHashTreeRowAccess(struct sljit_compiler *compiler, bool fast_path, bool all_valid,
+EmitSljitPerfectHashTreeRowAccess(const SljitPerfectHashFusedUpdateEmitContext &context, bool fast_path, bool all_valid,
                                   bool no_source_selection,
                                   const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists) {
+	auto compiler = context.compiler;
 	SljitTreeRowAccess row;
 	row.hoists = data_hoists;
 	row.nullable = !(fast_path || all_valid);
@@ -31,8 +32,8 @@ EmitSljitPerfectHashTreeRowAccess(struct sljit_compiler *compiler, bool fast_pat
 		               offsetof(SljitNativeVectorInput, source_sel_array));
 	}
 	if (row.nullable) {
-		// the generic loops read every source through its own selection
-		row.hoists = nullptr;
+		// the generic loops read every source through its own selection, and the hoists in stack slots
+		row.hoists = context.slot_hoists.empty() ? nullptr : &context.slot_hoists;
 	}
 	return row;
 }
@@ -45,8 +46,7 @@ static void EmitSljitPerfectHashExpressionTreeValue(const SljitPerfectHashFusedU
                                                     bool all_valid, bool no_source_selection,
                                                     const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists,
                                                     vector<sljit_jump *> &null_exits) {
-	auto row =
-	    EmitSljitPerfectHashTreeRowAccess(context.compiler, fast_path, all_valid, no_source_selection, data_hoists);
+	auto row = EmitSljitPerfectHashTreeRowAccess(context, fast_path, all_valid, no_source_selection, data_hoists);
 	idx_t spill_index = 0;
 	EmitSljitTypedExpressionTreeValueReg(context.compiler, expression, spill_index, context.overflows, row, null_exits);
 }
@@ -59,8 +59,8 @@ EmitSljitPerfectHashPredicateSkipJumps(const SljitPerfectHashFusedUpdateEmitCont
 		return {};
 	}
 	// the rows the predicate rejects, NULL included, jump past the update
-	auto row = EmitSljitPerfectHashTreeRowAccess(context.compiler, fast_path, all_valid, no_source_selection,
-	                                             predicate_data_hoists);
+	auto row =
+	    EmitSljitPerfectHashTreeRowAccess(context, fast_path, all_valid, no_source_selection, predicate_data_hoists);
 	idx_t spill_index = 0;
 	return EmitSljitTypedExpressionTreeJumps(context.compiler, *context.predicate, false, spill_index,
 	                                         context.overflows, row);

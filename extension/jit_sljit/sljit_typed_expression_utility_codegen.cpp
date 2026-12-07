@@ -310,7 +310,7 @@ void AppendSljitTypedExpressionTreeConstantHoists(const vector<reference<const E
 
 //! A string match whose result a dictionary entry holds: one without a NULL list item, which a miss would make NULL
 static bool SljitTypedExpressionTreeTabulatesStringMatch(const ExecutionExpressionIR &node, SljitStringMatch &match) {
-	return TryReadSljitStringMatch(node, match) && !match.list_has_null;
+	return TryReadSljitStringMatchShape(node, match) && !match.list_has_null;
 }
 
 static void CollectSljitTypedExpressionTreeStringMatches(const ExecutionExpressionIR &node,

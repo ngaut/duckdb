@@ -45,6 +45,8 @@ struct SljitPerfectHashFusedUpdateEmitContext {
 	const SljitPerfectHashTableRegisters &table_registers;
 	//! SljitPerfectHashFusedUpdatePlan::group_key_registers: their data pointers loaded when the kernel enters
 	const vector<SljitPerfectHashGroupKeyRegisters> &group_key_registers;
+	//! SljitPerfectHashFusedUpdatePlan::slot_hoists
+	const vector<SljitTypedExpressionTreeLoopHoist> &slot_hoists;
 };
 
 struct SljitPerfectHashGroupLookupOptions {
@@ -92,8 +94,14 @@ struct SljitPerfectHashFusedUpdatePlan {
 	SljitPerfectHashGroupMarking valid_row_group_marking = SljitPerfectHashGroupMarking::PER_ROW;
 	SljitPerfectHashGroupWitness group_witness;
 	SljitTypedExpressionTreeSimdPlan predicate_simd_plan;
-	//! The sources every loop reads through a register holding the data pointer, loaded when the kernel enters
+	//! The sources every loop reads through a register holding the data pointer, and the stack slots of the string
+	//! matches' dictionary results, loaded when the kernel enters
 	vector<SljitTypedExpressionTreeLoopHoist> source_data_hoists;
+	//! The string matches the kernel reads dictionary results for, numbered as SljitNativeVectorInput::string_matches
+	vector<SljitStringMatch> string_matches;
+	//! The hoists in stack slots, which the generic loops read too: they read every source through its own selection
+	//! instead of a data pointer register
+	vector<SljitTypedExpressionTreeLoopHoist> slot_hoists;
 	idx_t perfect_hash_group_count = 0;
 	sljit_sw local_size = 0;
 	sljit_sw state_pointer_offset = -1;

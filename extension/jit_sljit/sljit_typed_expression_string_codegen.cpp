@@ -77,49 +77,54 @@ static void EmitSljitStringLeadingBytesMismatch(struct sljit_compiler *compiler,
 	                             NumericCast<sljit_sw>(inline_bytes), mismatch);
 }
 
-//! Jumps to matched where the string in R0 (length R2) matches a constant, and runs on where it matches none. Clobbers
-//! R3 and R4
-static void EmitSljitStringMatchConstantJumps(struct sljit_compiler *compiler, const SljitStringMatch &match,
-                                              vector<sljit_jump *> &matched) {
-	for (auto &constant : match.constants) {
+//! Tests the string in R0 (length R2) against the match's constants: a constant before the last that matches jumps
+//! to hit, the last one's mismatch jumps to miss, and its match runs on. Clobbers R3 and R4
+static void EmitSljitStringMatchConstantBranches(struct sljit_compiler *compiler, const SljitStringMatch &match,
+                                                 vector<sljit_jump *> &hit, vector<sljit_jump *> &miss) {
+	D_ASSERT(!match.constants.empty());
+	for (idx_t constant_idx = 0; constant_idx < match.constants.size(); constant_idx++) {
+		auto &constant = match.constants[constant_idx];
+		const bool last = constant_idx + 1 == match.constants.size();
 		const auto length = NumericCast<sljit_sw>(constant.size());
 		vector<sljit_jump *> next;
+		auto &mismatch = last ? miss : next;
 		switch (match.kind) {
 		case SljitStringMatchKind::EQUALS:
-			next.push_back(sljit_emit_cmp(compiler, SLJIT_NOT_EQUAL, SLJIT_R2, 0, SLJIT_IMM, length));
-			EmitSljitStringLeadingBytesMismatch(compiler, constant, next);
+			mismatch.push_back(sljit_emit_cmp(compiler, SLJIT_NOT_EQUAL, SLJIT_R2, 0, SLJIT_IMM, length));
+			EmitSljitStringLeadingBytesMismatch(compiler, constant, mismatch);
 			break;
 		case SljitStringMatchKind::STARTS_WITH:
-			next.push_back(sljit_emit_cmp(compiler, SLJIT_LESS, SLJIT_R2, 0, SLJIT_IMM, length));
-			EmitSljitStringLeadingBytesMismatch(compiler, constant, next);
+			mismatch.push_back(sljit_emit_cmp(compiler, SLJIT_LESS, SLJIT_R2, 0, SLJIT_IMM, length));
+			EmitSljitStringLeadingBytesMismatch(compiler, constant, mismatch);
 			break;
 		case SljitStringMatchKind::ENDS_WITH:
-			next.push_back(sljit_emit_cmp(compiler, SLJIT_LESS, SLJIT_R2, 0, SLJIT_IMM, length));
+			mismatch.push_back(sljit_emit_cmp(compiler, SLJIT_LESS, SLJIT_R2, 0, SLJIT_IMM, length));
 			if (length > 0) {
 				// the last bytes: those before the end of the string
 				EmitLoadSljitStringMatchBytes(compiler);
 				sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R4, 0, SLJIT_R4, 0, SLJIT_R2, 0);
-				EmitSljitStringBytesMismatch(compiler, constant, 0, constant.size(), SLJIT_R4, -length, next);
+				EmitSljitStringBytesMismatch(compiler, constant, 0, constant.size(), SLJIT_R4, -length, mismatch);
 			}
 			break;
 		}
-		matched.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
-		SetSljitJumpLabels(next, sljit_emit_label(compiler));
+		if (!last) {
+			hit.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
+			SetSljitJumpLabels(next, sljit_emit_label(compiler));
+		}
 	}
 }
 
-//! R2 = the batch's result for the row's dictionary entry and the jump taken, where the batch computed the match's
-//! results; nullptr where it did not, and the code that follows compares the row's string
-static sljit_jump *EmitSljitStringMatchDictionaryResult(struct sljit_compiler *compiler,
-                                                        const ExecutionExpressionIR &node,
-                                                        const SljitStringMatch &match,
-                                                        SljitTypedExpressionTreeFastIndexMode index_mode,
-                                                        const vector<SljitTypedExpressionTreeLoopHoist> *hoists,
-                                                        sljit_jump *&compare_rows) {
-	compare_rows = nullptr;
+//! Where the batch computed the match's dictionary results: R2 = the row's entry result, and compare_rows is the jump a
+//! batch without results takes to the code that compares the row's string. False, with no code, for a kernel that
+//! reads no results for the match
+static bool EmitSljitStringMatchDictionaryResult(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
+                                                 const SljitStringMatch &match,
+                                                 SljitTypedExpressionTreeFastIndexMode index_mode,
+                                                 const vector<SljitTypedExpressionTreeLoopHoist> *hoists,
+                                                 sljit_jump *&compare_rows) {
 	auto results = FindSljitTypedExpressionTreeStringMatchHoist(hoists, node);
 	if (!results) {
-		return nullptr;
+		return false;
 	}
 	D_ASSERT(!match.list_has_null);
 	// a dictionary source's row index is its dictionary entry. Loading the index uses R0, so the results pointer is
@@ -128,22 +133,21 @@ static sljit_jump *EmitSljitStringMatchDictionaryResult(struct sljit_compiler *c
 	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, results->location.operand, results->location.operand_w);
 	compare_rows = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
 	sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R2, 0, SLJIT_MEM2(SLJIT_R0, SLJIT_R1), 0);
-	return sljit_emit_jump(compiler, SLJIT_JUMP);
+	return true;
 }
 
-//! The jumps for the outcomes of comparing the row's string with the match's constants
-static void EmitSljitStringMatchRowJumps(struct sljit_compiler *compiler, const SljitStringMatch &match,
-                                         SljitTypedExpressionTreeFastIndexMode index_mode,
-                                         const vector<SljitTypedExpressionTreeLoopHoist> *hoists,
-                                         vector<sljit_jump *> &true_jumps, vector<sljit_jump *> &false_jumps,
-                                         vector<sljit_jump *> &null_jumps) {
+//! Compares the row's string with the match's constants (EmitSljitStringMatchConstantBranches): a row that matches runs
+//! on or jumps to hit, one that matches none jumps to miss. A match of no constant (a comparison with NULL) misses
+static void EmitSljitStringMatchRow(struct sljit_compiler *compiler, const SljitStringMatch &match,
+                                    SljitTypedExpressionTreeFastIndexMode index_mode,
+                                    const vector<SljitTypedExpressionTreeLoopHoist> *hoists, vector<sljit_jump *> &hit,
+                                    vector<sljit_jump *> &miss) {
+	if (match.constants.empty()) {
+		miss.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
+		return;
+	}
 	EmitLoadSljitStringMatchString(compiler, match.source_index, index_mode, hoists);
-	vector<sljit_jump *> matched;
-	EmitSljitStringMatchConstantJumps(compiler, match, matched);
-	auto &missed = match.list_has_null ? null_jumps : match.negated ? true_jumps : false_jumps;
-	missed.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
-	auto &hit = match.negated ? false_jumps : true_jumps;
-	hit.insert(hit.end(), matched.begin(), matched.end());
+	EmitSljitStringMatchConstantBranches(compiler, match, hit, miss);
 }
 
 static SljitStringMatch ReadSljitTypedExpressionTreeStringMatch(const ExecutionExpressionIR &node) {
@@ -154,6 +158,11 @@ static SljitStringMatch ReadSljitTypedExpressionTreeStringMatch(const ExecutionE
 	return match;
 }
 
+bool SljitTypedExpressionTreeReadsStringMatchResults(const ExecutionExpressionIR &node,
+                                                     const vector<SljitTypedExpressionTreeLoopHoist> *hoists) {
+	return FindSljitTypedExpressionTreeStringMatchHoist(hoists, node) != nullptr;
+}
+
 void EmitSljitTypedExpressionTreeStringMatchJumps(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
                                                   SljitTypedExpressionTreeFastIndexMode index_mode,
                                                   const vector<SljitTypedExpressionTreeLoopHoist> *hoists,
@@ -161,14 +170,38 @@ void EmitSljitTypedExpressionTreeStringMatchJumps(struct sljit_compiler *compile
                                                   vector<sljit_jump *> &null_jumps) {
 	const auto match = ReadSljitTypedExpressionTreeStringMatch(node);
 	sljit_jump *compare_rows;
-	if (auto looked_up =
-	        EmitSljitStringMatchDictionaryResult(compiler, node, match, index_mode, hoists, compare_rows)) {
-		sljit_set_label(looked_up, sljit_emit_label(compiler));
+	if (EmitSljitStringMatchDictionaryResult(compiler, node, match, index_mode, hoists, compare_rows)) {
 		true_jumps.push_back(sljit_emit_cmp(compiler, SLJIT_NOT_EQUAL, SLJIT_R2, 0, SLJIT_IMM, 0));
 		false_jumps.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
 		sljit_set_label(compare_rows, sljit_emit_label(compiler));
 	}
-	EmitSljitStringMatchRowJumps(compiler, match, index_mode, hoists, true_jumps, false_jumps, null_jumps);
+	auto &hit_jumps = match.negated ? false_jumps : true_jumps;
+	auto &miss_jumps = match.list_has_null ? null_jumps : match.negated ? true_jumps : false_jumps;
+	vector<sljit_jump *> hit;
+	vector<sljit_jump *> miss;
+	EmitSljitStringMatchRow(compiler, match, index_mode, hoists, hit, miss);
+	hit_jumps.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
+	hit_jumps.insert(hit_jumps.end(), hit.begin(), hit.end());
+	miss_jumps.insert(miss_jumps.end(), miss.begin(), miss.end());
+}
+
+vector<sljit_jump *>
+EmitSljitTypedExpressionTreeStringMatchRowJumps(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
+                                                bool when, SljitTypedExpressionTreeFastIndexMode index_mode,
+                                                const vector<SljitTypedExpressionTreeLoopHoist> *hoists) {
+	const auto match = ReadSljitTypedExpressionTreeStringMatch(node);
+	D_ASSERT(!match.list_has_null);
+	vector<sljit_jump *> hit;
+	vector<sljit_jump *> miss;
+	EmitSljitStringMatchRow(compiler, match, index_mode, hoists, hit, miss);
+	// the outcome a match gives runs on past the code, or jumps where it is `when`
+	if (when != match.negated) {
+		hit.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
+		SetSljitJumpLabels(miss, sljit_emit_label(compiler));
+		return hit;
+	}
+	SetSljitJumpLabels(hit, sljit_emit_label(compiler));
+	return miss;
 }
 
 void EmitSljitTypedExpressionTreeStringMatchReg(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
@@ -177,24 +210,24 @@ void EmitSljitTypedExpressionTreeStringMatchReg(struct sljit_compiler *compiler,
 	const auto match = ReadSljitTypedExpressionTreeStringMatch(node);
 	D_ASSERT(!match.list_has_null);
 	// a looked-up result is the value, without a jump on it
-	sljit_jump *compare_rows;
-	auto looked_up = EmitSljitStringMatchDictionaryResult(compiler, node, match, index_mode, hoists, compare_rows);
-	if (compare_rows) {
+	sljit_jump *compare_rows = nullptr;
+	sljit_jump *looked_up = nullptr;
+	if (EmitSljitStringMatchDictionaryResult(compiler, node, match, index_mode, hoists, compare_rows)) {
+		looked_up = sljit_emit_jump(compiler, SLJIT_JUMP);
 		sljit_set_label(compare_rows, sljit_emit_label(compiler));
 	}
-	vector<sljit_jump *> true_jumps;
-	vector<sljit_jump *> false_jumps;
-	vector<sljit_jump *> null_jumps;
-	EmitSljitStringMatchRowJumps(compiler, match, index_mode, hoists, true_jumps, false_jumps, null_jumps);
-	SetSljitJumpLabels(false_jumps, sljit_emit_label(compiler));
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM, 0);
-	auto done = sljit_emit_jump(compiler, SLJIT_JUMP);
-	SetSljitJumpLabels(true_jumps, sljit_emit_label(compiler));
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM, 1);
-	auto done_label = sljit_emit_label(compiler);
-	sljit_set_label(done, done_label);
+	vector<sljit_jump *> hit;
+	vector<sljit_jump *> miss;
+	EmitSljitStringMatchRow(compiler, match, index_mode, hoists, hit, miss);
+	SetSljitJumpLabels(hit, sljit_emit_label(compiler));
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM, match.negated ? 0 : 1);
+	auto hit_done = sljit_emit_jump(compiler, SLJIT_JUMP);
+	SetSljitJumpLabels(miss, sljit_emit_label(compiler));
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM, match.negated ? 1 : 0);
+	auto done = sljit_emit_label(compiler);
+	sljit_set_label(hit_done, done);
 	if (looked_up) {
-		sljit_set_label(looked_up, done_label);
+		sljit_set_label(looked_up, done);
 	}
 }
 

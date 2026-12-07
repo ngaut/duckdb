@@ -24,6 +24,13 @@ struct SljitPerfectHashDictionaryGroupCache {
 	bool disabled = false;
 };
 
+//! A string match's results for the entries of one storage dictionary, kept for the batches that bring it again
+struct SljitStringMatchDictionaryCache {
+	const SljitStringMatch *match = nullptr;
+	string dictionary_id;
+	vector<uint8_t> results;
+};
+
 struct SljitAggregatePayloadAdapterScratch {
 	void PrepareUngrouped(idx_t payload_count) {
 		payload_sources.Resize(payload_count);
@@ -106,7 +113,7 @@ struct SljitAggregatePayloadAdapterScratch {
 	vector<bool *> aggregate_state_is_sets;
 	vector<idx_t *> aggregate_row_counts;
 	//! per string comparison of a filtered kernel, its dictionary's results and the pointer the kernel reads
-	vector<vector<uint8_t>> string_match_storage;
+	vector<SljitStringMatchDictionaryCache> string_match_storage;
 	vector<const uint8_t *> string_matches;
 	//! per input source of a filtered kernel, whether the batch prepares it as valid
 	vector<bool> string_matched_valid_sources;

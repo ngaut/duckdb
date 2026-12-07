@@ -14,7 +14,8 @@ static unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativePerfectHashGroupedF
     const vector<ExecutionRegionAggregateInput> &aggregates, const vector<ExecutionRegionGroupInput> &groups,
     const vector<SljitNativeRegionExpressionPlan> &group_expressions, const ExecutionRegionAggregateContract &contract,
     const vector<bool> &source_not_null, const vector<Value> &source_min_values, const vector<Value> &source_max_values,
-    SljitNativeAggregateUpdateFunction &function, SljitPerfectHashGroupWitness &group_witness, string &error) {
+    SljitNativeAggregateUpdateFunction &function, SljitPerfectHashGroupWitness &group_witness,
+    vector<SljitStringMatch> &string_matches, string &error) {
 	SljitPerfectHashFusedUpdatePlan update_plan;
 	if (!TryBuildSljitPerfectHashFusedUpdatePlan(predicate, payloads, aggregates, groups, group_expressions, contract,
 	                                             source_not_null, source_min_values, source_max_values, update_plan,
@@ -53,9 +54,12 @@ static unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativePerfectHashGroupedF
 	EmitLoadSljitPerfectHashTableRegisters(compiler, update_plan.table_registers, update_plan.valid_row_group_marking);
 	EmitLoadSljitPerfectHashGroupKeyData(compiler, update_plan.group_key_registers);
 	for (auto &hoist : update_plan.source_data_hoists) {
-		sljit_emit_op1(compiler, SLJIT_MOV_P, hoist.location.operand, 0, SLJIT_MEM1(SLJIT_S5),
-		               SljitPointerArrayOffset(hoist.source_index));
+		if (hoist.source_index != DConstants::INVALID_INDEX) {
+			sljit_emit_op1(compiler, SLJIT_MOV_P, hoist.location.operand, 0, SLJIT_MEM1(SLJIT_S5),
+			               SljitPointerArrayOffset(hoist.source_index));
+		}
 	}
+	EmitSljitTypedExpressionTreeConstantHoists(compiler, update_plan.source_data_hoists);
 	SljitPerfectHashFusedUpdateEmitContext emit_context {
 	    compiler,
 	    predicate,
@@ -80,6 +84,7 @@ static unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativePerfectHashGroupedF
 	    update_plan.row_guard_offset,
 	    update_plan.table_registers,
 	    update_plan.group_key_registers,
+	    update_plan.slot_hoists,
 	};
 	EmitSljitPerfectHashFusedUpdateLoops(emit_context, update_plan);
 	EmitSljitDensePerfectHashAggregateReductionCommit(compiler, dense_reduction_plan, codegen_plan.payload_descriptors,
@@ -104,6 +109,7 @@ static unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativePerfectHashGroupedF
 	sljit_emit_return_void(compiler);
 
 	group_witness = update_plan.group_witness;
+	string_matches = update_plan.string_matches;
 	return FinishSljitCode(compiler, function, error);
 }
 
@@ -112,10 +118,11 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativePerfectHashGroupedFusedAgg
     const vector<ExecutionRegionGroupInput> &groups, const vector<SljitNativeRegionExpressionPlan> &group_expressions,
     const ExecutionRegionAggregateContract &contract, const vector<bool> &source_not_null,
     const vector<Value> &source_min_values, const vector<Value> &source_max_values,
-    SljitNativeAggregateUpdateFunction &function, SljitPerfectHashGroupWitness &group_witness, string &error) {
+    SljitNativeAggregateUpdateFunction &function, SljitPerfectHashGroupWitness &group_witness,
+    vector<SljitStringMatch> &string_matches, string &error) {
 	return BuildSljitNativePerfectHashGroupedFusedAggregateUpdateInternal(
 	    nullptr, payloads, aggregates, groups, group_expressions, contract, source_not_null, source_min_values,
-	    source_max_values, function, group_witness, error);
+	    source_max_values, function, group_witness, string_matches, error);
 }
 
 unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredPerfectHashGroupedFusedAggregateUpdate(
@@ -123,10 +130,11 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredPerfectHashGrouped
     const vector<ExecutionRegionAggregateInput> &aggregates, const vector<ExecutionRegionGroupInput> &groups,
     const vector<SljitNativeRegionExpressionPlan> &group_expressions, const ExecutionRegionAggregateContract &contract,
     const vector<bool> &source_not_null, const vector<Value> &source_min_values, const vector<Value> &source_max_values,
-    SljitNativeAggregateUpdateFunction &function, SljitPerfectHashGroupWitness &group_witness, string &error) {
+    SljitNativeAggregateUpdateFunction &function, SljitPerfectHashGroupWitness &group_witness,
+    vector<SljitStringMatch> &string_matches, string &error) {
 	return BuildSljitNativePerfectHashGroupedFusedAggregateUpdateInternal(
 	    &predicate, payloads, aggregates, groups, group_expressions, contract, source_not_null, source_min_values,
-	    source_max_values, function, group_witness, error);
+	    source_max_values, function, group_witness, string_matches, error);
 }
 
 } // namespace duckdb

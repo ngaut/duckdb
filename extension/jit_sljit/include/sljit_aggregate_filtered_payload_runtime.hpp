@@ -13,39 +13,6 @@
 
 namespace duckdb {
 
-//! Whether a batch matches a string source once per entry of its dictionary: the source is a dictionary vector whose
-//! dictionary is flat and no larger than the batch
-static bool SljitStringMatchHasDictionary(const Vector &source, idx_t count) {
-	if (source.GetVectorType() != VectorType::DICTIONARY_VECTOR) {
-		return false;
-	}
-	auto dictionary_size = DictionaryVector::DictionarySize(source);
-	return dictionary_size.IsValid() && dictionary_size.GetIndex() <= count &&
-	       DictionaryVector::Child(source).GetVectorType() == VectorType::FLAT_VECTOR;
-}
-
-//! A string match's result for each entry of its source's dictionary in this batch, FALSE for a NULL entry, when the
-//! batch matches that source per entry and its dictionary is the data the kernel indexes; nullptr otherwise
-static const uint8_t *SljitStringMatchDictionaryResults(const Vector &source, const_data_ptr_t source_data,
-                                                        const SljitStringMatch &match, idx_t count,
-                                                        vector<uint8_t> &results) {
-	D_ASSERT(!match.list_has_null);
-	if (!SljitStringMatchHasDictionary(source, count)) {
-		return nullptr;
-	}
-	auto &dictionary = DictionaryVector::Child(source);
-	auto entries = FlatVector::GetData<string_t>(dictionary);
-	if (const_data_ptr_cast(entries) != source_data) {
-		return nullptr;
-	}
-	auto &validity = FlatVector::Validity(dictionary);
-	results.resize(DictionaryVector::DictionarySize(source).GetIndex());
-	for (idx_t entry_idx = 0; entry_idx < results.size(); entry_idx++) {
-		results[entry_idx] = validity.RowIsValid(entry_idx) && match.Matches(entries[entry_idx]) != match.negated;
-	}
-	return results.data();
-}
-
 //! Runs an ungrouped kernel over combined input sources (sljit_aggregate_ungrouped_filtered_codegen.cpp), filtered or
 //! over every row, on the rows the selection picks
 static void SljitExecuteUngroupedCombinedSourceAggregateUpdate(
@@ -118,16 +85,14 @@ static void SljitExecuteUngroupedCombinedSourceAggregateUpdate(
 	native_input.expression_tree_logical_no_selection = !payload_sources.HasAnySelection();
 	native_input.expression_tree_logical_all_valid =
 	    native_input.expression_tree_logical_no_selection && native_input.expression_tree_all_valid;
+	native_input.string_matches =
+	    SljitBindStringMatchResults(source_facts.string_matches, input, source_indices, payload_sources.DataArray(),
+	                                count, adapter_scratch.string_match_storage, adapter_scratch.string_matches);
 	if (!source_facts.string_matches.empty()) {
-		auto &storage = adapter_scratch.string_match_storage;
 		auto &results = adapter_scratch.string_matches;
-		storage.resize(source_facts.string_matches.size());
-		results.resize(source_facts.string_matches.size());
 		for (idx_t match_idx = 0; match_idx < results.size(); match_idx++) {
 			auto &match = source_facts.string_matches[match_idx];
 			auto &source = input.data[source_indices[match.source_index]];
-			results[match_idx] = SljitStringMatchDictionaryResults(
-			    source, payload_sources.DataArray()[match.source_index], match, count, storage[match_idx]);
 			if (source_facts.fast_null_rows || match.source_index >= match_only.size() ||
 			    !match_only[match.source_index] || !SljitStringMatchHasDictionary(source, count)) {
 				continue;
@@ -139,7 +104,6 @@ static void SljitExecuteUngroupedCombinedSourceAggregateUpdate(
 			auto &validity = FlatVector::Validity(DictionaryVector::Child(source));
 			payload_sources.SetValidity(match.source_index, validity.CannotHaveNull() ? nullptr : validity.GetData());
 		}
-		native_input.string_matches = results.data();
 	}
 	native_input.aggregate_int64_values = aggregate_int64_values.data();
 	native_input.aggregate_hugeint_values = aggregate_hugeint_values.data();
