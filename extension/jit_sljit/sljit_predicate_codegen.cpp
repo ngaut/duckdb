@@ -204,9 +204,9 @@ static void EmitSljitPartialSimdPrefix(struct sljit_compiler *compiler, const Sl
 	auto emit_compaction = [&](sljit_sw sample_end_offset) {
 		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_PREDICATE_COMPACT_TABLES, 0, SLJIT_IMM,
 		               reinterpret_cast<sljit_sw>(&GetSljitSimdCompactTables()));
-		EmitSljitTypedExpressionTreeSimdCompactLoop(compiler, *plan.packed_prefix, plan.simd, output_selection,
-		                                            registers.match_count, SLJIT_PREDICATE_COMPACT_TABLES,
-		                                            sample_end_offset);
+		EmitSljitTypedExpressionTreeSimdCompactLoop(
+		    compiler, *plan.packed_prefix, plan.simd, output_selection, registers.match_count,
+		    SljitOperand::Register(SLJIT_PREDICATE_COMPACT_TABLES), sample_end_offset);
 	};
 	auto emit_residual_pass = [&]() {
 		if (dictionary) {

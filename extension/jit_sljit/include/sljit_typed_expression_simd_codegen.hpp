@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "sljit_codegen_internal.hpp"
 #include "sljit_native_types.hpp"
 
 #include "duckdb/execution/execution_expression_ir.hpp"
@@ -156,15 +157,16 @@ static constexpr idx_t SLJIT_SIMD_COMPACT_SAMPLE_GROUPS = 16;
 static constexpr sljit_sw SLJIT_SIMD_COMPACT_CLUSTERED_FLIPS = 1;
 // Appends the rows of each packed group the predicate keeps to output_selection at count, advancing count, with no
 // branch that depends on the rows: a table indexed by the group's lane mask gives the passing lanes in order
-// (`tables` holds GetSljitSimdCompactTables()). At random selectivities the hybrid loop's group classification and
-// per-lane branches mispredict on most groups that hold a match; on clustered rows they predict well and skip empty
-// groups for free. With sample_end_offset >= 0 the loop runs at most SLJIT_SIMD_COMPACT_SAMPLE_GROUPS groups and
-// leaves in R4 how many of them flipped between holding a match and not (the stack word there is scratch). Assumes
-// flat, all-valid rows and an output selection with room for the input's rows; advances S1 past the groups it ran.
+// (`tables`, a register or a stack slot, holds GetSljitSimdCompactTables()). At random selectivities the hybrid loop's
+// group classification and per-lane branches mispredict on most groups that hold a match; on clustered rows they
+// predict well and skip empty groups for free. With sample_end_offset >= 0 the loop runs at most
+// SLJIT_SIMD_COMPACT_SAMPLE_GROUPS groups and leaves in R4 how many of them flipped between holding a match and not
+// (the stack word there is scratch). Assumes flat, all-valid rows and an output selection with room for the input's
+// rows; advances S1 past the groups it ran.
 void EmitSljitTypedExpressionTreeSimdCompactLoop(struct sljit_compiler *compiler,
                                                  const ExecutionExpressionIR &predicate,
                                                  const SljitTypedExpressionTreeSimdPlan &plan,
-                                                 sljit_s32 output_selection, sljit_s32 count, sljit_s32 tables,
+                                                 sljit_s32 output_selection, sljit_s32 count, SljitOperand tables,
                                                  sljit_sw sample_end_offset = -1);
 
 // Emits the hybrid packed-mask filter loop: the predicate mask for `lanes` rows is

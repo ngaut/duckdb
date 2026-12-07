@@ -1,0 +1,80 @@
+# name: test/sql/jit/test_jit_fused_packed_prefix.test
+# description: An aggregate's fused filter whose leading conjuncts pack and whose others do not (string matches) selects the packed conjuncts' rows first and runs the others with the updates on those rows, guarded or, for updates that may raise an error (a checked cast), branching: DuckDB's results over dictionary and flat strings, NULLs, INTEGER and BIGINT lanes, partial groups, small batches and several residual conjuncts
+# group: [jit]
+
+require jit_sljit
+
+# a stored table: its strings come back as dictionary vectors
+load {TEST_DIR}/jit_fused_packed_prefix.db
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+CREATE TABLE p AS
+SELECT i::BIGINT AS id, (hash(i) % 100)::INTEGER AS d, (hash(i * 3) % 1000)::BIGINT AS b,
+       CASE hash(i * 5) % 9 WHEN 0 THEN NULL WHEN 1 THEN 'MAIL' WHEN 2 THEN 'SHIP' WHEN 3 THEN 'TRUCK'
+            WHEN 4 THEN 'a dictionary entry longer than twelve bytes' WHEN 5 THEN 'RAIL'
+            WHEN 6 THEN 'AIR' ELSE 'REG AIR' END AS s,
+       CASE WHEN i % 7 = 0 THEN 'x' ELSE 'y' END AS t,
+       CASE WHEN i % 11 = 0 THEN NULL ELSE (hash(i * 13) % 50)::INTEGER END AS nd
+FROM range(100003) t(i)
+
+statement ok
+CHECKPOINT
+
+# flat strings: an in-memory copy, and a short table whose batches hold fewer than four lane groups
+statement ok
+CREATE TEMP TABLE p_flat AS SELECT * FROM p
+
+statement ok
+CREATE TEMP TABLE p_small AS SELECT * FROM p WHERE id < 13
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r_{policy} AS
+SELECT 'eq' AS q, count(*) AS c, sum(id) AS s1, sum(b * 2 + d) AS s2 FROM p WHERE d >= 10 AND d < 30 AND s = 'MAIL'
+UNION ALL SELECT 'ne', count(*), sum(id), sum(b) FROM p WHERE d >= 5 AND d < 95 AND s <> 'RAIL'
+UNION ALL SELECT 'prefix', count(*), sum(id), sum(b) FROM p WHERE d >= 20 AND d <= 60 AND prefix(s, 'REG')
+UNION ALL SELECT 'or', count(*), sum(id), sum(b) FROM p WHERE d < 50 AND d > 3 AND (s = 'AIR' OR s = 'SHIP')
+UNION ALL SELECT 'two', count(*), sum(id), sum(b) FROM p WHERE d >= 10 AND d < 90 AND s <> 'MAIL' AND t = 'x'
+UNION ALL SELECT 'bigint', count(*), sum(id), sum(d) FROM p WHERE b >= 100 AND b < 700 AND s = 'TRUCK'
+UNION ALL SELECT 'nullable', count(*), sum(id), sum(b) FROM p WHERE nd >= 10 AND nd < 40 AND s = 'AIR'
+UNION ALL SELECT 'flat_eq', count(*), sum(id), sum(b) FROM p_flat WHERE d >= 10 AND d < 30 AND s = 'MAIL'
+UNION ALL SELECT 'flat_two', count(*), sum(id), sum(b) FROM p_flat WHERE d >= 10 AND d < 90 AND s <> 'MAIL' AND t = 'x'
+UNION ALL SELECT 'small', count(*), sum(id), sum(b) FROM p_small WHERE d >= 10 AND d < 90 AND s <> 'MAIL'
+UNION ALL SELECT 'none', count(*), sum(id), sum(b) FROM p WHERE d >= 10 AND d < 30 AND s = 'no such string'
+UNION ALL SELECT 'branching', count(*), sum(CASE WHEN b < 100 THEN b::TINYINT ELSE 0 END), sum(b) FROM p
+          WHERE d >= 10 AND d < 30 AND s = 'MAIL'
+UNION ALL SELECT 'branching_two', count(*), sum(CASE WHEN b < 100 THEN b::TINYINT ELSE 0 END), sum(b) FROM p
+          WHERE d >= 10 AND d < 90 AND s <> 'MAIL' AND t = 'x'
+
+endloop
+
+query I
+SELECT count(*) FROM ((SELECT * FROM r_off EXCEPT ALL SELECT * FROM r_auto)
+                      UNION ALL (SELECT * FROM r_auto EXCEPT ALL SELECT * FROM r_off))
+----
+0
+
+query I
+SELECT count(*) FROM r_auto WHERE c > 0
+----
+12
+
+endloop

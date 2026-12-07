@@ -1747,7 +1747,7 @@ const SljitSimdCompactTables &GetSljitSimdCompactTables() {
 void EmitSljitTypedExpressionTreeSimdCompactLoop(struct sljit_compiler *compiler,
                                                  const ExecutionExpressionIR &predicate,
                                                  const SljitTypedExpressionTreeSimdPlan &plan,
-                                                 sljit_s32 output_selection, sljit_s32 count, sljit_s32 tables,
+                                                 sljit_s32 output_selection, sljit_s32 count, SljitOperand tables,
                                                  sljit_sw sample_end_offset) {
 	D_ASSERT(plan.lanes == 2 || plan.lanes == 4);
 	SljitSimdEmitContext ctx;
@@ -1780,7 +1780,7 @@ void EmitSljitTypedExpressionTreeSimdCompactLoop(struct sljit_compiler *compiler
 	// the passing lanes' offsets, packed first, plus the group's first row; the store writes a whole vector, of which
 	// the rows past the passing ones are overwritten by the next group or lie past the count
 	sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R0, 0, SLJIT_R3, 0, SLJIT_IMM, 4);
-	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, SLJIT_R0, 0, tables, 0);
+	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, SLJIT_R0, 0, tables.operand, tables.operand_w);
 	sljit_emit_simd_mov(compiler, row_type, SLJIT_VR(offsets), SLJIT_MEM1(SLJIT_R0),
 	                    NumericCast<sljit_sw>(offsetof(SljitSimdCompactTables, offsets)));
 	sljit_emit_simd_replicate(compiler, row_type, SLJIT_VR(rows), SLJIT_S1, 0);
@@ -1788,7 +1788,7 @@ void EmitSljitTypedExpressionTreeSimdCompactLoop(struct sljit_compiler *compiler
 	                    0);
 	sljit_emit_simd_mov(compiler, store_type | SLJIT_SIMD_STORE, SLJIT_VR(offsets), SLJIT_MEM2(output_selection, count),
 	                    2);
-	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, SLJIT_R3, 0, tables, 0);
+	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, SLJIT_R3, 0, tables.operand, tables.operand_w);
 	sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0),
 	               NumericCast<sljit_sw>(offsetof(SljitSimdCompactTables, counts)));
 	sljit_emit_op2(compiler, SLJIT_ADD, count, 0, count, 0, SLJIT_R0, 0);

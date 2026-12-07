@@ -223,6 +223,32 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 			simd_is_hybrid = true;
 		}
 	}
+	// An AND whose leading children pack while the others do not (a string match, say): a flat batch without NULLs
+	// appends the rows of each lane group the packed children keep to a selection, with no branch that depends on the
+	// rows, and runs the others and the updates on those rows alone (the predicate kernel's packed prefix). Every row
+	// would otherwise run every child
+	unique_ptr<ExecutionExpressionIR> packed_prefix;
+	SljitTypedExpressionTreeSimdPlan prefix_plan;
+	idx_t residual_begin = 0;
+	if (!simd_plan.supported && codegen_plan.fast_path_supported && double_sum_count == 0 &&
+	    predicate.kind == ExecutionExpressionIRKind::CONJUNCTION &&
+	    predicate.conjunction_op == ExecutionExpressionConjunctionOp::AND) {
+		while (residual_begin < predicate.children.size() &&
+		       TryPlanSljitTypedExpressionTreeSimd(*predicate.children[residual_begin]).supported) {
+			residual_begin++;
+		}
+		if (residual_begin > 0 && residual_begin < predicate.children.size()) {
+			packed_prefix = predicate.Copy();
+			packed_prefix->children.resize(residual_begin);
+			if (residual_begin == 1) {
+				packed_prefix = std::move(packed_prefix->children[0]);
+			}
+			prefix_plan = TryPlanSljitTypedExpressionTreeSimd(*packed_prefix);
+			if (!SljitTypedExpressionTreeSimdHybridFilterProfitable(prefix_plan)) {
+				packed_prefix.reset();
+			}
+		}
+	}
 	// The nullable variant runs the same packed loops with a lane-expanded validity
 	// mask ANDead in, skipping every row with a NULL in a masked source. An AND-only
 	// predicate rejects a row with a NULL source, so the skip is exact for the
@@ -255,6 +281,23 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 	}
 	sljit_sw simd_mask_offset = 0;
 	sljit_s32 simd_scratches = 5;
+	sljit_sw prefix_selection_offset = 0;
+	sljit_sw prefix_tables_offset = 0;
+	sljit_sw prefix_tail_offset = 0;
+	sljit_sw prefix_end_offset = 0;
+	sljit_sw prefix_residual_offset = 0;
+	if (packed_prefix) {
+		prefix_selection_offset = (local_size + 15) & ~sljit_sw(15);
+		local_size = prefix_selection_offset + NumericCast<sljit_sw>(STANDARD_VECTOR_SIZE * sizeof(sel_t));
+		prefix_tables_offset = local_size;
+		prefix_tail_offset = prefix_tables_offset + NumericCast<sljit_sw>(sizeof(sljit_sw));
+		prefix_end_offset = prefix_tail_offset + NumericCast<sljit_sw>(sizeof(sljit_sw));
+		prefix_residual_offset = prefix_end_offset + NumericCast<sljit_sw>(sizeof(sljit_sw));
+		local_size = prefix_residual_offset + NumericCast<sljit_sw>(sizeof(sljit_sw));
+		const auto vector_regs = prefix_plan.constant_count + (prefix_plan.needs_all_ones ? 1 : 0) +
+		                         prefix_plan.max_live_temps + SLJIT_SIMD_COMPACT_VECTOR_REGISTERS;
+		simd_scratches = 5 | SLJIT_ENTER_VECTOR(NumericCast<sljit_s32>(vector_regs));
+	}
 	if (simd_plan.supported) {
 		simd_mask_offset = (local_size + 15) & ~sljit_sw(15);
 		local_size = simd_mask_offset + 24;
@@ -803,7 +846,93 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 	loops.prelude_branches = simd_is_hybrid;
 	// A flat batch with NULLs runs the packed loops with a lane-expanded validity mask ANDed into the predicate mask,
 	// and the scalar rows after them skip a row with a NULL in a masked source
+	// The packed prefix over a batch without NULLs whose rows are the prefix sources' rows (no execute selection, the
+	// prefix sources without selections of their own; other sources may have them, as a dictionary does): the full
+	// lane groups' passing rows are appended to the stack selection, then each runs the residual and the updates, and
+	// the rows past the last full group run the whole predicate. S3 and S4 hold the selection's base and count while
+	// it fills, then S4 walks it while S3 holds each row's logical index, its row
+	vector<idx_t> prefix_sources;
+	if (packed_prefix) {
+		CollectSljitTypedExpressionTreeReferences(*packed_prefix, prefix_sources);
+	}
+	auto emit_packed_prefix_shape = [&](SljitRowShape shape, vector<sljit_jump *> &exits) {
+		const auto access = loops.Access(shape);
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_IMM, 0);
+		vector<sljit_jump *> row_by_row;
+		row_by_row.push_back(
+		    sljit_emit_cmp(compiler, SLJIT_LESS, SLJIT_S2, 0, SLJIT_IMM, NumericCast<sljit_sw>(4 * prefix_plan.lanes)));
+		if (shape != SljitRowShape::FLAT_VALID) {
+			sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
+			               offsetof(SljitNativeVectorInput, execute_sel));
+			row_by_row.push_back(sljit_emit_cmp(compiler, SLJIT_NOT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0));
+			auto no_selections = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_S4, 0, SLJIT_IMM, 0);
+			for (auto source_index : prefix_sources) {
+				sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S4),
+				               SljitPointerArrayOffset(source_index));
+				row_by_row.push_back(sljit_emit_cmp(compiler, SLJIT_NOT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0));
+			}
+			sljit_set_label(no_selections, sljit_emit_label(compiler));
+		}
+		sljit_get_local_base(compiler, SLJIT_S3, 0, prefix_selection_offset);
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S4, 0, SLJIT_IMM, 0);
+		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_MEM1(SLJIT_SP), prefix_tables_offset, SLJIT_IMM,
+		               reinterpret_cast<sljit_sw>(&GetSljitSimdCompactTables()));
+		EmitSljitTypedExpressionTreeSimdCompactLoop(compiler, *packed_prefix, prefix_plan, SLJIT_S3, SLJIT_S4,
+		                                            SljitOperand::Stack(prefix_tables_offset));
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), prefix_tail_offset, SLJIT_S1, 0);
+		// the selection's end in R0 and then its slot, S4 its first row
+		sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R0, 0, SLJIT_S4, 0, SLJIT_IMM, 2);
+		sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, SLJIT_S3, 0, SLJIT_R0, 0);
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), prefix_end_offset, SLJIT_R0, 0);
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S4, 0, SLJIT_S3, 0);
+		auto no_rows = sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_S4, 0, SLJIT_R0, 0);
+		auto row_loop = EmitSljitLoopHeadLabel(compiler);
+		sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_S1, 0, SLJIT_MEM1(SLJIT_S4), 0);
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S3, 0, SLJIT_S1, 0);
+		if (loops.emit_guarded_row) {
+			// the residual's outcome, which decides the updates without a branch: a residual that keeps rows at
+			// random would mispredict one
+			for (idx_t child_idx = residual_begin; child_idx < predicate.children.size(); child_idx++) {
+				idx_t spill_index = 0;
+				vector<sljit_jump *> null_exits;
+				EmitSljitTypedExpressionTreeValueReg(compiler, *predicate.children[child_idx], spill_index, overflows,
+				                                     access, null_exits);
+				D_ASSERT(null_exits.empty());
+				if (child_idx > residual_begin) {
+					sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_SP),
+					               prefix_residual_offset);
+				}
+				if (child_idx + 1 < predicate.children.size()) {
+					sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), prefix_residual_offset, SLJIT_R2, 0);
+				}
+			}
+			loops.emit_guarded_row(shape, access);
+		} else {
+			vector<sljit_jump *> rejected;
+			for (idx_t child_idx = residual_begin; child_idx < predicate.children.size(); child_idx++) {
+				idx_t spill_index = 0;
+				auto child_rejected = EmitSljitTypedExpressionTreeJumps(compiler, *predicate.children[child_idx], false,
+				                                                        spill_index, overflows, access);
+				rejected.insert(rejected.end(), child_rejected.begin(), child_rejected.end());
+			}
+			loops.emit_row(shape, access);
+			SetSljitJumpLabels(rejected, sljit_emit_label(compiler));
+		}
+		sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_S4, 0, SLJIT_S4, 0, SLJIT_IMM, sizeof(sel_t));
+		sljit_set_label(sljit_emit_cmp(compiler, SLJIT_LESS, SLJIT_S4, 0, SLJIT_MEM1(SLJIT_SP), prefix_end_offset),
+		                row_loop);
+		sljit_set_label(no_rows, sljit_emit_label(compiler));
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_MEM1(SLJIT_SP), prefix_tail_offset);
+		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_S4, 0, SLJIT_MEM1(SLJIT_S0),
+		               offsetof(SljitNativeVectorInput, source_sel_array));
+		SetSljitJumpLabels(row_by_row, sljit_emit_label(compiler));
+		exits = loops.EmitShapeLoop(shape);
+	};
 	loops.emit_shape = [&](SljitRowShape shape, vector<sljit_jump *> &exits) {
+		if ((shape == SljitRowShape::FLAT_VALID || shape == SljitRowShape::SELECTED_VALID) && packed_prefix) {
+			emit_packed_prefix_shape(shape, exits);
+			return true;
+		}
 		if (shape != SljitRowShape::FLAT_NULLABLE || !simd_nullable_ok) {
 			return false;
 		}
