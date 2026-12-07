@@ -61,6 +61,11 @@ bool SljitFullPipelineRecipeSequenceBuilder::NativeTailInputLayoutMatches(
 			hash_join_selection_view = true;
 			view_types = nullptr;
 			break;
+		case SljitFullPipelinePrimitiveKind::MARK_PROBE_FILTER_BOUNDARY:
+			// the join's columns, the kept rows' marker included
+			hash_join_selection_view = false;
+			view_types = &ops[step.mark_probe_filter_boundary.filter_idx].output_types;
+			break;
 		case SljitFullPipelinePrimitiveKind::PROJECTION_CHAIN: {
 			hash_join_selection_view = false;
 			auto &projection = step.projection_chain;
@@ -136,15 +141,12 @@ bool SljitFullPipelineRecipeSequenceBuilder::TryMakeGeneratedOperatorStep(
 		if (filter_idx < ops.size() && ops[filter_idx].Kind() == SljitNativeRegionOpKind::FILTER &&
 		    ops[op_idx].HashJoinProbe().plan.output_mode == ExecutionHashJoinProbeOutputMode::MARK_PROBE &&
 		    SljitIsMarkProbeMarkerFilter(ops[op_idx], ops[filter_idx])) {
-			const auto projection_idx =
-			    filter_idx + 1 < ops.size() && ops[filter_idx + 1].Kind() == SljitNativeRegionOpKind::PROJECTION
-			        ? filter_idx + 1
-			        : DConstants::INVALID_INDEX;
 			// without a projection to read through the kept rows' selection, the probe hands them over compacted
-			const bool materialize_kept_rows = projection_idx == DConstants::INVALID_INDEX;
+			const bool materialize_kept_rows =
+			    filter_idx + 1 >= ops.size() || ops[filter_idx + 1].Kind() != SljitNativeRegionOpKind::PROJECTION;
 			SljitMarkProbeFilterBoundaryPrimitive boundary;
-			if (SljitTryBindMarkProbeFilterBoundaryPrimitive(ops, op_idx, filter_idx, true, projection_idx,
-			                                                 materialize_kept_rows, boundary)) {
+			if (SljitTryBindMarkProbeFilterBoundaryPrimitive(ops, op_idx, filter_idx, materialize_kept_rows,
+			                                                 boundary)) {
 				step = SljitFullPipelinePrimitiveStep::MarkProbeFilterBoundary(boundary);
 				next_op_idx = filter_idx + 1;
 				return true;
@@ -475,13 +477,9 @@ bool SljitFullPipelineRecipeSequenceBuilder::TryMakeNativeTailRecipe(SljitFullPi
 		}
 		if (step.kind == SljitFullPipelinePrimitiveKind::MARK_PROBE_FILTER_BOUNDARY) {
 			auto &boundary = step.mark_probe_filter_boundary;
-			const auto projection_idx = boundary.filter_idx + 1 < ops.size() && ops[boundary.filter_idx + 1].Kind() ==
-			                                                                        SljitNativeRegionOpKind::PROJECTION
-			                                ? boundary.filter_idx + 1
-			                                : DConstants::INVALID_INDEX;
 			SljitMarkProbeFilterBoundaryPrimitive compacted;
 			if (SljitTryBindMarkProbeFilterBoundaryPrimitive(ops, boundary.hash_join_idx, boundary.filter_idx, true,
-			                                                 projection_idx, true, compacted)) {
+			                                                 compacted)) {
 				boundary = std::move(compacted);
 			}
 		}
@@ -519,16 +517,9 @@ bool SljitFullPipelineRecipeSequenceBuilder::TryMakeHashJoinProbeSelectionStep(
 }
 
 bool SljitTryBindMarkProbeFilterBoundaryPrimitive(const vector<SljitExecutableRegionOp> &ops, idx_t hash_join_idx,
-                                                  idx_t filter_idx, bool apply_filter_selection,
-                                                  idx_t downstream_projection_idx, bool materialize_filter_selection,
+                                                  idx_t filter_idx, bool materialize_kept_rows,
                                                   SljitMarkProbeFilterBoundaryPrimitive &primitive) {
-	if (!SljitCanBindMarkProbeFilterBoundaryPrimitive(ops, hash_join_idx, filter_idx) ||
-	    (materialize_filter_selection && !apply_filter_selection)) {
-		return false;
-	}
-	const bool has_projection = downstream_projection_idx != DConstants::INVALID_INDEX;
-	if (has_projection && (downstream_projection_idx >= ops.size() ||
-	                       ops[downstream_projection_idx].Kind() != SljitNativeRegionOpKind::PROJECTION)) {
+	if (!SljitCanBindMarkProbeFilterBoundaryPrimitive(ops, hash_join_idx, filter_idx)) {
 		return false;
 	}
 	const auto &join = ops[hash_join_idx];
@@ -537,47 +528,24 @@ bool SljitTryBindMarkProbeFilterBoundaryPrimitive(const vector<SljitExecutableRe
 	if (join.output_types.size() != lhs_columns.size() + 1 || !SljitIsBooleanType(join.output_types.back())) {
 		return false;
 	}
-	SljitMarkProbeFilterBoundaryPrimitive candidate;
-	candidate.hash_join_idx = hash_join_idx;
-	candidate.filter_idx = filter_idx;
-	candidate.apply_filter_selection = apply_filter_selection;
-	candidate.filter_mode = SljitMarkProbeMarkerFilterMode(join, ops[filter_idx]);
-	if (apply_filter_selection && candidate.filter_mode == SljitMarkProbeFilterMode::NONE) {
-		return false;
-	}
-	if (has_projection) {
-		const bool reads_marker = SljitProjectionReferencesInputColumn(
-		    ops[downstream_projection_idx], join.output_types.size(), join.output_types.size() - 1);
-		if (apply_filter_selection && !materialize_filter_selection && !reads_marker) {
-			candidate.marker_mode = SljitMarkProbeFilterBoundaryMarkerMode::OMIT_MARKER;
-		} else if (candidate.filter_mode == SljitMarkProbeFilterMode::MATCHES || !reads_marker) {
-			candidate.marker_mode = SljitMarkProbeFilterBoundaryMarkerMode::REFERENCE_TRUE;
-		}
-	} else if (materialize_filter_selection) {
-		candidate.marker_mode = candidate.filter_mode == SljitMarkProbeFilterMode::MATCHES
-		                            ? SljitMarkProbeFilterBoundaryMarkerMode::REFERENCE_TRUE
-		                            : SljitMarkProbeFilterBoundaryMarkerMode::REFERENCE_FALSE;
-	}
-	const bool omit_marker = candidate.marker_mode == SljitMarkProbeFilterBoundaryMarkerMode::OMIT_MARKER;
-	if ((omit_marker || materialize_filter_selection) && candidate.filter_mode != SljitMarkProbeFilterMode::NONE &&
-	    !join.HashJoinProbe().plan.perfect_hash_probe && !join.HashJoinProbe().plan.residual_predicate) {
-		candidate.strategy = materialize_filter_selection ? SljitMarkProbeFilterBoundaryStrategy::FILTERED_MATERIALIZED
-		                                                  : SljitMarkProbeFilterBoundaryStrategy::FILTERED_SELECTION;
-	}
-	vector<SljitBatchLayoutColumn> columns;
-	const auto column_count = join.output_types.size() - (omit_marker ? 1 : 0);
-	columns.reserve(column_count);
 	for (idx_t column_idx = 0; column_idx < lhs_columns.size(); column_idx++) {
 		const auto input_idx = lhs_columns[column_idx];
 		if (input_idx >= input_types.size() || input_types[input_idx] != join.output_types[column_idx]) {
 			return false;
 		}
-		columns.push_back({input_idx, input_types[input_idx], join.output_types[column_idx]});
 	}
-	if (!omit_marker) {
-		columns.push_back({DConstants::INVALID_INDEX, LogicalType(), LogicalType::BOOLEAN});
+	SljitMarkProbeFilterBoundaryPrimitive candidate;
+	candidate.hash_join_idx = hash_join_idx;
+	candidate.filter_idx = filter_idx;
+	candidate.filter_mode = SljitMarkProbeMarkerFilterMode(join, ops[filter_idx]);
+	if (candidate.filter_mode == SljitMarkProbeFilterMode::NONE) {
+		return false;
 	}
-	candidate.output_layout = make_shared_ptr<SljitBatchLayout>(hash_join_idx, input_types, std::move(columns));
+	// the probe keeps the marked rows in its own pass, which a perfect-hash or residual probe does not
+	if (!join.HashJoinProbe().plan.perfect_hash_probe && !join.HashJoinProbe().plan.residual_predicate) {
+		candidate.strategy = materialize_kept_rows ? SljitMarkProbeFilterBoundaryStrategy::FILTERED_MATERIALIZED
+		                                           : SljitMarkProbeFilterBoundaryStrategy::FILTERED_SELECTION;
+	}
 	primitive = std::move(candidate);
 	return true;
 }

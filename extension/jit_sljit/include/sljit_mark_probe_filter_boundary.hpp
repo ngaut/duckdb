@@ -158,22 +158,13 @@ static const char *SljitMarkProbeFilterSelectionPath(SljitMarkProbeFilterMode mo
 	}
 }
 
-static bool SljitMarkProbeFilterBoundaryOmitsMarker(SljitMarkProbeFilterBoundaryMarkerMode marker_mode) {
-	return marker_mode == SljitMarkProbeFilterBoundaryMarkerMode::OMIT_MARKER;
-}
-
 static bool SljitCanBindMarkProbeFilterBoundary(const ExecutionHashJoinProbeBinding &binding,
-                                                const SljitMarkProbeFilterBoundary &boundary,
-                                                SljitMarkProbeFilterBoundaryMarkerMode marker_mode) {
-	const auto expected_column_count =
-	    binding.lhs_output_column_indices.size() + (SljitMarkProbeFilterBoundaryOmitsMarker(marker_mode) ? 0 : 1);
-	if (!binding.ready || binding.output_mode != ExecutionHashJoinProbeOutputMode::MARK_PROBE ||
-	    binding.correlated_mark_counts_required || !boundary.input.HasChunk() || boundary.input.selection ||
-	    !boundary.output || boundary.count > boundary.input.count || boundary.count > boundary.input.Chunk().size() ||
-	    boundary.output->ColumnCount() != expected_column_count) {
-		return false;
-	}
-	return true;
+                                                const SljitMarkProbeFilterBoundary &boundary) {
+	return binding.ready && binding.output_mode == ExecutionHashJoinProbeOutputMode::MARK_PROBE &&
+	       !binding.correlated_mark_counts_required && boundary.input.HasChunk() && !boundary.input.selection &&
+	       boundary.output && boundary.count <= boundary.input.count &&
+	       boundary.count <= boundary.input.Chunk().size() &&
+	       boundary.output->ColumnCount() == binding.lhs_output_column_indices.size() + 1;
 }
 
 static bool SljitTryReferenceMarkProbeBoundaryLHS(const ExecutionHashJoinProbeBinding &binding, DataChunk &input,
@@ -189,8 +180,14 @@ static bool SljitTryReferenceMarkProbeBoundaryLHS(const ExecutionHashJoinProbeBi
 	return true;
 }
 
-static bool SljitMarkProbeBoundaryMarkerIsBoolean(DataChunk &output) {
-	return output.data.back().GetType().id() == LogicalTypeId::BOOLEAN;
+//! The marker of the rows the filter keeps: TRUE for matches, FALSE for non-matches (a NULL marker keeps no row)
+static bool SljitReferenceMarkProbeBoundaryMarker(DataChunk &output, idx_t count, SljitMarkProbeFilterMode mode) {
+	auto &mark_vector = output.data.back();
+	if (mark_vector.GetType().id() != LogicalTypeId::BOOLEAN) {
+		return false;
+	}
+	mark_vector.Reference(Value::BOOLEAN(mode == SljitMarkProbeFilterMode::MATCHES), count_t(count));
+	return true;
 }
 
 static void SljitFinishMarkProbeFilterBoundaryOutput(DataChunk &output, idx_t count,
@@ -199,103 +196,16 @@ static void SljitFinishMarkProbeFilterBoundaryOutput(DataChunk &output, idx_t co
 	result.output = SljitRuntimeBatchViewFromChunk(output, nullptr, count);
 }
 
-static void SljitBuildReferencedTrueMarkProbeBoundaryMarker(DataChunk &output, idx_t count) {
-	auto &mark_vector = output.data.back();
-	mark_vector.Reference(Value::BOOLEAN(true), count_t(count));
-}
-
-static void SljitBuildReferencedFalseMarkProbeBoundaryMarker(DataChunk &output, idx_t count) {
-	auto &mark_vector = output.data.back();
-	mark_vector.Reference(Value::BOOLEAN(false), count_t(count));
-}
-
-static bool SljitBuildMaterializedMarkProbeBoundaryMarker(const ExecutionHashJoinProbeBinding &binding,
-                                                          SljitMarkProbeFilterBoundary &boundary, DataChunk &input,
-                                                          DataChunk &output) {
-	if (!boundary.mark_flags || !binding.hash_table) {
-		return false;
-	}
-	auto &mark_vector = output.data.back();
-	mark_vector.SetVectorType(VectorType::FLAT_VECTOR);
-	FlatVector::SetSize(mark_vector, count_t(boundary.count));
-	auto bool_result = FlatVector::GetDataMutable<bool>(mark_vector);
-	auto &mask = FlatVector::ValidityMutable(mark_vector);
-	mask.SetAllValid(boundary.count);
-	for (idx_t row_idx = 0; row_idx < boundary.count; row_idx++) {
-		bool_result[row_idx] = boundary.mark_flags->get_index(row_idx) != 0;
-	}
-
-	for (idx_t key_idx = 0; key_idx < binding.probe_key_input_indices.size(); key_idx++) {
-		if (key_idx >= binding.condition_null_values_are_equal.size()) {
-			return false;
-		}
-		if (binding.condition_null_values_are_equal[key_idx]) {
-			continue;
-		}
-		auto input_col = binding.probe_key_input_indices[key_idx];
-		if (input_col >= input.ColumnCount()) {
-			throw InternalException("SLJIT MARK probe key column index out of range");
-		}
-		UnifiedVectorFormat key_data;
-		input.data[input_col].ToUnifiedFormat(key_data);
-		if (!key_data.validity.CanHaveNull()) {
-			continue;
-		}
-		for (idx_t row_idx = 0; row_idx < boundary.count; row_idx++) {
-			auto key_row = key_data.sel->get_index(row_idx);
-			if (!key_data.validity.RowIsValidUnsafe(key_row)) {
-				mask.SetInvalid(row_idx);
-			}
-		}
-	}
-	if (binding.build_side_has_filtered_null) {
-		for (idx_t row_idx = 0; row_idx < boundary.count; row_idx++) {
-			if (!bool_result[row_idx]) {
-				mask.SetInvalid(row_idx);
-			}
-		}
-	}
-	return true;
-}
-
 static bool SljitTryBuildMarkProbeFilterBoundary(const ExecutionHashJoinProbeBinding &binding,
-                                                 SljitMarkProbeFilterBoundary &boundary,
-                                                 SljitMarkProbeFilterBoundaryMarkerMode marker_mode,
+                                                 SljitMarkProbeFilterBoundary &boundary, SljitMarkProbeFilterMode mode,
                                                  SljitMarkProbeFilterBoundaryResult &result) {
-	if (!SljitCanBindMarkProbeFilterBoundary(binding, boundary, marker_mode)) {
+	if (!SljitCanBindMarkProbeFilterBoundary(binding, boundary)) {
 		return false;
 	}
-
-	auto &input = boundary.input.Chunk();
 	auto &output = *boundary.output;
-	if (!SljitTryReferenceMarkProbeBoundaryLHS(binding, input, output)) {
+	if (!SljitTryReferenceMarkProbeBoundaryLHS(binding, boundary.input.Chunk(), output) ||
+	    !SljitReferenceMarkProbeBoundaryMarker(output, boundary.count, mode)) {
 		return false;
-	}
-	switch (marker_mode) {
-	case SljitMarkProbeFilterBoundaryMarkerMode::OMIT_MARKER:
-		break;
-	case SljitMarkProbeFilterBoundaryMarkerMode::REFERENCE_TRUE:
-		if (!SljitMarkProbeBoundaryMarkerIsBoolean(output)) {
-			return false;
-		}
-		SljitBuildReferencedTrueMarkProbeBoundaryMarker(output, boundary.count);
-		break;
-	case SljitMarkProbeFilterBoundaryMarkerMode::REFERENCE_FALSE:
-		if (!SljitMarkProbeBoundaryMarkerIsBoolean(output)) {
-			return false;
-		}
-		SljitBuildReferencedFalseMarkProbeBoundaryMarker(output, boundary.count);
-		break;
-	case SljitMarkProbeFilterBoundaryMarkerMode::MATERIALIZE_FLAGS:
-		if (!SljitMarkProbeBoundaryMarkerIsBoolean(output)) {
-			return false;
-		}
-		if (!SljitBuildMaterializedMarkProbeBoundaryMarker(binding, boundary, input, output)) {
-			return false;
-		}
-		break;
-	default:
-		throw InternalException("Unsupported SLJIT MARK probe filter boundary marker mode");
 	}
 	SljitFinishMarkProbeFilterBoundaryOutput(output, boundary.count, result);
 	return true;
@@ -304,12 +214,11 @@ static bool SljitTryBuildMarkProbeFilterBoundary(const ExecutionHashJoinProbeBin
 static bool SljitTryBuildSelectedMarkProbeFilterBoundary(const ExecutionHashJoinProbeBinding &binding,
                                                          SljitMarkProbeFilterBoundary &boundary,
                                                          const SelectionVector &selection, idx_t selected_count,
-                                                         SljitMarkProbeFilterBoundaryMarkerMode marker_mode,
+                                                         SljitMarkProbeFilterMode mode,
                                                          SljitMarkProbeFilterBoundaryResult &result) {
-	if (!SljitCanBindMarkProbeFilterBoundary(binding, boundary, marker_mode)) {
+	if (!SljitCanBindMarkProbeFilterBoundary(binding, boundary)) {
 		return false;
 	}
-
 	auto &input = boundary.input.Chunk();
 	auto &output = *boundary.output;
 	output.Reset();
@@ -320,22 +229,7 @@ static bool SljitTryBuildSelectedMarkProbeFilterBoundary(const ExecutionHashJoin
 		}
 		output.data[col_idx].Slice(input.data[input_col], selection, selected_count);
 	}
-	switch (marker_mode) {
-	case SljitMarkProbeFilterBoundaryMarkerMode::OMIT_MARKER:
-		break;
-	case SljitMarkProbeFilterBoundaryMarkerMode::REFERENCE_TRUE:
-		if (!SljitMarkProbeBoundaryMarkerIsBoolean(output)) {
-			return false;
-		}
-		SljitBuildReferencedTrueMarkProbeBoundaryMarker(output, selected_count);
-		break;
-	case SljitMarkProbeFilterBoundaryMarkerMode::REFERENCE_FALSE:
-		if (!SljitMarkProbeBoundaryMarkerIsBoolean(output)) {
-			return false;
-		}
-		SljitBuildReferencedFalseMarkProbeBoundaryMarker(output, selected_count);
-		break;
-	default:
+	if (!SljitReferenceMarkProbeBoundaryMarker(output, selected_count, mode)) {
 		return false;
 	}
 	SljitFinishMarkProbeFilterBoundaryOutput(output, selected_count, result);
@@ -345,7 +239,7 @@ static bool SljitTryBuildSelectedMarkProbeFilterBoundary(const ExecutionHashJoin
 template <class SCRATCH>
 static bool SljitTryBuildMarkProbeFilterBoundaryFromInput(SCRATCH &scratch, idx_t hash_join_idx, DataChunk &input,
                                                           DataChunk &join_output, idx_t mark_count,
-                                                          SljitMarkProbeFilterBoundaryMarkerMode marker_mode,
+                                                          SljitMarkProbeFilterMode mode,
                                                           SljitBuiltMarkProbeFilterBoundary &built_boundary) {
 	built_boundary = SljitBuiltMarkProbeFilterBoundary();
 	auto input_view = SljitRuntimeBatchViewFromChunk(input, nullptr, mark_count);
@@ -355,7 +249,7 @@ static bool SljitTryBuildMarkProbeFilterBoundaryFromInput(SCRATCH &scratch, idx_
 		return false;
 	}
 	return SljitTryBuildMarkProbeFilterBoundary(scratch.OperatorBinding(hash_join_idx).hash_join_probe,
-	                                            built_boundary.boundary, marker_mode, built_boundary.result);
+	                                            built_boundary.boundary, mode, built_boundary.result);
 }
 
 template <class SCRATCH>

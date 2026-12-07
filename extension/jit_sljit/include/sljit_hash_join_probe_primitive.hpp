@@ -35,14 +35,13 @@ struct SljitHashJoinBuildSinkPrimitive {
 	}
 };
 
+//! A MARK probe and the filter on its marker in one step: the rows the filter keeps leave with the join's columns, and
+//! their marker is the value the filter keeps (TRUE for matches, FALSE for non-matches)
 struct SljitMarkProbeFilterBoundaryPrimitive {
 	idx_t hash_join_idx = DConstants::INVALID_INDEX;
 	idx_t filter_idx = DConstants::INVALID_INDEX;
-	bool apply_filter_selection = false;
 	SljitMarkProbeFilterMode filter_mode = SljitMarkProbeFilterMode::NONE;
-	SljitMarkProbeFilterBoundaryMarkerMode marker_mode = SljitMarkProbeFilterBoundaryMarkerMode::MATERIALIZE_FLAGS;
 	SljitMarkProbeFilterBoundaryStrategy strategy = SljitMarkProbeFilterBoundaryStrategy::MATERIALIZE;
-	shared_ptr<const SljitBatchLayout> output_layout;
 };
 
 static bool SljitCanBindHashJoinProbeMaterializePrimitive(const vector<SljitExecutableRegionOp> &ops,
@@ -118,8 +117,7 @@ static bool SljitCanBindMarkProbeFilterBoundaryPrimitive(const vector<SljitExecu
 }
 
 bool SljitTryBindMarkProbeFilterBoundaryPrimitive(const vector<SljitExecutableRegionOp> &ops, idx_t hash_join_idx,
-                                                  idx_t filter_idx, bool apply_filter_selection,
-                                                  idx_t downstream_projection_idx, bool materialize_filter_selection,
+                                                  idx_t filter_idx, bool materialize_kept_rows,
                                                   SljitMarkProbeFilterBoundaryPrimitive &primitive);
 
 } // namespace duckdb

@@ -429,8 +429,8 @@ TEST_CASE("JIT join aggregate layout preserves reordered producer casts and alia
 	REQUIRE(con.Query("SELECT CAST(3000000000::BIGINT AS INTEGER)")->HasError());
 }
 
-TEST_CASE("JIT MARK boundary binds strategy and output layout once", "[api][jit]") {
-	vector<SljitExecutableRegionOp> ops(3);
+TEST_CASE("JIT MARK boundary binds its strategy once", "[api][jit]") {
+	vector<SljitExecutableRegionOp> ops(2);
 	auto &join = ops[0];
 	join.SetKind(SljitNativeRegionOpKind::HASH_JOIN_PROBE);
 	join.HashJoinProbe().plan.output_mode = ExecutionHashJoinProbeOutputMode::MARK_PROBE;
@@ -444,10 +444,6 @@ TEST_CASE("JIT MARK boundary binds strategy and output layout once", "[api][jit]
 	filter.plan.kind = SljitNativeRegionExpressionKind::PREDICATE;
 	filter.plan.return_type = LogicalType::BOOLEAN;
 	filter.input_source_indices = {2};
-	ops[2].SetKind(SljitNativeRegionOpKind::PROJECTION);
-	ops[2].Projections().emplace_back();
-	auto &projection = ops[2].Projections()[0].plan;
-	projection.kind = SljitNativeRegionExpressionKind::REFERENCE;
 	for (bool invert : {false, true}) {
 		filter.plan.predicate = make_uniq<SljitNativePredicate>();
 		filter.plan.predicate->return_type = LogicalType::BOOLEAN;
@@ -459,60 +455,38 @@ TEST_CASE("JIT MARK boundary binds strategy and output layout once", "[api][jit]
 			filter.plan.predicate->child->return_type = LogicalType::BOOLEAN;
 			filter.plan.predicate->child->source_index = 0;
 		}
-		for (bool reads_marker : {false, true}) {
-			projection.source_index = reads_marker ? 2 : 1;
-			projection.return_type = join.output_types[projection.source_index];
+		for (bool materialize : {false, true}) {
 			for (bool perfect : {false, true}) {
 				join.HashJoinProbe().plan.perfect_hash_probe = perfect;
 				for (bool residual : {false, true}) {
 					join.HashJoinProbe().plan.residual_predicate = residual;
 					SljitMarkProbeFilterBoundaryPrimitive bound;
-					REQUIRE(SljitTryBindMarkProbeFilterBoundaryPrimitive(ops, 0, 1, true, 2, false, bound));
+					REQUIRE(SljitTryBindMarkProbeFilterBoundaryPrimitive(ops, 0, 1, materialize, bound));
 					REQUIRE(bound.filter_mode ==
 					        (invert ? SljitMarkProbeFilterMode::NON_MATCHES : SljitMarkProbeFilterMode::MATCHES));
-					REQUIRE(bound.output_layout->ColumnCount() == (reads_marker ? 3 : 2));
-					REQUIRE(bound.output_layout->Column(1).type == LogicalType::VARCHAR);
-					REQUIRE(bound.output_layout->Column(0).source_index == 1);
-					REQUIRE(bound.output_layout->Column(1).source_index == 0);
-					if (reads_marker) {
-						REQUIRE_FALSE(bound.output_layout->Column(2).HasSource());
-					}
-					REQUIRE(bound.strategy == (!reads_marker && !perfect && !residual
-					                               ? SljitMarkProbeFilterBoundaryStrategy::FILTERED_SELECTION
-					                               : SljitMarkProbeFilterBoundaryStrategy::MATERIALIZE));
-					REQUIRE(bound.marker_mode == (!reads_marker ? SljitMarkProbeFilterBoundaryMarkerMode::OMIT_MARKER
-					                              : invert ? SljitMarkProbeFilterBoundaryMarkerMode::MATERIALIZE_FLAGS
-					                                       : SljitMarkProbeFilterBoundaryMarkerMode::REFERENCE_TRUE));
+					REQUIRE(bound.strategy == (perfect || residual ? SljitMarkProbeFilterBoundaryStrategy::MATERIALIZE
+					                           : materialize
+					                               ? SljitMarkProbeFilterBoundaryStrategy::FILTERED_MATERIALIZED
+					                               : SljitMarkProbeFilterBoundaryStrategy::FILTERED_SELECTION));
 				}
 			}
 		}
-		join.HashJoinProbe().plan.perfect_hash_probe = false;
-		join.HashJoinProbe().plan.residual_predicate = false;
-		SljitMarkProbeFilterBoundaryPrimitive bound;
-		REQUIRE(SljitTryBindMarkProbeFilterBoundaryPrimitive(ops, 0, 1, true, DConstants::INVALID_INDEX, true, bound));
-		REQUIRE(bound.strategy == SljitMarkProbeFilterBoundaryStrategy::FILTERED_MATERIALIZED);
-		REQUIRE(bound.marker_mode == (invert ? SljitMarkProbeFilterBoundaryMarkerMode::REFERENCE_FALSE
-		                                     : SljitMarkProbeFilterBoundaryMarkerMode::REFERENCE_TRUE));
-		REQUIRE(bound.output_layout->Types() == join.output_types);
-		REQUIRE_FALSE(SljitTryBindMarkProbeFilterBoundaryPrimitive(ops, 0, 1, false, 2, true, bound));
-		REQUIRE(bound.strategy == SljitMarkProbeFilterBoundaryStrategy::FILTERED_MATERIALIZED);
 	}
+	join.HashJoinProbe().plan.perfect_hash_probe = false;
+	join.HashJoinProbe().plan.residual_predicate = false;
 	SljitMarkProbeFilterBoundaryPrimitive bound;
-	REQUIRE(SljitTryBindMarkProbeFilterBoundaryPrimitive(ops, 0, 1, false, DConstants::INVALID_INDEX, false, bound));
-	REQUIRE(bound.marker_mode == SljitMarkProbeFilterBoundaryMarkerMode::MATERIALIZE_FLAGS);
 	join.output_types.back() = LogicalType::BIGINT;
-	REQUIRE_FALSE(SljitTryBindMarkProbeFilterBoundaryPrimitive(ops, 0, 1, true, 2, false, bound));
-	REQUIRE(bound.output_layout->Column(2).type == LogicalType::BOOLEAN);
+	REQUIRE_FALSE(SljitTryBindMarkProbeFilterBoundaryPrimitive(ops, 0, 1, false, bound));
 	join.output_types.back() = LogicalType::BOOLEAN;
 	join.HashJoinProbe().plan.input_types[1] = LogicalType::VARCHAR;
-	REQUIRE_FALSE(SljitTryBindMarkProbeFilterBoundaryPrimitive(ops, 0, 1, true, 2, false, bound));
+	REQUIRE_FALSE(SljitTryBindMarkProbeFilterBoundaryPrimitive(ops, 0, 1, false, bound));
 	join.HashJoinProbe().plan.input_types[1] = LogicalType::BIGINT;
 	join.HashJoinProbe().plan.operator_info.HashJoin().contract.lhs_output_column_indices[0] = 9;
-	REQUIRE_FALSE(SljitTryBindMarkProbeFilterBoundaryPrimitive(ops, 0, 1, true, 2, false, bound));
+	REQUIRE_FALSE(SljitTryBindMarkProbeFilterBoundaryPrimitive(ops, 0, 1, false, bound));
 	join.HashJoinProbe().plan.operator_info.HashJoin().contract.lhs_output_column_indices[0] = 1;
+	// a filter that does not read the marker
 	filter.input_source_indices[0] = 0;
-	REQUIRE_FALSE(SljitTryBindMarkProbeFilterBoundaryPrimitive(ops, 0, 1, true, 2, false, bound));
-	REQUIRE_FALSE(SljitTryBindMarkProbeFilterBoundaryPrimitive(ops, 0, 1, true, 9, false, bound));
+	REQUIRE_FALSE(SljitTryBindMarkProbeFilterBoundaryPrimitive(ops, 0, 1, false, bound));
 }
 
 TEST_CASE("JIT batch layouts validate types and retain producer identity", "[api][jit]") {
