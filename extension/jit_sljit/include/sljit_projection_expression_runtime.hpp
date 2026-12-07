@@ -13,6 +13,7 @@
 #include "sljit_region_executable.hpp"
 #include "sljit_region_runtime_source.hpp"
 #include "sljit_region_runtime_trace.hpp"
+#include "sljit_typed_expression_plan.hpp"
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/types/cast_helpers.hpp"
@@ -91,9 +92,14 @@ static void SljitExecuteProjectionExpression(SljitExecutableRegionExpression &ex
 		result.SetVectorType(VectorType::FLAT_VECTOR);
 		auto &result_validity = FlatVector::ValidityMutable(result);
 		result_validity.Reset(count);
-		result_validity.EnsureWritable();
-		result_validity.SetAllValid(count);
-		validity_t *result_validity_data = result_validity.GetData();
+		// a null-strict tree over sources without NULLs leaves every row valid: its result needs no validity to write
+		validity_t *result_validity_data = nullptr;
+		if (adapter_scratch.source_can_have_null || !plan.expression_tree ||
+		    !SljitTypedExpressionTreeIsNullStrict(*plan.expression_tree)) {
+			result_validity.EnsureWritable();
+			result_validity.SetAllValid(count);
+			result_validity_data = result_validity.GetData();
+		}
 
 		native_input.execute_sel = execute_sel ? execute_sel->data() : nullptr;
 		// The generated tree stores its root in the root's physical layout: a narrow DECIMAL128 root is sign-extended
@@ -105,7 +111,11 @@ static void SljitExecuteProjectionExpression(SljitExecutableRegionExpression &ex
 		if (runtime) {
 			RecordSljitRegionGeneratedWork(*runtime, SljitNativeRegionOpKind::PROJECTION, count);
 		}
-		SljitFinishFlatProjectionResult(result, count);
+		if (result_validity_data) {
+			SljitFinishFlatProjectionResult(result, count);
+		} else {
+			FlatVector::SetSize(result, count_t(count));
+		}
 		return;
 	}
 	if (plan.kind == SljitNativeRegionExpressionKind::DECIMAL64_TO_DOUBLE) {
