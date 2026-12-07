@@ -294,6 +294,24 @@ bool TryBuildSljitPerfectHashFusedUpdatePlan(
 	}
 	auto row_expressions = SljitPerfectHashRowExpressions(result.group_plans, predicate);
 	PlanSljitPerfectHashLoopRegisters(payloads, row_expressions, result);
+	// a source read only through string matches whose NULL decides FALSE: the group keys' trees read it as values
+	vector<reference<const ExecutionExpressionIR>> value_expressions;
+	for (auto &expression : row_expressions) {
+		if (&expression.get() != predicate) {
+			value_expressions.push_back(expression);
+		}
+	}
+	for (auto &payload : payloads) {
+		if (payload.expression_tree) {
+			value_expressions.push_back(*payload.expression_tree);
+		}
+	}
+	result.string_match_only_sources.assign(source_not_null.size(), false);
+	for (auto source_index : CollectSljitTypedExpressionTreeStringMatchOnlySources(predicate, value_expressions)) {
+		if (source_index < result.string_match_only_sources.size()) {
+			result.string_match_only_sources[source_index] = true;
+		}
+	}
 	// a string match reads its batch's dictionary results from a stack slot past the other locals
 	for (auto &payload : payloads) {
 		if (payload.expression_tree) {

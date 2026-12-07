@@ -237,4 +237,29 @@ static const uint8_t *const *SljitBindStringMatchResults(const vector<SljitStrin
 	return results.data();
 }
 
+//! A source the kernel reads only through string matches whose NULL decides FALSE (SljitCombinedSourceFacts::
+//! match_only_sources) needs no look at its rows' validity in a batch that brought every one of its matches' dictionary
+//! results: a NULL entry's result is FALSE. Its rows count as valid, so its NULLs leave the batch on the loops for
+//! rows without NULLs
+static void SljitTakeStringMatchOnlySourcesValid(const SljitCombinedSourceFacts &source_facts,
+                                                 const uint8_t *const *results, SljitSourceVectorScratch &sources) {
+	auto &match_only = source_facts.match_only_sources;
+	for (idx_t source_idx = 0; source_idx < match_only.size(); source_idx++) {
+		if (!match_only[source_idx]) {
+			continue;
+		}
+		bool any_match = false;
+		bool every_result = true;
+		for (idx_t match_idx = 0; match_idx < source_facts.string_matches.size(); match_idx++) {
+			if (source_facts.string_matches[match_idx].source_index == source_idx) {
+				any_match = true;
+				every_result = every_result && results && results[match_idx];
+			}
+		}
+		if (any_match && every_result) {
+			sources.SetValidity(source_idx, nullptr);
+		}
+	}
+}
+
 } // namespace duckdb

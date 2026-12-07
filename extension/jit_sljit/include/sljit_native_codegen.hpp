@@ -19,6 +19,8 @@
 
 namespace duckdb {
 
+struct SljitCombinedSourceFacts;
+
 unique_ptr<ExecutionRegionCodeHandle>
 BuildSljitNativeDecimal128WideningMultiply(SljitNativeSignedIntegerWidth left_width,
                                            SljitNativeSignedIntegerWidth right_width,
@@ -131,14 +133,14 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativePerfectHashGroupedFusedAgg
     const ExecutionRegionAggregateContract &contract, const vector<bool> &source_not_null,
     const vector<Value> &source_min_values, const vector<Value> &source_max_values,
     SljitNativeAggregateUpdateFunction &function, SljitPerfectHashGroupWitness &group_witness,
-    vector<SljitStringMatch> &string_matches, string &error);
+    SljitCombinedSourceFacts &string_match_facts, string &error);
 unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredPerfectHashGroupedFusedAggregateUpdate(
     const ExecutionExpressionIR &predicate, const vector<SljitNativeRegionExpressionPlan> &payloads,
     const vector<ExecutionRegionAggregateInput> &aggregates, const vector<ExecutionRegionGroupInput> &groups,
     const vector<SljitNativeRegionExpressionPlan> &group_expressions, const ExecutionRegionAggregateContract &contract,
     const vector<bool> &source_not_null, const vector<Value> &source_min_values, const vector<Value> &source_max_values,
     SljitNativeAggregateUpdateFunction &function, SljitPerfectHashGroupWitness &group_witness,
-    vector<SljitStringMatch> &string_matches, string &error);
+    SljitCombinedSourceFacts &string_match_facts, string &error);
 unique_ptr<ExecutionRegionCodeHandle>
 BuildSljitNativeErrorGuardedReference(idx_t value_size, SljitNativeIntegerCompareOp guard_compare_op,
                                       bool guard_constant_on_left, SljitNativeVectorFunction &function, string &error);

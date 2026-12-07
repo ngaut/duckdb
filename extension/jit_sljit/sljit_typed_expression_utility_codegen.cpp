@@ -370,11 +370,13 @@ static void CollectSljitTypedExpressionTreeStringMatchReads(const ExecutionExpre
 }
 
 vector<idx_t>
-CollectSljitTypedExpressionTreeStringMatchOnlySources(const ExecutionExpressionIR &predicate,
+CollectSljitTypedExpressionTreeStringMatchOnlySources(const ExecutionExpressionIR *predicate,
                                                       const vector<reference<const ExecutionExpressionIR>> &payloads) {
 	vector<idx_t> compared;
 	vector<idx_t> other;
-	CollectSljitTypedExpressionTreeStringMatchReads(predicate, true, compared, other);
+	if (predicate) {
+		CollectSljitTypedExpressionTreeStringMatchReads(*predicate, true, compared, other);
+	}
 	for (auto &payload : payloads) {
 		CollectSljitTypedExpressionTreeStringMatchReads(payload.get(), false, compared, other);
 	}

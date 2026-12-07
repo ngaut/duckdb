@@ -99,6 +99,8 @@ struct SljitPerfectHashFusedUpdatePlan {
 	vector<SljitTypedExpressionTreeLoopHoist> source_data_hoists;
 	//! The string matches the kernel reads dictionary results for, numbered as SljitNativeVectorInput::string_matches
 	vector<SljitStringMatch> string_matches;
+	//! SljitCombinedSourceFacts::match_only_sources over the kernel's sources
+	vector<bool> string_match_only_sources;
 	//! The hoists in stack slots, which the generic loops read too: they read every source through its own selection
 	//! instead of a data pointer register
 	vector<SljitTypedExpressionTreeLoopHoist> slot_hoists;

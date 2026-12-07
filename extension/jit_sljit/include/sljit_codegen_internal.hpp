@@ -83,10 +83,10 @@ void AppendSljitTypedExpressionTreeConstantHoists(const vector<reference<const E
 //! The string matches without a NULL list item in these expressions, in the order their results are numbered
 vector<reference<const ExecutionExpressionIR>>
 CollectSljitTypedExpressionTreeStringMatches(const vector<reference<const ExecutionExpressionIR>> &expressions);
-//! The sources the predicate and payloads read only through string matches without a NULL list item whose NULL result
-//! decides as FALSE would: under AND and OR in the predicate, or in a CASE condition
+//! The sources the predicate (if any) and payloads read only through string matches without a NULL list item whose NULL
+//! result decides as FALSE would: under AND and OR in the predicate, or in a CASE condition
 vector<idx_t>
-CollectSljitTypedExpressionTreeStringMatchOnlySources(const ExecutionExpressionIR &predicate,
+CollectSljitTypedExpressionTreeStringMatchOnlySources(const ExecutionExpressionIR *predicate,
                                                       const vector<reference<const ExecutionExpressionIR>> &payloads);
 //! Gives each string match without a NULL list item a stack slot past local_size for its dictionary's results
 void AppendSljitTypedExpressionTreeStringMatchHoists(const vector<reference<const ExecutionExpressionIR>> &expressions,

@@ -39,6 +39,10 @@ FROM range(30011) t(i)
 statement ok
 CHECKPOINT
 
+# flat strings: no dictionary results, so the NULL rows of a match-only source keep their validity
+statement ok
+CREATE TEMP TABLE s_flat AS SELECT * FROM s
+
 foreach threads 1 4
 
 statement ok
@@ -88,6 +92,12 @@ SELECT k % 7 AS g, count(*) FILTER (WHERE d IN ('AIR', 'TRUCK', 'SHIP')) AS c, s
 FROM s GROUP BY ALL
 
 statement ok
+CREATE OR REPLACE TEMP TABLE gf_{policy} AS
+SELECT k % 7 AS g, count(*) FILTER (WHERE d = 'AIR' OR d = 'MAIL') AS c2, sum(k) FILTER (WHERE d <> 'SHIP') AS s2,
+       sum(CASE WHEN prefix(d, 'DELIVER') THEN k END) AS s3
+FROM s_flat GROUP BY ALL
+
+statement ok
 CREATE OR REPLACE TEMP TABLE u_{policy} AS
 SELECT count(*) FILTER (WHERE d = 'AIR' OR d = 'MAIL') AS c, sum(k) FILTER (WHERE d <> 'SHIP') AS s,
        sum(CASE WHEN prefix(d, 'DELIVER') THEN k END) AS s3, count(*) FILTER (WHERE d = '') AS c3
@@ -95,7 +105,7 @@ FROM s WHERE k < 90
 
 endloop
 
-foreach result v a w g u
+foreach result v a w g gf u
 
 query I
 SELECT count(*) FROM ((SELECT * FROM {result}_off EXCEPT ALL SELECT * FROM {result}_auto)

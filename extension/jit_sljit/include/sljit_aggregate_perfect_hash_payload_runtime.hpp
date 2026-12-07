@@ -158,10 +158,15 @@ static void SljitExecuteFusedPerfectHashGroupedPrimitiveAggregatePayloadUpdate(
 	}
 
 	auto &payload_sources = adapter_scratch.payload_sources;
+	const uint8_t *const *string_matches = nullptr;
 	if (uses_combined_payload_sources) {
 		SljitPrepareFusedAggregatePayloadSources(input, combined_payload_sources, execute_sel, count, payload_sources,
 		                                         "SLJIT fused perfect-hash aggregate source is out of range",
 		                                         &combined_payload_source_not_null, &combined_payload_source_facts);
+		string_matches = SljitBindStringMatchResults(
+		    combined_payload_source_facts.string_matches, input, combined_payload_sources, payload_sources.DataArray(),
+		    count, adapter_scratch.string_match_storage, adapter_scratch.string_matches);
+		SljitTakeStringMatchOnlySourcesValid(combined_payload_source_facts, string_matches, payload_sources);
 	}
 	for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
 		auto &descriptor = payload_descriptors[payload_idx];
@@ -250,11 +255,7 @@ static void SljitExecuteFusedPerfectHashGroupedPrimitiveAggregatePayloadUpdate(
 	native_input.perfect_hash_tuple_size = layout.tuple_size;
 	native_input.count = count;
 	native_input.has_error = false;
-	if (uses_combined_payload_sources) {
-		native_input.string_matches = SljitBindStringMatchResults(
-		    combined_payload_source_facts.string_matches, input, combined_payload_sources, payload_sources.DataArray(),
-		    count, adapter_scratch.string_match_storage, adapter_scratch.string_matches);
-	}
+	native_input.string_matches = string_matches;
 	if (group_witness.deferred) {
 		auto &marks = *layout.deferred_group_marks;
 		marks.pending = true;
