@@ -13,7 +13,7 @@
 
 namespace duckdb {
 
-struct SljitNativePredicate;
+struct SljitStringMatchFormula;
 
 //! A deterministic automaton over bytes that accepts the strings a predicate over one string column selects
 struct SljitStringPatternAutomaton {
@@ -32,10 +32,10 @@ struct SljitStringPatternAutomaton {
 	}
 };
 
-//! Whether the automaton can express a predicate over one string column
-bool SljitStringPatternAutomatonSupports(const SljitNativePredicate &predicate);
-//! Builds the automaton of a predicate over one string column, or returns false for a predicate it cannot express
-bool TryBuildSljitStringPatternAutomaton(const SljitNativePredicate &predicate,
+//! Whether the automaton can express a formula over one string column
+bool SljitStringPatternAutomatonSupports(const SljitStringMatchFormula &formula);
+//! Builds the automaton of a formula over one string column, or returns false for one it cannot express
+bool TryBuildSljitStringPatternAutomaton(const SljitStringMatchFormula &formula,
                                          unique_ptr<SljitStringPatternAutomaton> &result);
 
 //! Runs the automaton over FSST codes: every symbol advances it by the symbol's bytes at once

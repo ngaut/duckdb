@@ -507,10 +507,10 @@ bool SljitSourceFilterMatchesCompressedStrings(const ExecutionRegionTableScanCon
 		return false;
 	}
 	unique_ptr<ExecutionExpressionIR> expression;
-	unique_ptr<SljitNativePredicate> predicate;
+	SljitStringMatchFormula formula;
 	string error;
 	return TryBuildSljitGeneratedSourceFilterExpression(filter, contract, expression, 0, nullptr, error) &&
-	       TryBuildNativePredicate(*expression, predicate) && SljitStringPatternAutomatonSupports(*predicate);
+	       TryReadSljitStringMatchFormula(*expression, formula) && SljitStringPatternAutomatonSupports(formula);
 }
 
 void PlanSljitStorageScanFilters(const ExecutionRegionNode &node, vector<SljitNativeScanFilterPlan> &scan_filters,

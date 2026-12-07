@@ -9,6 +9,8 @@
 #include "sljit_fsst_string_matcher.hpp"
 
 #include "sljit_native_types.hpp"
+#include "sljit_predicate_string_runtime.hpp"
+#include "sljit_typed_expression_plan.hpp"
 
 #include <cstring>
 
@@ -60,34 +62,15 @@ void AppendGap(vector<PatternToken> &tokens) {
 	}
 }
 
-bool TryReadPatternTokens(const SljitNativePredicate &predicate, vector<PatternToken> &tokens) {
-	const auto &constant = predicate.string_constant;
-	switch (predicate.kind) {
-	case SljitNativePredicateKind::STRING_PREFIX_CONSTANT:
-		AppendLiteral(tokens, constant);
-		AppendGap(tokens);
-		return true;
-	case SljitNativePredicateKind::STRING_SUFFIX_CONSTANT:
-		AppendGap(tokens);
-		AppendLiteral(tokens, constant);
-		return true;
-	case SljitNativePredicateKind::STRING_CONTAINS_CONSTANT:
-		AppendGap(tokens);
-		AppendLiteral(tokens, constant);
-		AppendGap(tokens);
-		return true;
-	case SljitNativePredicateKind::STRING_LIKE_CONSTANT:
-		// the lowered LIKE patterns have no '_' and no escape: '%' is a gap, every other byte is literal
-		for (auto character : constant) {
-			if (character == '%') {
-				AppendGap(tokens);
-			} else {
-				tokens.push_back({false, static_cast<uint8_t>(character)});
-			}
+//! The tokens of a LIKE pattern: the lowered patterns have no '_' and no escape, so '%' is a gap and every other byte
+//! is literal
+void AppendLikeTokens(vector<PatternToken> &tokens, const string &pattern) {
+	for (auto character : pattern) {
+		if (character == '%') {
+			AppendGap(tokens);
+		} else {
+			tokens.push_back({false, static_cast<uint8_t>(character)});
 		}
-		return true;
-	default:
-		return false;
 	}
 }
 
@@ -214,27 +197,79 @@ bool TryBuildProductAutomaton(const ByteAutomaton &left, const ByteAutomaton &ri
 	return true;
 }
 
-//! The automaton of a predicate over one string column: comparisons with a constant, patterns of literal bytes and
-//! gaps, and lists of constants, combined by NOT, AND and OR. Each is true or false for a string, which is never
-//! NULL here: storage evaluates the filter on NULL itself
-bool TryBuildPredicateAutomaton(const SljitNativePredicate &predicate, ByteAutomaton &result) {
-	switch (predicate.kind) {
-	case SljitNativePredicateKind::NOT:
-		if (!predicate.child || !TryBuildPredicateAutomaton(*predicate.child, result)) {
+//! The automaton that accepts a string when any of the automata accepts it
+bool TryBuildAnyAutomaton(const vector<ByteAutomaton> &automata, ByteAutomaton &result) {
+	if (automata.empty()) {
+		return false;
+	}
+	result = automata[0];
+	for (idx_t automaton_idx = 1; automaton_idx < automata.size(); automaton_idx++) {
+		ByteAutomaton product;
+		if (!TryBuildProductAutomaton(result, automata[automaton_idx], false, product)) {
+			return false;
+		}
+		result = std::move(product);
+	}
+	return true;
+}
+
+//! The automaton of a string match: equal to, starting with or ending with one of its constants
+bool TryBuildMatchAutomaton(const SljitStringMatch &match, ByteAutomaton &result) {
+	// a NULL in the list makes a miss NULL instead of false, which a NOT around it would not turn true
+	if (match.constants.empty() || match.list_has_null) {
+		return false;
+	}
+	vector<ByteAutomaton> constants;
+	for (auto &constant : match.constants) {
+		constants.emplace_back();
+		if (match.kind == SljitStringMatchKind::EQUALS) {
+			if (!TryBuildCompareAutomaton(constant, SljitNativeIntegerCompareOp::EQUAL, constants.back())) {
+				return false;
+			}
+			continue;
+		}
+		vector<PatternToken> tokens;
+		if (match.kind == SljitStringMatchKind::ENDS_WITH) {
+			AppendGap(tokens);
+		}
+		AppendLiteral(tokens, constant);
+		if (match.kind == SljitStringMatchKind::STARTS_WITH) {
+			AppendGap(tokens);
+		}
+		if (!TryBuildPatternAutomaton(tokens, constants.back())) {
+			return false;
+		}
+	}
+	if (!TryBuildAnyAutomaton(constants, result)) {
+		return false;
+	}
+	if (match.negated) {
+		result.accepting.flip();
+	}
+	return true;
+}
+
+//! The automaton of a formula node over one string column: string tests combined by NOT, AND and OR. Each is true or
+//! false for a string, which is never NULL here: storage evaluates the filter on NULL itself
+bool TryBuildFormulaAutomaton(const SljitStringMatchFormula &formula, idx_t node_index, ByteAutomaton &result) {
+	auto &node = formula.nodes[node_index];
+	switch (node.kind) {
+	case SljitStringMatchFormula::NodeKind::NOT:
+		if (!TryBuildFormulaAutomaton(formula, node.children[0], result)) {
 			return false;
 		}
 		result.accepting.flip();
 		return true;
-	case SljitNativePredicateKind::CONJUNCTION: {
-		if (predicate.children.empty() || !predicate.children[0] ||
-		    !TryBuildPredicateAutomaton(*predicate.children[0], result)) {
+	case SljitStringMatchFormula::NodeKind::AND:
+	case SljitStringMatchFormula::NodeKind::OR: {
+		if (node.children.empty() || !TryBuildFormulaAutomaton(formula, node.children[0], result)) {
 			return false;
 		}
-		const bool both = predicate.conjunction_op == ExecutionExpressionConjunctionOp::AND;
-		for (idx_t child_idx = 1; child_idx < predicate.children.size(); child_idx++) {
+		const bool both = node.kind == SljitStringMatchFormula::NodeKind::AND;
+		for (idx_t child_idx = 1; child_idx < node.children.size(); child_idx++) {
 			ByteAutomaton child;
 			ByteAutomaton product;
-			if (!predicate.children[child_idx] || !TryBuildPredicateAutomaton(*predicate.children[child_idx], child) ||
+			if (!TryBuildFormulaAutomaton(formula, node.children[child_idx], child) ||
 			    !TryBuildProductAutomaton(result, child, both, product)) {
 				return false;
 			}
@@ -242,52 +277,38 @@ bool TryBuildPredicateAutomaton(const SljitNativePredicate &predicate, ByteAutom
 		}
 		return true;
 	}
-	case SljitNativePredicateKind::STRING_EQUAL_CONSTANT:
-		return TryBuildCompareAutomaton(predicate.string_constant, SljitNativeIntegerCompareOp::EQUAL, result);
-	case SljitNativePredicateKind::STRING_COMPARE_CONSTANT:
-		return TryBuildCompareAutomaton(predicate.string_constant, predicate.compare_op, result);
-	case SljitNativePredicateKind::STRING_IN_LIST_CONSTANT: {
-		// a NULL in the list makes the result NULL instead of false, which a NOT around it would not turn true
-		if (predicate.string_constants.empty() || predicate.list_has_null) {
-			return false;
-		}
-		if (!TryBuildCompareAutomaton(predicate.string_constants[0], SljitNativeIntegerCompareOp::EQUAL, result)) {
-			return false;
-		}
-		for (idx_t constant_idx = 1; constant_idx < predicate.string_constants.size(); constant_idx++) {
-			ByteAutomaton constant;
-			ByteAutomaton product;
-			if (!TryBuildCompareAutomaton(predicate.string_constants[constant_idx], SljitNativeIntegerCompareOp::EQUAL,
-			                              constant) ||
-			    !TryBuildProductAutomaton(result, constant, false, product)) {
-				return false;
-			}
-			result = std::move(product);
-		}
-		if (predicate.not_in) {
-			result.accepting.flip();
-		}
-		return true;
-	}
-	default: {
+	case SljitStringMatchFormula::NodeKind::MATCH:
+		return TryBuildMatchAutomaton(node.match, result);
+	case SljitStringMatchFormula::NodeKind::COMPARE:
+		return TryBuildCompareAutomaton(node.constant->value, node.compare_op, result);
+	case SljitStringMatchFormula::NodeKind::CONTAINS: {
 		vector<PatternToken> tokens;
-		return TryReadPatternTokens(predicate, tokens) && TryBuildPatternAutomaton(tokens, result);
+		AppendGap(tokens);
+		AppendLiteral(tokens, node.constant->value);
+		AppendGap(tokens);
+		return TryBuildPatternAutomaton(tokens, result);
+	}
+	case SljitStringMatchFormula::NodeKind::LIKE: {
+		vector<PatternToken> tokens;
+		AppendLikeTokens(tokens, node.constant->value);
+		return TryBuildPatternAutomaton(tokens, result);
 	}
 	}
+	return false;
 }
 
 } // namespace
 
-bool SljitStringPatternAutomatonSupports(const SljitNativePredicate &predicate) {
+bool SljitStringPatternAutomatonSupports(const SljitStringMatchFormula &formula) {
 	unique_ptr<SljitStringPatternAutomaton> automaton;
-	return TryBuildSljitStringPatternAutomaton(predicate, automaton);
+	return TryBuildSljitStringPatternAutomaton(formula, automaton);
 }
 
-bool TryBuildSljitStringPatternAutomaton(const SljitNativePredicate &predicate,
+bool TryBuildSljitStringPatternAutomaton(const SljitStringMatchFormula &formula,
                                          unique_ptr<SljitStringPatternAutomaton> &result) {
 	result.reset();
 	ByteAutomaton automaton;
-	if (!TryBuildPredicateAutomaton(predicate, automaton)) {
+	if (!TryBuildFormulaAutomaton(formula, 0, automaton)) {
 		return false;
 	}
 	result = make_uniq<SljitStringPatternAutomaton>();

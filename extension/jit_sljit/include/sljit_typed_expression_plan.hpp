@@ -112,13 +112,19 @@ struct SljitStringMatch {
 	//! Whether the string matches a constant
 	bool Matches(const string_t &value) const;
 };
-//! An AND, OR and NOT of string matches on one string column, decided for a string by three-valued logic: a NULL
-//! string makes each match NULL
+struct SljitNativeStringConstant;
+//! An AND, OR and NOT of tests of one string column against constants, decided for a string by three-valued logic: a
+//! NULL string makes each test NULL. A test is a string match, a LIKE whose pattern holds no '_', a substring search
+//! (contains) or an ordering comparison (`column op constant`, the bytes unsigned and then the lengths, as DuckDB
+//! compares strings)
 struct SljitStringMatchFormula {
-	enum class NodeKind : uint8_t { MATCH, AND, OR, NOT };
+	enum class NodeKind : uint8_t { MATCH, LIKE, CONTAINS, COMPARE, AND, OR, NOT };
 	struct Node {
 		NodeKind kind = NodeKind::MATCH;
 		SljitStringMatch match;
+		//! LIKE's pattern, CONTAINS's needle or COMPARE's constant
+		shared_ptr<SljitNativeStringConstant> constant;
+		SljitNativeIntegerCompareOp compare_op = SljitNativeIntegerCompareOp::EQUAL;
 		vector<idx_t> children;
 	};
 	//! nodes[0] is the formula
@@ -127,10 +133,14 @@ struct SljitStringMatchFormula {
 
 	//! Whether the formula is TRUE for the string (a NULL one when it is not valid)
 	bool Passes(const string_t &value, bool valid) const;
+	//! Whether a test is no string match: the typed trees do not evaluate the formula
+	bool HasNonMatchTest() const;
 };
-//! The formula of the AND of root's children [begin, end), when each is one of string matches on one column
+//! The formula of the AND of root's children [begin, end), when each is one of tests of one column
 bool TryReadSljitStringMatchFormula(const ExecutionExpressionIR &root, idx_t begin, idx_t end,
                                     SljitStringMatchFormula &formula);
+//! The formula a node is, when it is one
+bool TryReadSljitStringMatchFormula(const ExecutionExpressionIR &node, SljitStringMatchFormula &formula);
 //! The most constants a string match tests, one after another
 static constexpr idx_t SLJIT_STRING_MATCH_MAX_CONSTANTS = 16;
 bool TryReadSljitStringMatch(const ExecutionExpressionIR &node, SljitStringMatch &match);

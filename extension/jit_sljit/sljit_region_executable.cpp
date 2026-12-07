@@ -411,9 +411,9 @@ bool BuildSljitExecutableRegion(const SljitNativeRegionPlan &region, SljitExecut
 		executable_filter.input_type = scan_filter.input_type;
 		executable_filter.filter = std::move(filter_op.Filter());
 		auto &filter_plan = executable_filter.filter->expression.plan;
-		unique_ptr<SljitNativePredicate> pattern;
-		if (filter_plan.expression_tree && TryBuildNativePredicate(*filter_plan.expression_tree, pattern)) {
-			TryBuildSljitStringPatternAutomaton(*pattern, executable_filter.string_pattern);
+		SljitStringMatchFormula pattern;
+		if (filter_plan.expression_tree && TryReadSljitStringMatchFormula(*filter_plan.expression_tree, pattern)) {
+			TryBuildSljitStringPatternAutomaton(pattern, executable_filter.string_pattern);
 		}
 		executable.scan_filters.push_back(std::move(executable_filter));
 	}

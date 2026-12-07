@@ -9,6 +9,8 @@
 #include "sljit_typed_expression_plan.hpp"
 
 #include "sljit_native_plan.hpp"
+#include "sljit_native_string_plan.hpp"
+#include "sljit_predicate_string_runtime.hpp"
 
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/common/types/string_type.hpp"
@@ -321,6 +323,30 @@ static bool TryReadSljitStringMatchFormulaNode(const ExecutionExpressionIR &node
 		formula.nodes[node_index].match = std::move(match);
 		return true;
 	}
+	auto &formula_node = formula.nodes[node_index];
+	idx_t source_index;
+	string constant;
+	if (TryReadNativeStringMatchConstant(node, ExecutionExpressionIntrinsicKind::STRING_CONTAINS, source_index,
+	                                     constant)) {
+		formula_node.kind = SljitStringMatchFormula::NodeKind::CONTAINS;
+	} else if (TryReadNativeStringMatchConstant(node, ExecutionExpressionIntrinsicKind::STRING_LIKE, source_index,
+	                                            constant) &&
+	           SljitNativeLikePatternIsPercentOnly(constant)) {
+		formula_node.kind = SljitStringMatchFormula::NodeKind::LIKE;
+	} else if (TryReadNativeStringCompareConstant(node, formula_node.compare_op, source_index, constant)) {
+		formula_node.kind = SljitStringMatchFormula::NodeKind::COMPARE;
+	} else {
+		source_index = DConstants::INVALID_INDEX;
+	}
+	if (source_index != DConstants::INVALID_INDEX) {
+		if (has_source && source_index != formula.source_index) {
+			return false;
+		}
+		has_source = true;
+		formula.source_index = source_index;
+		formula_node.constant = make_shared_ptr<SljitNativeStringConstant>(std::move(constant));
+		return true;
+	}
 	vector<reference<const ExecutionExpressionIR>> children;
 	if (node.kind == ExecutionExpressionIRKind::CONJUNCTION) {
 		formula.nodes[node_index].kind = node.conjunction_op == ExecutionExpressionConjunctionOp::AND
@@ -346,6 +372,13 @@ static bool TryReadSljitStringMatchFormulaNode(const ExecutionExpressionIR &node
 	return true;
 }
 
+bool TryReadSljitStringMatchFormula(const ExecutionExpressionIR &node, SljitStringMatchFormula &formula) {
+	formula = SljitStringMatchFormula();
+	bool has_source = false;
+	idx_t node_index;
+	return TryReadSljitStringMatchFormulaNode(node, formula, has_source, node_index) && has_source;
+}
+
 bool TryReadSljitStringMatchFormula(const ExecutionExpressionIR &root, idx_t begin, idx_t end,
                                     SljitStringMatchFormula &formula) {
 	formula = SljitStringMatchFormula();
@@ -360,6 +393,42 @@ bool TryReadSljitStringMatchFormula(const ExecutionExpressionIR &root, idx_t beg
 		formula.nodes[0].children.push_back(child_index);
 	}
 	return has_source;
+}
+
+//! Whether a valid string passes a LIKE, CONTAINS or COMPARE test
+static bool SljitStringFormulaTestPasses(const SljitStringMatchFormula::Node &node, const string_t &value) {
+	const auto data = value.GetData();
+	const auto size = value.GetSize();
+	auto &constant = *node.constant;
+	switch (node.kind) {
+	case SljitStringMatchFormula::NodeKind::LIKE:
+		if (!constant.like_anchor_start && !constant.like_anchor_end && constant.like_fragments.size() == 2) {
+			return SljitNativeStringLikeTwoUnanchoredFragments(data, size, &constant);
+		}
+		return SljitNativeStringLikePercentOnly(data, size, &constant);
+	case SljitStringMatchFormula::NodeKind::CONTAINS:
+		return constant.value.empty() || SljitNativeStringContainsConstant(data, size, &constant);
+	case SljitStringMatchFormula::NodeKind::COMPARE: {
+		const auto order = SljitNativeStringCompareConstant(data, size, &constant);
+		switch (node.compare_op) {
+		case SljitNativeIntegerCompareOp::EQUAL:
+			return order == 0;
+		case SljitNativeIntegerCompareOp::NOT_EQUAL:
+			return order != 0;
+		case SljitNativeIntegerCompareOp::LESS_THAN:
+			return order < 0;
+		case SljitNativeIntegerCompareOp::GREATER_THAN:
+			return order > 0;
+		case SljitNativeIntegerCompareOp::LESS_THAN_OR_EQUAL:
+			return order <= 0;
+		case SljitNativeIntegerCompareOp::GREATER_THAN_OR_EQUAL:
+			return order >= 0;
+		}
+		throw InternalException("Unknown SLJIT string comparison");
+	}
+	default:
+		throw InternalException("SLJIT string formula node is no string test");
+	}
 }
 
 //! TRUE, FALSE or NULL
@@ -381,6 +450,14 @@ static SljitStringMatchTruth SljitStringMatchFormulaTruth(const SljitStringMatch
 			return Truth::NULL_VALUE;
 		}
 		return node.match.negated ? Truth::TRUE_VALUE : Truth::FALSE_VALUE;
+	case SljitStringMatchFormula::NodeKind::LIKE:
+	case SljitStringMatchFormula::NodeKind::CONTAINS:
+	case SljitStringMatchFormula::NodeKind::COMPARE: {
+		if (!valid) {
+			return Truth::NULL_VALUE;
+		}
+		return SljitStringFormulaTestPasses(node, value) ? Truth::TRUE_VALUE : Truth::FALSE_VALUE;
+	}
 	case SljitStringMatchFormula::NodeKind::NOT: {
 		auto child = SljitStringMatchFormulaTruth(formula, node.children[0], value, valid);
 		return child == Truth::NULL_VALUE ? child : child == Truth::TRUE_VALUE ? Truth::FALSE_VALUE : Truth::TRUE_VALUE;
@@ -404,6 +481,15 @@ static SljitStringMatchTruth SljitStringMatchFormulaTruth(const SljitStringMatch
 
 bool SljitStringMatchFormula::Passes(const string_t &value, bool valid) const {
 	return SljitStringMatchFormulaTruth(*this, 0, value, valid) == SljitStringMatchTruth::TRUE_VALUE;
+}
+
+bool SljitStringMatchFormula::HasNonMatchTest() const {
+	for (auto &node : nodes) {
+		if (node.kind == NodeKind::LIKE || node.kind == NodeKind::CONTAINS || node.kind == NodeKind::COMPARE) {
+			return true;
+		}
+	}
+	return false;
 }
 
 bool TryReadSljitTypedExpressionTreeFloatCompareConstant(const ExecutionExpressionIR &node,

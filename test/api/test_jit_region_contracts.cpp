@@ -1003,6 +1003,37 @@ TEST_CASE("JIT string matches read one column's tests and decide entries by thre
 	REQUIRE(TryReadSljitStringMatch(*any_of, match));
 	REQUIRE(match.constants.size() == 3);
 	REQUIRE_FALSE(match.negated);
+	// LIKE, contains and ordering tests: s LIKE '%pec%ial%' OR (contains(s, 'xy') AND NOT s >= 'M')
+	auto intrinsic = [](ExecutionExpressionIntrinsicKind kind, const char *constant) {
+		auto node = MakeStringFormulaBoolean(ExecutionExpressionIRKind::INTRINSIC);
+		node->intrinsic = kind;
+		node->children.push_back(MakeStringFormulaColumn());
+		node->children.push_back(MakeStringFormulaLeaf(Value(constant)));
+		return node;
+	};
+	auto at_least = MakeStringFormulaBoolean(ExecutionExpressionIRKind::BINARY);
+	at_least->binary_op = ExecutionExpressionBinaryOp::COMPARE_GREATERTHANOREQUALTO;
+	at_least->left = MakeStringFormulaColumn();
+	at_least->right = MakeStringFormulaLeaf(Value("M"));
+	auto below = MakeStringFormulaBoolean(ExecutionExpressionIRKind::UNARY);
+	below->unary_op = ExecutionExpressionUnaryOp::NOT;
+	below->left = std::move(at_least);
+	auto contains_below = MakeStringFormulaBoolean(ExecutionExpressionIRKind::CONJUNCTION);
+	contains_below->conjunction_op = ExecutionExpressionConjunctionOp::AND;
+	contains_below->children.push_back(intrinsic(ExecutionExpressionIntrinsicKind::STRING_CONTAINS, "xy"));
+	contains_below->children.push_back(std::move(below));
+	auto tests = MakeStringFormulaBoolean(ExecutionExpressionIRKind::CONJUNCTION);
+	tests->conjunction_op = ExecutionExpressionConjunctionOp::OR;
+	tests->children.push_back(intrinsic(ExecutionExpressionIntrinsicKind::STRING_LIKE, "%pec%ial%"));
+	tests->children.push_back(std::move(contains_below));
+	REQUIRE(TryReadSljitStringMatchFormula(*tests, formula));
+	REQUIRE(formula.HasNonMatchTest());
+	REQUIRE(formula.Passes(string_t("a special one"), true));
+	REQUIRE_FALSE(formula.Passes(string_t("a speci al"), true));
+	REQUIRE(formula.Passes(string_t("Axy"), true));
+	REQUIRE_FALSE(formula.Passes(string_t("Zxy"), true));
+	REQUIRE_FALSE(formula.Passes(string_t("Axz"), true));
+	REQUIRE_FALSE(formula.Passes(string_t("a special one"), false));
 	// a residual over a second column, or a test that is no string match, has no formula
 	root->children[1]->left->children[1]->left->ref_index = 1;
 	REQUIRE_FALSE(TryReadSljitStringMatchFormula(*root, 1, 2, formula));
