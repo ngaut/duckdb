@@ -1,0 +1,29 @@
+# name: test/sql/jit/test_jit_proven_unique_partitioned_shared_keys.test
+# description: The pipelines of one aggregate (a UNION ALL) whose sparse rising keys prove their groups unique and meet at shared keys, but whose rows are partitioned data rather than deferred collections, rehash those keys into DuckDB's groups
+# group: [jit]
+
+require tpch
+
+require jit_sljit
+
+statement ok
+CALL dbgen(sf=0.1)
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+query III
+SELECT count(*), sum(n), sum(hash(c0, n)) FROM (SELECT c0, count(*) AS n FROM (SELECT t2.ps_partkey FROM part t1 JOIN partsupp t2 ON t1.p_partkey = t2.ps_partkey AND t1.p_retailprice < t2.ps_supplycost WHERE t1.p_brand IN ('Brand#21', 'Brand#32', 'Brand#41') UNION ALL SELECT t2.ps_partkey FROM part t1 JOIN partsupp t2 ON t1.p_partkey = t2.ps_partkey AND t1.p_retailprice < t2.ps_supplycost WHERE t2.ps_partkey % 3 = 1) AS u(c0) GROUP BY c0)
+----
+120	143	1144137673001383821042
+
+endloop
+
+endloop

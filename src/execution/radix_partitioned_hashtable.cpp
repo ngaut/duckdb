@@ -1636,8 +1636,9 @@ struct RadixHTSharedEdge {
 };
 
 //! Whether the ranges are disjoint. With shared edges allowed, ranges may also meet at a key that is an edge (the
-//! first or last key) of each range holding it: an order whose rows two threads scanned. Each such key's rows
-//! (except the first one's) are collected into edges, to be combined into the first one's row.
+//! first or last key) of each range holding it, when both ranges' rows are deferred collections: an order whose rows
+//! two threads scanned. Each such key's rows (except the first one's) are collected into edges, to be combined into
+//! the first one's row. Rows a thread could not defer are partitioned data, where no edge can reach them.
 template <class KEY_TYPE>
 static bool RadixHTProvenUniqueRangesDisjoint(vector<GroupedAggregateProvenUniqueRange> &ranges,
                                               bool allow_shared_edges, optional_ptr<vector<RadixHTSharedEdge>> edges) {
@@ -1664,7 +1665,8 @@ static bool RadixHTProvenUniqueRangesDisjoint(vector<GroupedAggregateProvenUniqu
 	for (idx_t range_idx = 1; range_idx < ranges.size(); range_idx++) {
 		auto &range = ranges[range_idx];
 		auto &highest = ranges[highest_range];
-		if (first_key(range) == last_key(highest) && allow_shared_edges) {
+		if (first_key(range) == last_key(highest) && allow_shared_edges &&
+		    range.collection != DConstants::INVALID_INDEX && highest.collection != DConstants::INVALID_INDEX) {
 			// a thread's keys strictly increase, so two rows of a shared key come from different threads
 			D_ASSERT(range.collection != highest.collection);
 			if (edges) {
@@ -1812,8 +1814,8 @@ static bool CombineProvenUniqueData(ClientContext &context, RadixHTGlobalSinkSta
 	vector<unique_ptr<PartitionedTupleData>> to_repartition;
 	{
 		const annotated_lock_guard<annotated_mutex> guard {gstate.lock};
-		// the threads that combined so far: while every one deferred its rows, this is the index its rows get
-		const auto collection = gstate.proven_unique_local_count;
+		// the index the rows get if they are deferred
+		const auto collection = gstate.deferred_proven_unique_data.size();
 		for (auto range : ranges) {
 			range.collection = collection;
 			gstate.proven_unique_ranges.push_back(range);
