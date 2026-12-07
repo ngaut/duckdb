@@ -41,28 +41,6 @@ static bool SljitIntegerStatsValueInRange(const Value &value) {
 	}
 }
 
-bool SljitIntegerCastStatsFitTarget(const SljitNativeRegionExpressionPlan &expr, const vector<Value> &input_min_values,
-                                    const vector<Value> &input_max_values) {
-	if (expr.kind != SljitNativeRegionExpressionKind::INTEGER_CAST || expr.try_cast ||
-	    expr.source_index >= input_min_values.size() || expr.source_index >= input_max_values.size()) {
-		return false;
-	}
-	auto &min_value = input_min_values[expr.source_index];
-	auto &max_value = input_max_values[expr.source_index];
-	switch (expr.cast_target_width) {
-	case SljitNativeSignedIntegerWidth::INT8:
-		return SljitIntegerStatsValueInRange<int8_t>(min_value) && SljitIntegerStatsValueInRange<int8_t>(max_value);
-	case SljitNativeSignedIntegerWidth::INT16:
-		return SljitIntegerStatsValueInRange<int16_t>(min_value) && SljitIntegerStatsValueInRange<int16_t>(max_value);
-	case SljitNativeSignedIntegerWidth::INT32:
-		return SljitIntegerStatsValueInRange<int32_t>(min_value) && SljitIntegerStatsValueInRange<int32_t>(max_value);
-	case SljitNativeSignedIntegerWidth::INT64:
-		return SljitIntegerStatsValueInRange<int64_t>(min_value) && SljitIntegerStatsValueInRange<int64_t>(max_value);
-	default:
-		return false;
-	}
-}
-
 static idx_t SljitExpressionDistinctCount(const SljitNativeRegionExpressionPlan &expr,
                                           const vector<idx_t> &input_distinct_counts,
                                           const vector<Value> &input_min_values,
@@ -70,13 +48,12 @@ static idx_t SljitExpressionDistinctCount(const SljitNativeRegionExpressionPlan 
 	switch (expr.kind) {
 	case SljitNativeRegionExpressionKind::REFERENCE:
 		return expr.source_index < input_distinct_counts.size() ? input_distinct_counts[expr.source_index] : 0;
-	case SljitNativeRegionExpressionKind::INTEGER_CAST:
-		if (expr.source_index >= input_distinct_counts.size() ||
-		    !SljitIntegerCastStatsFitTarget(expr, input_min_values, input_max_values)) {
-			return 0;
-		}
-		return input_distinct_counts[expr.source_index];
 	case SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE: {
+		// an integral cast keeps its value or raises an error, so its column's values stay distinct
+		SljitColumnCast cast;
+		if (SljitTryReadColumnCast(expr, cast)) {
+			return cast.source_index < input_distinct_counts.size() ? input_distinct_counts[cast.source_index] : 0;
+		}
 		if (!expr.expression_tree || expr.expression_tree->kind != ExecutionExpressionIRKind::BINARY ||
 		    expr.expression_tree->binary_op != ExecutionExpressionBinaryOp::MODULO || !expr.expression_tree->left ||
 		    !expr.expression_tree->right) {

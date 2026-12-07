@@ -239,14 +239,6 @@ static void AppendSljitExpressionArtifactKey(SljitArtifactKeyWriter &key, const 
 	key.Field("cast_target", static_cast<uint8_t>(expr.cast_target_width));
 	key.Field("unsigned_source", static_cast<uint8_t>(expr.unsigned_source_width));
 	key.Field("unsigned_target", static_cast<uint8_t>(expr.unsigned_cast_target_width));
-	key.Field("cast_chain_source", expr.cast_chain.source_type);
-	key.Field("cast_chain_steps", expr.cast_chain.steps.size());
-	for (auto &step : expr.cast_chain.steps) {
-		key.Field("cast_chain_target", step.target_type);
-		D_ASSERT(!step.query_location.IsValid() && step.source_alias.empty());
-		key.Field("cast_error_binding", step.error_binding);
-		key.Field("cast_value_preserving", step.value_preserving);
-	}
 	key.Field("string_compress_size", expr.string_compress_target_size);
 	key.Field("string_decompress_size", expr.string_decompress_source_size);
 	key.Field("substring_length", expr.string_substring_length);
@@ -256,8 +248,6 @@ static void AppendSljitExpressionArtifactKey(SljitArtifactKeyWriter &key, const 
 	key.Field("guard_constant_left", expr.guard_constant_on_left);
 	key.Field("guarded_value_size", expr.guarded_value_size);
 	key.Field("error", expr.error_message);
-	key.Field("try_cast", expr.try_cast);
-	key.Field("cast_range_proven", expr.cast_range_proven);
 	key.Field("double_constant", expr.double_constant);
 	key.Field("signed_width", static_cast<uint8_t>(expr.signed_integer_width));
 	key.Field("coalesce_rhs", static_cast<uint8_t>(expr.coalesce_rhs_kind));

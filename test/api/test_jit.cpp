@@ -1071,14 +1071,18 @@ TEST_CASE("SLJIT expression identity preserves binary values and cast binding st
 	auto diagnostic_key = BuildSljitExpressionArtifactKey(expression);
 	expression.ir.clear();
 	REQUIRE(diagnostic_key == BuildSljitExpressionArtifactKey(expression));
-	expression.cast_chain.source_type = LogicalType::BIGINT;
-	expression.cast_chain.steps.push_back({LogicalType::INTEGER, QueryLocation(), "first"});
-	vector<SljitCastErrorIdentity> errors;
-	BindSljitCastErrorSlots(expression.cast_chain, errors);
+	// a cast's error identity is the execution's: the key holds its slot, never its alias
+	expression.kind = SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE;
+	expression.return_type = LogicalType::INTEGER;
+	expression.expression_tree = make_uniq<ExecutionExpressionIR>();
+	expression.expression_tree->kind = ExecutionExpressionIRKind::CAST;
+	expression.expression_tree->return_type = LogicalType::INTEGER;
+	expression.expression_tree->cast_error_binding = 0;
+	vector<SljitCastErrorIdentity> errors {{QueryLocation(), "first"}};
 	auto cast_key = BuildSljitExpressionArtifactKey(expression);
 	errors[0].source_alias = "second";
 	REQUIRE(cast_key == BuildSljitExpressionArtifactKey(expression));
-	expression.cast_chain.steps[0].error_binding = 1;
+	expression.expression_tree->cast_error_binding = 1;
 	REQUIRE(cast_key != BuildSljitExpressionArtifactKey(expression));
 }
 
@@ -1088,8 +1092,6 @@ TEST_CASE("SLJIT instance slots remove cast identities from shared plans", "[api
 		SljitNativeRegionOpPlan projection(SljitNativeRegionOpKind::PROJECTION);
 		projection.Projections().emplace_back();
 		auto &expression = projection.Projections().back();
-		expression.cast_chain.source_type = LogicalType::BIGINT;
-		expression.cast_chain.steps.push_back({LogicalType::INTEGER, QueryLocation(position, 5), alias});
 		expression.expression_tree = make_uniq<ExecutionExpressionIR>();
 		expression.expression_tree->kind = ExecutionExpressionIRKind::CAST;
 		expression.expression_tree->query_location = QueryLocation(position, 5);
@@ -1101,19 +1103,17 @@ TEST_CASE("SLJIT instance slots remove cast identities from shared plans", "[api
 	auto first = make_region("first_column", 7);
 	auto second = make_region("second_column", 101);
 	REQUIRE(BuildSljitRegionArtifactSemanticKey(first) == BuildSljitRegionArtifactSemanticKey(second));
-	REQUIRE(first.cast_errors.size() == 2);
+	REQUIRE(first.cast_errors.size() == 1);
 	REQUIRE(second.cast_errors[0].source_alias == "second_column");
 	REQUIRE(second.cast_errors[0].query_location.offset == 101);
 	auto &expression = first.ops[0].Projections()[0];
-	REQUIRE(expression.cast_chain.steps[0].source_alias.empty());
-	REQUIRE_FALSE(expression.cast_chain.steps[0].query_location.IsValid());
 	REQUIRE(expression.expression_tree->cast_source_alias.empty());
 	REQUIRE_FALSE(expression.expression_tree->query_location.IsValid());
 	auto copy = expression.Copy();
 	REQUIRE(copy.expression_tree->cast_error_binding == expression.expression_tree->cast_error_binding);
 	auto key = BuildSljitRegionArtifactSemanticKey(first);
 	BindSljitRegionInstanceSlots(first);
-	REQUIRE(first.cast_errors.size() == 2);
+	REQUIRE(first.cast_errors.size() == 1);
 	REQUIRE(BuildSljitRegionArtifactSemanticKey(first) == key);
 }
 

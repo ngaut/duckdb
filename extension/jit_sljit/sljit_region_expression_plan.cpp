@@ -102,32 +102,6 @@ static bool TryReadNativeRegionExpressionKind(const ExecutionExpressionIR &root,
 		expr.constant_on_left = constant_on_left;
 		return true;
 	}
-	SljitNativeSignedIntegerWidth cast_source_width;
-	SljitNativeSignedIntegerWidth cast_target_width;
-	SljitNativeUnsignedIntegerWidth unsigned_cast_target_width;
-	bool try_cast;
-	if (TryReadNativeSignedToUnsignedIntegerCast(root, cast_source_width, unsigned_cast_target_width, source_index,
-	                                             try_cast)) {
-		expr.kind = SljitNativeRegionExpressionKind::SIGNED_TO_UNSIGNED_INTEGER_CAST;
-		expr.return_type = root.return_type;
-		expr.source_index = source_index;
-		expr.cast_source_width = cast_source_width;
-		expr.unsigned_cast_target_width = unsigned_cast_target_width;
-		expr.cast_chain = ReadNativeIntegerCastChain(root);
-		expr.try_cast = try_cast;
-		return true;
-	}
-	if (TryReadNativeIntegerCast(root, cast_source_width, cast_target_width, source_index, try_cast)) {
-		expr.kind = SljitNativeRegionExpressionKind::INTEGER_CAST;
-		expr.return_type = root.return_type;
-		expr.source_index = source_index;
-		expr.cast_source_width = cast_source_width;
-		expr.cast_target_width = cast_target_width;
-		expr.cast_chain = ReadNativeIntegerCastChain(root);
-		expr.try_cast = try_cast;
-		return true;
-	}
-
 	SljitNativeSignedIntegerWidth coalesce_width;
 	SljitNativeCoalesceRhsKind coalesce_rhs_kind;
 	idx_t coalesce_right_source_index;

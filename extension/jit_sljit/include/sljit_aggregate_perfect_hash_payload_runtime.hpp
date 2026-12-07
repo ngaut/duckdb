@@ -125,24 +125,23 @@ static void SljitExecuteFusedPerfectHashGroupedPrimitiveAggregatePayloadUpdate(
 		if (group_expression.return_type.InternalType() != group.type.InternalType()) {
 			throw InternalException("SLJIT fused perfect-hash aggregate group expression is unsupported");
 		}
-		if (group_expression.kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE) {
+		idx_t source_index = group_expression.source_index;
+		SljitNativeIntegerKind group_kind;
+		const auto reads_column = SljitTryReadPerfectHashGroupColumn(group_expression, group, source_index, group_kind);
+		if (!reads_column && group_expression.kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE) {
 			if (!uses_combined_payload_sources || !group_expression.expression_tree) {
 				throw InternalException("SLJIT fused perfect-hash typed aggregate group expression is unsupported");
 			}
 			continue;
 		}
-		if (group_expression.source_index >= input.ColumnCount()) {
+		if (source_index >= input.ColumnCount()) {
 			throw InternalException("SLJIT fused perfect-hash aggregate group expression is unsupported");
 		}
-		auto &group_format =
-		    group_sources.PrepareFormat(input, group_expression.source_index, group_idx,
-		                                "SLJIT fused perfect-hash aggregate group expression is unsupported");
-		SljitNativeIntegerKind group_kind;
-		if (group_expression.kind == SljitNativeRegionExpressionKind::REFERENCE &&
-		    TryGetSljitPerfectHashGroupIntegerKind(group.type, group_kind)) {
+		auto &group_format = group_sources.PrepareFormat(
+		    input, source_index, group_idx, "SLJIT fused perfect-hash aggregate group expression is unsupported");
+		if (reads_column) {
 			group_sources.SetData(group_idx, NativeIntegerSourceData(group_format, group_kind));
-		} else if (group_expression.kind == SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS ||
-		           group_expression.kind == SljitNativeRegionExpressionKind::INTEGER_CAST) {
+		} else if (group_expression.kind == SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS) {
 			group_sources.SetData(group_idx,
 			                      NativeSignedIntegerSourceData(group_format, group_expression.cast_source_width));
 		} else if (group_expression.kind == SljitNativeRegionExpressionKind::STRING_COMPRESS &&
@@ -154,8 +153,8 @@ static void SljitExecuteFusedPerfectHashGroupedPrimitiveAggregatePayloadUpdate(
 		}
 		group_sources.FinishSource(group_idx, execute_sel, count, group_source_not_null[group_idx]);
 		SljitTryPreparePerfectHashStringDictionaryContributions(
-		    count, group_expression, input.data[group_expression.source_index],
-		    group_sources.SelectionArray()[group_idx], adapter_scratch.perfect_hash_dictionary_group_caches[group_idx],
+		    count, group_expression, input.data[source_index], group_sources.SelectionArray()[group_idx],
+		    adapter_scratch.perfect_hash_dictionary_group_caches[group_idx],
 		    adapter_scratch.perfect_hash_dictionary_groups[group_idx]);
 	}
 

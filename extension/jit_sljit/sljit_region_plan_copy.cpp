@@ -76,7 +76,6 @@ SljitNativeRegionExpressionPlan SljitNativeRegionExpressionPlan::Copy(bool copy_
 	result.cast_target_width = cast_target_width;
 	result.unsigned_source_width = unsigned_source_width;
 	result.unsigned_cast_target_width = unsigned_cast_target_width;
-	result.cast_chain = cast_chain;
 	result.string_compress_target_size = string_compress_target_size;
 	result.string_decompress_source_size = string_decompress_source_size;
 	result.string_substring_length = string_substring_length;
@@ -86,8 +85,6 @@ SljitNativeRegionExpressionPlan SljitNativeRegionExpressionPlan::Copy(bool copy_
 	result.guard_constant_on_left = guard_constant_on_left;
 	result.guarded_value_size = guarded_value_size;
 	result.error_message = error_message;
-	result.try_cast = try_cast;
-	result.cast_range_proven = cast_range_proven;
 	result.signed_integer_width = signed_integer_width;
 	result.coalesce_rhs_kind = coalesce_rhs_kind;
 	result.coalesce_constant_is_null = coalesce_constant_is_null;

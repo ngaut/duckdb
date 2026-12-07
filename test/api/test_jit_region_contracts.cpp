@@ -7,6 +7,7 @@
 #include "sljit_join_projection_aggregate_input_binding.hpp"
 #include "sljit_projection_perfect_hash_aggregate_descriptor.hpp"
 #include "sljit_region_kernel.hpp"
+#include "sljit_region_plan_internal.hpp"
 #include "duckdb/execution/execution_region_telemetry.hpp"
 #include "duckdb/execution/execution_contract.hpp"
 #include "duckdb/execution/operator/aggregate/physical_hash_aggregate.hpp"
@@ -163,6 +164,32 @@ TEST_CASE("JIT timers and delegation cannot manufacture execution proof", "[api]
 	REQUIRE_FALSE(runtime.Has(ExecutionRegionJitRuntimeProof::GENERATED_STAGE_WORK));
 }
 
+//! A typed tree casting column source_index from BIGINT to INTEGER, whose error identity (alias) errors binds
+static SljitNativeRegionExpressionPlan MakeBoundBigintToIntegerCast(idx_t source_index, const string &alias,
+                                                                    vector<SljitCastErrorIdentity> &errors) {
+	auto column = make_uniq<ExecutionExpressionIR>();
+	column->kind = ExecutionExpressionIRKind::REFERENCE;
+	column->return_type = LogicalType::BIGINT;
+	column->physical_type = PhysicalType::INT64;
+	column->validity = ExecutionExpressionValidityKind::SOURCE;
+	column->source = ExecutionExpressionSourceKind::VECTOR;
+	column->exception_behavior = ExecutionExpressionExceptionKind::NONE;
+	column->ref_index = source_index;
+	ExecutionExpressionIR cast;
+	cast.kind = ExecutionExpressionIRKind::CAST;
+	cast.return_type = LogicalType::INTEGER;
+	cast.physical_type = PhysicalType::INT32;
+	cast.validity = ExecutionExpressionValidityKind::CHILD;
+	cast.source = ExecutionExpressionSourceKind::DERIVED;
+	cast.exception_behavior = ExecutionExpressionExceptionKind::CAST;
+	cast.cast_error_binding = errors.size();
+	cast.left = std::move(column);
+	errors.push_back({QueryLocation(), alias});
+	SljitNativeRegionExpressionPlan plan;
+	REQUIRE(TryBuildSljitNativeTypedExpressionTreePlan(cast, plan));
+	return plan;
+}
+
 TEST_CASE("JIT join aggregate inputs own their schema and bound access", "[api][jit]") {
 	SljitExecutableRegionOp projection;
 	projection.SetKind(SljitNativeRegionOpKind::PROJECTION);
@@ -175,16 +202,9 @@ TEST_CASE("JIT join aggregate inputs own their schema and bound access", "[api][
 		plan.return_type = projection.output_types[idx];
 		plan.source_index = idx == 1 ? 1 : 0;
 	}
-	auto &cast = projection.Projections()[2].plan;
-	cast.kind = SljitNativeRegionExpressionKind::INTEGER_CAST;
-	cast.cast_source_width = SljitNativeSignedIntegerWidth::INT64;
-	cast.cast_target_width = SljitNativeSignedIntegerWidth::INT32;
-	cast.cast_chain.source_type = LogicalType::BIGINT;
-	cast.cast_chain.steps.emplace_back();
-	cast.cast_chain.steps.back().target_type = LogicalType::INTEGER;
-	cast.cast_chain.steps.back().source_alias = "join_payload";
 	vector<SljitCastErrorIdentity> errors;
-	BindSljitCastErrorSlots(cast.cast_chain, errors);
+	auto &cast = projection.Projections()[2].plan;
+	cast = MakeBoundBigintToIntegerCast(0, "join_payload", errors);
 	projection.Projections()[3].plan.source_index = 2;
 	auto &mixed = projection.Projections()[4].plan;
 	mixed.kind = SljitNativeRegionExpressionKind::DOUBLE_BINARY_REFERENCES;
@@ -215,7 +235,6 @@ TEST_CASE("JIT join aggregate inputs own their schema and bound access", "[api][
 	REQUIRE(descriptor.input_sources[0].input_idx == 1);
 	REQUIRE(descriptor.input_sources[1].input_idx == 0);
 	REQUIRE(descriptor.input_sources[2].kind == SljitJoinProjectionAggregateInputKind::HASH_JOIN_LHS_EXPRESSION);
-	REQUIRE(descriptor.input_sources[2].expression->plan.source_index == 1);
 	REQUIRE(descriptor.input_sources[3].kind == SljitJoinProjectionAggregateInputKind::HASH_JOIN_RHS_INPUT);
 	REQUIRE(descriptor.input_sources[3].input_idx == 0);
 	REQUIRE(descriptor.input_sources[4].kind == SljitJoinProjectionAggregateInputKind::HASH_JOIN_MIXED_EXPRESSION);
@@ -223,13 +242,15 @@ TEST_CASE("JIT join aggregate inputs own their schema and bound access", "[api][
 	REQUIRE(descriptor.input_sources[4].expression_sources[0].input_idx == 1);
 	REQUIRE(descriptor.input_sources[4].expression_sources[1].IsBuildInput());
 	REQUIRE(descriptor.input_sources[4].expression->plan.right_source_index == 1);
-	cast.cast_chain.steps.clear();
-	REQUIRE(descriptor.input_sources[2].expression->plan.cast_chain.steps[0].source_alias.empty());
-	REQUIRE(descriptor.input_sources[2].expression->plan.cast_chain.steps[0].error_binding == 0);
-	auto preserved_cast = descriptor.input_sources[2].expression->plan.cast_chain;
-	BindSljitCastErrorSlots(preserved_cast, errors);
+	// the prepared expression owns its cast, whose error identity stays this execution's
+	cast.expression_tree.reset();
+	SljitColumnCast preserved_cast;
+	REQUIRE(SljitTryReadColumnCast(descriptor.input_sources[2].expression->plan, preserved_cast));
+	REQUIRE(preserved_cast.source_index == 1);
+	REQUIRE(preserved_cast.chain.steps[0].source_alias.empty());
+	REQUIRE(preserved_cast.chain.steps[0].error_binding == 0);
 	REQUIRE(errors[0].source_alias == "join_payload");
-	REQUIRE_THROWS(preserved_cast.ThrowCastError(3000000000, errors));
+	REQUIRE_THROWS(preserved_cast.chain.ThrowCastError(3000000000, errors));
 	descriptor.EnsureInput(Allocator::DefaultAllocator());
 	REQUIRE(descriptor.input.chunk.GetTypes() == projection.output_types);
 
@@ -280,16 +301,8 @@ TEST_CASE("JIT join aggregate layout preserves reordered producer casts and alia
 		plan.return_type = producer.output_types[idx];
 		plan.source_index = idx == 0 ? 1 : 0;
 	}
-	auto &cast = producer.Projections()[1].plan;
-	cast.kind = SljitNativeRegionExpressionKind::INTEGER_CAST;
-	cast.cast_source_width = SljitNativeSignedIntegerWidth::INT64;
-	cast.cast_target_width = SljitNativeSignedIntegerWidth::INT32;
-	cast.cast_chain.source_type = LogicalType::BIGINT;
-	cast.cast_chain.steps.emplace_back();
-	cast.cast_chain.steps.back().target_type = LogicalType::INTEGER;
-	cast.cast_chain.steps.back().source_alias = "producer_key";
 	SljitRegionInstanceBindings instance_bindings;
-	BindSljitCastErrorSlots(cast.cast_chain, instance_bindings.cast_errors);
+	producer.Projections()[1].plan = MakeBoundBigintToIntegerCast(0, "producer_key", instance_bindings.cast_errors);
 	SljitBatchLayout layout(0, input_types,
 	                        {{1, LogicalType::VARCHAR, LogicalType::VARCHAR},
 	                         {0, LogicalType::BIGINT, LogicalType::INTEGER},
@@ -346,7 +359,8 @@ TEST_CASE("JIT join aggregate layout preserves reordered producer casts and alia
 	REQUIRE(input_idx == 0);
 	REQUIRE(SljitProjectionIsSingleSourceReferenceLike(resolved.plan));
 	REQUIRE(SljitTryResolveProducerProbeInput(descriptor, &producer, 1, input_idx, source_type, resolved));
-	REQUIRE(resolved.plan.kind == SljitNativeRegionExpressionKind::INTEGER_CAST);
+	SljitColumnCast resolved_cast;
+	REQUIRE(SljitTryReadColumnCast(resolved.plan, resolved_cast));
 
 	DataChunk input;
 	input.Initialize(Allocator::DefaultAllocator(), input_types);
@@ -362,6 +376,7 @@ TEST_CASE("JIT join aggregate layout preserves reordered producer casts and alia
 	auto local_state = kernel.CreateLocalState(Allocator::DefaultAllocator());
 	JitProofTestRuntime runtime;
 	runtime.local_state = local_state.get();
+	SljitCastErrorScope cast_errors(SljitCastErrorBindings(runtime));
 	REQUIRE(SljitTryExecuteProjectionExpressionToBatch(*bound_cast.expression, input, result, 0, 2, nullptr,
 	                                                   *bound_cast.adapter, &runtime));
 	REQUIRE(runtime.Has(ExecutionRegionJitRuntimeProof::GENERATED_STAGE_WORK));
@@ -512,18 +527,9 @@ TEST_CASE("JIT elided probes bind one typed layout and immutable input plan", "[
 	projection.input_types = {LogicalType::VARCHAR, LogicalType::BIGINT};
 	projection.output_types = {LogicalType::INTEGER, LogicalType::VARCHAR};
 	projection.Projections().resize(2);
-	auto &cast = projection.Projections()[0].plan;
-	cast.kind = SljitNativeRegionExpressionKind::INTEGER_CAST;
-	cast.source_index = 1;
-	cast.return_type = LogicalType::INTEGER;
-	cast.cast_source_width = SljitNativeSignedIntegerWidth::INT64;
-	cast.cast_target_width = SljitNativeSignedIntegerWidth::INT32;
-	cast.cast_chain.source_type = LogicalType::BIGINT;
-	cast.cast_chain.steps.emplace_back();
-	cast.cast_chain.steps.back().target_type = LogicalType::INTEGER;
-	cast.cast_chain.steps.back().source_alias = "probe_key";
 	vector<SljitCastErrorIdentity> errors;
-	BindSljitCastErrorSlots(cast.cast_chain, errors);
+	auto &cast = projection.Projections()[0].plan;
+	cast = MakeBoundBigintToIntegerCast(1, "probe_key", errors);
 	auto &reference = projection.Projections()[1].plan;
 	reference.kind = SljitNativeRegionExpressionKind::REFERENCE;
 	reference.source_index = 0;
@@ -565,8 +571,7 @@ TEST_CASE("JIT elided probes bind one typed layout and immutable input plan", "[
 	REQUIRE(copy.output_layout.get() == primitive.output_layout.get());
 	primitive.input_plan.reset();
 	primitive.output_layout.reset();
-	cast.source_index = 0;
-	cast.cast_chain.steps.clear();
+	cast.expression_tree.reset();
 	plan.keys[0].key_input_index = 7;
 	sources[0].input_index = 9;
 	auto &bound = SljitBindHashJoinProbeExecutionPlan(ops[1], copy.input_plan.get(),
@@ -588,8 +593,7 @@ TEST_CASE("JIT elided probes bind one typed layout and immutable input plan", "[
 	REQUIRE_FALSE(SljitTryBindElidedHashJoinProbeSelection(ops, 0, 1, {}, {}, copy));
 	REQUIRE(copy.output_layout.get() == published_layout);
 
-	cast.source_index = 1;
-	cast.cast_chain = bound.keys[0].source_cast;
+	cast = MakeBoundBigintToIntegerCast(1, "probe_key", errors);
 	plan.keys[0].key_input_index = 0;
 	sources[0].input_index = 0; // A residual cannot read the unexecuted narrowing as a VARCHAR.
 	REQUIRE_FALSE(SljitTryBindElidedHashJoinProbeSelection(ops, 0, 1, {}, {}, copy));

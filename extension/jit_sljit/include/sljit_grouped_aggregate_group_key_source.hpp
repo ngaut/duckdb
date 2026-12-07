@@ -120,39 +120,26 @@ static bool SljitTryMapGroupKeyCast(const SljitNativeRegionExpressionPlan &plan,
 		return true;
 	}
 
-	if (plan.kind == SljitNativeRegionExpressionKind::INTEGER_CAST && !plan.try_cast && plan.source_index == 0) {
-		if (group_source.source_physical_type == target_type.InternalType() &&
-		    signed_width_matches_physical_type(plan.cast_source_width, group_source.source_physical_type) &&
-		    signed_width_matches_physical_type(plan.cast_target_width, target_type.InternalType())) {
+	SljitColumnCast cast;
+	if (SljitTryReadColumnCast(plan, cast) && cast.source_index == 0) {
+		const auto source = cast.source_type.InternalType();
+		const auto target = cast.target_type.InternalType();
+		if (source != group_source.source_physical_type || target != target_type.InternalType()) {
+			return false;
+		}
+		if (source == target) {
 			group_source.cast_kind = ExecutionRowPointerGroupKeyCastKind::NONE;
-			group_source.ready = true;
-			return true;
-		}
-		if (group_source.source_physical_type == PhysicalType::INT64 &&
-		    target_type.InternalType() == PhysicalType::INT32 &&
-		    plan.cast_source_width == SljitNativeSignedIntegerWidth::INT64 &&
-		    plan.cast_target_width == SljitNativeSignedIntegerWidth::INT32) {
+		} else if (source == PhysicalType::INT64 && target == PhysicalType::INT32) {
 			group_source.cast_kind = ExecutionRowPointerGroupKeyCastKind::INT64_TO_INT32;
-			group_source.ready = true;
-			return true;
-		}
-		if (group_source.source_physical_type == PhysicalType::INT64 &&
-		    target_type.InternalType() == PhysicalType::INT16 &&
-		    plan.cast_source_width == SljitNativeSignedIntegerWidth::INT64 &&
-		    plan.cast_target_width == SljitNativeSignedIntegerWidth::INT16) {
+		} else if (source == PhysicalType::INT64 && target == PhysicalType::INT16) {
 			group_source.cast_kind = ExecutionRowPointerGroupKeyCastKind::INT64_TO_INT16;
-			group_source.ready = true;
-			return true;
-		}
-		if (group_source.source_physical_type == PhysicalType::INT32 &&
-		    target_type.InternalType() == PhysicalType::INT8 &&
-		    plan.cast_source_width == SljitNativeSignedIntegerWidth::INT32 &&
-		    plan.cast_target_width == SljitNativeSignedIntegerWidth::INT8) {
+		} else if (source == PhysicalType::INT32 && target == PhysicalType::INT8) {
 			group_source.cast_kind = ExecutionRowPointerGroupKeyCastKind::INT32_TO_INT8;
-			group_source.ready = true;
-			return true;
+		} else {
+			return false;
 		}
-		return false;
+		group_source.ready = true;
+		return true;
 	}
 
 	if (plan.kind == SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS && plan.source_index == 0 &&

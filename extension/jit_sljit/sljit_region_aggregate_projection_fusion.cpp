@@ -85,23 +85,6 @@ static bool SljitPerfectHashGroupExpressionCanEraseProjection(const vector<Logic
 			return false;
 		}
 		return SljitPerfectHashSignedSourceMatchesInput(expr.cast_source_width, input_types[expr.source_index]);
-	case SljitNativeRegionExpressionKind::INTEGER_CAST:
-		if (expr.source_index >= input_types.size() ||
-		    !SljitPerfectHashSignedSourceMatchesInput(expr.cast_source_width, input_types[expr.source_index])) {
-			return false;
-		}
-		switch (expr.cast_target_width) {
-		case SljitNativeSignedIntegerWidth::INT8:
-			return group.type.InternalType() == PhysicalType::INT8;
-		case SljitNativeSignedIntegerWidth::INT16:
-			return group.type.InternalType() == PhysicalType::INT16;
-		case SljitNativeSignedIntegerWidth::INT32:
-			return group.type.InternalType() == PhysicalType::INT32;
-		case SljitNativeSignedIntegerWidth::INT64:
-			return group.type.InternalType() == PhysicalType::INT64;
-		default:
-			return false;
-		}
 	case SljitNativeRegionExpressionKind::STRING_COMPRESS:
 		if (expr.source_index >= input_types.size()) {
 			return false;

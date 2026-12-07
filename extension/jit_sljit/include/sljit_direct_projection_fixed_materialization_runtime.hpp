@@ -29,9 +29,6 @@ static bool IsFixedDirectProjectionGeneratedExpression(const SljitExecutableRegi
 	case SljitNativeRegionExpressionKind::INTEGRAL_DECOMPRESS:
 	case SljitNativeRegionExpressionKind::DATE_YEAR:
 		return true;
-	case SljitNativeRegionExpressionKind::INTEGER_CAST:
-	case SljitNativeRegionExpressionKind::SIGNED_TO_UNSIGNED_INTEGER_CAST:
-		return !plan.try_cast;
 	default:
 		return false;
 	}
@@ -81,9 +78,6 @@ static const char *SljitFixedProjectionExpressionTracePhase(const SljitNativeReg
 		return "direct_batch_expression.integral_decompress";
 	case SljitNativeRegionExpressionKind::DATE_YEAR:
 		return "direct_batch_expression.date_year";
-	case SljitNativeRegionExpressionKind::INTEGER_CAST:
-	case SljitNativeRegionExpressionKind::SIGNED_TO_UNSIGNED_INTEGER_CAST:
-		return "direct_batch_expression.integer_cast";
 	case SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE:
 		return "direct_batch_expression.typed_tree";
 	default:
@@ -143,9 +137,7 @@ static bool TryDirectMaterializeFixedGenerated(const SljitExecutableRegionExpres
 		native_input.source_data = source_format->data;
 	} else if (plan.kind == SljitNativeRegionExpressionKind::INTEGRAL_DECOMPRESS) {
 		native_input.source_data = NativeUnsignedIntegerSourceData(*source_format, plan.unsigned_source_width);
-	} else if (plan.kind == SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS ||
-	           plan.kind == SljitNativeRegionExpressionKind::SIGNED_TO_UNSIGNED_INTEGER_CAST ||
-	           plan.kind == SljitNativeRegionExpressionKind::INTEGER_CAST) {
+	} else if (plan.kind == SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS) {
 		native_input.source_data = NativeSignedIntegerSourceData(*source_format, plan.cast_source_width);
 	} else if (plan.kind == SljitNativeRegionExpressionKind::DATE_YEAR) {
 		native_input.source_data = NativeIntegerSourceData(*source_format, SljitNativeIntegerKind::INT32);
@@ -156,7 +148,6 @@ static bool TryDirectMaterializeFixedGenerated(const SljitExecutableRegionExpres
 	    OffsetFixedSizeData(native_input.source_data, input.data[plan.source_index].GetType(), source_offset);
 	native_input.constant = plan.constant;
 	native_input.result_data = target;
-	native_input.cast_chain = {&plan.cast_chain, runtime.get()};
 	native_input.count = count;
 	native_input.has_error = false;
 	auto function = expr.flat.Function() ? expr.flat.Function() : expr.vector.Function();

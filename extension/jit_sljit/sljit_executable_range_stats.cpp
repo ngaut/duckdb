@@ -60,52 +60,6 @@ static bool SljitExpressionRangeValues(const SljitNativeRegionExpressionPlan &ex
 		min_value = input_min_values[expr.source_index];
 		max_value = input_max_values[expr.source_index];
 		return true;
-	case SljitNativeRegionExpressionKind::INTEGER_CAST: {
-		if (expr.try_cast || expr.source_index >= input_min_values.size() ||
-		    expr.source_index >= input_max_values.size()) {
-			return false;
-		}
-		auto &input_min = input_min_values[expr.source_index];
-		auto &input_max = input_max_values[expr.source_index];
-		int64_t min_integer;
-		int64_t max_integer;
-		switch (expr.cast_target_width) {
-		case SljitNativeSignedIntegerWidth::INT8:
-			if (!SljitSignedIntegerStatsValue<int8_t>(input_min, min_integer) ||
-			    !SljitSignedIntegerStatsValue<int8_t>(input_max, max_integer)) {
-				return false;
-			}
-			min_value = Value::TINYINT(UnsafeNumericCast<int8_t>(min_integer));
-			max_value = Value::TINYINT(UnsafeNumericCast<int8_t>(max_integer));
-			return true;
-		case SljitNativeSignedIntegerWidth::INT16:
-			if (!SljitSignedIntegerStatsValue<int16_t>(input_min, min_integer) ||
-			    !SljitSignedIntegerStatsValue<int16_t>(input_max, max_integer)) {
-				return false;
-			}
-			min_value = Value::SMALLINT(UnsafeNumericCast<int16_t>(min_integer));
-			max_value = Value::SMALLINT(UnsafeNumericCast<int16_t>(max_integer));
-			return true;
-		case SljitNativeSignedIntegerWidth::INT32:
-			if (!SljitSignedIntegerStatsValue<int32_t>(input_min, min_integer) ||
-			    !SljitSignedIntegerStatsValue<int32_t>(input_max, max_integer)) {
-				return false;
-			}
-			min_value = Value::INTEGER(UnsafeNumericCast<int32_t>(min_integer));
-			max_value = Value::INTEGER(UnsafeNumericCast<int32_t>(max_integer));
-			return true;
-		case SljitNativeSignedIntegerWidth::INT64:
-			if (!SljitSignedIntegerStatsValue<int64_t>(input_min, min_integer) ||
-			    !SljitSignedIntegerStatsValue<int64_t>(input_max, max_integer)) {
-				return false;
-			}
-			min_value = Value::BIGINT(min_integer);
-			max_value = Value::BIGINT(max_integer);
-			return true;
-		default:
-			return false;
-		}
-	}
 	case SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE: {
 		if (!expr.expression_tree) {
 			return false;

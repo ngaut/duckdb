@@ -149,7 +149,6 @@ static void BindSink(ExecutionRegionSinkInfo &sink, vector<SljitCastErrorIdentit
 }
 
 static void BindExpression(SljitNativeRegionExpressionPlan &expression, vector<SljitCastErrorIdentity> &errors) {
-	BindSljitCastErrorSlots(expression.cast_chain, errors);
 	if (expression.expression_tree) {
 		BindTree(*expression.expression_tree, errors);
 	}

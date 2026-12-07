@@ -194,8 +194,6 @@ static void SljitExecuteProjectionExpression(SljitExecutableRegionExpression &ex
 	D_ASSERT(plan.kind == SljitNativeRegionExpressionKind::CONSTANT ||
 	         plan.kind == SljitNativeRegionExpressionKind::DOUBLE_BINARY_CONSTANT ||
 	         plan.kind == SljitNativeRegionExpressionKind::DOUBLE_BINARY_REFERENCES ||
-	         plan.kind == SljitNativeRegionExpressionKind::INTEGER_CAST ||
-	         plan.kind == SljitNativeRegionExpressionKind::SIGNED_TO_UNSIGNED_INTEGER_CAST ||
 	         plan.kind == SljitNativeRegionExpressionKind::DECIMAL64_TO_DOUBLE ||
 	         plan.kind == SljitNativeRegionExpressionKind::DECIMAL128_SCALE_UP ||
 	         plan.kind == SljitNativeRegionExpressionKind::DECIMAL128_WIDENING_MULTIPLY ||
@@ -227,9 +225,7 @@ static void SljitExecuteProjectionExpression(SljitExecutableRegionExpression &ex
 	auto &result_validity = FlatVector::ValidityMutable(result);
 	result_validity.Reset(count);
 	validity_t *result_validity_data = nullptr;
-	if ((plan.kind == SljitNativeRegionExpressionKind::INTEGER_CAST && plan.try_cast) ||
-	    (plan.kind == SljitNativeRegionExpressionKind::SIGNED_TO_UNSIGNED_INTEGER_CAST && plan.try_cast) ||
-	    plan.kind == SljitNativeRegionExpressionKind::DATE_YEAR || source_format.validity.CanHaveNull() ||
+	if (plan.kind == SljitNativeRegionExpressionKind::DATE_YEAR || source_format.validity.CanHaveNull() ||
 	    (has_right_source && right_source_format.validity.CanHaveNull())) {
 		result_validity.EnsureWritable();
 		result_validity.SetAllValid(count);
@@ -243,8 +239,6 @@ static void SljitExecuteProjectionExpression(SljitExecutableRegionExpression &ex
 	} else if (plan.kind == SljitNativeRegionExpressionKind::INTEGRAL_DECOMPRESS) {
 		native_input.source_data = NativeUnsignedIntegerSourceData(source_format, plan.unsigned_source_width);
 	} else if (plan.kind == SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS ||
-	           plan.kind == SljitNativeRegionExpressionKind::SIGNED_TO_UNSIGNED_INTEGER_CAST ||
-	           plan.kind == SljitNativeRegionExpressionKind::INTEGER_CAST ||
 	           plan.kind == SljitNativeRegionExpressionKind::DECIMAL128_WIDENING_MULTIPLY) {
 		native_input.source_data = NativeSignedIntegerSourceData(source_format, plan.cast_source_width);
 	} else if (plan.kind == SljitNativeRegionExpressionKind::DATE_YEAR) {
@@ -283,11 +277,7 @@ static void SljitExecuteProjectionExpression(SljitExecutableRegionExpression &ex
 	native_input.double_constant = plan.double_constant;
 	native_input.source_decimal = SljitNativeDecimalSourceScaleFor(plan.double_source_decimal_scale);
 	native_input.right_source_decimal = SljitNativeDecimalSourceScaleFor(plan.double_right_source_decimal_scale);
-	if (plan.kind == SljitNativeRegionExpressionKind::INTEGER_CAST) {
-		native_input.result_data = NativeSignedIntegerResultData(result, plan.cast_target_width);
-	} else if (plan.kind == SljitNativeRegionExpressionKind::SIGNED_TO_UNSIGNED_INTEGER_CAST) {
-		native_input.result_data = NativeUnsignedIntegerResultData(result, plan.unsigned_cast_target_width);
-	} else if (plan.kind == SljitNativeRegionExpressionKind::INTEGER_COALESCE) {
+	if (plan.kind == SljitNativeRegionExpressionKind::INTEGER_COALESCE) {
 		native_input.result_data = NativeSignedIntegerResultData(result, plan.signed_integer_width);
 	} else if (plan.kind == SljitNativeRegionExpressionKind::STRING_COMPRESS ||
 	           plan.kind == SljitNativeRegionExpressionKind::STRING_DECOMPRESS) {
@@ -319,7 +309,6 @@ static void SljitExecuteProjectionExpression(SljitExecutableRegionExpression &ex
 	native_input.selected_count = 0;
 	native_input.error_message =
 	    plan.kind == SljitNativeRegionExpressionKind::ERROR_GUARDED_REFERENCE ? plan.error_message.c_str() : nullptr;
-	native_input.cast_chain = {&plan.cast_chain, runtime.get()};
 	native_input.overflow_value = 0;
 	native_input.string_decompress_source_size = plan.string_decompress_source_size;
 	native_input.active_source_index = 0;

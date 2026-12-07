@@ -117,16 +117,6 @@ bool SljitCompilePreparedExecutableRegionExpression(SljitExecutableRegionExpress
 		}
 		return true;
 	}
-	case SljitNativeRegionExpressionKind::INTEGER_CAST:
-		return build_vector([&](SljitNativeVectorFunction &function) {
-			return BuildSljitNativeIntegerCast(semantic.cast_source_width, semantic.cast_target_width,
-			                                   semantic.try_cast, semantic.cast_range_proven, function, error);
-		});
-	case SljitNativeRegionExpressionKind::SIGNED_TO_UNSIGNED_INTEGER_CAST:
-		return build_vector([&](SljitNativeVectorFunction &function) {
-			return BuildSljitNativeSignedToUnsignedIntegerCast(
-			    semantic.cast_source_width, semantic.unsigned_cast_target_width, semantic.try_cast, function, error);
-		});
 	case SljitNativeRegionExpressionKind::DECIMAL64_TO_DOUBLE:
 		if (require_boolean) {
 			error = "SLJIT decimal64-to-double cannot lower as a predicate";

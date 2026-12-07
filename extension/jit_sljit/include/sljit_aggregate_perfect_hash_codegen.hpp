@@ -101,6 +101,11 @@ enum class SljitFusedAggregateGroupIndexMode : uint8_t { LOGICAL, SELECTED_NULLA
 
 //! The kind a perfect-hash group key of this type loads as, when the generated lookup reads it
 bool TryGetSljitPerfectHashGroupIntegerKind(const LogicalType &type, SljitNativeIntegerKind &kind);
+//! A group key whose value is one column's: the column, or casts of it that keep every value. Sets the column the
+//! lookup reads and the kind of its values
+bool SljitTryReadPerfectHashGroupColumn(const SljitNativeRegionExpressionPlan &expr,
+                                        const ExecutionRegionGroupInput &group, idx_t &source_index,
+                                        SljitNativeIntegerKind &kind);
 bool TryBuildSljitPerfectHashGroupPlans(const vector<ExecutionRegionGroupInput> &groups,
                                         const vector<SljitNativeRegionExpressionPlan> &group_expressions,
                                         const ExecutionRegionAggregateContract &contract,

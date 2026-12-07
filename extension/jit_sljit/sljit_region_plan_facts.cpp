@@ -245,11 +245,12 @@ static bool SljitRegionPlanExpressionIsPerfectHashReferenceGlue(const SljitNativ
 	switch (expression.kind) {
 	case SljitNativeRegionExpressionKind::REFERENCE:
 	case SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS:
-	case SljitNativeRegionExpressionKind::INTEGER_CAST:
 	case SljitNativeRegionExpressionKind::STRING_COMPRESS:
 		return true;
-	default:
-		return false;
+	default: {
+		SljitColumnCast cast;
+		return SljitTryReadColumnCast(expression, cast);
+	}
 	}
 }
 

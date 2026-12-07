@@ -13,21 +13,6 @@
 
 namespace duckdb {
 
-static bool SljitSignedIntegerWidthMatchesType(SljitNativeSignedIntegerWidth width, const LogicalType &type) {
-	switch (width) {
-	case SljitNativeSignedIntegerWidth::INT8:
-		return type.InternalType() == PhysicalType::INT8;
-	case SljitNativeSignedIntegerWidth::INT16:
-		return type.InternalType() == PhysicalType::INT16;
-	case SljitNativeSignedIntegerWidth::INT32:
-		return type.InternalType() == PhysicalType::INT32;
-	case SljitNativeSignedIntegerWidth::INT64:
-		return type.InternalType() == PhysicalType::INT64;
-	default:
-		return false;
-	}
-}
-
 static bool SljitUnsignedIntegerWidthMatchesType(SljitNativeUnsignedIntegerWidth width, const LogicalType &type) {
 	switch (width) {
 	case SljitNativeUnsignedIntegerWidth::UINT8:
@@ -79,17 +64,6 @@ static bool TryComposeNativeRoundTripProjection(const vector<SljitNativeRegionEx
 	    SljitUnsignedIntegerWidthMatchesType(expr.unsigned_cast_target_width, expr.return_type)) {
 		result = SljitProjectionReferenceThroughSource(expr, source, render_diagnostics,
 		                                               "compose-integral-compress-decompress");
-		return true;
-	}
-	// Only widening and then returning to the source type is lossless. A narrowing
-	// intermediate cast may throw even when the final type is identical to the input.
-	if (expr.kind == SljitNativeRegionExpressionKind::INTEGER_CAST &&
-	    source.kind == SljitNativeRegionExpressionKind::INTEGER_CAST && !expr.try_cast && !source.try_cast &&
-	    expr.cast_source_width == source.cast_target_width && expr.cast_target_width == source.cast_source_width &&
-	    GetTypeIdSize(source.return_type.InternalType()) >= GetTypeIdSize(expr.return_type.InternalType()) &&
-	    SljitSignedIntegerWidthMatchesType(expr.cast_target_width, expr.return_type)) {
-		result =
-		    SljitProjectionReferenceThroughSource(expr, source, render_diagnostics, "compose-integer-cast-roundtrip");
 		return true;
 	}
 	return false;
@@ -189,9 +163,7 @@ static bool TryComposeNativeProjectionExpression(const vector<SljitNativeRegionE
 		}
 		return true;
 	}
-	if ((expr.expression_tree || expr.kind == SljitNativeRegionExpressionKind::INTEGER_CAST ||
-	     expr.kind == SljitNativeRegionExpressionKind::SIGNED_TO_UNSIGNED_INTEGER_CAST ||
-	     expr.kind == SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS ||
+	if ((expr.expression_tree || expr.kind == SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS ||
 	     expr.kind == SljitNativeRegionExpressionKind::DATE_YEAR) &&
 	    TryComposeNativeExpressionTreeThroughProjection(input_projection, expr, result, render_diagnostics)) {
 		return true;

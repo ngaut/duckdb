@@ -8,6 +8,7 @@
 
 #include "sljit_region_plan_internal.hpp"
 
+#include "sljit_native_plan.hpp"
 #include "sljit_typed_expression_plan.hpp"
 
 namespace duckdb {
@@ -219,6 +220,32 @@ bool TryBuildSljitNativeTypedExpressionTreePlan(const ExecutionExpressionIR &roo
 	expr.integer_kind = SljitTypedExpressionTreeIntegerKind(*tree);
 	expr.return_type = tree->return_type;
 	AttachSljitNativeExpressionTree(*tree, expr);
+	return true;
+}
+
+bool SljitTryReadColumnCast(const SljitNativeRegionExpressionPlan &plan, SljitColumnCast &cast) {
+	if (plan.kind != SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE || !plan.expression_tree ||
+	    plan.expression_tree->kind != ExecutionExpressionIRKind::CAST) {
+		return false;
+	}
+	cast.cannot_fail = true;
+	reference<const ExecutionExpressionIR> node(*plan.expression_tree);
+	while (node.get().kind == ExecutionExpressionIRKind::CAST) {
+		SljitTypedExpressionTreeCastCheck check;
+		if (node.get().try_cast || !TryGetSljitTypedExpressionTreeCastCheck(node.get(), check)) {
+			return false;
+		}
+		cast.cannot_fail = cast.cannot_fail && !check.Checks();
+		node = *node.get().left;
+	}
+	if (node.get().kind != ExecutionExpressionIRKind::REFERENCE ||
+	    node.get().ref_index >= plan.expression_tree_source_indices.size()) {
+		return false;
+	}
+	cast.source_index = plan.expression_tree_source_indices[node.get().ref_index];
+	cast.source_type = node.get().return_type;
+	cast.target_type = plan.expression_tree->return_type;
+	cast.chain = ReadNativeIntegerCastChain(*plan.expression_tree);
 	return true;
 }
 

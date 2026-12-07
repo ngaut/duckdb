@@ -186,28 +186,6 @@ static unique_ptr<ExecutionExpressionIR> MakeSljitTreeIntrinsic(ExecutionExpress
 }
 
 //! The bound casts of the chain over a reference to the cast source
-static unique_ptr<ExecutionExpressionIR> MakeSljitTreeCastChain(const SljitNativeRegionExpressionPlan &expr) {
-	auto result = MakeSljitTreeReference(expr.source_index, expr.cast_chain.source_type);
-	for (auto &step : expr.cast_chain.steps) {
-		auto cast = make_uniq<ExecutionExpressionIR>();
-		cast->kind = ExecutionExpressionIRKind::CAST;
-		cast->return_type = step.target_type;
-		cast->physical_type = step.target_type.InternalType();
-		cast->validity = expr.try_cast ? ExecutionExpressionValidityKind::CHILD_OR_CAST_FAILURE
-		                               : ExecutionExpressionValidityKind::CHILD;
-		cast->source = ExecutionExpressionSourceKind::DERIVED;
-		cast->exception_behavior = expr.try_cast ? ExecutionExpressionExceptionKind::NULL_ON_CAST_ERROR
-		                                         : ExecutionExpressionExceptionKind::CAST;
-		cast->query_location = step.query_location;
-		cast->cast_source_alias = step.source_alias;
-		cast->cast_error_binding = step.error_binding;
-		cast->try_cast = expr.try_cast;
-		cast->left = std::move(result);
-		result = std::move(cast);
-	}
-	return result;
-}
-
 static void ExpandSljitExpressionTreeSources(ExecutionExpressionIR &node, const vector<idx_t> &source_indices) {
 	if (node.kind == ExecutionExpressionIRKind::REFERENCE) {
 		D_ASSERT(node.ref_index < source_indices.size());
@@ -239,9 +217,6 @@ unique_ptr<ExecutionExpressionIR> CopySljitExpressionPlanAsInputTree(const Sljit
 		return MakeSljitTreeReference(expr.source_index, expr.return_type);
 	case SljitNativeRegionExpressionKind::CONSTANT:
 		return MakeSljitTreeConstant(expr.constant_value, expr.return_type);
-	case SljitNativeRegionExpressionKind::INTEGER_CAST:
-	case SljitNativeRegionExpressionKind::SIGNED_TO_UNSIGNED_INTEGER_CAST:
-		return MakeSljitTreeCastChain(expr);
 	case SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS: {
 		auto source_type = SljitSignedIntegerWidthType(expr.cast_source_width);
 		auto target_type = SljitUnsignedIntegerWidthType(expr.unsigned_cast_target_width);
@@ -291,8 +266,6 @@ bool TryMapNativeProjectionExpressionSources(const vector<SljitNativeRegionExpre
 		return TryMapNativeExpressionTreeSourceIndicesThroughProjection(input_projection, expr);
 	case SljitNativeRegionExpressionKind::REFERENCE:
 	case SljitNativeRegionExpressionKind::DOUBLE_BINARY_CONSTANT:
-	case SljitNativeRegionExpressionKind::INTEGER_CAST:
-	case SljitNativeRegionExpressionKind::SIGNED_TO_UNSIGNED_INTEGER_CAST:
 	case SljitNativeRegionExpressionKind::DECIMAL64_TO_DOUBLE:
 	case SljitNativeRegionExpressionKind::DECIMAL128_SCALE_UP:
 	case SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS:

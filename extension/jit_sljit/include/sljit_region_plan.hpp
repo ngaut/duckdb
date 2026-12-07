@@ -30,8 +30,6 @@ enum class SljitNativeRegionExpressionKind : uint8_t {
 	CONSTANT,
 	DOUBLE_BINARY_CONSTANT,
 	DOUBLE_BINARY_REFERENCES,
-	INTEGER_CAST,
-	SIGNED_TO_UNSIGNED_INTEGER_CAST,
 	INTEGER_COALESCE,
 	DECIMAL64_TO_DOUBLE,
 	DECIMAL128_SCALE_UP,
@@ -88,8 +86,6 @@ struct SljitNativeRegionExpressionPlan {
 	SljitNativeSignedIntegerWidth cast_target_width = SljitNativeSignedIntegerWidth::INT32;
 	SljitNativeUnsignedIntegerWidth unsigned_source_width = SljitNativeUnsignedIntegerWidth::UINT8;
 	SljitNativeUnsignedIntegerWidth unsigned_cast_target_width = SljitNativeUnsignedIntegerWidth::UINT16;
-	//! INTEGER_CAST and SIGNED_TO_UNSIGNED_INTEGER_CAST: the bound casts, which raise the cast's error
-	SljitIntegerCastChain cast_chain;
 	idx_t string_compress_target_size = 0;
 	idx_t string_decompress_source_size = 0;
 	idx_t string_substring_length = 0;
@@ -99,9 +95,6 @@ struct SljitNativeRegionExpressionPlan {
 	bool guard_constant_on_left = false;
 	idx_t guarded_value_size = 0;
 	string error_message;
-	bool try_cast = false;
-	//! INTEGER_CAST: the source's statistics prove every value fits the target type, so no value is checked
-	bool cast_range_proven = false;
 	double double_constant = 0;
 	SljitNativeSignedIntegerWidth signed_integer_width = SljitNativeSignedIntegerWidth::INT32;
 	SljitNativeCoalesceRhsKind coalesce_rhs_kind = SljitNativeCoalesceRhsKind::CONSTANT;
@@ -116,23 +109,21 @@ struct SljitNativeRegionExpressionPlan {
 	string ir;
 
 	SljitNativeRegionExpressionPlan Copy(bool copy_auxiliary_expression_tree = true, bool copy_ir = true) const;
-	//! INTEGER_CAST: every value fits the target, because the cast widens or the planner proved each of its casts
-	//! keeps every value
-	bool IntegerCastCannotFail() const {
-		if (kind != SljitNativeRegionExpressionKind::INTEGER_CAST || try_cast) {
-			return false;
-		}
-		if (cast_target_width >= cast_source_width) {
-			return true;
-		}
-		for (auto &step : cast_chain.steps) {
-			if (!step.value_preserving) {
-				return false;
-			}
-		}
-		return !cast_chain.steps.empty();
-	}
 };
+
+//! Integral casts of one column, read from a plan's typed tree: what a planner that reads a cast's source column needs
+struct SljitColumnCast {
+	//! the plan input the casts read
+	idx_t source_index = 0;
+	LogicalType source_type;
+	LogicalType target_type;
+	//! every cast keeps every value, as the planner or the statistics proved, so none checks its value
+	bool cannot_fail = false;
+	//! the casts, innermost first, which raise the error of the one that fails
+	SljitIntegerCastChain chain;
+};
+//! Whether the plan is casts between integral types of one column, none a TRY_CAST
+bool SljitTryReadColumnCast(const SljitNativeRegionExpressionPlan &plan, SljitColumnCast &cast);
 
 //! A static single-column table filter compiled for execution inside DuckDB's
 //! canonical storage scan. The filter index is the immutable source-contract

@@ -110,14 +110,6 @@ static string DescribeNativeRegionExpressionInternal(const SljitNativeRegionExpr
 	case SljitNativeRegionExpressionKind::DOUBLE_BINARY_REFERENCES:
 		result = NativeDoubleBinaryReferenceReason(expr.double_binary_op);
 		break;
-	case SljitNativeRegionExpressionKind::INTEGER_CAST:
-		result = NativeIntegerCastReason(expr.cast_source_width, expr.cast_target_width, expr.try_cast);
-		break;
-	case SljitNativeRegionExpressionKind::SIGNED_TO_UNSIGNED_INTEGER_CAST:
-		result = "native:signed-to-unsigned-cast:" + NativeSignedIntegerTypeName(expr.cast_source_width) + "->" +
-		         NativeUnsignedIntegerTypeName(expr.unsigned_cast_target_width) +
-		         (expr.try_cast ? ":try" : ":throwing");
-		break;
 	case SljitNativeRegionExpressionKind::DECIMAL64_TO_DOUBLE:
 		result = "native:decimal64-to-double:scale=" + std::to_string(expr.double_source_decimal_scale);
 		break;

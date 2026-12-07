@@ -67,17 +67,7 @@ static bool BuildExecutableRegionOp(const SljitNativeRegionOpPlan &op, SljitExec
 		return true;
 	case SljitNativeRegionOpKind::PROJECTION:
 		executable.Projections().reserve(op.Projections().size());
-		for (auto &op_projection : op.Projections()) {
-			// a cast whose source's statistics fit the target type checks no value
-			auto proven_cast = op_projection.kind == SljitNativeRegionExpressionKind::INTEGER_CAST &&
-			                   !op_projection.cast_range_proven &&
-			                   SljitIntegerCastStatsFitTarget(op_projection, input_min_values, input_max_values);
-			SljitNativeRegionExpressionPlan proven_projection;
-			if (proven_cast) {
-				proven_projection = op_projection.Copy();
-				proven_projection.cast_range_proven = true;
-			}
-			auto &projection = proven_cast ? proven_projection : op_projection;
+		for (auto &projection : op.Projections()) {
 			SljitExecutableRegionExpression executable_projection;
 			if (!SljitPrepareAndCompileExecutableRegionExpression(projection, false, executable_projection, error,
 			                                                      &input_not_null)) {
@@ -241,6 +231,11 @@ static bool SljitTreePreservesDistinctness(const ExecutionExpressionIR &tree) {
 	if (tree.kind == ExecutionExpressionIRKind::REFERENCE) {
 		return true;
 	}
+	// an integral cast keeps its value or raises an error
+	SljitTypedExpressionTreeCastCheck check;
+	if (!tree.try_cast && TryGetSljitTypedExpressionTreeCastCheck(tree, check)) {
+		return SljitTreePreservesDistinctness(*tree.left);
+	}
 	if (tree.kind != ExecutionExpressionIRKind::BINARY || !tree.left || !tree.right ||
 	    (tree.binary_op != ExecutionExpressionBinaryOp::ADD &&
 	     tree.binary_op != ExecutionExpressionBinaryOp::SUBTRACT) ||
@@ -260,8 +255,6 @@ static bool SljitProjectionPreservesDistinctness(const SljitNativeRegionExpressi
 	switch (plan.kind) {
 	case SljitNativeRegionExpressionKind::REFERENCE:
 	case SljitNativeRegionExpressionKind::ERROR_GUARDED_REFERENCE:
-	case SljitNativeRegionExpressionKind::INTEGER_CAST:
-	case SljitNativeRegionExpressionKind::SIGNED_TO_UNSIGNED_INTEGER_CAST:
 	case SljitNativeRegionExpressionKind::DECIMAL128_SCALE_UP:
 	case SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS:
 	case SljitNativeRegionExpressionKind::INTEGRAL_DECOMPRESS:

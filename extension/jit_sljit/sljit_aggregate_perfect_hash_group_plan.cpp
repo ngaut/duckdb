@@ -85,22 +85,6 @@ static bool SljitPerfectHashIntegralCompressTargetMatchesGroup(SljitNativeUnsign
 	}
 }
 
-static bool SljitPerfectHashIntegerCastTargetMatchesGroup(SljitNativeSignedIntegerWidth width,
-                                                          PhysicalType physical_type) {
-	switch (width) {
-	case SljitNativeSignedIntegerWidth::INT8:
-		return physical_type == PhysicalType::INT8;
-	case SljitNativeSignedIntegerWidth::INT16:
-		return physical_type == PhysicalType::INT16;
-	case SljitNativeSignedIntegerWidth::INT32:
-		return physical_type == PhysicalType::INT32;
-	case SljitNativeSignedIntegerWidth::INT64:
-		return physical_type == PhysicalType::INT64;
-	default:
-		return false;
-	}
-}
-
 static bool SljitPerfectHashGroupExpressionSupported(const SljitNativeRegionExpressionPlan &expr,
                                                      const ExecutionRegionGroupInput &group,
                                                      bool allow_typed_expression_tree) {
@@ -113,10 +97,6 @@ static bool SljitPerfectHashGroupExpressionSupported(const SljitNativeRegionExpr
 	case SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS:
 		return SljitPerfectHashIntegralCompressTargetMatchesGroup(expr.unsigned_cast_target_width,
 		                                                          group.type.InternalType());
-	case SljitNativeRegionExpressionKind::INTEGER_CAST:
-		// the group lookup reads the cast's source, so a cast that may fail would skip its error
-		return (expr.IntegerCastCannotFail() || group.statistics_bound) &&
-		       SljitPerfectHashIntegerCastTargetMatchesGroup(expr.cast_target_width, group.type.InternalType());
 	case SljitNativeRegionExpressionKind::STRING_COMPRESS:
 		return group.type.InternalType() == PhysicalType::UINT8 && expr.string_compress_target_size == sizeof(uint8_t);
 	case SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE: {
@@ -133,6 +113,23 @@ static bool SljitPerfectHashGroupExpressionSupported(const SljitNativeRegionExpr
 	default:
 		return false;
 	}
+}
+
+bool SljitTryReadPerfectHashGroupColumn(const SljitNativeRegionExpressionPlan &expr,
+                                        const ExecutionRegionGroupInput &group, idx_t &source_index,
+                                        SljitNativeIntegerKind &kind) {
+	if (expr.kind == SljitNativeRegionExpressionKind::REFERENCE) {
+		source_index = expr.source_index;
+		return TryGetSljitPerfectHashGroupIntegerKind(group.type, kind);
+	}
+	// casts that keep every value, as the planner or the statistics prove, or as DuckDB's statistics of the group
+	// bound it: the key's value is its column's
+	SljitColumnCast cast;
+	if (!SljitTryReadColumnCast(expr, cast) || (!cast.cannot_fail && !group.statistics_bound)) {
+		return false;
+	}
+	source_index = cast.source_index;
+	return TryGetSljitPerfectHashGroupIntegerKind(cast.source_type, kind);
 }
 
 bool TryBuildSljitPerfectHashGroupPlans(const vector<ExecutionRegionGroupInput> &groups,
@@ -160,14 +157,17 @@ bool TryBuildSljitPerfectHashGroupPlans(const vector<ExecutionRegionGroupInput> 
 		if (!TryGetSljitPerfectHashGroupMinimum(group.type, contract.perfect_group_minima[group_idx], plan.minimum)) {
 			return false;
 		}
-		if (group_expressions.empty()) {
+		SljitNativeRegionExpressionPlan reference_group;
+		reference_group.kind = SljitNativeRegionExpressionKind::REFERENCE;
+		reference_group.return_type = group.type;
+		reference_group.source_index = group.input_index;
+		auto &group_expression = group_expressions.empty() ? reference_group : group_expressions[group_idx];
+		if (!SljitPerfectHashGroupExpressionSupported(group_expression, group, allow_typed_expression_tree)) {
+			return false;
+		}
+		if (SljitTryReadPerfectHashGroupColumn(group_expression, group, plan.source_index, plan.integer_kind)) {
 			plan.expression_kind = SljitNativeRegionExpressionKind::REFERENCE;
-			plan.source_index = group.input_index;
 		} else {
-			auto &group_expression = group_expressions[group_idx];
-			if (!SljitPerfectHashGroupExpressionSupported(group_expression, group, allow_typed_expression_tree)) {
-				return false;
-			}
 			plan.expression_kind = group_expression.kind;
 			plan.source_index = group_expression.source_index;
 			plan.string_compress_target_size = group_expression.string_compress_target_size;
@@ -176,12 +176,10 @@ bool TryBuildSljitPerfectHashGroupPlans(const vector<ExecutionRegionGroupInput> 
 			if (group_expression.kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE) {
 				plan.expression_tree = group_expression.expression_tree->Copy();
 				plan.expression_tree_source_indices = group_expression.expression_tree_source_indices;
+				if (!TryGetSljitPerfectHashGroupIntegerKind(group.type, plan.integer_kind)) {
+					return false;
+				}
 			}
-		}
-		if ((plan.expression_kind == SljitNativeRegionExpressionKind::REFERENCE ||
-		     plan.expression_kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE) &&
-		    !TryGetSljitPerfectHashGroupIntegerKind(group.type, plan.integer_kind)) {
-			return false;
 		}
 		plan.shift = shift;
 		result.push_back(std::move(plan));

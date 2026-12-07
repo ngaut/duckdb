@@ -265,8 +265,7 @@ void EmitLoadFusedAggregateGroupData(struct sljit_compiler *compiler, idx_t grou
                                      const SljitPerfectHashGroupPlan &group, sljit_s32 index_reg, sljit_s32 target_reg,
                                      sljit_s32 data_reg, bool use_precomputed_string_offset,
                                      bool fuse_nonempty_string_compress_bias) {
-	if (group.expression_kind == SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS ||
-	    group.expression_kind == SljitNativeRegionExpressionKind::INTEGER_CAST) {
+	if (group.expression_kind == SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS) {
 		EmitLoadFusedAggregateGroupTransformedIntegerData(compiler, group_idx, group, index_reg, target_reg, data_reg);
 		return;
 	}

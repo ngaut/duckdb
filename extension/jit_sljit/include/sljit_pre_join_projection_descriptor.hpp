@@ -70,31 +70,34 @@ static bool SljitTryBindElidedHashJoinProbeSelection(const vector<SljitExecutabl
 	for (idx_t op_idx = 0; op_idx < projection_idx; op_idx++) {
 		source_layout_preserved &= ops[op_idx].Kind() == SljitNativeRegionOpKind::FILTER;
 	}
+	vector<SljitIntegerCastChain> casts(projection.Projections().size());
 	for (idx_t output_idx = 0; output_idx < projection.Projections().size(); output_idx++) {
 		const auto &expression = projection.Projections()[output_idx].plan;
-		if (expression.source_index >= projection.input_types.size() ||
-		    expression.return_type != projection.output_types[output_idx]) {
+		if (expression.return_type != projection.output_types[output_idx]) {
 			return false;
 		}
-		const auto &source_type = projection.input_types[expression.source_index];
+		idx_t source_index;
+		SljitColumnCast cast;
 		if (expression.kind == SljitNativeRegionExpressionKind::REFERENCE) {
-			if (source_type != expression.return_type) {
+			source_index = expression.source_index;
+			if (source_index >= projection.input_types.size() ||
+			    projection.input_types[source_index] != expression.return_type) {
 				return false;
 			}
-		} else if (expression.kind != SljitNativeRegionExpressionKind::INTEGER_CAST || expression.try_cast ||
-		           expression.cast_source_width != SljitNativeSignedIntegerWidth::INT64 ||
-		           expression.cast_target_width != SljitNativeSignedIntegerWidth::INT32 ||
-		           source_type.InternalType() != PhysicalType::INT64 ||
-		           expression.return_type.InternalType() != PhysicalType::INT32) {
+		} else if (SljitTryReadColumnCast(expression, cast) && cast.source_type.InternalType() == PhysicalType::INT64 &&
+		           cast.target_type.InternalType() == PhysicalType::INT32 &&
+		           cast.source_index < projection.input_types.size()) {
+			// Selection may discard any row, including before a probe key is read. Only defer a proven-total cast.
+			source_index = cast.source_index;
+			if (!source_layout_preserved ||
+			    !SljitSourceRangeFitsInt32(source_index, source_min_values, source_max_values)) {
+				return false;
+			}
+			casts[output_idx] = std::move(cast.chain);
+		} else {
 			return false;
 		}
-		// Selection may discard any row, including before a probe key is read. Only defer a proven-total cast.
-		if (expression.kind != SljitNativeRegionExpressionKind::REFERENCE &&
-		    (!source_layout_preserved ||
-		     !SljitSourceRangeFitsInt32(expression.source_index, source_min_values, source_max_values))) {
-			return false;
-		}
-		columns.push_back({expression.source_index, source_type, expression.return_type});
+		columns.push_back({source_index, projection.input_types[source_index], expression.return_type});
 	}
 
 	const auto &join = ops[hash_join_idx].HashJoinProbe().plan;
@@ -115,7 +118,7 @@ static bool SljitTryBindElidedHashJoinProbeSelection(const vector<SljitExecutabl
 		} else if (key.key_input_index != 0 ||
 		           !SljitHashJoinKeyCanUseInt64SourceForInt32Key(key_idx, key.key_kind,
 		                                                         column.source_type.InternalType()) ||
-		           projection.Projections()[key.key_input_index].plan.cast_chain.steps.empty()) {
+		           casts[key.key_input_index].steps.empty()) {
 			return false;
 		}
 		needs_input_plan |= key.key_input_index != column.source_index || column.source_type != column.type;
@@ -159,7 +162,7 @@ static bool SljitTryBindElidedHashJoinProbeSelection(const vector<SljitExecutabl
 			auto &key = input_plan->keys[key_idx];
 			const auto &column = layout.Column(key.key_input_index);
 			if (column.source_type != column.type) {
-				key.source_cast = projection.Projections()[key.key_input_index].plan.cast_chain;
+				key.source_cast = casts[key.key_input_index];
 			}
 			key.key_input_index = column.source_index;
 			input_plan->operator_info.HashJoin().keys[key_idx].input_index = column.source_index;

@@ -15,8 +15,6 @@ namespace duckdb {
 bool TryGetNativeSignedIntegerWidth(const ExecutionExpressionIR &node, SljitNativeSignedIntegerWidth &width);
 string NativeDoubleBinaryReason(SljitNativeDoubleBinaryOp op);
 string NativeDoubleBinaryReferenceReason(SljitNativeDoubleBinaryOp op);
-string NativeIntegerCastReason(SljitNativeSignedIntegerWidth source_width, SljitNativeSignedIntegerWidth target_width,
-                               bool try_cast);
 string NativeIntegerCoalesceReason(SljitNativeSignedIntegerWidth width);
 
 bool TryGetNativeIntegerCompareOp(ExecutionExpressionBinaryOp op, SljitNativeIntegerCompareOp &compare_op);
@@ -35,12 +33,6 @@ bool TryReadNativeIntegerCompareReferences(const ExecutionExpressionIR &root, Sl
                                            idx_t &right_source_index);
 //! The chain of bound casts rooted at root, innermost first
 SljitIntegerCastChain ReadNativeIntegerCastChain(const ExecutionExpressionIR &root);
-bool TryReadNativeIntegerCast(const ExecutionExpressionIR &root, SljitNativeSignedIntegerWidth &source_width,
-                              SljitNativeSignedIntegerWidth &target_width, idx_t &source_index, bool &try_cast);
-bool TryReadNativeSignedToUnsignedIntegerCast(const ExecutionExpressionIR &root,
-                                              SljitNativeSignedIntegerWidth &source_width,
-                                              SljitNativeUnsignedIntegerWidth &target_width, idx_t &source_index,
-                                              bool &try_cast);
 bool TryReadNativeIntegralCompress(const ExecutionExpressionIR &root, SljitNativeSignedIntegerWidth &source_width,
                                    SljitNativeUnsignedIntegerWidth &target_width, idx_t &source_index,
                                    int64_t &minimum);

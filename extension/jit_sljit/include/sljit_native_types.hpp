@@ -423,8 +423,6 @@ struct SljitNativeVectorInput {
 	sel_t *false_sel = nullptr;
 	idx_t selected_count = 0;
 	const char *error_message = nullptr;
-	//! the casts a native integer cast stands for, which raise its error
-	SljitBoundIntegerCastChain cast_chain;
 	//! the value a failed cast saw, or the left operand of an overflowing integer operation
 	int64_t overflow_value = 0;
 	//! the right operand of an overflowing integer operation

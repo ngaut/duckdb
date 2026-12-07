@@ -40,14 +40,6 @@ unique_ptr<ExecutionRegionCodeHandle>
 BuildSljitNativeFlatDoubleBinaryReferences(SljitNativeDoubleBinaryOp op, SljitNativeDoubleSourceKind left_kind,
                                            SljitNativeDoubleSourceKind right_kind, bool single_precision,
                                            SljitNativeVectorFunction &function, string &error);
-unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeIntegerCast(SljitNativeSignedIntegerWidth source_width,
-                                                                  SljitNativeSignedIntegerWidth target_width,
-                                                                  bool try_cast, bool range_proven,
-                                                                  SljitNativeVectorFunction &function, string &error);
-unique_ptr<ExecutionRegionCodeHandle>
-BuildSljitNativeSignedToUnsignedIntegerCast(SljitNativeSignedIntegerWidth source_width,
-                                            SljitNativeUnsignedIntegerWidth target_width, bool try_cast,
-                                            SljitNativeVectorFunction &function, string &error);
 unique_ptr<ExecutionRegionCodeHandle>
 BuildSljitNativeIntegerCoalesce(SljitNativeSignedIntegerWidth width, SljitNativeCoalesceRhsKind rhs_kind,
                                 bool constant_is_null, SljitNativeVectorFunction &function, string &error);

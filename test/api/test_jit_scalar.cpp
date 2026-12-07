@@ -1001,7 +1001,7 @@ TEST_CASE("JIT lowers scalar casts and arithmetic as generated code", "[api][jit
 	REQUIRE(result->Collection().GetValue(5, 4).GetValue<double>() == 2.5);
 	REQUIRE(result->Collection().GetValue(6, 4).GetValue<double>() == 5.0 / 6.0);
 
-	RequireNativeSljitIr(manager, "signed-to-unsigned-cast");
+	RequireNativeSljitIr(manager, "tree=cast:UTINYINT(ref#0:INTEGER)");
 	RequireNativeSljitIr(manager, "double-add-references");
 	RequireNativeSljitIr(manager, "double-subtract-constant");
 	RequireNativeSljitIr(manager, "double-multiply-references");
@@ -1135,10 +1135,10 @@ TEST_CASE("JIT lowers decimal arithmetic comparison predicates as generated code
 	REQUIRE(result->RowCount() == 2);
 	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int32_t>() == 1);
 	REQUIRE(result->Collection().GetValue(0, 1).GetValue<int32_t>() == 5);
-	RequireNativeSljitIr(manager, "native:typed-expression-tree", [](const ExecutionRegionEvent &event) {
-		// The same-scale widening cast (c -> DECIMAL(14,2)) is lowered inside the generated tree instead of forcing
-		// the whole compound-arithmetic predicate to delegate to native.
-		REQUIRE(StringUtil::Contains(event.ir, "cast:DECIMAL(14,2)"));
+	// The same-scale widening cast (c -> DECIMAL(14,2)) is lowered inside the generated tree instead of forcing the
+	// whole compound-arithmetic predicate to delegate to native.
+	RequireNativeSljitIr(manager, "cast:DECIMAL(14,2)", [](const ExecutionRegionEvent &event) {
+		REQUIRE(StringUtil::Contains(event.ir, "native:typed-expression-tree"));
 		REQUIRE(StringUtil::Contains(event.ir, "DECIMAL(13,2)"));
 		REQUIRE_FALSE(StringUtil::Contains(event.reason, "sljit-expression-lowering-unsupported"));
 	});
@@ -1239,8 +1239,8 @@ TEST_CASE("JIT lowers int-times-decimal arithmetic through a scale-zero cast", "
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(result->RowCount() == 1);
 	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int32_t>() == 1);
-	RequireNativeSljitIr(manager, "native:typed-expression-tree", [](const ExecutionRegionEvent &event) {
-		REQUIRE(StringUtil::Contains(event.ir, "cast:DECIMAL"));
+	RequireNativeSljitIr(manager, "cast:DECIMAL", [](const ExecutionRegionEvent &event) {
+		REQUIRE(StringUtil::Contains(event.ir, "native:typed-expression-tree"));
 		REQUIRE_FALSE(StringUtil::Contains(event.reason, "sljit-expression-lowering-unsupported"));
 	});
 }
