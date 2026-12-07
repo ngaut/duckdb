@@ -13,27 +13,15 @@
 
 namespace duckdb {
 
-static bool SljitUnsignedIntegerWidthMatchesType(SljitNativeUnsignedIntegerWidth width, const LogicalType &type) {
-	switch (width) {
-	case SljitNativeUnsignedIntegerWidth::UINT8:
-		return type.InternalType() == PhysicalType::UINT8;
-	case SljitNativeUnsignedIntegerWidth::UINT16:
-		return type.InternalType() == PhysicalType::UINT16;
-	case SljitNativeUnsignedIntegerWidth::UINT32:
-		return type.InternalType() == PhysicalType::UINT32;
-	default:
-		return false;
-	}
-}
-
+//! A reference to the column source_index, which the input projection's source reads and expr's value equals
 static SljitNativeRegionExpressionPlan
 SljitProjectionReferenceThroughSource(const SljitNativeRegionExpressionPlan &expr,
-                                      const SljitNativeRegionExpressionPlan &source, bool render_diagnostics,
-                                      const char *reason) {
+                                      const SljitNativeRegionExpressionPlan &source, idx_t source_index,
+                                      bool render_diagnostics, const char *reason) {
 	SljitNativeRegionExpressionPlan result;
 	result.kind = SljitNativeRegionExpressionKind::REFERENCE;
 	result.return_type = expr.return_type;
-	result.source_index = source.source_index;
+	result.source_index = source_index;
 	result.references_region_input = source.references_region_input;
 	if (render_diagnostics) {
 		result.ir = string(reason) + "(" + source.ir + "," + expr.ir + ")";
@@ -41,32 +29,37 @@ SljitProjectionReferenceThroughSource(const SljitNativeRegionExpressionPlan &exp
 	return result;
 }
 
+//! An encoding of a column the input projection decodes, back to the column the decoding reads
 static bool TryComposeNativeRoundTripProjection(const vector<SljitNativeRegionExpressionPlan> &input_projection,
                                                 const SljitNativeRegionExpressionPlan &expr,
                                                 SljitNativeRegionExpressionPlan &result, bool render_diagnostics) {
-	if (expr.source_index >= input_projection.size()) {
+	if (expr.kind == SljitNativeRegionExpressionKind::STRING_COMPRESS && expr.source_index < input_projection.size()) {
+		auto &source = input_projection[expr.source_index];
+		if (source.kind == SljitNativeRegionExpressionKind::STRING_DECOMPRESS &&
+		    expr.string_compress_target_size == source.string_decompress_source_size &&
+		    expr.return_type.InternalType() != PhysicalType::INVALID &&
+		    GetTypeIdSize(expr.return_type.InternalType()) == expr.string_compress_target_size) {
+			result = SljitProjectionReferenceThroughSource(expr, source, source.source_index, render_diagnostics,
+			                                               "compose-string-compress-decompress");
+			return true;
+		}
 		return false;
 	}
-	auto &source = input_projection[expr.source_index];
-	if (expr.kind == SljitNativeRegionExpressionKind::STRING_COMPRESS &&
-	    source.kind == SljitNativeRegionExpressionKind::STRING_DECOMPRESS &&
-	    expr.string_compress_target_size == source.string_decompress_source_size &&
-	    expr.return_type.InternalType() != PhysicalType::INVALID &&
-	    GetTypeIdSize(expr.return_type.InternalType()) == expr.string_compress_target_size) {
-		result = SljitProjectionReferenceThroughSource(expr, source, render_diagnostics,
-		                                               "compose-string-compress-decompress");
-		return true;
+	SljitColumnCompression compression;
+	SljitColumnCompression decompression;
+	if (!SljitTryReadColumnCompression(expr, compression) || !compression.compress ||
+	    compression.source_index >= input_projection.size()) {
+		return false;
 	}
-	if (expr.kind == SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS &&
-	    source.kind == SljitNativeRegionExpressionKind::INTEGRAL_DECOMPRESS &&
-	    expr.cast_source_width == source.cast_target_width &&
-	    expr.unsigned_cast_target_width == source.unsigned_source_width && expr.constant == source.constant &&
-	    SljitUnsignedIntegerWidthMatchesType(expr.unsigned_cast_target_width, expr.return_type)) {
-		result = SljitProjectionReferenceThroughSource(expr, source, render_diagnostics,
-		                                               "compose-integral-compress-decompress");
-		return true;
+	auto &source = input_projection[compression.source_index];
+	if (!SljitTryReadColumnCompression(source, decompression) || decompression.compress ||
+	    decompression.minimum != compression.minimum || decompression.target_type != compression.source_type ||
+	    decompression.source_type != compression.target_type) {
+		return false;
 	}
-	return false;
+	result = SljitProjectionReferenceThroughSource(expr, source, decompression.source_index, render_diagnostics,
+	                                               "compose-integral-compress-decompress");
+	return true;
 }
 
 //! Whether the generated code may skip the child of the node at child_idx on a row: CASE values and every CASE
@@ -163,14 +156,12 @@ static bool TryComposeNativeProjectionExpression(const vector<SljitNativeRegionE
 		}
 		return true;
 	}
-	if ((expr.expression_tree || expr.kind == SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS) &&
-	    TryComposeNativeExpressionTreeThroughProjection(input_projection, expr, result, render_diagnostics)) {
+	// a round trip reads the column itself, which no composed tree does
+	if (TryComposeNativeRoundTripProjection(input_projection, expr, result, render_diagnostics)) {
 		return true;
 	}
-	if (expr.source_index >= input_projection.size()) {
-		return false;
-	}
-	return TryComposeNativeRoundTripProjection(input_projection, expr, result, render_diagnostics);
+	return expr.expression_tree &&
+	       TryComposeNativeExpressionTreeThroughProjection(input_projection, expr, result, render_diagnostics);
 }
 
 static bool

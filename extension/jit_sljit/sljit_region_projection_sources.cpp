@@ -129,49 +129,6 @@ static bool SljitNativeIntegerBinaryTreeOp(SljitNativeIntegerBinaryOp op, Execut
 	return false;
 }
 
-static Value SljitSignedIntegerValue(SljitNativeSignedIntegerWidth width, int64_t value) {
-	switch (width) {
-	case SljitNativeSignedIntegerWidth::INT8:
-		return Value::TINYINT(NumericCast<int8_t>(value));
-	case SljitNativeSignedIntegerWidth::INT16:
-		return Value::SMALLINT(NumericCast<int16_t>(value));
-	case SljitNativeSignedIntegerWidth::INT32:
-		return Value::INTEGER(NumericCast<int32_t>(value));
-	case SljitNativeSignedIntegerWidth::INT64:
-		return Value::BIGINT(value);
-	default:
-		throw InternalException("Unknown SLJIT native signed integer width");
-	}
-}
-
-static LogicalType SljitSignedIntegerWidthType(SljitNativeSignedIntegerWidth width) {
-	switch (width) {
-	case SljitNativeSignedIntegerWidth::INT8:
-		return LogicalType::TINYINT;
-	case SljitNativeSignedIntegerWidth::INT16:
-		return LogicalType::SMALLINT;
-	case SljitNativeSignedIntegerWidth::INT32:
-		return LogicalType::INTEGER;
-	case SljitNativeSignedIntegerWidth::INT64:
-		return LogicalType::BIGINT;
-	default:
-		throw InternalException("Unknown SLJIT native signed integer width");
-	}
-}
-
-static LogicalType SljitUnsignedIntegerWidthType(SljitNativeUnsignedIntegerWidth width) {
-	switch (width) {
-	case SljitNativeUnsignedIntegerWidth::UINT8:
-		return LogicalType::UTINYINT;
-	case SljitNativeUnsignedIntegerWidth::UINT16:
-		return LogicalType::USMALLINT;
-	case SljitNativeUnsignedIntegerWidth::UINT32:
-		return LogicalType::UINTEGER;
-	default:
-		throw InternalException("Unknown SLJIT native unsigned integer width");
-	}
-}
-
 static unique_ptr<ExecutionExpressionIR> MakeSljitTreeIntrinsic(ExecutionExpressionIntrinsicKind intrinsic,
                                                                 const LogicalType &return_type) {
 	auto result = make_uniq<ExecutionExpressionIR>();
@@ -217,20 +174,6 @@ unique_ptr<ExecutionExpressionIR> CopySljitExpressionPlanAsInputTree(const Sljit
 		return MakeSljitTreeReference(expr.source_index, expr.return_type);
 	case SljitNativeRegionExpressionKind::CONSTANT:
 		return MakeSljitTreeConstant(expr.constant_value, expr.return_type);
-	case SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS: {
-		auto source_type = SljitSignedIntegerWidthType(expr.cast_source_width);
-		auto target_type = SljitUnsignedIntegerWidthType(expr.unsigned_cast_target_width);
-		if (expr.return_type != target_type) {
-			return nullptr;
-		}
-		auto child = MakeSljitTreeReference(expr.source_index, source_type);
-		auto constant =
-		    MakeSljitTreeConstant(SljitSignedIntegerValue(expr.cast_source_width, expr.constant), source_type);
-		auto result = MakeSljitTreeIntrinsic(ExecutionExpressionIntrinsicKind::INTEGRAL_COMPRESS, expr.return_type);
-		result->children.push_back(std::move(child));
-		result->children.push_back(std::move(constant));
-		return result;
-	}
 	case SljitNativeRegionExpressionKind::STRING_SUBSTRING: {
 		if (expr.return_type.id() != LogicalTypeId::VARCHAR) {
 			return nullptr;
@@ -256,8 +199,6 @@ bool TryMapNativeProjectionExpressionSources(const vector<SljitNativeRegionExpre
 	case SljitNativeRegionExpressionKind::CONSTANT:
 		return TryMapNativeExpressionTreeSourceIndicesThroughProjection(input_projection, expr);
 	case SljitNativeRegionExpressionKind::REFERENCE:
-	case SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS:
-	case SljitNativeRegionExpressionKind::INTEGRAL_DECOMPRESS:
 	case SljitNativeRegionExpressionKind::STRING_COMPRESS:
 	case SljitNativeRegionExpressionKind::STRING_DECOMPRESS:
 	case SljitNativeRegionExpressionKind::STRING_SUBSTRING:

@@ -248,27 +248,10 @@ static void EmitLoadFusedAggregateGroupMiniStringCompressData(struct sljit_compi
 	sljit_set_label(have_result, sljit_emit_label(compiler));
 }
 
-static void EmitLoadFusedAggregateGroupTransformedIntegerData(struct sljit_compiler *compiler, idx_t group_idx,
-                                                              const SljitPerfectHashGroupPlan &group,
-                                                              sljit_s32 index_reg, sljit_s32 target_reg,
-                                                              sljit_s32 data_reg) {
-	const auto data = EmitSljitFusedAggregateGroupDataPointer(compiler, group_idx, data_reg);
-	sljit_emit_op1(compiler, NativeSignedIntegerLoadOp(group.integer_source_width), target_reg, 0,
-	               SLJIT_MEM2(data, index_reg), NativeSignedIntegerDataScale(group.integer_source_width));
-	if (group.expression_kind == SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS) {
-		sljit_emit_op2(compiler, SLJIT_SUB, target_reg, 0, target_reg, 0, SLJIT_IMM,
-		               NumericCast<sljit_sw>(group.integer_source_minimum));
-	}
-}
-
 void EmitLoadFusedAggregateGroupData(struct sljit_compiler *compiler, idx_t group_idx,
                                      const SljitPerfectHashGroupPlan &group, sljit_s32 index_reg, sljit_s32 target_reg,
                                      sljit_s32 data_reg, bool use_precomputed_string_offset,
                                      bool fuse_nonempty_string_compress_bias) {
-	if (group.expression_kind == SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS) {
-		EmitLoadFusedAggregateGroupTransformedIntegerData(compiler, group_idx, group, index_reg, target_reg, data_reg);
-		return;
-	}
 	if (group.expression_kind == SljitNativeRegionExpressionKind::STRING_COMPRESS) {
 		EmitLoadFusedAggregateGroupMiniStringCompressData(compiler, group_idx, index_reg, target_reg, data_reg,
 		                                                  group.minimum == 0, use_precomputed_string_offset,
@@ -276,6 +259,10 @@ void EmitLoadFusedAggregateGroupData(struct sljit_compiler *compiler, idx_t grou
 		return;
 	}
 	EmitLoadFusedAggregateGroupIntegerData(compiler, group_idx, group.integer_kind, index_reg, target_reg, data_reg);
+	if (group.column_offset != 0) {
+		sljit_emit_op2(compiler, SLJIT_SUB, target_reg, 0, target_reg, 0, SLJIT_IMM,
+		               static_cast<sljit_sw>(group.column_offset));
+	}
 }
 
 } // namespace duckdb

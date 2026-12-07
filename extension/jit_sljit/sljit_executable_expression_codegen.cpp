@@ -96,24 +96,6 @@ bool SljitCompilePreparedExecutableRegionExpression(SljitExecutableRegionExpress
 			return false;
 		}
 		return true;
-	case SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS:
-		if (require_boolean) {
-			error = "SLJIT integral compression cannot lower as a predicate";
-			return false;
-		}
-		return build_vector([&](SljitNativeVectorFunction &function) {
-			return BuildSljitNativeIntegralCompress(semantic.cast_source_width, semantic.unsigned_cast_target_width,
-			                                        function, error);
-		});
-	case SljitNativeRegionExpressionKind::INTEGRAL_DECOMPRESS:
-		if (require_boolean) {
-			error = "SLJIT integral decompression cannot lower as a predicate";
-			return false;
-		}
-		return build_vector([&](SljitNativeVectorFunction &function) {
-			return BuildSljitNativeIntegralDecompress(semantic.unsigned_source_width, semantic.cast_target_width,
-			                                          function, error);
-		});
 	case SljitNativeRegionExpressionKind::ERROR_GUARDED_REFERENCE:
 		if (require_boolean) {
 			error = "SLJIT error-guarded reference cannot lower as a predicate";

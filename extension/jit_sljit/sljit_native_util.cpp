@@ -29,19 +29,6 @@ string NativeSignedIntegerTypeName(SljitNativeSignedIntegerWidth width) {
 	}
 }
 
-string NativeUnsignedIntegerTypeName(SljitNativeUnsignedIntegerWidth width) {
-	switch (width) {
-	case SljitNativeUnsignedIntegerWidth::UINT8:
-		return "utinyint";
-	case SljitNativeUnsignedIntegerWidth::UINT16:
-		return "usmallint";
-	case SljitNativeUnsignedIntegerWidth::UINT32:
-		return "uinteger";
-	default:
-		throw InternalException("Unknown SLJIT native unsigned integer width");
-	}
-}
-
 static thread_local optional_ptr<const vector<SljitCastErrorIdentity>> active_sljit_cast_errors;
 
 SljitCastErrorScope::SljitCastErrorScope(const vector<SljitCastErrorIdentity> &errors)

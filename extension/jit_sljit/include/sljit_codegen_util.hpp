@@ -79,15 +79,9 @@ void EmitSljitAddDoubleWord(struct sljit_compiler *compiler, sljit_s32 lower_reg
 
 sljit_sw NativeSignedIntegerDataScale(SljitNativeSignedIntegerWidth width);
 sljit_s32 NativeSignedIntegerLoadOp(SljitNativeSignedIntegerWidth width);
-sljit_s32 NativeSignedIntegerStoreOp(SljitNativeSignedIntegerWidth width);
 int64_t NativeSignedIntegerMin(SljitNativeSignedIntegerWidth width);
 int64_t NativeSignedIntegerMax(SljitNativeSignedIntegerWidth width);
 bool NativeSignedIntegerCastNeedsRangeCheck(SljitNativeSignedIntegerWidth source_width,
                                             SljitNativeSignedIntegerWidth target_width);
-
-sljit_sw NativeUnsignedIntegerDataScale(SljitNativeUnsignedIntegerWidth width);
-sljit_s32 NativeUnsignedIntegerLoadOp(SljitNativeUnsignedIntegerWidth width);
-sljit_s32 NativeUnsignedIntegerStoreOp(SljitNativeUnsignedIntegerWidth width);
-int64_t NativeUnsignedIntegerMax(SljitNativeUnsignedIntegerWidth width);
 
 } // namespace duckdb

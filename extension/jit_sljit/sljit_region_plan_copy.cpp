@@ -66,9 +66,6 @@ SljitNativeRegionExpressionPlan SljitNativeRegionExpressionPlan::Copy(bool copy_
 	result.constant = constant;
 	result.cast_source_width = cast_source_width;
 	result.right_cast_source_width = right_cast_source_width;
-	result.cast_target_width = cast_target_width;
-	result.unsigned_source_width = unsigned_source_width;
-	result.unsigned_cast_target_width = unsigned_cast_target_width;
 	result.string_compress_target_size = string_compress_target_size;
 	result.string_decompress_source_size = string_decompress_source_size;
 	result.string_substring_length = string_substring_length;

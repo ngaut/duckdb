@@ -538,8 +538,7 @@ EmitSljitTypedExpressionTreeFastIntegralCompressReg(struct sljit_compiler *compi
 	D_ASSERT(node.children.size() == 2);
 	EmitSljitTypedExpressionTreeFastValueRegInternal(compiler, *node.children[0], spill_index, overflows, index_mode,
 	                                                 data_hoists);
-	sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_IMM,
-	               NumericCast<sljit_sw>(SljitTypedExpressionTreeConstantValue(*node.children[1])));
+	EmitSljitTypedExpressionTreeIntegralCompression(compiler, node, SLJIT_R2);
 }
 
 static void
@@ -577,7 +576,8 @@ EmitSljitTypedExpressionTreeFastValueRegInternal(struct sljit_compiler *compiler
 			EmitSljitLookupTableValue(compiler, *node.table, SLJIT_R2);
 			return;
 		}
-		if (node.intrinsic == ExecutionExpressionIntrinsicKind::INTEGRAL_COMPRESS) {
+		if (node.intrinsic == ExecutionExpressionIntrinsicKind::INTEGRAL_COMPRESS ||
+		    node.intrinsic == ExecutionExpressionIntrinsicKind::INTEGRAL_DECOMPRESS) {
 			EmitSljitTypedExpressionTreeFastIntegralCompressReg(compiler, node, spill_index, overflows, index_mode,
 			                                                    data_hoists);
 			return;
@@ -604,8 +604,7 @@ EmitSljitTypedExpressionTreeFastNullExitDateYearReg(struct sljit_compiler *compi
 	if (node.intrinsic == ExecutionExpressionIntrinsicKind::INTEGRAL_COMPRESS) {
 		EmitSljitTypedExpressionTreeFastNullExitDateYearReg(compiler, *node.children[0], index_mode, data_hoists,
 		                                                    null_exits);
-		sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_IMM,
-		               NumericCast<sljit_sw>(SljitTypedExpressionTreeConstantValue(*node.children[1])));
+		EmitSljitTypedExpressionTreeIntegralCompression(compiler, node, SLJIT_R2);
 		return;
 	}
 	D_ASSERT(node.intrinsic == ExecutionExpressionIntrinsicKind::DATE_YEAR);
@@ -947,11 +946,9 @@ static void EmitSljitTypedExpressionTreeNullableValueRegInternal(struct sljit_co
 			                                                 row.hoists, null_exits);
 			return;
 		}
-		D_ASSERT(node.intrinsic == ExecutionExpressionIntrinsicKind::INTEGRAL_COMPRESS);
 		EmitSljitTypedExpressionTreeNullableValueRegInternal(compiler, *node.children[0], spill_index, overflows, row,
 		                                                     null_exits);
-		sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_IMM,
-		               NumericCast<sljit_sw>(SljitTypedExpressionTreeConstantValue(*node.children[1])));
+		EmitSljitTypedExpressionTreeIntegralCompression(compiler, node, SLJIT_R2);
 		return;
 	default:
 		break;

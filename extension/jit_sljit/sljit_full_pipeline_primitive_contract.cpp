@@ -346,8 +346,6 @@ static bool SljitProjectionMovesValue(const SljitNativeRegionExpressionPlan &pla
 	switch (plan.kind) {
 	case SljitNativeRegionExpressionKind::REFERENCE:
 	case SljitNativeRegionExpressionKind::CONSTANT:
-	case SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS:
-	case SljitNativeRegionExpressionKind::INTEGRAL_DECOMPRESS:
 	case SljitNativeRegionExpressionKind::STRING_COMPRESS:
 	case SljitNativeRegionExpressionKind::STRING_DECOMPRESS:
 		return true;

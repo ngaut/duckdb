@@ -117,12 +117,6 @@ static string DescribeNativeRegionExpressionInternal(const SljitNativeRegionExpr
 	case SljitNativeRegionExpressionKind::STRING_SUBSTRING:
 		result = "native:string-substring:prefix=" + std::to_string(expr.string_substring_length);
 		break;
-	case SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS:
-		result = "native:integral-compress";
-		break;
-	case SljitNativeRegionExpressionKind::INTEGRAL_DECOMPRESS:
-		result = "native:integral-decompress";
-		break;
 	case SljitNativeRegionExpressionKind::ERROR_GUARDED_REFERENCE:
 		result = "native:error-guarded-reference:" + std::to_string(expr.guarded_value_size);
 		break;

@@ -99,6 +99,20 @@ SljitIntegerOverflowChecks SljitTypedExpressionTreeOverflowChecks(const Executio
 	return checks;
 }
 
+void EmitSljitTypedExpressionTreeIntegralCompression(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
+                                                     sljit_s32 value_reg) {
+	SljitTypedExpressionTreeIntegralCompression compression;
+	if (!TryGetSljitTypedExpressionTreeIntegralCompression(node, compression)) {
+		throw InternalException("SLJIT typed expression-tree node is no integral compression");
+	}
+	// a 32-bit value's register is sign-extended first, as a cast's source is
+	if (SljitTypedExpressionTreeValue(*node.children[0]).kind == SljitNativeIntegerKind::INT32) {
+		sljit_emit_op1(compiler, SLJIT_MOV_S32, value_reg, 0, value_reg, 0);
+	}
+	sljit_emit_op2(compiler, compression.compress ? SLJIT_SUB : SLJIT_ADD, value_reg, 0, value_reg, 0, SLJIT_IMM,
+	               static_cast<sljit_sw>(compression.minimum));
+}
+
 void EmitSljitTypedExpressionTreeConvertToDouble(struct sljit_compiler *compiler, const ExecutionExpressionIR &source,
                                                  sljit_s32 value_reg) {
 	sljit_emit_fop1(compiler, SLJIT_CONV_F64_FROM_SW, SLJIT_FR0, 0, value_reg, 0);

@@ -19,9 +19,6 @@ namespace duckdb {
 const_data_ptr_t NativeIntegerSourceData(UnifiedVectorFormat &format, SljitNativeIntegerKind kind);
 data_ptr_t NativeIntegerResultData(Vector &result, SljitNativeIntegerKind kind);
 const_data_ptr_t NativeSignedIntegerSourceData(UnifiedVectorFormat &format, SljitNativeSignedIntegerWidth width);
-data_ptr_t NativeSignedIntegerResultData(Vector &result, SljitNativeSignedIntegerWidth width);
-const_data_ptr_t NativeUnsignedIntegerSourceData(UnifiedVectorFormat &format, SljitNativeUnsignedIntegerWidth width);
-data_ptr_t NativeUnsignedIntegerResultData(Vector &result, SljitNativeUnsignedIntegerWidth width);
 
 struct SljitNativePredicateSourceAdapter {
 	void Reset();

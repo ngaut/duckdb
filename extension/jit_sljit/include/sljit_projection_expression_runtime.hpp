@@ -145,8 +145,6 @@ static void SljitExecuteProjectionExpression(SljitExecutableRegionExpression &ex
 	}
 	D_ASSERT(plan.kind == SljitNativeRegionExpressionKind::CONSTANT ||
 	         plan.kind == SljitNativeRegionExpressionKind::DECIMAL128_WIDENING_MULTIPLY ||
-	         plan.kind == SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS ||
-	         plan.kind == SljitNativeRegionExpressionKind::INTEGRAL_DECOMPRESS ||
 	         plan.kind == SljitNativeRegionExpressionKind::STRING_COMPRESS ||
 	         plan.kind == SljitNativeRegionExpressionKind::STRING_DECOMPRESS ||
 	         plan.kind == SljitNativeRegionExpressionKind::STRING_SUBSTRING ||
@@ -178,10 +176,7 @@ static void SljitExecuteProjectionExpression(SljitExecutableRegionExpression &ex
 	if (plan.kind == SljitNativeRegionExpressionKind::STRING_COMPRESS ||
 	    plan.kind == SljitNativeRegionExpressionKind::STRING_DECOMPRESS) {
 		native_input.source_data = source_format.data;
-	} else if (plan.kind == SljitNativeRegionExpressionKind::INTEGRAL_DECOMPRESS) {
-		native_input.source_data = NativeUnsignedIntegerSourceData(source_format, plan.unsigned_source_width);
-	} else if (plan.kind == SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS ||
-	           plan.kind == SljitNativeRegionExpressionKind::DECIMAL128_WIDENING_MULTIPLY) {
+	} else if (plan.kind == SljitNativeRegionExpressionKind::DECIMAL128_WIDENING_MULTIPLY) {
 		native_input.source_data = NativeSignedIntegerSourceData(source_format, plan.cast_source_width);
 	} else if (plan.kind == SljitNativeRegionExpressionKind::ERROR_GUARDED_REFERENCE) {
 		native_input.source_data = source_format.data;
@@ -207,10 +202,6 @@ static void SljitExecuteProjectionExpression(SljitExecutableRegionExpression &ex
 	if (plan.kind == SljitNativeRegionExpressionKind::STRING_COMPRESS ||
 	    plan.kind == SljitNativeRegionExpressionKind::STRING_DECOMPRESS) {
 		native_input.result_data = FlatVector::GetDataMutable(result);
-	} else if (plan.kind == SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS) {
-		native_input.result_data = NativeUnsignedIntegerResultData(result, plan.unsigned_cast_target_width);
-	} else if (plan.kind == SljitNativeRegionExpressionKind::INTEGRAL_DECOMPRESS) {
-		native_input.result_data = NativeSignedIntegerResultData(result, plan.cast_target_width);
 	} else if (plan.kind == SljitNativeRegionExpressionKind::ERROR_GUARDED_REFERENCE) {
 		native_input.result_data = FlatVector::GetDataMutable(result);
 	} else if (plan.kind == SljitNativeRegionExpressionKind::DECIMAL128_WIDENING_MULTIPLY) {

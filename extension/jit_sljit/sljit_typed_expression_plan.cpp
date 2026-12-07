@@ -220,20 +220,6 @@ bool SljitTypedExpressionTreeReadsTable(const ExecutionExpressionIR &node) {
 	       SljitTypedExpressionTreeIsSupported(column);
 }
 
-static bool SljitTypedExpressionTreeIntegralCompressSupported(const ExecutionExpressionIR &node) {
-	if (node.kind != ExecutionExpressionIRKind::INTRINSIC ||
-	    node.intrinsic != ExecutionExpressionIntrinsicKind::INTEGRAL_COMPRESS ||
-	    node.return_type.id() != LogicalTypeId::UTINYINT || node.physical_type != PhysicalType::UINT8 ||
-	    node.children.size() != 2 || !node.children[0] || !node.children[1]) {
-		return false;
-	}
-	auto &source = *node.children[0];
-	auto &minimum = *node.children[1];
-	return SljitTypedExpressionTreeIs(source, SljitTypedValueClass::INTEGER) &&
-	       SljitTypedExpressionTreeIsSupported(source) && minimum.kind == ExecutionExpressionIRKind::CONSTANT &&
-	       !minimum.constant.IsNull() && SljitTypedExpressionTreeSameValue(source, minimum);
-}
-
 //! An INTEGER/BIGINT, or a DECIMAL64 of at most 15 digits or without fractional digits, to DOUBLE: DuckDB converts an
 //! integer exactly or to the nearest double, and a decimal as `raw / 10^scale` whenever |raw| <= 2^53, which 15 digits
 //! always are, or its scale is 0. A wider decimal's values reach the cast narrowed to 15 digits where its statistics
@@ -317,6 +303,38 @@ static bool SljitTypedExpressionTreeNarrowDecimal128CastLogic(const ExecutionExp
 static bool SljitTypedExpressionTreeIsIntegralNode(const ExecutionExpressionIR &node) {
 	const auto value_class = SljitTypedExpressionTreeValueClass(node);
 	return value_class == SljitTypedValueClass::INTEGER || value_class == SljitTypedValueClass::MOVED_INTEGER;
+}
+
+static bool SljitTypedExpressionTreeIsUnsignedKind(SljitNativeIntegerKind kind) {
+	return kind == SljitNativeIntegerKind::UINT8 || kind == SljitNativeIntegerKind::UINT16 ||
+	       kind == SljitNativeIntegerKind::UINT32 || kind == SljitNativeIntegerKind::UINT64;
+}
+
+bool TryGetSljitTypedExpressionTreeIntegralCompression(const ExecutionExpressionIR &node,
+                                                       SljitTypedExpressionTreeIntegralCompression &compression) {
+	if (node.kind != ExecutionExpressionIRKind::INTRINSIC ||
+	    (node.intrinsic != ExecutionExpressionIntrinsicKind::INTEGRAL_COMPRESS &&
+	     node.intrinsic != ExecutionExpressionIntrinsicKind::INTEGRAL_DECOMPRESS) ||
+	    node.children.size() != 2 || !node.children[0] || !node.children[1]) {
+		return false;
+	}
+	auto &value = *node.children[0];
+	auto &minimum = *node.children[1];
+	if (!SljitTypedExpressionTreeIsIntegralNode(node) || !SljitTypedExpressionTreeIsIntegralNode(value) ||
+	    minimum.kind != ExecutionExpressionIRKind::CONSTANT || minimum.constant.IsNull() ||
+	    !SljitTypedExpressionTreeIsSupported(value)) {
+		return false;
+	}
+	compression.compress = node.intrinsic == ExecutionExpressionIntrinsicKind::INTEGRAL_COMPRESS;
+	// the minimum has the type of the uncompressed value, the compressed one an unsigned type
+	auto &uncompressed = compression.compress ? value : node;
+	auto &compressed = compression.compress ? node : value;
+	if (!SljitTypedExpressionTreeSameValue(uncompressed, minimum) ||
+	    !SljitTypedExpressionTreeIsUnsignedKind(SljitTypedExpressionTreeValue(compressed).kind)) {
+		return false;
+	}
+	compression.minimum = SljitTypedExpressionTreeConstantValue(minimum);
+	return true;
 }
 
 //! The values of an integral kind as signed 64-bit integers: a UBIGINT's register holds the bits of values past
@@ -532,9 +550,11 @@ bool SljitTypedExpressionTreeIsSupported(const ExecutionExpressionIR &node) {
 	case ExecutionExpressionIRKind::INTRINSIC: {
 		idx_t source_index;
 		string prefix;
+		SljitTypedExpressionTreeIntegralCompression compression;
 		return TryReadSljitTypedExpressionTreeStringPrefixConstant(node, source_index, prefix) ||
 		       SljitTypedExpressionTreeDateYearSupported(node) ||
-		       SljitTypedExpressionTreeIntegralCompressSupported(node) || SljitTypedExpressionTreeReadsTable(node);
+		       TryGetSljitTypedExpressionTreeIntegralCompression(node, compression) ||
+		       SljitTypedExpressionTreeReadsTable(node);
 	}
 	default:
 		return false;
@@ -561,10 +581,9 @@ bool SljitTypedExpressionTreeFastPathSupported(const ExecutionExpressionIR &node
 		if (TryReadSljitTypedExpressionTreeStringPrefixConstant(node, source_index, prefix)) {
 			return true;
 		}
-		if (node.intrinsic == ExecutionExpressionIntrinsicKind::INTEGRAL_COMPRESS) {
-			return node.children.size() == 2 && node.children[0] && node.children[1] &&
-			       node.children[1]->kind == ExecutionExpressionIRKind::CONSTANT &&
-			       !node.children[1]->constant.IsNull() && SljitTypedExpressionTreeFastPathSupported(*node.children[0]);
+		SljitTypedExpressionTreeIntegralCompression compression;
+		if (TryGetSljitTypedExpressionTreeIntegralCompression(node, compression)) {
+			return SljitTypedExpressionTreeFastPathSupported(*node.children[0]);
 		}
 		return false;
 	}
@@ -725,12 +744,15 @@ bool SljitTypedExpressionTreeEvaluatesAnyBits(const ExecutionExpressionIR &node)
 		return node.return_type.InternalType() != PhysicalType::VARCHAR;
 	case ExecutionExpressionIRKind::CONJUNCTION:
 		break;
-	case ExecutionExpressionIRKind::INTRINSIC:
-		// a table lookup reads some entry for any bits
-		if (!SljitTypedExpressionTreeReadsTable(node)) {
+	case ExecutionExpressionIRKind::INTRINSIC: {
+		// a table lookup reads some entry for any bits; a compression adds a constant to them
+		SljitTypedExpressionTreeIntegralCompression compression;
+		if (!SljitTypedExpressionTreeReadsTable(node) &&
+		    !TryGetSljitTypedExpressionTreeIntegralCompression(node, compression)) {
 			return false;
 		}
 		break;
+	}
 	case ExecutionExpressionIRKind::UNARY:
 		if (node.unary_op == ExecutionExpressionUnaryOp::NEGATE && node.arithmetic_overflow_check) {
 			return false;

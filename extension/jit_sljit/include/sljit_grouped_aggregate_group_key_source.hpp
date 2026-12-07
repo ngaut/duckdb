@@ -78,33 +78,6 @@ static bool SljitTryReadDateYearCompressGroupKey(const SljitNativeRegionExpressi
 
 static bool SljitTryMapGroupKeyCast(const SljitNativeRegionExpressionPlan &plan, const LogicalType &target_type,
                                     ExecutionRowPointerGroupKeySource &group_source) {
-	auto signed_width_matches_physical_type = [](SljitNativeSignedIntegerWidth width, PhysicalType physical_type) {
-		switch (width) {
-		case SljitNativeSignedIntegerWidth::INT8:
-			return physical_type == PhysicalType::INT8;
-		case SljitNativeSignedIntegerWidth::INT16:
-			return physical_type == PhysicalType::INT16;
-		case SljitNativeSignedIntegerWidth::INT32:
-			return physical_type == PhysicalType::INT32;
-		case SljitNativeSignedIntegerWidth::INT64:
-			return physical_type == PhysicalType::INT64;
-		default:
-			return false;
-		}
-	};
-	auto unsigned_width_matches_physical_type = [](SljitNativeUnsignedIntegerWidth width, PhysicalType physical_type) {
-		switch (width) {
-		case SljitNativeUnsignedIntegerWidth::UINT8:
-			return physical_type == PhysicalType::UINT8;
-		case SljitNativeUnsignedIntegerWidth::UINT16:
-			return physical_type == PhysicalType::UINT16;
-		case SljitNativeUnsignedIntegerWidth::UINT32:
-			return physical_type == PhysicalType::UINT32;
-		default:
-			return false;
-		}
-	};
-
 	group_source.ready = false;
 	group_source.target_type = target_type;
 	group_source.target_physical_type = target_type.InternalType();
@@ -142,11 +115,21 @@ static bool SljitTryMapGroupKeyCast(const SljitNativeRegionExpressionPlan &plan,
 		return true;
 	}
 
-	if (plan.kind == SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS && plan.source_index == 0 &&
-	    signed_width_matches_physical_type(plan.cast_source_width, group_source.source_physical_type) &&
-	    unsigned_width_matches_physical_type(plan.unsigned_cast_target_width, target_type.InternalType())) {
+	// a signed column compressed into 8, 16 or 32 bits
+	SljitColumnCompression compression;
+	if (SljitTryReadColumnCompression(plan, compression) && compression.compress && compression.source_index == 0) {
+		const auto source = compression.source_type.InternalType();
+		const auto target = compression.target_type.InternalType();
+		const bool signed_source = source == PhysicalType::INT8 || source == PhysicalType::INT16 ||
+		                           source == PhysicalType::INT32 || source == PhysicalType::INT64;
+		const bool narrow_target =
+		    target == PhysicalType::UINT8 || target == PhysicalType::UINT16 || target == PhysicalType::UINT32;
+		if (!signed_source || !narrow_target || source != group_source.source_physical_type ||
+		    target != target_type.InternalType()) {
+			return false;
+		}
 		group_source.cast_kind = ExecutionRowPointerGroupKeyCastKind::INTEGRAL_COMPRESS;
-		group_source.cast_constant = plan.constant;
+		group_source.cast_constant = compression.minimum;
 		group_source.ready = true;
 		return true;
 	}

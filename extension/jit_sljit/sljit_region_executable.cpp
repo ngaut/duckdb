@@ -231,10 +231,14 @@ static bool SljitTreePreservesDistinctness(const ExecutionExpressionIR &tree) {
 	if (tree.kind == ExecutionExpressionIRKind::REFERENCE) {
 		return true;
 	}
-	// an integral cast keeps its value or raises an error
+	// an integral cast keeps its value or raises an error; a compression moves it by a constant
 	SljitTypedExpressionTreeCastCheck check;
 	if (!tree.try_cast && TryGetSljitTypedExpressionTreeCastCheck(tree, check)) {
 		return SljitTreePreservesDistinctness(*tree.left);
+	}
+	SljitTypedExpressionTreeIntegralCompression compression;
+	if (TryGetSljitTypedExpressionTreeIntegralCompression(tree, compression)) {
+		return SljitTreePreservesDistinctness(*tree.children[0]);
 	}
 	if (tree.kind != ExecutionExpressionIRKind::BINARY || !tree.left || !tree.right ||
 	    (tree.binary_op != ExecutionExpressionBinaryOp::ADD &&
@@ -255,8 +259,6 @@ static bool SljitProjectionPreservesDistinctness(const SljitNativeRegionExpressi
 	switch (plan.kind) {
 	case SljitNativeRegionExpressionKind::REFERENCE:
 	case SljitNativeRegionExpressionKind::ERROR_GUARDED_REFERENCE:
-	case SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS:
-	case SljitNativeRegionExpressionKind::INTEGRAL_DECOMPRESS:
 	case SljitNativeRegionExpressionKind::STRING_COMPRESS:
 	case SljitNativeRegionExpressionKind::STRING_DECOMPRESS:
 		return true;

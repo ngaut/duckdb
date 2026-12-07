@@ -93,37 +93,6 @@ static bool TryGetNativeSignedIntegerWidth(LogicalTypeId logical_type, PhysicalT
 	}
 }
 
-static bool TryGetNativeUnsignedIntegerWidth(LogicalTypeId logical_type, PhysicalType physical_type,
-                                             SljitNativeUnsignedIntegerWidth &width) {
-	switch (logical_type) {
-	case LogicalTypeId::UTINYINT:
-		if (physical_type != PhysicalType::UINT8) {
-			return false;
-		}
-		width = SljitNativeUnsignedIntegerWidth::UINT8;
-		return true;
-	case LogicalTypeId::USMALLINT:
-		if (physical_type != PhysicalType::UINT16) {
-			return false;
-		}
-		width = SljitNativeUnsignedIntegerWidth::UINT16;
-		return true;
-	case LogicalTypeId::UINTEGER:
-		if (physical_type != PhysicalType::UINT32) {
-			return false;
-		}
-		width = SljitNativeUnsignedIntegerWidth::UINT32;
-		return true;
-	default:
-		return false;
-	}
-}
-
-static bool TryGetNativeUnsignedIntegerWidth(const ExecutionExpressionIR &node,
-                                             SljitNativeUnsignedIntegerWidth &width) {
-	return TryGetNativeUnsignedIntegerWidth(node.return_type.id(), node.physical_type, width);
-}
-
 static string NativeIntegerTypeName(SljitNativeIntegerKind kind) {
 	switch (kind) {
 	case SljitNativeIntegerKind::UINT8:

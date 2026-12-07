@@ -249,4 +249,23 @@ bool SljitTryReadColumnCast(const SljitNativeRegionExpressionPlan &plan, SljitCo
 	return true;
 }
 
+bool SljitTryReadColumnCompression(const SljitNativeRegionExpressionPlan &plan, SljitColumnCompression &compression) {
+	if (plan.kind != SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE || !plan.expression_tree) {
+		return false;
+	}
+	auto &root = *plan.expression_tree;
+	SljitTypedExpressionTreeIntegralCompression tree_compression;
+	if (!TryGetSljitTypedExpressionTreeIntegralCompression(root, tree_compression) ||
+	    root.children[0]->kind != ExecutionExpressionIRKind::REFERENCE ||
+	    root.children[0]->ref_index >= plan.expression_tree_source_indices.size()) {
+		return false;
+	}
+	compression.source_index = plan.expression_tree_source_indices[root.children[0]->ref_index];
+	compression.source_type = root.children[0]->return_type;
+	compression.target_type = root.return_type;
+	compression.compress = tree_compression.compress;
+	compression.minimum = tree_compression.minimum;
+	return true;
+}
+
 } // namespace duckdb

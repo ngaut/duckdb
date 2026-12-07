@@ -53,12 +53,12 @@ struct SljitPerfectHashFirstTouchSite {
 struct SljitPerfectHashGroupPlan {
 	SljitNativeRegionExpressionKind expression_kind = SljitNativeRegionExpressionKind::REFERENCE;
 	SljitNativeIntegerKind integer_kind = SljitNativeIntegerKind::INT64;
-	SljitNativeSignedIntegerWidth integer_source_width = SljitNativeSignedIntegerWidth::INT32;
 	unique_ptr<ExecutionExpressionIR> expression_tree;
 	vector<idx_t> expression_tree_source_indices;
 	idx_t source_index = DConstants::INVALID_INDEX;
 	idx_t string_compress_target_size = 0;
-	int64_t integer_source_minimum = 0;
+	//! what the key a column holds subtracts from the column's value: a compressed key's minimum
+	int64_t column_offset = 0;
 	int64_t minimum = 0;
 	idx_t shift = 0;
 };
@@ -101,11 +101,11 @@ enum class SljitFusedAggregateGroupIndexMode : uint8_t { LOGICAL, SELECTED_NULLA
 
 //! The kind a perfect-hash group key of this type loads as, when the generated lookup reads it
 bool TryGetSljitPerfectHashGroupIntegerKind(const LogicalType &type, SljitNativeIntegerKind &kind);
-//! A group key whose value is one column's: the column, or casts of it that keep every value. Sets the column the
-//! lookup reads and the kind of its values
+//! A group key whose value is one column's: the column, casts of it that keep every value, or its compression into
+//! the key's unsigned type. Sets the column the lookup reads, the kind of its values and what the key subtracts
 bool SljitTryReadPerfectHashGroupColumn(const SljitNativeRegionExpressionPlan &expr,
                                         const ExecutionRegionGroupInput &group, idx_t &source_index,
-                                        SljitNativeIntegerKind &kind);
+                                        SljitNativeIntegerKind &kind, int64_t &column_offset);
 bool TryBuildSljitPerfectHashGroupPlans(const vector<ExecutionRegionGroupInput> &groups,
                                         const vector<SljitNativeRegionExpressionPlan> &group_expressions,
                                         const ExecutionRegionAggregateContract &contract,

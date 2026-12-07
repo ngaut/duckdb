@@ -71,18 +71,19 @@ static bool TryGetSljitPerfectHashGroupMinimum(const LogicalType &type, const Va
 	}
 }
 
-static bool SljitPerfectHashIntegralCompressTargetMatchesGroup(SljitNativeUnsignedIntegerWidth width,
-                                                               PhysicalType physical_type) {
-	switch (width) {
-	case SljitNativeUnsignedIntegerWidth::UINT8:
-		return physical_type == PhysicalType::UINT8;
-	case SljitNativeUnsignedIntegerWidth::UINT16:
-		return physical_type == PhysicalType::UINT16;
-	case SljitNativeUnsignedIntegerWidth::UINT32:
-		return physical_type == PhysicalType::UINT32;
-	default:
+//! A signed column compressed into the 8, 16 or 32 bits of the group key
+static bool SljitTryReadPerfectHashCompressedColumn(const SljitNativeRegionExpressionPlan &expr,
+                                                    const ExecutionRegionGroupInput &group,
+                                                    SljitColumnCompression &compression) {
+	if (!SljitTryReadColumnCompression(expr, compression) || !compression.compress) {
 		return false;
 	}
+	const auto source = compression.source_type.InternalType();
+	const auto target = compression.target_type.InternalType();
+	return (source == PhysicalType::INT8 || source == PhysicalType::INT16 || source == PhysicalType::INT32 ||
+	        source == PhysicalType::INT64) &&
+	       (target == PhysicalType::UINT8 || target == PhysicalType::UINT16 || target == PhysicalType::UINT32) &&
+	       target == group.type.InternalType();
 }
 
 static bool SljitPerfectHashGroupExpressionSupported(const SljitNativeRegionExpressionPlan &expr,
@@ -91,12 +92,14 @@ static bool SljitPerfectHashGroupExpressionSupported(const SljitNativeRegionExpr
 	if (expr.return_type.InternalType() != group.type.InternalType()) {
 		return false;
 	}
+	// a compressed column: the lookup reads the column, as every plan's does
+	SljitColumnCompression compression;
+	if (SljitTryReadPerfectHashCompressedColumn(expr, group, compression)) {
+		return true;
+	}
 	switch (expr.kind) {
 	case SljitNativeRegionExpressionKind::REFERENCE:
 		return true;
-	case SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS:
-		return SljitPerfectHashIntegralCompressTargetMatchesGroup(expr.unsigned_cast_target_width,
-		                                                          group.type.InternalType());
 	case SljitNativeRegionExpressionKind::STRING_COMPRESS:
 		return group.type.InternalType() == PhysicalType::UINT8 && expr.string_compress_target_size == sizeof(uint8_t);
 	case SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE: {
@@ -117,10 +120,17 @@ static bool SljitPerfectHashGroupExpressionSupported(const SljitNativeRegionExpr
 
 bool SljitTryReadPerfectHashGroupColumn(const SljitNativeRegionExpressionPlan &expr,
                                         const ExecutionRegionGroupInput &group, idx_t &source_index,
-                                        SljitNativeIntegerKind &kind) {
+                                        SljitNativeIntegerKind &kind, int64_t &column_offset) {
+	column_offset = 0;
 	if (expr.kind == SljitNativeRegionExpressionKind::REFERENCE) {
 		source_index = expr.source_index;
 		return TryGetSljitPerfectHashGroupIntegerKind(group.type, kind);
+	}
+	SljitColumnCompression compression;
+	if (SljitTryReadPerfectHashCompressedColumn(expr, group, compression)) {
+		source_index = compression.source_index;
+		column_offset = compression.minimum;
+		return TryGetSljitPerfectHashGroupIntegerKind(compression.source_type, kind);
 	}
 	// casts that keep every value, as the planner or the statistics prove, or as DuckDB's statistics of the group
 	// bound it: the key's value is its column's
@@ -165,14 +175,13 @@ bool TryBuildSljitPerfectHashGroupPlans(const vector<ExecutionRegionGroupInput> 
 		if (!SljitPerfectHashGroupExpressionSupported(group_expression, group, allow_typed_expression_tree)) {
 			return false;
 		}
-		if (SljitTryReadPerfectHashGroupColumn(group_expression, group, plan.source_index, plan.integer_kind)) {
+		if (SljitTryReadPerfectHashGroupColumn(group_expression, group, plan.source_index, plan.integer_kind,
+		                                       plan.column_offset)) {
 			plan.expression_kind = SljitNativeRegionExpressionKind::REFERENCE;
 		} else {
 			plan.expression_kind = group_expression.kind;
 			plan.source_index = group_expression.source_index;
 			plan.string_compress_target_size = group_expression.string_compress_target_size;
-			plan.integer_source_width = group_expression.cast_source_width;
-			plan.integer_source_minimum = group_expression.constant;
 			if (group_expression.kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE) {
 				plan.expression_tree = group_expression.expression_tree->Copy();
 				plan.expression_tree_source_indices = group_expression.expression_tree_source_indices;

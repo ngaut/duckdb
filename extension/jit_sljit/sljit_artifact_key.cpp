@@ -230,9 +230,6 @@ static void AppendSljitExpressionArtifactKey(SljitArtifactKeyWriter &key, const 
 	key.Field("constant", expr.constant);
 	key.Field("cast_source", static_cast<uint8_t>(expr.cast_source_width));
 	key.Field("right_cast_source", static_cast<uint8_t>(expr.right_cast_source_width));
-	key.Field("cast_target", static_cast<uint8_t>(expr.cast_target_width));
-	key.Field("unsigned_source", static_cast<uint8_t>(expr.unsigned_source_width));
-	key.Field("unsigned_target", static_cast<uint8_t>(expr.unsigned_cast_target_width));
 	key.Field("string_compress_size", expr.string_compress_target_size);
 	key.Field("string_decompress_size", expr.string_decompress_source_size);
 	key.Field("substring_length", expr.string_substring_length);

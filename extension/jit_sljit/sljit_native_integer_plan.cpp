@@ -161,42 +161,4 @@ static bool TryGetNativeSignedIntegerConstant(const ExecutionExpressionIR &node,
 	}
 }
 
-bool TryReadNativeIntegralCompress(const ExecutionExpressionIR &root, SljitNativeSignedIntegerWidth &source_width,
-                                   SljitNativeUnsignedIntegerWidth &target_width, idx_t &source_index,
-                                   int64_t &minimum) {
-	if (root.kind != ExecutionExpressionIRKind::INTRINSIC ||
-	    root.intrinsic != ExecutionExpressionIntrinsicKind::INTEGRAL_COMPRESS || root.children.size() != 2 ||
-	    !root.children[0] || !root.children[1] || root.children[0]->kind != ExecutionExpressionIRKind::REFERENCE ||
-	    !TryGetNativeSignedIntegerWidth(*root.children[0], source_width) ||
-	    !TryGetNativeUnsignedIntegerWidth(root, target_width)) {
-		return false;
-	}
-	bool minimum_is_null;
-	if (!TryGetNativeSignedIntegerConstant(*root.children[1], source_width, minimum, minimum_is_null) ||
-	    minimum_is_null) {
-		return false;
-	}
-	source_index = root.children[0]->ref_index;
-	return true;
-}
-
-bool TryReadNativeIntegralDecompress(const ExecutionExpressionIR &root, SljitNativeUnsignedIntegerWidth &source_width,
-                                     SljitNativeSignedIntegerWidth &target_width, idx_t &source_index,
-                                     int64_t &minimum) {
-	if (root.kind != ExecutionExpressionIRKind::INTRINSIC ||
-	    root.intrinsic != ExecutionExpressionIntrinsicKind::INTEGRAL_DECOMPRESS || root.children.size() != 2 ||
-	    !root.children[0] || !root.children[1] || root.children[0]->kind != ExecutionExpressionIRKind::REFERENCE ||
-	    !TryGetNativeUnsignedIntegerWidth(*root.children[0], source_width) ||
-	    !TryGetNativeSignedIntegerWidth(root, target_width)) {
-		return false;
-	}
-	bool minimum_is_null;
-	if (!TryGetNativeSignedIntegerConstant(*root.children[1], target_width, minimum, minimum_is_null) ||
-	    minimum_is_null) {
-		return false;
-	}
-	source_index = root.children[0]->ref_index;
-	return true;
-}
-
 } // namespace duckdb

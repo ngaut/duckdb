@@ -23,21 +23,6 @@ static bool SljitPrimitiveAggregatePayloadCanEraseProjection(const SljitNativeRe
 	return payload.references_region_input;
 }
 
-static bool SljitPerfectHashSignedSourceMatchesInput(SljitNativeSignedIntegerWidth width, const LogicalType &type) {
-	switch (width) {
-	case SljitNativeSignedIntegerWidth::INT8:
-		return type.InternalType() == PhysicalType::INT8;
-	case SljitNativeSignedIntegerWidth::INT16:
-		return type.InternalType() == PhysicalType::INT16;
-	case SljitNativeSignedIntegerWidth::INT32:
-		return type.InternalType() == PhysicalType::INT32;
-	case SljitNativeSignedIntegerWidth::INT64:
-		return type.InternalType() == PhysicalType::INT64;
-	default:
-		return false;
-	}
-}
-
 static bool SljitExpressionTreeReferencesMatchInputTypes(const ExecutionExpressionIR &node,
                                                          const vector<idx_t> &source_indices,
                                                          const vector<LogicalType> &input_types) {
@@ -80,11 +65,6 @@ static bool SljitPerfectHashGroupExpressionCanEraseProjection(const vector<Logic
 			return false;
 		}
 		return expr.references_region_input;
-	case SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS:
-		if (expr.source_index >= input_types.size()) {
-			return false;
-		}
-		return SljitPerfectHashSignedSourceMatchesInput(expr.cast_source_width, input_types[expr.source_index]);
 	case SljitNativeRegionExpressionKind::STRING_COMPRESS:
 		if (expr.source_index >= input_types.size()) {
 			return false;

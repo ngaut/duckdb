@@ -242,12 +242,13 @@ static bool SljitRegionPlanHasWeakStringSetSourceHashBuild(const vector<SljitNat
 static bool SljitRegionPlanExpressionIsPerfectHashReferenceGlue(const SljitNativeRegionExpressionPlan &expression) {
 	switch (expression.kind) {
 	case SljitNativeRegionExpressionKind::REFERENCE:
-	case SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS:
 	case SljitNativeRegionExpressionKind::STRING_COMPRESS:
 		return true;
 	default: {
 		SljitColumnCast cast;
-		return SljitTryReadColumnCast(expression, cast);
+		SljitColumnCompression compression;
+		return SljitTryReadColumnCast(expression, cast) ||
+		       (SljitTryReadColumnCompression(expression, compression) && compression.compress);
 	}
 	}
 }

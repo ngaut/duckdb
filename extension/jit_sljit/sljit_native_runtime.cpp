@@ -72,47 +72,6 @@ const_data_ptr_t NativeSignedIntegerSourceData(UnifiedVectorFormat &format, Slji
 	}
 }
 
-data_ptr_t NativeSignedIntegerResultData(Vector &result, SljitNativeSignedIntegerWidth width) {
-	switch (width) {
-	case SljitNativeSignedIntegerWidth::INT8:
-		return reinterpret_cast<data_ptr_t>(FlatVector::GetDataMutable<int8_t>(result));
-	case SljitNativeSignedIntegerWidth::INT16:
-		return reinterpret_cast<data_ptr_t>(FlatVector::GetDataMutable<int16_t>(result));
-	case SljitNativeSignedIntegerWidth::INT32:
-		return reinterpret_cast<data_ptr_t>(FlatVector::GetDataMutable<int32_t>(result));
-	case SljitNativeSignedIntegerWidth::INT64:
-		return reinterpret_cast<data_ptr_t>(FlatVector::GetDataMutable<int64_t>(result));
-	default:
-		throw InternalException("Unknown SLJIT native signed integer width");
-	}
-}
-
-const_data_ptr_t NativeUnsignedIntegerSourceData(UnifiedVectorFormat &format, SljitNativeUnsignedIntegerWidth width) {
-	switch (width) {
-	case SljitNativeUnsignedIntegerWidth::UINT8:
-		return reinterpret_cast<const_data_ptr_t>(UnifiedVectorFormat::GetData<uint8_t>(format));
-	case SljitNativeUnsignedIntegerWidth::UINT16:
-		return reinterpret_cast<const_data_ptr_t>(UnifiedVectorFormat::GetData<uint16_t>(format));
-	case SljitNativeUnsignedIntegerWidth::UINT32:
-		return reinterpret_cast<const_data_ptr_t>(UnifiedVectorFormat::GetData<uint32_t>(format));
-	default:
-		throw InternalException("Unknown SLJIT native unsigned integer width");
-	}
-}
-
-data_ptr_t NativeUnsignedIntegerResultData(Vector &result, SljitNativeUnsignedIntegerWidth width) {
-	switch (width) {
-	case SljitNativeUnsignedIntegerWidth::UINT8:
-		return reinterpret_cast<data_ptr_t>(FlatVector::GetDataMutable<uint8_t>(result));
-	case SljitNativeUnsignedIntegerWidth::UINT16:
-		return reinterpret_cast<data_ptr_t>(FlatVector::GetDataMutable<uint16_t>(result));
-	case SljitNativeUnsignedIntegerWidth::UINT32:
-		return reinterpret_cast<data_ptr_t>(FlatVector::GetDataMutable<uint32_t>(result));
-	default:
-		throw InternalException("Unknown SLJIT native unsigned integer width");
-	}
-}
-
 static const sel_t *NormalizedSljitSourceSelectionData(const UnifiedVectorFormat &format) {
 	if (!format.sel || format.sel == FlatVector::IncrementalSelectionVector()) {
 		return nullptr;

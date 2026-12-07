@@ -23,12 +23,6 @@ bool TryReadNativeIntegerCompareReferences(const ExecutionExpressionIR &root, Sl
                                            idx_t &right_source_index);
 //! The chain of bound casts rooted at root, innermost first
 SljitIntegerCastChain ReadNativeIntegerCastChain(const ExecutionExpressionIR &root);
-bool TryReadNativeIntegralCompress(const ExecutionExpressionIR &root, SljitNativeSignedIntegerWidth &source_width,
-                                   SljitNativeUnsignedIntegerWidth &target_width, idx_t &source_index,
-                                   int64_t &minimum);
-bool TryReadNativeIntegralDecompress(const ExecutionExpressionIR &root, SljitNativeUnsignedIntegerWidth &source_width,
-                                     SljitNativeSignedIntegerWidth &target_width, idx_t &source_index,
-                                     int64_t &minimum);
 bool TryReadNativeIntegerInList(const ExecutionExpressionIR &root, SljitNativeIntegerKind &kind, idx_t &source_index,
                                 vector<int64_t> &constants, bool &list_has_null, bool &not_in);
 bool TryReadNativeIntegerBetween(const ExecutionExpressionIR &root, SljitNativeIntegerKind &kind, idx_t &source_index,

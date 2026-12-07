@@ -126,7 +126,6 @@ inline sljit_sw SljitTypedExpressionTreeSpillSize(idx_t node_count) {
 	return NumericCast<sljit_sw>(node_count * sizeof(sljit_sw));
 }
 
-int64_t SljitTypedExpressionTreeConstantValue(const ExecutionExpressionIR &node);
 //! The multiplier of the signed magic-number reduction of division by a constant divisor >= 2
 int64_t SljitSignedDivisionMultiplier(int64_t divisor);
 //! The unsigned divisibility test by a constant divisor >= 2 [Granlund and Montgomery]: u is a multiple of the divisor
@@ -151,6 +150,9 @@ void EmitSljitTypedExpressionTreeIntegerDivide(struct sljit_compiler *compiler, 
 SljitIntegerOverflowChecks SljitTypedExpressionTreeOverflowChecks(const ExecutionExpressionIR &node);
 //! Converts the INTEGER/BIGINT or DECIMAL64 `source` value in value_reg (sign-extended) to DOUBLE bits in place,
 //! through FR0 and FR1; clobbers R1
+//! Compresses or decompresses the value in value_reg (TryGetSljitTypedExpressionTreeIntegralCompression) in place
+void EmitSljitTypedExpressionTreeIntegralCompression(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
+                                                     sljit_s32 value_reg);
 void EmitSljitTypedExpressionTreeConvertToDouble(struct sljit_compiler *compiler, const ExecutionExpressionIR &source,
                                                  sljit_s32 value_reg);
 //! Combines the DOUBLE bits in left_reg and right_reg into target_reg through FR0 and FR1

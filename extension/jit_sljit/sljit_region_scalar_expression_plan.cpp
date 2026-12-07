@@ -179,33 +179,6 @@ bool TryReadNativeScalarIntrinsicRegionExpression(const ExecutionExpressionIR &r
 		return true;
 	}
 
-	idx_t source_index;
-	SljitNativeSignedIntegerWidth integral_compress_source_width;
-	SljitNativeUnsignedIntegerWidth integral_compress_target_width;
-	int64_t integral_compress_minimum;
-	if (TryReadNativeIntegralCompress(root, integral_compress_source_width, integral_compress_target_width,
-	                                  source_index, integral_compress_minimum)) {
-		expr.kind = SljitNativeRegionExpressionKind::INTEGRAL_COMPRESS;
-		expr.return_type = root.return_type;
-		expr.source_index = source_index;
-		expr.cast_source_width = integral_compress_source_width;
-		expr.unsigned_cast_target_width = integral_compress_target_width;
-		expr.constant = integral_compress_minimum;
-		return true;
-	}
-	SljitNativeUnsignedIntegerWidth integral_decompress_source_width;
-	SljitNativeSignedIntegerWidth integral_decompress_target_width;
-	int64_t integral_decompress_minimum;
-	if (TryReadNativeIntegralDecompress(root, integral_decompress_source_width, integral_decompress_target_width,
-	                                    source_index, integral_decompress_minimum)) {
-		expr.kind = SljitNativeRegionExpressionKind::INTEGRAL_DECOMPRESS;
-		expr.return_type = root.return_type;
-		expr.source_index = source_index;
-		expr.unsigned_source_width = integral_decompress_source_width;
-		expr.cast_target_width = integral_decompress_target_width;
-		expr.constant = integral_decompress_minimum;
-		return true;
-	}
 	return false;
 }
 

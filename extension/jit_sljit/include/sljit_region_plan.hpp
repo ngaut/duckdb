@@ -29,8 +29,6 @@ enum class SljitNativeRegionExpressionKind : uint8_t {
 	REFERENCE,
 	CONSTANT,
 	DECIMAL128_WIDENING_MULTIPLY,
-	INTEGRAL_COMPRESS,
-	INTEGRAL_DECOMPRESS,
 	STRING_COMPRESS,
 	STRING_DECOMPRESS,
 	STRING_SUBSTRING,
@@ -70,9 +68,6 @@ struct SljitNativeRegionExpressionPlan {
 	int64_t constant = 0;
 	SljitNativeSignedIntegerWidth cast_source_width = SljitNativeSignedIntegerWidth::INT32;
 	SljitNativeSignedIntegerWidth right_cast_source_width = SljitNativeSignedIntegerWidth::INT32;
-	SljitNativeSignedIntegerWidth cast_target_width = SljitNativeSignedIntegerWidth::INT32;
-	SljitNativeUnsignedIntegerWidth unsigned_source_width = SljitNativeUnsignedIntegerWidth::UINT8;
-	SljitNativeUnsignedIntegerWidth unsigned_cast_target_width = SljitNativeUnsignedIntegerWidth::UINT16;
 	idx_t string_compress_target_size = 0;
 	idx_t string_decompress_source_size = 0;
 	idx_t string_substring_length = 0;
@@ -107,6 +102,20 @@ struct SljitColumnCast {
 };
 //! Whether the plan is casts between integral types of one column, none a TRY_CAST
 bool SljitTryReadColumnCast(const SljitNativeRegionExpressionPlan &plan, SljitColumnCast &cast);
+
+//! A column's compressed-materialization encoding, read from a plan's typed tree
+//! (TryGetSljitTypedExpressionTreeIntegralCompression): what a planner that reads the column itself needs
+struct SljitColumnCompression {
+	//! the plan input the encoding reads
+	idx_t source_index = 0;
+	LogicalType source_type;
+	LogicalType target_type;
+	bool compress = true;
+	//! the minimum's bits, as a register holds a value of its type
+	int64_t minimum = 0;
+};
+//! Whether the plan compresses or decompresses one column
+bool SljitTryReadColumnCompression(const SljitNativeRegionExpressionPlan &plan, SljitColumnCompression &compression);
 
 //! A static single-column table filter compiled for execution inside DuckDB's
 //! canonical storage scan. The filter index is the immutable source-contract

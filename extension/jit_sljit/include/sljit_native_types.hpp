@@ -64,7 +64,6 @@ enum class SljitNativeIntegerKind : uint8_t {
 	INT16
 };
 enum class SljitNativeSignedIntegerWidth : uint8_t { INT8, INT16, INT32, INT64 };
-enum class SljitNativeUnsignedIntegerWidth : uint8_t { UINT8, UINT16, UINT32 };
 enum class SljitNativeHashJoinKeyKind : uint8_t {
 	INT8,
 	INT16,

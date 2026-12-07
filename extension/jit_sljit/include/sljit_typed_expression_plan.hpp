@@ -68,6 +68,9 @@ struct SljitTypedExpressionTreePlan {
 bool SljitExpressionTreeBinaryOpSupported(ExecutionExpressionBinaryOp op);
 bool SljitTypedExpressionTreeComparisonSupported(ExecutionExpressionBinaryOp op);
 SljitTypedValue SljitTypedExpressionTreeValue(const ExecutionExpressionIR &node);
+//! A constant node's value as a register of its value class holds it: an integer sign- or zero-extended, a DOUBLE's
+//! bits
+int64_t SljitTypedExpressionTreeConstantValue(const ExecutionExpressionIR &node);
 SljitTypedValueClass SljitTypedExpressionTreeValueClass(const ExecutionExpressionIR &node);
 bool SljitTypedExpressionTreeIs(const ExecutionExpressionIR &node, SljitTypedValueClass value_class);
 //! Values a comparison, select or arithmetic combines: one class in one register kind, an ordered value of one type
@@ -124,6 +127,17 @@ struct SljitTypedExpressionTreeCastCheck {
 //! Whether the node is a cast between integral types whose source a register holds as a signed 64-bit integer
 bool TryGetSljitTypedExpressionTreeCastCheck(const ExecutionExpressionIR &node,
                                              SljitTypedExpressionTreeCastCheck &check);
+//! DuckDB's compressed-materialization encoding of an integer: compression stores its value minus the minimum in an
+//! unsigned type, decompression widens that back and adds the minimum. The optimizer's statistics prove the result
+//! fits its type, and DuckDB's functions neither check nor raise, so neither does the tree
+struct SljitTypedExpressionTreeIntegralCompression {
+	bool compress = true;
+	//! the minimum's bits, as a register holds a value of its type
+	int64_t minimum = 0;
+};
+//! Whether the node compresses or decompresses an integral value the trees evaluate
+bool TryGetSljitTypedExpressionTreeIntegralCompression(const ExecutionExpressionIR &node,
+                                                       SljitTypedExpressionTreeIntegralCompression &compression);
 bool SljitTypedExpressionTreeConstantDivisorReductionSupported(const ExecutionExpressionIR &node);
 //! IS [NOT] NULL of a source: it reads the source's validity, never its value, so the source may have any type
 bool SljitTypedExpressionTreeIsValidityRead(const ExecutionExpressionIR &node);

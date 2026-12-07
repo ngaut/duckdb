@@ -292,21 +292,6 @@ sljit_s32 NativeSignedIntegerLoadOp(SljitNativeSignedIntegerWidth width) {
 	}
 }
 
-sljit_s32 NativeSignedIntegerStoreOp(SljitNativeSignedIntegerWidth width) {
-	switch (width) {
-	case SljitNativeSignedIntegerWidth::INT8:
-		return SLJIT_MOV_U8;
-	case SljitNativeSignedIntegerWidth::INT16:
-		return SLJIT_MOV_U16;
-	case SljitNativeSignedIntegerWidth::INT32:
-		return SLJIT_MOV32;
-	case SljitNativeSignedIntegerWidth::INT64:
-		return SLJIT_MOV;
-	default:
-		throw InternalException("Unknown SLJIT native signed integer width");
-	}
-}
-
 int64_t NativeSignedIntegerMin(SljitNativeSignedIntegerWidth width) {
 	switch (width) {
 	case SljitNativeSignedIntegerWidth::INT8:
@@ -341,58 +326,6 @@ bool NativeSignedIntegerCastNeedsRangeCheck(SljitNativeSignedIntegerWidth source
                                             SljitNativeSignedIntegerWidth target_width) {
 	return NativeSignedIntegerMin(target_width) > NativeSignedIntegerMin(source_width) ||
 	       NativeSignedIntegerMax(target_width) < NativeSignedIntegerMax(source_width);
-}
-
-sljit_sw NativeUnsignedIntegerDataScale(SljitNativeUnsignedIntegerWidth width) {
-	switch (width) {
-	case SljitNativeUnsignedIntegerWidth::UINT8:
-		return 0;
-	case SljitNativeUnsignedIntegerWidth::UINT16:
-		return 1;
-	case SljitNativeUnsignedIntegerWidth::UINT32:
-		return 2;
-	default:
-		throw InternalException("Unknown SLJIT native unsigned integer width");
-	}
-}
-
-sljit_s32 NativeUnsignedIntegerLoadOp(SljitNativeUnsignedIntegerWidth width) {
-	switch (width) {
-	case SljitNativeUnsignedIntegerWidth::UINT8:
-		return SLJIT_MOV_U8;
-	case SljitNativeUnsignedIntegerWidth::UINT16:
-		return SLJIT_MOV_U16;
-	case SljitNativeUnsignedIntegerWidth::UINT32:
-		return SLJIT_MOV_U32;
-	default:
-		throw InternalException("Unknown SLJIT native unsigned integer width");
-	}
-}
-
-sljit_s32 NativeUnsignedIntegerStoreOp(SljitNativeUnsignedIntegerWidth width) {
-	switch (width) {
-	case SljitNativeUnsignedIntegerWidth::UINT8:
-		return SLJIT_MOV_U8;
-	case SljitNativeUnsignedIntegerWidth::UINT16:
-		return SLJIT_MOV_U16;
-	case SljitNativeUnsignedIntegerWidth::UINT32:
-		return SLJIT_MOV32;
-	default:
-		throw InternalException("Unknown SLJIT native unsigned integer width");
-	}
-}
-
-int64_t NativeUnsignedIntegerMax(SljitNativeUnsignedIntegerWidth width) {
-	switch (width) {
-	case SljitNativeUnsignedIntegerWidth::UINT8:
-		return NumericLimits<uint8_t>::Maximum();
-	case SljitNativeUnsignedIntegerWidth::UINT16:
-		return NumericLimits<uint16_t>::Maximum();
-	case SljitNativeUnsignedIntegerWidth::UINT32:
-		return NumericLimits<uint32_t>::Maximum();
-	default:
-		throw InternalException("Unknown SLJIT native unsigned integer width");
-	}
 }
 
 void EmitSljitAddDoubleWord(struct sljit_compiler *compiler, sljit_s32 lower_reg, sljit_s32 upper_reg,
