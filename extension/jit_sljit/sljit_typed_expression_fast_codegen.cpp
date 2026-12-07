@@ -622,40 +622,70 @@ static void EmitSljitTypedExpressionTreeFastCoalesceReg(struct sljit_compiler *c
 	                                                 data_hoists);
 }
 
-//! Whether a CASE selects its result without a jump: one condition, an integer comparison whose flags pick between two
-//! leaf results. The conditional move replaces the comparison's boolean and the jump on it, so the select takes no more
-//! instructions than the branch and never mispredicts on the data. The leaves load between the comparison and the
-//! select, which a selected row's index load would break (it tests the selection)
-static bool SljitTypedExpressionTreeFastCaseSelects(const ExecutionExpressionIR &node,
-                                                    SljitTypedExpressionTreeFastIndexMode index_mode) {
-	if (node.children.size() != 2 || index_mode == SljitTypedExpressionTreeFastIndexMode::SELECTED) {
-		return false;
+//! How a CASE of one condition between two leaf results selects without a jump on the condition. It loads both
+//! results at every row, which costs about the branch it replaces only where a row's index is a register: a selected
+//! row's load resolves the source's selection (and tests it, which breaks a comparison's flags), so CASEs there branch
+enum class SljitTypedExpressionTreeFastCaseSelect : uint8_t {
+	//! a jump on the condition
+	NONE,
+	//! an integer comparison sets the flags and the leaves load without touching them: the conditional move replaces
+	//! the comparison's boolean and the jump on it
+	COMPARISON_FLAGS,
+	//! a BOOLEAN column's value is kept in R2 while the leaves load, and selects through a test of it
+	CONDITION_VALUE
+};
+
+static SljitTypedExpressionTreeFastCaseSelect
+GetSljitTypedExpressionTreeFastCaseSelect(const ExecutionExpressionIR &node,
+                                          SljitTypedExpressionTreeFastIndexMode index_mode) {
+	using Select = SljitTypedExpressionTreeFastCaseSelect;
+	auto is_value_leaf = [](const ExecutionExpressionIR &leaf) {
+		return SljitTypedExpressionTreeFastIsLeaf(leaf) &&
+		       !(leaf.kind == ExecutionExpressionIRKind::CONSTANT && leaf.constant.IsNull());
+	};
+	if (index_mode == SljitTypedExpressionTreeFastIndexMode::SELECTED || node.children.size() != 2 ||
+	    !is_value_leaf(*node.children[1]) || !is_value_leaf(*node.else_node)) {
+		return Select::NONE;
 	}
 	auto &condition = *node.children[0];
+	if (condition.kind == ExecutionExpressionIRKind::REFERENCE) {
+		return SljitTypedExpressionTreeIs(condition, SljitTypedValueClass::BOOLEAN) ? Select::CONDITION_VALUE
+		                                                                            : Select::NONE;
+	}
 	SljitTypedExpressionTreeFloatCompare float_compare;
 	SljitTypedExpressionTreeInt128Compare int128_compare;
-	return condition.kind == ExecutionExpressionIRKind::BINARY && condition.left && condition.right &&
-	       SljitTypedExpressionTreeComparisonSupported(condition.binary_op) &&
-	       !SljitTypedExpressionTreeFastIsStringMatch(condition) &&
-	       !SljitTypedExpressionTreeFastIsDoubleCompare(condition) &&
-	       !TryReadSljitTypedExpressionTreeFloatCompareConstant(condition, float_compare) &&
-	       !TryReadSljitTypedExpressionTreeInt128Compare(condition, int128_compare) &&
-	       SljitTypedExpressionTreeFastIsLeaf(*node.children[1]) && SljitTypedExpressionTreeFastIsLeaf(*node.else_node);
+	if (condition.kind != ExecutionExpressionIRKind::BINARY || !condition.left || !condition.right ||
+	    !SljitTypedExpressionTreeComparisonSupported(condition.binary_op) ||
+	    SljitTypedExpressionTreeFastIsStringMatch(condition) ||
+	    SljitTypedExpressionTreeFastIsDoubleCompare(condition) ||
+	    TryReadSljitTypedExpressionTreeFloatCompareConstant(condition, float_compare) ||
+	    TryReadSljitTypedExpressionTreeInt128Compare(condition, int128_compare)) {
+		return Select::NONE;
+	}
+	return Select::COMPARISON_FLAGS;
 }
 
-//! The comparison sets the flags; the leaf results load without touching them (a flat or logical row's load writes R0,
-//! R1 and its target)
-static void
-EmitSljitTypedExpressionTreeFastCaseSelectReg(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
-                                              idx_t &spill_index, vector<SljitArithmeticOverflowSite> &overflows,
-                                              SljitTypedExpressionTreeFastIndexMode index_mode,
-                                              const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists) {
+//! The leaf results load into R3 and R4 through R0 and R1 (a flat or logical row's load leaves the flags alone)
+static void EmitSljitTypedExpressionTreeFastCaseSelectReg(
+    struct sljit_compiler *compiler, const ExecutionExpressionIR &node, SljitTypedExpressionTreeFastCaseSelect select,
+    idx_t &spill_index, vector<SljitArithmeticOverflowSite> &overflows,
+    SljitTypedExpressionTreeFastIndexMode index_mode, const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists) {
 	auto &condition = *node.children[0];
-	auto operands = EmitSljitTypedExpressionTreeFastBinaryOperands(compiler, condition, spill_index, overflows,
-	                                                               index_mode, data_hoists);
-	const auto holds = EmitSljitTypedExpressionTreeFastCompareFlags(compiler, condition, operands.left, operands.right);
+	sljit_s32 holds;
+	if (select == SljitTypedExpressionTreeFastCaseSelect::COMPARISON_FLAGS) {
+		auto operands = EmitSljitTypedExpressionTreeFastBinaryOperands(compiler, condition, spill_index, overflows,
+		                                                               index_mode, data_hoists);
+		holds = EmitSljitTypedExpressionTreeFastCompareFlags(compiler, condition, operands.left, operands.right);
+	} else {
+		EmitSljitTypedExpressionTreeFastValueRegInternal(compiler, condition, spill_index, overflows, index_mode,
+		                                                 data_hoists);
+		holds = SLJIT_NOT_ZERO;
+	}
 	EmitSljitTypedExpressionTreeFastLeafReg(compiler, *node.else_node, SLJIT_R3, index_mode, data_hoists);
 	EmitSljitTypedExpressionTreeFastLeafReg(compiler, *node.children[1], SLJIT_R4, index_mode, data_hoists);
+	if (select == SljitTypedExpressionTreeFastCaseSelect::CONDITION_VALUE) {
+		sljit_emit_op2u(compiler, SLJIT_AND | SLJIT_SET_Z, SLJIT_R2, 0, SLJIT_IMM, 1);
+	}
 	sljit_emit_select(compiler, holds, SLJIT_R2, SLJIT_R4, 0, SLJIT_R3);
 }
 
@@ -665,8 +695,10 @@ static void EmitSljitTypedExpressionTreeFastCaseReg(struct sljit_compiler *compi
                                                     const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists) {
 	D_ASSERT(node.else_node);
 	D_ASSERT(node.children.size() % 2 == 0);
-	if (SljitTypedExpressionTreeFastCaseSelects(node, index_mode)) {
-		EmitSljitTypedExpressionTreeFastCaseSelectReg(compiler, node, spill_index, overflows, index_mode, data_hoists);
+	const auto select = GetSljitTypedExpressionTreeFastCaseSelect(node, index_mode);
+	if (select != SljitTypedExpressionTreeFastCaseSelect::NONE) {
+		EmitSljitTypedExpressionTreeFastCaseSelectReg(compiler, node, select, spill_index, overflows, index_mode,
+		                                              data_hoists);
 		return;
 	}
 	vector<sljit_jump *> done_jumps;
@@ -1027,6 +1059,56 @@ EmitSljitTypedExpressionTreeNullableBinaryOperands(struct sljit_compiler *compil
 	return {SLJIT_R4, SLJIT_R2};
 }
 
+//! A CASE the fast emitters select without a jump on its condition (GetSljitTypedExpressionTreeFastCaseSelect), at a
+//! row that may hold NULLs: the condition is TRUE where its sources are valid and its value holds, which it computes on
+//! whatever bits a NULL row holds; a leaf result that is NULL where it is selected makes the CASE NULL. False, with no
+//! code, for any other CASE
+static bool TryEmitSljitTypedExpressionTreeNullableCaseSelectReg(struct sljit_compiler *compiler,
+                                                                 const ExecutionExpressionIR &node, idx_t &spill_index,
+                                                                 vector<SljitArithmeticOverflowSite> &overflows,
+                                                                 const SljitTreeRowAccess &row,
+                                                                 vector<sljit_jump *> &null_exits) {
+	if (GetSljitTypedExpressionTreeFastCaseSelect(node, row.index_mode) ==
+	    SljitTypedExpressionTreeFastCaseSelect::NONE) {
+		return false;
+	}
+	auto &condition = *node.children[0];
+	if (!SljitTypedExpressionTreeNullableIsStrict(condition) || !SljitTypedExpressionTreeEvaluatesAnyBits(condition)) {
+		return false;
+	}
+	// the condition's TRUE (1) or not (0) is kept in a spill slot while its sources' and the leaves' validity load
+	const auto condition_offset = NumericCast<sljit_sw>(spill_index++ * sizeof(sljit_sw));
+	vector<idx_t> sources;
+	CollectSljitTypedExpressionTreeReferences(condition, sources);
+	EmitSljitTypedExpressionTreeFastValueRegInternal(compiler, condition, spill_index, overflows, row.index_mode,
+	                                                 row.hoists);
+	sljit_emit_op2(compiler, SLJIT_AND, SLJIT_MEM1(SLJIT_SP), condition_offset, SLJIT_R2, 0, SLJIT_IMM, 1);
+	for (auto source_index : sources) {
+		EmitSljitTypedExpressionTreeFastSourceValidBit(compiler, source_index, row.index_mode, row.hoists);
+		sljit_emit_op2(compiler, SLJIT_AND, SLJIT_MEM1(SLJIT_SP), condition_offset, SLJIT_MEM1(SLJIT_SP),
+		               condition_offset, SLJIT_R2, 0);
+	}
+	// a leaf's NULL counts where the condition selects it: then where it is 1, else where it is 0
+	for (auto leaf : {node.children[1].get(), node.else_node.get()}) {
+		const auto &leaf_node = leaf->kind == ExecutionExpressionIRKind::CAST ? *leaf->left : *leaf;
+		if (leaf_node.kind != ExecutionExpressionIRKind::REFERENCE) {
+			continue;
+		}
+		EmitSljitTypedExpressionTreeFastSourceValidBit(compiler, leaf_node.ref_index, row.index_mode, row.hoists);
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R3, 0, SLJIT_MEM1(SLJIT_SP), condition_offset);
+		if (leaf == node.children[1].get()) {
+			sljit_emit_op2(compiler, SLJIT_XOR, SLJIT_R3, 0, SLJIT_R3, 0, SLJIT_IMM, 1);
+		}
+		sljit_emit_op2(compiler, SLJIT_OR, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_R3, 0);
+		null_exits.push_back(sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R2, 0, SLJIT_IMM, 0));
+	}
+	EmitSljitTypedExpressionTreeFastLeafReg(compiler, *node.else_node, SLJIT_R3, row.index_mode, row.hoists);
+	EmitSljitTypedExpressionTreeFastLeafReg(compiler, *node.children[1], SLJIT_R4, row.index_mode, row.hoists);
+	sljit_emit_op2u(compiler, SLJIT_SUB | SLJIT_SET_Z, SLJIT_MEM1(SLJIT_SP), condition_offset, SLJIT_IMM, 0);
+	sljit_emit_select(compiler, SLJIT_NOT_ZERO, SLJIT_R2, SLJIT_R4, 0, SLJIT_R3);
+	return true;
+}
+
 static void EmitSljitTypedExpressionTreeNullableValueRegInternal(struct sljit_compiler *compiler,
                                                                  const ExecutionExpressionIR &node, idx_t &spill_index,
                                                                  vector<SljitArithmeticOverflowSite> &overflows,
@@ -1062,6 +1144,10 @@ static void EmitSljitTypedExpressionTreeNullableValueRegInternal(struct sljit_co
 		return;
 	}
 	case ExecutionExpressionIRKind::CASE: {
+		if (TryEmitSljitTypedExpressionTreeNullableCaseSelectReg(compiler, node, spill_index, overflows, row,
+		                                                         null_exits)) {
+			return;
+		}
 		// a condition that is NULL is not true: the row takes the next branch
 		vector<sljit_jump *> done;
 		for (idx_t child_idx = 0; child_idx < node.children.size(); child_idx += 2) {

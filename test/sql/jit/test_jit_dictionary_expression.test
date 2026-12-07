@@ -265,3 +265,18 @@ SELECT count(*) > 0 FROM duckdb_jit_events()
 WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%projection.dictionary_expression=%'
 ----
 true
+
+# a string formula a CASE reads (a projection the region's projection graph lowers) runs once per entry too
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+query II
+SELECT sum(CASE WHEN s LIKE '%AI%' THEN id ELSE 0 END), count(CASE WHEN s LIKE '%AI%' THEN id ELSE 0 END) FROM r
+----
+24999949999	300000
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%projection.dictionary_expression=%'
+----
+true

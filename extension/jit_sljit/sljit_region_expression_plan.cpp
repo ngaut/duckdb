@@ -64,12 +64,13 @@ static bool TryReadNativeRegionExpressionKind(const ExecutionExpressionIR &root,
 }
 
 //! Every plan carries the typed expression tree of its expression when the trees evaluate it, so the kernels that
-//! evaluate trees take any plan
+//! evaluate trees take any plan, and whether the expression can raise an error
 bool TryReadNativeRegionExpression(const ExecutionExpressionIR &root, bool require_boolean,
                                    SljitNativeRegionExpressionPlan &expr) {
 	if (!TryReadNativeRegionExpressionKind(root, require_boolean, expr)) {
 		return false;
 	}
+	expr.cannot_throw = SljitExpressionIRCannotThrow(root);
 	if (!expr.expression_tree) {
 		SljitNativeRegionExpressionPlan expression_tree;
 		if (TryBuildSljitNativeTypedExpressionTreePlan(root, expression_tree)) {
@@ -176,7 +177,6 @@ bool TryLowerNativeRegionExpression(const ExecutionExpressionFragment &fragment,
 		}
 		return false;
 	}
-	expr.cannot_throw = SljitExpressionIRCannotThrow(root);
 	if (render_diagnostics) {
 		expr.ir = fragment.ir;
 	}
