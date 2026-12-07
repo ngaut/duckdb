@@ -166,6 +166,48 @@ static bool SljitSimdNodeScale(const ExecutionExpressionIR &node, sljit_s32 &sca
 	return true;
 }
 
+//! A cast of a column between integral types that checks no value, as a packed load: a narrower column's elements
+//! extend into the cast's lanes, an equally wide one moves, and a 64-bit column's values narrow into 32-bit lanes
+//! (ARM64 UZP1 of two loads)
+struct SljitSimdColumnCast {
+	idx_t ref_index = 0;
+	sljit_s32 source_scale = 0;
+	bool source_signed = true;
+	sljit_s32 target_scale = 0;
+};
+
+static bool TryGetSljitSimdColumnCast(const ExecutionExpressionIR &node, SljitSimdColumnCast &cast) {
+	SljitTypedExpressionTreeCastCheck check;
+	if (node.kind != ExecutionExpressionIRKind::CAST || node.try_cast || !node.left ||
+	    node.left->kind != ExecutionExpressionIRKind::REFERENCE ||
+	    !TryGetSljitTypedExpressionTreeCastCheck(node, check) || check.Checks() ||
+	    !SljitSimdNodeScale(node, cast.target_scale)) {
+		return false;
+	}
+	const auto source_kind = SljitTypedExpressionTreeValue(*node.left).kind;
+	switch (source_kind) {
+	case SljitNativeIntegerKind::INT8:
+	case SljitNativeIntegerKind::INT16:
+	case SljitNativeIntegerKind::INT32:
+	case SljitNativeIntegerKind::INT64:
+		cast.source_signed = true;
+		break;
+	case SljitNativeIntegerKind::UINT8:
+	case SljitNativeIntegerKind::UINT16:
+	case SljitNativeIntegerKind::UINT32:
+		cast.source_signed = false;
+		break;
+	default:
+		return false;
+	}
+	cast.ref_index = node.left->ref_index;
+	cast.source_scale = NumericCast<sljit_s32>(NativeIntegerDataScale(source_kind));
+	if (cast.source_scale > cast.target_scale) {
+		return cast.source_scale == 3 && cast.target_scale == 2 && GetSljitTargetCapabilities().IsArm64();
+	}
+	return true;
+}
+
 // Recursively validate a pure VALUE subtree (references, constants, add/sub/mul)
 // and resolve its single element width. `value_scale` is anchored by the first
 // reference; constants adapt and are collected for later width-tagged broadcast.
@@ -192,6 +234,16 @@ static bool CheckSljitSimdEligibleValue(const ExecutionExpressionIR &node, sljit
 		}
 		constants.push_back(SljitTypedExpressionTreeConstantValue(node));
 		return true;
+	}
+	case ExecutionExpressionIRKind::CAST: {
+		SljitSimdColumnCast cast;
+		if (!TryGetSljitSimdColumnCast(node, cast)) {
+			return false;
+		}
+		if (value_scale == 0) {
+			value_scale = cast.target_scale;
+		}
+		return value_scale == cast.target_scale;
 	}
 	case ExecutionExpressionIRKind::BINARY: {
 		if (!node.left || !node.right || SljitTypedExpressionTreeComparisonSupported(node.binary_op)) {
@@ -279,7 +331,8 @@ static bool CheckSljitSimdEligibleMask(const ExecutionExpressionIR &node,
 // Resolve the anchored element scale of a value subtree (0 when only constants).
 static sljit_s32 SljitSimdSubtreeScale(const ExecutionExpressionIR &node) {
 	switch (node.kind) {
-	case ExecutionExpressionIRKind::REFERENCE: {
+	case ExecutionExpressionIRKind::REFERENCE:
+	case ExecutionExpressionIRKind::CAST: {
 		sljit_s32 scale;
 		return SljitSimdNodeScale(node, scale) ? scale : 0;
 	}
@@ -307,6 +360,16 @@ static void SljitSimdSimulateRegPressure(const ExecutionExpressionIR &node, idx_
 		return;
 	case ExecutionExpressionIRKind::CONSTANT:
 		return; // persistent broadcast register, not a temp
+	case ExecutionExpressionIRKind::CAST: {
+		SljitSimdColumnCast cast;
+		if (TryGetSljitSimdColumnCast(node, cast) && cast.source_scale > cast.target_scale) {
+			// two 64-bit loads, then their narrowing into the destination
+			peak = MaxValue<idx_t>(peak, live + 3);
+		}
+		live++;
+		peak = MaxValue<idx_t>(peak, live);
+		return;
+	}
 	case ExecutionExpressionIRKind::BINARY: {
 		SljitSimdSimulateRegPressure(*node.left, live, peak);
 		SljitSimdSimulateRegPressure(*node.right, live, peak);
@@ -443,13 +506,14 @@ bool SljitTypedExpressionTreeSimdHybridFilterProfitable(const SljitTypedExpressi
 	return plan.scalar_operation_count >= (plan.root_is_conjunction ? 3 : 2);
 }
 
-// A pure integer value expression: references, constants and add/sub/mul only.
+// A pure integer value expression: references, casts of them, constants and add/sub/mul only.
 // Excludes comparisons/conjunctions (which produce -1/0 masks, not values) so a
 // SUM payload never accumulates a boolean mask.
 static bool SljitSimdIsPureValueExpression(const ExecutionExpressionIR &node) {
 	switch (node.kind) {
 	case ExecutionExpressionIRKind::REFERENCE:
 	case ExecutionExpressionIRKind::CONSTANT:
+	case ExecutionExpressionIRKind::CAST:
 		return true;
 	case ExecutionExpressionIRKind::BINARY:
 		if (!node.left || !node.right || SljitTypedExpressionTreeComparisonSupported(node.binary_op)) {
@@ -607,30 +671,70 @@ static sljit_sw EmitSljitSimdMaskClass(struct sljit_compiler *compiler, const Sl
 
 // Evaluate a pure VALUE expression (references, constants, add/sub/mul) at the
 // given element scale, reading rows starting at S1 + row_offset.
+//! Loads rows S1 + row_offset onward of the column at ref_index: elements of `source_scale` bytes (log2), extended to
+//! the lanes of `scale` when narrower
+static SljitSimdValue EmitSljitSimdColumnLoad(struct sljit_compiler *compiler, idx_t ref_index,
+                                              SljitSimdEmitContext &ctx, sljit_s32 source_scale, bool source_signed,
+                                              sljit_s32 scale, sljit_sw row_offset) {
+	auto reg = AllocSimdTemp(ctx);
+	// Column base pointer = source_data_array[ref_index], unless the flat
+	// selector hoisted its one or two hot sources into saved registers.
+	auto hoisted = ctx.source_data_reg.find(ref_index);
+	auto data_reg = SLJIT_R0;
+	if (hoisted != ctx.source_data_reg.end()) {
+		data_reg = hoisted->second;
+	} else {
+		sljit_emit_op1(compiler, SLJIT_MOV_P, data_reg, 0, SLJIT_MEM1(SLJIT_S5),
+		               NumericCast<sljit_sw>(ref_index * sizeof(const_data_ptr_t)));
+	}
+	auto index_reg = SLJIT_S1;
+	if (row_offset != 0) {
+		sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R1, 0, SLJIT_S1, 0, SLJIT_IMM, row_offset);
+		index_reg = SLJIT_R1;
+	}
+	if (source_scale == scale) {
+		sljit_emit_simd_mov(compiler, SljitSimdTypeForScale(scale), SLJIT_VR(reg), SLJIT_MEM2(data_reg, index_reg),
+		                    scale);
+		return {reg, true};
+	}
+	D_ASSERT(source_scale < scale);
+	// the lane group's source elements are 16 >> (scale - source_scale) bytes: one load of exactly them into the low
+	// lane of a zeroed register (no read past the column, no wait on the register's last value), then the extension
+	const auto group_scale = 4 - scale + source_scale;
+	sljit_emit_simd_lane_mov(compiler,
+	                         SLJIT_SIMD_LOAD | SLJIT_SIMD_REG_128 | (group_scale << 18) | SLJIT_SIMD_LANE_ZERO,
+	                         SLJIT_VR(reg), 0, SLJIT_MEM2(data_reg, index_reg), source_scale);
+	sljit_s32 type =
+	    SLJIT_SIMD_REG_128 | (source_scale << 18) | (scale == 2 ? SLJIT_SIMD_EXTEND_32 : SLJIT_SIMD_EXTEND_64);
+	if (source_signed) {
+		type |= SLJIT_SIMD_EXTEND_SIGNED;
+	}
+	sljit_emit_simd_extend(compiler, type, SLJIT_VR(reg), SLJIT_VR(reg), 0);
+	return {reg, true};
+}
+
 SljitSimdValue EmitSljitSimdValueExpr(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
                                       SljitSimdEmitContext &ctx, sljit_s32 scale, sljit_sw row_offset) {
 	switch (node.kind) {
-	case ExecutionExpressionIRKind::REFERENCE: {
-		auto reg = AllocSimdTemp(ctx);
-		// Column base pointer = source_data_array[ref_index], unless the flat
-		// selector hoisted its one or two hot sources into saved registers.
-		auto hoisted = ctx.source_data_reg.find(node.ref_index);
-		auto data_reg = SLJIT_R0;
-		if (hoisted != ctx.source_data_reg.end()) {
-			data_reg = hoisted->second;
-		} else {
-			sljit_emit_op1(compiler, SLJIT_MOV_P, data_reg, 0, SLJIT_MEM1(SLJIT_S5),
-			               NumericCast<sljit_sw>(node.ref_index * sizeof(const_data_ptr_t)));
+	case ExecutionExpressionIRKind::REFERENCE:
+		return EmitSljitSimdColumnLoad(compiler, node.ref_index, ctx, scale, true, scale, row_offset);
+	case ExecutionExpressionIRKind::CAST: {
+		SljitSimdColumnCast cast;
+		if (!TryGetSljitSimdColumnCast(node, cast) || cast.target_scale != scale) {
+			throw InternalException("Unsupported SLJIT SIMD cast");
 		}
-		if (row_offset == 0) {
-			sljit_emit_simd_mov(compiler, SljitSimdTypeForScale(scale), SLJIT_VR(reg), SLJIT_MEM2(data_reg, SLJIT_S1),
-			                    scale);
-		} else {
-			sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R1, 0, SLJIT_S1, 0, SLJIT_IMM, row_offset);
-			sljit_emit_simd_mov(compiler, SljitSimdTypeForScale(scale), SLJIT_VR(reg), SLJIT_MEM2(data_reg, SLJIT_R1),
-			                    scale);
+		if (cast.source_scale <= scale) {
+			return EmitSljitSimdColumnLoad(compiler, cast.ref_index, ctx, cast.source_scale, cast.source_signed, scale,
+			                               row_offset);
 		}
-		return {reg, true};
+		// the values fit 32 bits: the low halves of two loads' 64-bit lanes are the rows' 32-bit values
+		auto lo = EmitSljitSimdColumnLoad(compiler, cast.ref_index, ctx, 3, true, 3, row_offset);
+		auto hi = EmitSljitSimdColumnLoad(compiler, cast.ref_index, ctx, 3, true, 3, row_offset + 2);
+		auto dst = AllocSimdTemp(ctx);
+		EmitSljitSimdUzp1Narrow(compiler, dst, lo.reg, hi.reg);
+		FreeSimdValue(ctx, lo);
+		FreeSimdValue(ctx, hi);
+		return {dst, true};
 	}
 	case ExecutionExpressionIRKind::CONSTANT:
 		return {ctx.constant_reg.at({SljitTypedExpressionTreeConstantValue(node), scale}), false};
@@ -764,6 +868,7 @@ SljitSimdValue EmitSljitSimdMask(struct sljit_compiler *compiler, const Executio
 		return EmitSljitSimdValueExpr(compiler, node, ctx, ctx.scale, 0);
 	case ExecutionExpressionIRKind::REFERENCE:
 	case ExecutionExpressionIRKind::CONSTANT:
+	case ExecutionExpressionIRKind::CAST:
 		return EmitSljitSimdValueExpr(compiler, node, ctx, ctx.scale, 0);
 	case ExecutionExpressionIRKind::CONJUNCTION:
 		return EmitSljitSimdConjunction(compiler, node, ctx);
