@@ -10,50 +10,6 @@
 
 namespace duckdb {
 
-unique_ptr<SljitNativePredicate> SljitNativePredicate::Copy() const {
-	auto result = make_uniq<SljitNativePredicate>();
-	result->kind = kind;
-	result->return_type = return_type;
-	result->constant_value = constant_value;
-	result->constant_is_null = constant_is_null;
-	result->conjunction_op = conjunction_op;
-	result->source_index = source_index;
-	result->right_source_index = right_source_index;
-	result->constant = constant;
-	result->int128_constant_lower = int128_constant_lower;
-	result->int128_constant_upper = int128_constant_upper;
-	result->constant_on_left = constant_on_left;
-	result->integer_kind = integer_kind;
-	result->double_source_kind = double_source_kind;
-	result->double_right_source_kind = double_right_source_kind;
-	result->double_constant = double_constant;
-	result->double_source_decimal_scale = double_source_decimal_scale;
-	result->double_right_source_decimal_scale = double_right_source_decimal_scale;
-	result->compare_op = compare_op;
-	result->null_check_op = null_check_op;
-	result->constants = constants;
-	result->list_has_null = list_has_null;
-	result->not_in = not_in;
-	result->lower = lower;
-	result->upper = upper;
-	result->lower_inclusive = lower_inclusive;
-	result->upper_inclusive = upper_inclusive;
-	result->not_between = not_between;
-	result->string_constant = string_constant;
-	result->string_constants = string_constants;
-	result->substring_length = substring_length;
-	result->guard_has_null_constant = guard_has_null_constant;
-	result->guard_source_indices = guard_source_indices;
-	result->source_indices = source_indices;
-	result->source_not_null = source_not_null;
-	result->child = child ? child->Copy() : nullptr;
-	result->children.reserve(children.size());
-	for (auto &child_entry : children) {
-		result->children.push_back(child_entry ? child_entry->Copy() : nullptr);
-	}
-	return result;
-}
-
 SljitNativeRegionExpressionPlan SljitNativeRegionExpressionPlan::Copy(bool copy_auxiliary_expression_tree,
                                                                       bool copy_ir) const {
 	SljitNativeRegionExpressionPlan result;
@@ -75,10 +31,12 @@ SljitNativeRegionExpressionPlan SljitNativeRegionExpressionPlan::Copy(bool copy_
 	result.guard_constant_on_left = guard_constant_on_left;
 	result.guarded_value_size = guarded_value_size;
 	result.error_message = error_message;
-	result.predicate = predicate ? predicate->Copy() : nullptr;
+	result.string_formulas = string_formulas;
+	result.string_formula_tree = string_formula_tree ? string_formula_tree->Copy() : nullptr;
 	const bool copy_expression_tree =
 	    expression_tree &&
-	    (copy_auxiliary_expression_tree || kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE);
+	    (copy_auxiliary_expression_tree || kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE ||
+	     kind == SljitNativeRegionExpressionKind::STRING_FORMULA);
 	if (copy_expression_tree) {
 		result.expression_tree = expression_tree->Copy();
 		result.expression_tree_source_indices = expression_tree_source_indices;

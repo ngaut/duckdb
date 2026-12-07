@@ -678,15 +678,6 @@ TEST_CASE("SLJIT artifact cache keys include compile-affecting bindings", "[api]
 	REQUIRE(BuildSljitExpressionArtifactKey(double_tree(1.0000001)) !=
 	        BuildSljitExpressionArtifactKey(double_tree(1.0000002)));
 	REQUIRE(BuildSljitExpressionArtifactKey(double_tree(0.0)) != BuildSljitExpressionArtifactKey(double_tree(-0.0)));
-
-	SljitNativeRegionExpressionPlan first_predicate;
-	first_predicate.kind = SljitNativeRegionExpressionKind::PREDICATE;
-	first_predicate.predicate = make_uniq<SljitNativePredicate>();
-	first_predicate.predicate->kind = SljitNativePredicateKind::DOUBLE_COMPARE_CONSTANT;
-	first_predicate.predicate->double_constant = 1.0000001;
-	auto second_predicate = first_predicate.Copy();
-	second_predicate.predicate->double_constant = 1.0000002;
-	REQUIRE(BuildSljitExpressionArtifactKey(first_predicate) != BuildSljitExpressionArtifactKey(second_predicate));
 }
 
 TEST_CASE("SLJIT operator descriptors own exactly one kind payload", "[api][jit]") {

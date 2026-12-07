@@ -123,8 +123,13 @@ static string DescribeNativeRegionExpressionInternal(const SljitNativeRegionExpr
 	case SljitNativeRegionExpressionKind::ERROR_GUARDED_REFERENCE:
 		result = "native:error-guarded-reference:" + std::to_string(expr.guarded_value_size);
 		break;
-	case SljitNativeRegionExpressionKind::PREDICATE:
-		result = "native:boolean-predicate";
+	case SljitNativeRegionExpressionKind::STRING_FORMULA:
+		result = "native:string-formula:sources=" +
+		         DescribeSljitExpressionSourceIndexList(expr.expression_tree_source_indices) +
+		         ":formulas=" + std::to_string(expr.string_formulas.size());
+		if (expr.string_formula_tree) {
+			result += ":tree=" + DescribeSljitExpressionTreeNode(*expr.string_formula_tree);
+		}
 		break;
 	case SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE:
 		result = "native:typed-expression-tree:sources=" +

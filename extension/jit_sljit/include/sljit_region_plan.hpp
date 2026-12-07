@@ -9,6 +9,7 @@
 #pragma once
 
 #include "sljit_native_types.hpp"
+#include "sljit_typed_expression_plan.hpp"
 
 #include "duckdb/execution/execution_region_backend.hpp"
 
@@ -33,7 +34,9 @@ enum class SljitNativeRegionExpressionKind : uint8_t {
 	STRING_DECOMPRESS,
 	STRING_SUBSTRING,
 	ERROR_GUARDED_REFERENCE,
-	PREDICATE,
+	//! A boolean of string tests the trees do not evaluate (TryReadNativeRegionStringFormula): string_formulas, after
+	//! string_formula_tree's selection as a filter
+	STRING_FORMULA,
 	TYPED_EXPRESSION_TREE
 };
 
@@ -77,7 +80,11 @@ struct SljitNativeRegionExpressionPlan {
 	bool guard_constant_on_left = false;
 	idx_t guarded_value_size = 0;
 	string error_message;
-	unique_ptr<SljitNativePredicate> predicate;
+	//! STRING_FORMULA: the formulas, reading expression_tree's sources
+	vector<SljitStringMatchFormula> string_formulas;
+	//! STRING_FORMULA as a filter: the AND of the conjuncts the trees evaluate, reading expression_tree's sources, or
+	//! nullptr
+	unique_ptr<ExecutionExpressionIR> string_formula_tree;
 	unique_ptr<ExecutionExpressionIR> expression_tree;
 	vector<idx_t> expression_tree_source_indices;
 	bool references_region_input = true;
@@ -88,6 +95,11 @@ struct SljitNativeRegionExpressionPlan {
 
 	SljitNativeRegionExpressionPlan Copy(bool copy_auxiliary_expression_tree = true, bool copy_ir = true) const;
 };
+
+//! Whether a filter that reads strings runs behind a packed prefix: its AND discards rows a lane group at a time
+//! before it reads any row's strings, and a source filter so leaves the scan's other columns unread for the rows it
+//! rejects
+bool SljitStringFilterHasPackedPrefix(const SljitNativeRegionExpressionPlan &filter);
 
 //! Integral casts of one column, read from a plan's typed tree: what a planner that reads a cast's source column needs
 struct SljitColumnCast {

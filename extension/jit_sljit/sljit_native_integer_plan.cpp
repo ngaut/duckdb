@@ -69,55 +69,6 @@ bool TryReadNativeIntegerCompareConstant(const ExecutionExpressionIR &root, Slji
 	return true;
 }
 
-bool TryReadNativeIntegerCompareReferences(const ExecutionExpressionIR &root, SljitNativeIntegerCompareOp &compare_op,
-                                           SljitNativeIntegerKind &kind, idx_t &left_index, idx_t &right_index) {
-	if (root.kind != ExecutionExpressionIRKind::BINARY || root.return_type.id() != LogicalTypeId::BOOLEAN ||
-	    !root.left || !root.right || root.left->kind != ExecutionExpressionIRKind::REFERENCE ||
-	    root.right->kind != ExecutionExpressionIRKind::REFERENCE || root.left->return_type != root.right->return_type ||
-	    !TryGetNativeComparableIntegerKind(*root.left, kind) ||
-	    !TryGetNativeIntegerCompareOp(root.binary_op, compare_op)) {
-		return false;
-	}
-	left_index = root.left->ref_index;
-	right_index = root.right->ref_index;
-	return true;
-}
-
-bool TryReadNativeIntegerCompareNullConstant(const ExecutionExpressionIR &root) {
-	if (root.kind != ExecutionExpressionIRKind::BINARY || root.return_type.id() != LogicalTypeId::BOOLEAN ||
-	    !root.left || !root.right) {
-		return false;
-	}
-	SljitNativeIntegerCompareOp compare_op;
-	if (!TryGetNativeIntegerCompareOp(root.binary_op, compare_op)) {
-		return false;
-	}
-	auto try_read_null_compare = [](const ExecutionExpressionIR &candidate, const ExecutionExpressionIR &constant) {
-		if (candidate.kind != ExecutionExpressionIRKind::REFERENCE ||
-		    constant.kind != ExecutionExpressionIRKind::CONSTANT || !constant.constant.IsNull()) {
-			return false;
-		}
-		SljitNativeIntegerKind kind;
-		if (TryGetNativeComparableIntegerKind(candidate, kind)) {
-			int64_t constant_value;
-			bool constant_is_null;
-			return TryReadNativeIntegerConstant(constant, kind, constant_value, constant_is_null) && constant_is_null;
-		}
-		if (IsNativeInt128ComparableNode(candidate) && IsNativeInt128ComparableNode(constant) &&
-		    candidate.return_type == constant.return_type) {
-			return true;
-		}
-		return false;
-	};
-	return try_read_null_compare(*root.left, *root.right) || try_read_null_compare(*root.right, *root.left);
-}
-
-bool IsNativeCompareRoot(const ExecutionExpressionIR &root) {
-	SljitNativeIntegerCompareOp compare_op;
-	return root.kind == ExecutionExpressionIRKind::BINARY && root.return_type.id() == LogicalTypeId::BOOLEAN &&
-	       TryGetNativeIntegerCompareOp(root.binary_op, compare_op);
-}
-
 SljitIntegerCastChain ReadNativeIntegerCastChain(const ExecutionExpressionIR &root) {
 	SljitIntegerCastChain chain;
 	reference<const ExecutionExpressionIR> node(root);

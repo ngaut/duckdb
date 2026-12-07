@@ -190,15 +190,12 @@ static void PrepareSljitExecutableAggregatePayloadInputs(SljitExecutableRegionEx
 		plan.source_index = 0;
 		return;
 	case SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE:
+	case SljitNativeRegionExpressionKind::STRING_FORMULA:
 		payload.input_source_indices = plan.expression_tree_source_indices;
 		payload.input_source_not_null.reserve(payload.input_source_indices.size());
 		for (auto source_idx : payload.input_source_indices) {
 			payload.input_source_not_null.push_back(SljitSourceKnownNotNull(&input_not_null, source_idx));
 		}
-		return;
-	case SljitNativeRegionExpressionKind::PREDICATE:
-		// an executable predicate reads its sources through input slots, as every executable expression's does
-		SljitPrepareExecutablePredicateInputs(payload, &input_not_null);
 		return;
 	default:
 		return;

@@ -93,8 +93,8 @@ static unique_ptr<ExecutionExpressionIR> MakeSljitTreeConjunction(ExecutionExpre
 	return negation;
 }
 
-//! A column whose values trees compare as integers: an integer, a decimal, a date or a time. Sets of strings and
-//! floating-point values select through the generated predicate
+//! A column whose values trees compare as integers: an integer, a decimal, a date or a time. Sets of strings are string
+//! matches, and floating-point values compare as themselves
 static bool SljitTreeColumnComparesAsInteger(const ExecutionExpressionIR &column) {
 	switch (SljitTypedExpressionTreeValueClass(column)) {
 	case SljitTypedValueClass::INTEGER:
@@ -207,13 +207,76 @@ static void ExpandSljitTreeIntegralTryCasts(unique_ptr<ExecutionExpressionIR> &n
 	node = std::move(guarded);
 }
 
-bool TryBuildSljitNativeTypedExpressionTreePlan(const ExecutionExpressionIR &root,
-                                                SljitNativeRegionExpressionPlan &expr) {
+unique_ptr<ExecutionExpressionIR> MakeSljitTreeAnd(vector<unique_ptr<ExecutionExpressionIR>> children) {
+	D_ASSERT(!children.empty());
+	if (children.size() == 1) {
+		return std::move(children[0]);
+	}
+	return MakeSljitTreeConjunction(ExecutionExpressionConjunctionOp::AND, std::move(children), false);
+}
+
+//! constant_or_null(value, guards...) is NULL where a guard is NULL and the value elsewhere: the CASE that says so
+static void ExpandSljitTreeConstantOrNull(unique_ptr<ExecutionExpressionIR> &node) {
+	for (auto child : {&node->left, &node->right, &node->else_node}) {
+		if (*child) {
+			ExpandSljitTreeConstantOrNull(*child);
+		}
+	}
+	for (auto &child : node->children) {
+		ExpandSljitTreeConstantOrNull(child);
+	}
+	if (node->kind != ExecutionExpressionIRKind::CONSTANT_OR_NULL || node->children.size() < 2) {
+		return;
+	}
+	vector<unique_ptr<ExecutionExpressionIR>> guards_valid;
+	for (idx_t child_idx = 1; child_idx < node->children.size(); child_idx++) {
+		auto &guard = node->children[child_idx];
+		if (guard->kind == ExecutionExpressionIRKind::CONSTANT) {
+			if (guard->constant.IsNull()) {
+				node = MakeSljitTreeConstant(Value(node->return_type), node->return_type);
+				return;
+			}
+			// a constant that is no NULL makes no row NULL
+			continue;
+		}
+		auto valid = MakeSljitTreeBoolean(ExecutionExpressionIRKind::UNARY, ExecutionExpressionValidityKind::NOT_NULL);
+		valid->unary_op = ExecutionExpressionUnaryOp::IS_NOT_NULL;
+		valid->left = std::move(node->children[child_idx]);
+		guards_valid.push_back(std::move(valid));
+	}
+	if (guards_valid.empty()) {
+		node = std::move(node->children[0]);
+		return;
+	}
+	auto guarded = make_uniq<ExecutionExpressionIR>();
+	guarded->kind = ExecutionExpressionIRKind::CASE;
+	guarded->return_type = node->return_type;
+	guarded->physical_type = node->return_type.InternalType();
+	guarded->validity = ExecutionExpressionValidityKind::SELECTED_BRANCH;
+	guarded->source = ExecutionExpressionSourceKind::DERIVED;
+	guarded->exception_behavior = ExecutionExpressionExceptionKind::NONE;
+	guarded->children.push_back(MakeSljitTreeAnd(std::move(guards_valid)));
+	guarded->children.push_back(std::move(node->children[0]));
+	guarded->else_node = MakeSljitTreeConstant(Value(node->return_type), node->return_type);
+	node = std::move(guarded);
+}
+
+unique_ptr<ExecutionExpressionIR> TryPrepareSljitTypedExpressionTree(const ExecutionExpressionIR &root) {
 	auto tree = root.Copy();
+	ExpandSljitTreeConstantOrNull(tree);
 	ExpandSljitTreeColumnSetPredicates(tree);
 	ExpandSljitTreeIntegralTryCasts(tree);
 	SljitWidenNarrowSignedComparisons(*tree);
 	if (!SljitTypedExpressionTreeIsSupported(*tree)) {
+		return nullptr;
+	}
+	return tree;
+}
+
+bool TryBuildSljitNativeTypedExpressionTreePlan(const ExecutionExpressionIR &root,
+                                                SljitNativeRegionExpressionPlan &expr) {
+	auto tree = TryPrepareSljitTypedExpressionTree(root);
+	if (!tree) {
 		return false;
 	}
 	expr.kind = SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE;

@@ -9,7 +9,7 @@
 #include "sljit_fsst_string_matcher.hpp"
 
 #include "sljit_native_types.hpp"
-#include "sljit_predicate_string_runtime.hpp"
+#include "sljit_string_test_runtime.hpp"
 #include "sljit_typed_expression_plan.hpp"
 
 #include <cstring>

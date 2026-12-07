@@ -108,7 +108,7 @@ SELECT n IN (1, 2, 3, 4, 5, NULL) AS c, s IS NULL AS u, b IS NOT NULL AS w, iv I
 query I
 SELECT count(*) FROM duckdb_jit_events()
 WHERE status = 'compiled' AND ir LIKE '%op0=projection(%'
-  AND ir NOT LIKE '%native:boolean-predicate%'
+  AND ir NOT LIKE '%native:string-formula%'
   AND ir LIKE '%native:typed-expression-tree:sources=0:tree=node5:BOOLEAN(binary6:BOOLEAN(ref#0:BIGINT,const:BIGINT)%'
   AND ir LIKE '%native:typed-expression-tree:sources=1:tree=node2:BOOLEAN(ref#0:VARCHAR)%'
   AND ir LIKE '%native:typed-expression-tree:sources=2:tree=node2:BOOLEAN(ref#0:BLOB)%'

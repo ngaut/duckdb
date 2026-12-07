@@ -152,16 +152,4 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredPerfectHashGrouped
 unique_ptr<ExecutionRegionCodeHandle>
 BuildSljitNativeErrorGuardedReference(idx_t value_size, SljitNativeIntegerCompareOp guard_compare_op,
                                       bool guard_constant_on_left, SljitNativeVectorFunction &function, string &error);
-unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativePredicate(const SljitNativePredicate &predicate,
-                                                                bool generate_result,
-                                                                SljitNativePredicateFunction &function, string &error,
-                                                                const ExecutionExpressionIR *typed_root = nullptr,
-                                                                bool *used_partial_simd = nullptr);
-//! The residual of a partial-SIMD predicate that reads one source, generating its result for each row (the entries of
-//! that source's dictionary); nullptr when the predicate has no such residual
-unique_ptr<ExecutionRegionCodeHandle>
-BuildSljitNativePredicateDictionaryResidual(const ExecutionExpressionIR &typed_root,
-                                            const vector<bool> &source_not_null, idx_t &source_index,
-                                            SljitNativePredicateFunction &function, string &error);
-
 } // namespace duckdb

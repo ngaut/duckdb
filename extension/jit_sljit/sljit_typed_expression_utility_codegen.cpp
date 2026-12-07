@@ -252,7 +252,9 @@ static void CollectSljitTypedExpressionTreeConstantHoists(const ExecutionExpress
                                                           sljit_sw &local_size) {
 	SljitTypedExpressionTreeFloatCompare float_compare;
 	if (TryReadSljitTypedExpressionTreeFloatCompareConstant(node, float_compare)) {
-		AddSljitTypedExpressionTreeConstantHoist(SljitDoubleBits(float_compare.constant), hoists, local_size);
+		if (float_compare.right_source_index == DConstants::INVALID_INDEX) {
+			AddSljitTypedExpressionTreeConstantHoist(SljitDoubleBits(float_compare.constant), hoists, local_size);
+		}
 		return;
 	}
 	if (SljitTypedExpressionTreeIsRemainderTest(node)) {

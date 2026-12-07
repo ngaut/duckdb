@@ -31,23 +31,11 @@ static bool SljitTryCollectHashJoinProjectionExpressionSources(const SljitExecut
 	auto add_sources = [&](const vector<idx_t> &source_indices) {
 		return SljitAddProjectionSourceColumns(source_indices, input_column_count, referenced);
 	};
-	auto add_predicate_sources = [&](const SljitNativeRegionExpressionPlan &predicate_plan) {
-		if (!predicate_plan.expression_tree_source_indices.empty()) {
-			return SljitAddProjectionSourceColumns(predicate_plan.expression_tree_source_indices, input_column_count,
-			                                       referenced);
-		}
-		if (!predicate_plan.predicate) {
-			return false;
-		}
-		return SljitAddProjectionSourceColumns(predicate_plan.predicate->source_indices, input_column_count,
-		                                       referenced);
-	};
 	auto add_constant_sources = [&](const SljitNativeRegionExpressionPlan &constant_plan) {
 		return SljitAddProjectionSourceColumns(constant_plan.expression_tree_source_indices, input_column_count,
 		                                       referenced);
 	};
-	return SljitTryApplyProjectionPlanSources(plan, add_source, add_sources, add_constant_sources,
-	                                          add_predicate_sources);
+	return SljitTryApplyProjectionPlanSources(plan, add_source, add_sources, add_constant_sources);
 }
 
 static bool SljitProjectionReferencesInputColumn(const SljitExecutableRegionOp &projection_op, idx_t input_column_count,

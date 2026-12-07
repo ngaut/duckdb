@@ -78,13 +78,6 @@ static bool SljitTryCollectPerfectHashGroupExpressionSources(const SljitExecutab
 	auto ignore_constant = [&](const SljitNativeRegionExpressionPlan &) {
 		return true;
 	};
-	auto mark_predicate = [&](const SljitNativeRegionExpressionPlan &plan) {
-		if (plan.predicate) {
-			return SljitAddProjectionPredicateSourceColumns(*plan.predicate, required_semantic_inputs.size(),
-			                                                required_semantic_inputs);
-		}
-		return mark_sources(plan.expression_tree_source_indices);
-	};
 	if (aggregate_update.plan.group_expressions.empty()) {
 		for (auto &group : groups) {
 			if (!mark_source(group.input_index)) {
@@ -98,7 +91,7 @@ static bool SljitTryCollectPerfectHashGroupExpressionSources(const SljitExecutab
 	}
 	for (auto &group_expression : aggregate_update.plan.group_expressions) {
 		auto plan = group_expression.Copy(true, false);
-		if (!SljitTryApplyProjectionPlanSources(plan, mark_source, mark_sources, ignore_constant, mark_predicate)) {
+		if (!SljitTryApplyProjectionPlanSources(plan, mark_source, mark_sources, ignore_constant)) {
 			return false;
 		}
 	}

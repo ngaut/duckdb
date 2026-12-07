@@ -218,18 +218,6 @@ sljit_jump *EmitSljitTypedExpressionTreeFloatCompareJump(struct sljit_compiler *
 //! DOUBLE adds each row to the state's running value in source order
 enum class SljitNativeAggregateSumStateKind : uint8_t { INT64, HUGEINT, DOUBLE };
 
-static constexpr sljit_sw SLJIT_SELECT_TRUE_COUNT_OFFSET = 0;
-
-//! What a generated predicate's row loop knows about its chunk, checked once before the loop
-struct SljitPredicateRowShape {
-	//! no source has a validity mask
-	bool sources_all_valid = false;
-	//! neither the rows nor any source carries a selection: a row's logical and source indices are its position
-	bool flat = false;
-};
-static constexpr sljit_sw SLJIT_SELECT_RESULT_INDEX_OFFSET = sizeof(sljit_sw);
-static constexpr sljit_sw SLJIT_SELECT_LOCAL_SIZE = 2 * sizeof(sljit_sw);
-
 //! The scratch register argument of sljit_emit_enter for a kernel that evaluates typed expression trees: a comparison
 //! of a DOUBLE/FLOAT column with a constant takes the floating-point scratch registers FR0 and FR1
 inline sljit_s32 SljitTypedExpressionTreeEnterScratches(sljit_s32 scratches) {
@@ -329,21 +317,11 @@ void EmitSljitAggregateCommitSumState(struct sljit_compiler *compiler, SljitNati
                                       sljit_sw local_lower_offset, sljit_sw local_upper_offset,
                                       sljit_sw saw_value_offset);
 
-double SLJIT_FUNC SljitNativeHugeintToDouble(uint64_t lower, int64_t upper);
-double SLJIT_FUNC SljitNativeDecimal64ToDoubleCall(int64_t value, uint64_t scale);
-double SLJIT_FUNC SljitNativeDecimal128ToDoubleCall(uint64_t lower, int64_t upper, uint64_t scale);
 void SLJIT_FUNC SljitNativeAggregateHugeintCommit(SljitNativeVectorInput *input);
 void SLJIT_FUNC SljitNativeRuntimeError(SljitNativeVectorInput *input);
 //! Raises DuckDB's error for a perfect-hash group id at or beyond the table's group count
 void SLJIT_FUNC SljitNativePerfectHashGroupOutOfRange(SljitNativeVectorInput *input, sljit_uw group,
                                                       sljit_uw total_groups);
-bool NativeDoubleSourceHasDecimalScale(SljitNativeDoubleSourceKind kind);
-bool NativeDoubleSourceUsesHelper(SljitNativeDoubleSourceKind kind);
-//! value_reg (not R0/R1) holds a raw DECIMAL64 value; R0/R1 are scratch and a slow conversion clobbers every scratch
-void EmitSljitDecimal64ToDouble(struct sljit_compiler *compiler, sljit_s32 value_reg, const SljitOperand &factor,
-                                const SljitOperand &scale, sljit_s32 target);
-//! R0/R1 hold a raw DECIMAL128 value's lower and upper words
-void EmitSljitDecimal128ToDouble(struct sljit_compiler *compiler, const SljitOperand &scale, sljit_s32 target);
 //! The tree's value into R2 at a row read as `row` says: a row where the value is NULL (a NULL source, or a CASE
 //! branch or COALESCE that yields NULL) takes a jump added to null_exits. Over rows without NULLs a tree the fast
 //! emitters admit runs as they emit it. Clobbers R0-R4 and the spill slots from spill_index

@@ -80,7 +80,7 @@ SELECT count(*) FROM r_auto WHERE c > 0
 
 endloop
 
-# a string match behind a packed prefix stays a filter: the predicate kernel keeps lane groups, and the scan reads the
+# a string match behind a packed prefix stays a filter: its select keeps lane groups, and the scan reads the
 # aggregate's columns for the rows it keeps alone
 statement ok
 SET threads=1

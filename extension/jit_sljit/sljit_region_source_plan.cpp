@@ -8,8 +8,6 @@
 
 #include "sljit_region_plan_internal.hpp"
 
-#include "sljit_native_predicate_simd_plan.hpp"
-
 #include <algorithm>
 
 namespace duckdb {

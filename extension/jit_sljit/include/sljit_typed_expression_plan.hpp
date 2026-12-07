@@ -113,6 +113,8 @@ struct SljitStringMatch {
 	bool Matches(const string_t &value) const;
 };
 struct SljitNativeStringConstant;
+//! A boolean's value under three-valued logic
+enum class SljitStringMatchTruth : uint8_t { FALSE_VALUE, TRUE_VALUE, NULL_VALUE };
 //! An AND, OR and NOT of tests of one string column against constants, decided for a string by three-valued logic: a
 //! NULL string makes each test NULL. A test is a string match, a LIKE whose pattern holds no '_', a substring search
 //! (contains) or an ordering comparison (`column op constant`, the bytes unsigned and then the lengths, as DuckDB
@@ -131,10 +133,16 @@ struct SljitStringMatchFormula {
 	vector<Node> nodes;
 	idx_t source_index = 0;
 
-	//! Whether the formula is TRUE for the string (a NULL one when it is not valid)
-	bool Passes(const string_t &value, bool valid) const;
+	//! The formula's value for the string (a NULL one when it is not valid)
+	SljitStringMatchTruth Truth(const string_t &value, bool valid) const;
+	//! Whether the formula is TRUE for the string
+	bool Passes(const string_t &value, bool valid) const {
+		return Truth(value, valid) == SljitStringMatchTruth::TRUE_VALUE;
+	}
 	//! Whether a test is no string match: the typed trees do not evaluate the formula
 	bool HasNonMatchTest() const;
+	//! Whether a valid string passes a LIKE, CONTAINS or COMPARE node
+	static bool TestPasses(const Node &node, const string_t &value);
 };
 //! The formula of the AND of root's children [begin, end), when each is one of tests of one column
 bool TryReadSljitStringMatchFormula(const ExecutionExpressionIR &root, idx_t begin, idx_t end,
@@ -146,9 +154,13 @@ static constexpr idx_t SLJIT_STRING_MATCH_MAX_CONSTANTS = 16;
 bool TryReadSljitStringMatch(const ExecutionExpressionIR &node, SljitStringMatch &match);
 //! Reads a string match without copying its constants
 bool TryReadSljitStringMatchShape(const ExecutionExpressionIR &node, SljitStringMatch &match);
-//! A comparison of a DOUBLE or FLOAT column with a constant of its type that is no NaN, read as `column op constant`
+//! A comparison of a DOUBLE or FLOAT column with a constant of its type, read as `column op constant` with a constant
+//! that is no NaN (a comparison with NaN reads as the comparison with an infinity that DuckDB's ordering makes it), or
+//! of two FLOAT columns, which no other tree compares
 struct SljitTypedExpressionTreeFloatCompare {
 	idx_t source_index = 0;
+	//! the right column of a comparison of two FLOAT columns, or INVALID_INDEX for a constant
+	idx_t right_source_index = DConstants::INVALID_INDEX;
 	//! the column is FLOAT: its value widens to DOUBLE exactly, which keeps every comparison
 	bool single_precision = false;
 	double constant = 0;
@@ -156,6 +168,18 @@ struct SljitTypedExpressionTreeFloatCompare {
 };
 bool TryReadSljitTypedExpressionTreeFloatCompareConstant(const ExecutionExpressionIR &node,
                                                          SljitTypedExpressionTreeFloatCompare &compare);
+//! A comparison of 128-bit integers of one type (HUGEINT, or a DECIMAL of one width and scale stored in 128 bits): a
+//! column with a constant or with another column, read as `column op right`. A tree compares them in place, with no
+//! 128-bit value of its own
+struct SljitTypedExpressionTreeInt128Compare {
+	idx_t source_index = 0;
+	//! the right column, or INVALID_INDEX for the constant
+	idx_t right_source_index = DConstants::INVALID_INDEX;
+	hugeint_t constant;
+	SljitNativeIntegerCompareOp op = SljitNativeIntegerCompareOp::EQUAL;
+};
+bool TryReadSljitTypedExpressionTreeInt128Compare(const ExecutionExpressionIR &node,
+                                                  SljitTypedExpressionTreeInt128Compare &compare);
 //! DATE + INTEGER, INTEGER + DATE or DATE - INTEGER: an infinite date stays itself, and DuckDB rejects a finite date
 //! whose result reaches infinity or leaves the 32-bit range. One without its check is a sum: only statistics that prove
 //! the date finite and the result in range remove the check (SljitElideStatsProvenChecks)

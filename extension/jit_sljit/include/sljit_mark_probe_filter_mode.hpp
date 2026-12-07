@@ -39,26 +39,6 @@ static bool SljitLocalSourceReferencesColumn(const vector<idx_t> &input_source_i
 	return local_source_index < input_source_indices.size() && input_source_indices[local_source_index] == column_index;
 }
 
-static SljitMarkProbeFilterMode SljitReadBooleanMarkerPredicateMode(const SljitNativePredicate &predicate,
-                                                                    const vector<idx_t> &input_source_indices,
-                                                                    idx_t marker_index) {
-	if (!SljitIsBooleanType(predicate.return_type)) {
-		return SljitMarkProbeFilterMode::NONE;
-	}
-	switch (predicate.kind) {
-	case SljitNativePredicateKind::REFERENCE:
-		return SljitLocalSourceReferencesColumn(input_source_indices, predicate.source_index, marker_index)
-		           ? SljitMarkProbeFilterMode::MATCHES
-		           : SljitMarkProbeFilterMode::NONE;
-	case SljitNativePredicateKind::NOT:
-		return predicate.child ? SljitInvertMarkProbeFilterMode(SljitReadBooleanMarkerPredicateMode(
-		                             *predicate.child, input_source_indices, marker_index))
-		                       : SljitMarkProbeFilterMode::NONE;
-	default:
-		return SljitMarkProbeFilterMode::NONE;
-	}
-}
-
 static SljitMarkProbeFilterMode SljitReadBooleanMarkerExpressionTreeMode(const ExecutionExpressionIR &node,
                                                                          const vector<idx_t> &input_source_indices,
                                                                          idx_t marker_index) {
@@ -88,10 +68,6 @@ static SljitMarkProbeFilterMode SljitReadBooleanMarkerFilterMode(const SljitExec
 	case SljitNativeRegionExpressionKind::REFERENCE:
 		return SljitLocalSourceReferencesColumn(expression.input_source_indices, plan.source_index, marker_index)
 		           ? SljitMarkProbeFilterMode::MATCHES
-		           : SljitMarkProbeFilterMode::NONE;
-	case SljitNativeRegionExpressionKind::PREDICATE:
-		return plan.predicate
-		           ? SljitReadBooleanMarkerPredicateMode(*plan.predicate, expression.input_source_indices, marker_index)
 		           : SljitMarkProbeFilterMode::NONE;
 	case SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE:
 		return plan.expression_tree ? SljitReadBooleanMarkerExpressionTreeMode(

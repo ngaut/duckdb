@@ -12,21 +12,6 @@
 
 namespace duckdb {
 
-bool TryReadNativeStringPrefixConstant(const ExecutionExpressionIR &root, idx_t &source_index, string &prefix) {
-	if (root.kind != ExecutionExpressionIRKind::INTRINSIC ||
-	    root.intrinsic != ExecutionExpressionIntrinsicKind::STRING_PREFIX ||
-	    root.return_type.id() != LogicalTypeId::BOOLEAN || root.children.size() != 2 || !root.children[0] ||
-	    !root.children[1] || root.children[0]->kind != ExecutionExpressionIRKind::REFERENCE ||
-	    root.children[0]->return_type.id() != LogicalTypeId::VARCHAR ||
-	    root.children[1]->kind != ExecutionExpressionIRKind::CONSTANT ||
-	    root.children[1]->return_type.id() != LogicalTypeId::VARCHAR || root.children[1]->constant.IsNull()) {
-		return false;
-	}
-	source_index = root.children[0]->ref_index;
-	prefix = StringValue::Get(root.children[1]->constant);
-	return true;
-}
-
 bool TryReadNativeStringMatchConstant(const ExecutionExpressionIR &root, ExecutionExpressionIntrinsicKind intrinsic,
                                       idx_t &source_index, string &constant) {
 	if (root.kind != ExecutionExpressionIRKind::INTRINSIC || root.intrinsic != intrinsic ||
@@ -90,86 +75,6 @@ bool TryReadNativeStringCompareConstant(const ExecutionExpressionIR &root, Sljit
 		return !constant_is_null;
 	}
 	return false;
-}
-
-bool TryReadNativeStringEqualConstant(const ExecutionExpressionIR &root, idx_t &source_index, string &constant) {
-	SljitNativeIntegerCompareOp compare_op;
-	return TryReadNativeStringCompareConstant(root, compare_op, source_index, constant) &&
-	       compare_op == SljitNativeIntegerCompareOp::EQUAL;
-}
-
-bool TryReadNativeStringInListConstant(const ExecutionExpressionIR &root, idx_t &source_index,
-                                       vector<string> &constants, bool &list_has_null, bool &not_in) {
-	constants.clear();
-	list_has_null = false;
-	not_in = false;
-	if (root.kind == ExecutionExpressionIRKind::IN_LIST) {
-		if (root.return_type.id() != LogicalTypeId::BOOLEAN || root.children.size() < 2 || !root.children[0] ||
-		    root.children[0]->kind != ExecutionExpressionIRKind::REFERENCE ||
-		    root.children[0]->return_type.id() != LogicalTypeId::VARCHAR) {
-			return false;
-		}
-		source_index = root.children[0]->ref_index;
-		not_in = root.not_in;
-		for (idx_t child_idx = 1; child_idx < root.children.size(); child_idx++) {
-			auto &child = *root.children[child_idx];
-			if (child.kind != ExecutionExpressionIRKind::CONSTANT || child.return_type.id() != LogicalTypeId::VARCHAR) {
-				return false;
-			}
-			if (child.constant.IsNull()) {
-				list_has_null = true;
-				continue;
-			}
-			auto constant = StringValue::Get(child.constant);
-			if (!IsNativeAsciiString(constant)) {
-				return false;
-			}
-			constants.push_back(std::move(constant));
-		}
-		return !constants.empty() || list_has_null;
-	}
-
-	auto candidate = &root;
-	if (root.kind == ExecutionExpressionIRKind::UNARY && root.unary_op == ExecutionExpressionUnaryOp::NOT &&
-	    root.left && root.left->kind == ExecutionExpressionIRKind::CONJUNCTION &&
-	    root.left->conjunction_op == ExecutionExpressionConjunctionOp::OR) {
-		not_in = true;
-		candidate = root.left.get();
-	}
-	if (candidate->kind != ExecutionExpressionIRKind::CONJUNCTION ||
-	    candidate->conjunction_op != ExecutionExpressionConjunctionOp::OR || candidate->children.empty()) {
-		return false;
-	}
-
-	bool initialized = false;
-	for (auto &child_ptr : candidate->children) {
-		auto &child = *child_ptr;
-		if (child.kind != ExecutionExpressionIRKind::BINARY ||
-		    child.binary_op != ExecutionExpressionBinaryOp::COMPARE_EQUAL || !child.left || !child.right) {
-			return false;
-		}
-		idx_t child_source_index;
-		string constant;
-		bool constant_is_null;
-		if (!TryReadNativeStringReferenceMaybeNullConstant(*child.left, *child.right, child_source_index, constant,
-		                                                   constant_is_null) &&
-		    !TryReadNativeStringReferenceMaybeNullConstant(*child.right, *child.left, child_source_index, constant,
-		                                                   constant_is_null)) {
-			return false;
-		}
-		if (!initialized) {
-			source_index = child_source_index;
-			initialized = true;
-		} else if (source_index != child_source_index) {
-			return false;
-		}
-		if (constant_is_null) {
-			list_has_null = true;
-		} else {
-			constants.push_back(std::move(constant));
-		}
-	}
-	return initialized && (!constants.empty() || list_has_null);
 }
 
 static bool TryReadNativeInt64Constant(const ExecutionExpressionIR &node, int64_t &value) {
@@ -237,58 +142,6 @@ static bool TryReadNativeSubstringEqualConstant(const ExecutionExpressionIR &roo
 	}
 	return TryReadNativeSubstringConstant(*root.left, *root.right, source_index, substring_length, constant) ||
 	       TryReadNativeSubstringConstant(*root.right, *root.left, source_index, substring_length, constant);
-}
-
-bool TryReadNativeStringSubstringInListConstant(const ExecutionExpressionIR &root, idx_t &source_index,
-                                                idx_t &substring_length, vector<string> &constants) {
-	constants.clear();
-	if (root.return_type.id() != LogicalTypeId::BOOLEAN) {
-		return false;
-	}
-
-	if (root.kind == ExecutionExpressionIRKind::IN_LIST) {
-		if (root.not_in || root.children.size() < 2 || !root.children[0] ||
-		    !TryReadNativeStringSubstringReference(*root.children[0], source_index, substring_length)) {
-			return false;
-		}
-		for (idx_t child_idx = 1; child_idx < root.children.size(); child_idx++) {
-			auto &child = *root.children[child_idx];
-			if (child.kind != ExecutionExpressionIRKind::CONSTANT || child.return_type.id() != LogicalTypeId::VARCHAR ||
-			    child.constant.IsNull()) {
-				return false;
-			}
-			auto constant = StringValue::Get(child.constant);
-			if (constant.size() != substring_length || !IsNativeAsciiString(constant)) {
-				return false;
-			}
-			constants.push_back(std::move(constant));
-		}
-		return !constants.empty();
-	}
-
-	if (root.kind != ExecutionExpressionIRKind::CONJUNCTION ||
-	    root.conjunction_op != ExecutionExpressionConjunctionOp::OR || root.children.empty()) {
-		return false;
-	}
-
-	bool initialized = false;
-	for (auto &child : root.children) {
-		idx_t child_source_index;
-		idx_t child_substring_length;
-		string constant;
-		if (!TryReadNativeSubstringEqualConstant(*child, child_source_index, child_substring_length, constant)) {
-			return false;
-		}
-		if (!initialized) {
-			source_index = child_source_index;
-			substring_length = child_substring_length;
-			initialized = true;
-		} else if (source_index != child_source_index || substring_length != child_substring_length) {
-			return false;
-		}
-		constants.push_back(std::move(constant));
-	}
-	return initialized && !constants.empty();
 }
 
 } // namespace duckdb

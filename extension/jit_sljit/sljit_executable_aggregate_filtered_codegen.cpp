@@ -10,7 +10,6 @@
 
 #include "sljit_executable_aggregate_payload_sources.hpp"
 #include "sljit_native_codegen.hpp"
-#include "sljit_native_predicate_simd_plan.hpp"
 #include "sljit_native_util.hpp"
 #include "sljit_codegen_internal.hpp"
 #include "sljit_typed_expression_plan.hpp"

@@ -52,7 +52,10 @@ bool TryLowerNativeRegionExpression(const ExecutionExpressionFragment &fragment,
                                     SljitNativeRegionExpressionPlan &expr, string &error, bool render_diagnostics);
 bool TryReadNativeRegionExpression(const ExecutionExpressionIR &root, bool require_boolean,
                                    SljitNativeRegionExpressionPlan &expr);
-bool TryReadNativeRegionPredicateExpression(const ExecutionExpressionIR &root, SljitNativeRegionExpressionPlan &expr);
+//! A boolean of string tests the typed trees do not evaluate (SljitStringMatchFormula::HasNonMatchTest): one formula,
+//! or, as a filter, an AND of formulas and conjuncts the trees evaluate
+bool TryReadNativeRegionStringFormula(const ExecutionExpressionIR &root, bool require_boolean,
+                                      SljitNativeRegionExpressionPlan &expr);
 bool TryReadNativeScalarIntrinsicRegionExpression(const ExecutionExpressionIR &root,
                                                   SljitNativeRegionExpressionPlan &expr);
 bool TryBuildSljitProjectionGraphExpression(const ExecutionExpressionIR &root, SljitProjectionGraphLowering &graph,
@@ -60,6 +63,11 @@ bool TryBuildSljitProjectionGraphExpression(const ExecutionExpressionIR &root, S
 bool TryBuildSljitNativeTypedExpressionTreePlan(const ExecutionExpressionIR &root,
                                                 SljitNativeRegionExpressionPlan &expr);
 void AttachSljitNativeExpressionTree(const ExecutionExpressionIR &root, SljitNativeRegionExpressionPlan &expr);
+//! The typed tree the trees evaluate for root (its column sets and TRY_CASTs expanded, narrow comparisons widened),
+//! reading root's sources; nullptr when the trees do not evaluate it
+unique_ptr<ExecutionExpressionIR> TryPrepareSljitTypedExpressionTree(const ExecutionExpressionIR &root);
+//! The AND of the children, or the child alone
+unique_ptr<ExecutionExpressionIR> MakeSljitTreeAnd(vector<unique_ptr<ExecutionExpressionIR>> children);
 //! Compares TINYINT/SMALLINT values as INTEGERs and DECIMALs stored in 16 or 32 bits as DECIMAL64s. Returns whether any
 //! comparison changed
 bool SljitWidenNarrowSignedComparisons(ExecutionExpressionIR &node);

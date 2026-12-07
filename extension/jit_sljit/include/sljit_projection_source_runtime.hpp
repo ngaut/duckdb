@@ -95,77 +95,9 @@ static bool SljitAddProjectionSourceColumns(const vector<idx_t> &source_indices,
 	return true;
 }
 
-template <class PREDICATE, class HANDLE_SOURCE, class HANDLE_BEFORE_SCALARS, class HANDLE_AFTER_SCALARS>
-static bool SljitTryApplyProjectionPredicateSources(PREDICATE &predicate, HANDLE_SOURCE &handle_source,
-                                                    HANDLE_BEFORE_SCALARS &handle_before_scalars,
-                                                    HANDLE_AFTER_SCALARS &handle_after_scalars) {
-	if (!handle_before_scalars(predicate)) {
-		return false;
-	}
-	switch (predicate.kind) {
-	case SljitNativePredicateKind::REFERENCE:
-	case SljitNativePredicateKind::INTEGER_COMPARE_CONSTANT:
-	case SljitNativePredicateKind::DOUBLE_COMPARE_CONSTANT:
-	case SljitNativePredicateKind::INT128_COMPARE_CONSTANT:
-	case SljitNativePredicateKind::INTEGER_IN_LIST:
-	case SljitNativePredicateKind::INTEGER_BETWEEN:
-	case SljitNativePredicateKind::STRING_EQUAL_CONSTANT:
-	case SljitNativePredicateKind::STRING_COMPARE_CONSTANT:
-	case SljitNativePredicateKind::STRING_IN_LIST_CONSTANT:
-	case SljitNativePredicateKind::STRING_PREFIX_CONSTANT:
-	case SljitNativePredicateKind::STRING_SUFFIX_CONSTANT:
-	case SljitNativePredicateKind::STRING_CONTAINS_CONSTANT:
-	case SljitNativePredicateKind::STRING_LIKE_CONSTANT:
-	case SljitNativePredicateKind::STRING_SUBSTRING_IN_LIST_CONSTANT:
-	case SljitNativePredicateKind::NULL_CHECK:
-		if (!handle_source(predicate.source_index)) {
-			return false;
-		}
-		break;
-	case SljitNativePredicateKind::INTEGER_COMPARE_REFERENCES:
-	case SljitNativePredicateKind::DOUBLE_COMPARE_REFERENCES:
-	case SljitNativePredicateKind::INT128_COMPARE_REFERENCES:
-		if (!handle_source(predicate.source_index) || !handle_source(predicate.right_source_index)) {
-			return false;
-		}
-		break;
-	default:
-		break;
-	}
-	if (!handle_after_scalars(predicate)) {
-		return false;
-	}
-	if (predicate.child && !SljitTryApplyProjectionPredicateSources(*predicate.child, handle_source,
-	                                                                handle_before_scalars, handle_after_scalars)) {
-		return false;
-	}
-	for (auto &child : predicate.children) {
-		if (!SljitTryApplyProjectionPredicateSources(*child, handle_source, handle_before_scalars,
-		                                             handle_after_scalars)) {
-			return false;
-		}
-	}
-	return true;
-}
-
-static bool SljitAddProjectionPredicateSourceColumns(const SljitNativePredicate &predicate, idx_t input_column_count,
-                                                     vector<uint8_t> &referenced) {
-	auto add_source = [&](idx_t source_index) {
-		return SljitAddProjectionSourceColumn(source_index, input_column_count, referenced);
-	};
-	auto add_source_indices = [&](const SljitNativePredicate &predicate) {
-		return SljitAddProjectionSourceColumns(predicate.source_indices, input_column_count, referenced);
-	};
-	auto ignore_guard_sources = [&](const SljitNativePredicate &) {
-		return true;
-	};
-	return SljitTryApplyProjectionPredicateSources(predicate, add_source, add_source_indices, ignore_guard_sources);
-}
-
-template <class PLAN, class HANDLE_SOURCE, class HANDLE_SOURCES, class HANDLE_CONSTANT, class HANDLE_PREDICATE>
+template <class PLAN, class HANDLE_SOURCE, class HANDLE_SOURCES, class HANDLE_CONSTANT>
 static bool SljitTryApplyProjectionPlanSources(PLAN &plan, HANDLE_SOURCE &&handle_source,
-                                               HANDLE_SOURCES &&handle_sources, HANDLE_CONSTANT &&handle_constant,
-                                               HANDLE_PREDICATE &&handle_predicate) {
+                                               HANDLE_SOURCES &&handle_sources, HANDLE_CONSTANT &&handle_constant) {
 	switch (plan.kind) {
 	case SljitNativeRegionExpressionKind::CONSTANT:
 		return handle_constant(plan);
@@ -180,8 +112,7 @@ static bool SljitTryApplyProjectionPlanSources(PLAN &plan, HANDLE_SOURCE &&handl
 	case SljitNativeRegionExpressionKind::DECIMAL128_WIDENING_MULTIPLY:
 		return handle_source(plan.source_index) && handle_source(plan.right_source_index) &&
 		       handle_sources(plan.expression_tree_source_indices);
-	case SljitNativeRegionExpressionKind::PREDICATE:
-		return handle_predicate(plan);
+	case SljitNativeRegionExpressionKind::STRING_FORMULA:
 	case SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE:
 		return handle_sources(plan.expression_tree_source_indices);
 	default:
@@ -200,13 +131,7 @@ static bool SljitAddProjectionExpressionSourceColumns(const SljitNativeRegionExp
 	auto add_constant = [&](const SljitNativeRegionExpressionPlan &) {
 		return true;
 	};
-	auto add_predicate = [&](const SljitNativeRegionExpressionPlan &plan) {
-		if (plan.predicate) {
-			return SljitAddProjectionPredicateSourceColumns(*plan.predicate, input_column_count, referenced);
-		}
-		return add_sources(plan.expression_tree_source_indices);
-	};
-	return SljitTryApplyProjectionPlanSources(plan, add_source, add_sources, add_constant, add_predicate);
+	return SljitTryApplyProjectionPlanSources(plan, add_source, add_sources, add_constant);
 }
 
 static bool SljitTryFindSingleProjectionPlanSource(const SljitNativeRegionExpressionPlan &plan, idx_t &source_index) {
@@ -229,17 +154,13 @@ static bool SljitTryFindSingleProjectionPlanSource(const SljitNativeRegionExpres
 	auto reject_constant = [&](const SljitNativeRegionExpressionPlan &) {
 		return false;
 	};
-	auto reject_predicate = [&](const SljitNativeRegionExpressionPlan &) {
-		return false;
-	};
-	if (!SljitTryApplyProjectionPlanSources(plan, capture_source, capture_sources, reject_constant, reject_predicate)) {
+	if (!SljitTryApplyProjectionPlanSources(plan, capture_source, capture_sources, reject_constant)) {
 		return false;
 	}
 	return source_index != DConstants::INVALID_INDEX;
 }
 
-//! The input columns an executable expression reads: its input slots when it has them (a predicate's own sources
-//! are slots), its plan's sources otherwise
+//! The input columns an executable expression reads: its input slots when it has them, its plan's sources otherwise
 static bool SljitTryAddExecutableExpressionSourceColumns(const SljitExecutableRegionExpression &expr,
                                                          idx_t input_column_count,
                                                          vector<uint8_t> &referenced_columns) {
@@ -312,24 +233,7 @@ static bool SljitTryRemapSourceIndices(const vector<idx_t> &source_map, vector<i
 	return true;
 }
 
-static bool SljitTryRemapSemanticPredicateSources(const vector<idx_t> &source_map, SljitNativePredicate &predicate,
-                                                  optional_ptr<idx_t> failed_source_index = nullptr) {
-	auto remap_source = [&](idx_t &source_index) {
-		return SljitTryRemapSourceIndex(source_map, source_index, failed_source_index);
-	};
-	auto remap_no_sources_before_scalars = [&](SljitNativePredicate &) {
-		return true;
-	};
-	auto remap_vector_sources = [&](SljitNativePredicate &predicate) {
-		return SljitTryRemapSourceIndices(source_map, predicate.source_indices, failed_source_index) &&
-		       SljitTryRemapSourceIndices(source_map, predicate.guard_source_indices, failed_source_index);
-	};
-	return SljitTryApplyProjectionPredicateSources(predicate, remap_source, remap_no_sources_before_scalars,
-	                                               remap_vector_sources);
-}
-
-//! Re-addresses a semantic plan (one whose predicate reads input columns, see SljitCopySemanticExpressionPlan) to
-//! the input columns source_map assigns
+//! Re-addresses a semantic plan (SljitCopySemanticExpressionPlan) to the input columns source_map assigns
 static bool SljitTryRemapSemanticPlanSources(const vector<idx_t> &source_map, SljitNativeRegionExpressionPlan &plan,
                                              optional_ptr<idx_t> failed_source_index = nullptr) {
 	auto remap_source = [&](idx_t &source_index) {
@@ -338,22 +242,15 @@ static bool SljitTryRemapSemanticPlanSources(const vector<idx_t> &source_map, Sl
 	auto remap_sources = [&](vector<idx_t> &source_indices) {
 		return SljitTryRemapSourceIndices(source_map, source_indices, failed_source_index);
 	};
-	auto remap_predicate = [&](SljitNativeRegionExpressionPlan &predicate_plan) {
-		return predicate_plan.predicate &&
-		       SljitTryRemapSemanticPredicateSources(source_map, *predicate_plan.predicate, failed_source_index) &&
-		       SljitTryRemapSourceIndices(source_map, predicate_plan.expression_tree_source_indices,
-		                                  failed_source_index);
-	};
 	auto remap_constant = [&](SljitNativeRegionExpressionPlan &constant_plan) {
 		return SljitTryRemapSourceIndices(source_map, constant_plan.expression_tree_source_indices,
 		                                  failed_source_index);
 	};
-	return SljitTryApplyProjectionPlanSources(plan, remap_source, remap_sources, remap_constant, remap_predicate);
+	return SljitTryApplyProjectionPlanSources(plan, remap_source, remap_sources, remap_constant);
 }
 
 //! Re-addresses an executable expression to the input columns source_map assigns and keeps its compiled code: a
-//! scalar plan reads its sources from the plan, a predicate and a typed tree read theirs through input_source_indices,
-//! so a predicate's input slots stay as they are
+//! scalar plan reads its sources from the plan, a typed tree and a string formula through input_source_indices
 static bool SljitTryRemapExecutableExpressionInputs(const vector<idx_t> &source_map,
                                                     SljitExecutableRegionExpression &expr,
                                                     optional_ptr<idx_t> failed_source_index = nullptr) {
@@ -367,8 +264,7 @@ static bool SljitTryRemapExecutableExpressionInputs(const vector<idx_t> &source_
 		return remap_sources(plan.expression_tree_source_indices);
 	};
 	return remap_sources(expr.input_source_indices) &&
-	       SljitTryApplyProjectionPlanSources(expr.plan, remap_source, remap_sources, remap_tree_sources,
-	                                          remap_tree_sources);
+	       SljitTryApplyProjectionPlanSources(expr.plan, remap_source, remap_sources, remap_tree_sources);
 }
 
 static bool SljitTryNormalizeSingleSourceProjectionPlan(SljitNativeRegionExpressionPlan &plan, idx_t source_index) {
@@ -391,11 +287,7 @@ static bool SljitTryNormalizeSingleSourceProjectionPlan(SljitNativeRegionExpress
 	auto normalize_constant = [&](SljitNativeRegionExpressionPlan &) {
 		return true;
 	};
-	auto reject_predicate = [&](SljitNativeRegionExpressionPlan &) {
-		return false;
-	};
-	return SljitTryApplyProjectionPlanSources(plan, normalize_source, normalize_sources, normalize_constant,
-	                                          reject_predicate);
+	return SljitTryApplyProjectionPlanSources(plan, normalize_source, normalize_sources, normalize_constant);
 }
 
 static void SljitBuildBorrowedProjectionExpression(const SljitExecutableRegionExpression &source,
@@ -406,8 +298,10 @@ static void SljitBuildBorrowedProjectionExpression(const SljitExecutableRegionEx
 	target.input_source_validity_only = source.input_source_validity_only;
 	target.vector = source.vector;
 	target.select = source.select;
-	target.predicate = source.predicate;
-	target.predicate_select = source.predicate_select;
+	target.select_string_matches = source.select_string_matches;
+	target.select_match_only_sources = source.select_match_only_sources;
+	target.select_residual = source.select_residual;
+	target.select_packed_prefix = source.select_packed_prefix;
 }
 
 static bool SljitTryBuildSingleSourceProjectionExpression(const SljitExecutableRegionExpression &source,

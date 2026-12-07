@@ -59,30 +59,17 @@ set(JIT_SLJIT_EXTENSION_FILES
     sljit_hash_join_probe_regular_codegen.cpp
     sljit_grouped_aggregate_preaggregation_runtime.cpp
     sljit_native_codegen.cpp
-    sljit_native_double_plan.cpp
-    sljit_native_double_codegen.cpp
-    sljit_native_int128_plan.cpp
     sljit_native_decimal128_multiply_codegen.cpp
     sljit_native_integer_plan.cpp
-    sljit_native_integer_set_plan.cpp
     sljit_native_scalar_utility_codegen.cpp
-    sljit_native_predicate_plan.cpp
-    sljit_native_predicate_simd_plan.cpp
-    sljit_native_predicate_structural_plan.cpp
-    sljit_native_predicate_sources.cpp
     sljit_native_runtime.cpp
     sljit_native_string_compression_codegen.cpp
     sljit_native_string_plan.cpp
     sljit_native_util.cpp
     sljit_platform.cpp
     sljit_register_layout.cpp
-    sljit_predicate_branch_codegen.cpp
-    sljit_predicate_codegen.cpp
-    sljit_predicate_facts.cpp
-    sljit_predicate_numeric_branch_codegen.cpp
-    sljit_predicate_string_branch_codegen.cpp
-    sljit_predicate_string_runtime.cpp
-    sljit_predicate_structural_branch_codegen.cpp
+    sljit_string_formula_runtime.cpp
+    sljit_string_test_runtime.cpp
     sljit_full_pipeline_primitive_contract.cpp
     sljit_full_pipeline_primitive_sequence.cpp
     sljit_full_pipeline_recipe.cpp
@@ -105,7 +92,7 @@ set(JIT_SLJIT_EXTENSION_FILES
     sljit_region_plan_facts.cpp
     sljit_region_plan_copy.cpp
     sljit_region_plan.cpp
-    sljit_region_predicate_expression_plan.cpp
+    sljit_region_string_formula_plan.cpp
     sljit_region_projection_fusion.cpp
     sljit_region_projection_sources.cpp
     sljit_region_pipeline_runtime.cpp

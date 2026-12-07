@@ -10,13 +10,14 @@
 
 #include "sljit_native_plan.hpp"
 #include "sljit_native_string_plan.hpp"
-#include "sljit_predicate_string_runtime.hpp"
+#include "sljit_string_test_runtime.hpp"
 
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/common/types/string_type.hpp"
 #include "duckdb/common/types/value.hpp"
 
 #include <cstring>
+#include <limits>
 
 namespace duckdb {
 
@@ -395,8 +396,7 @@ bool TryReadSljitStringMatchFormula(const ExecutionExpressionIR &root, idx_t beg
 	return has_source;
 }
 
-//! Whether a valid string passes a LIKE, CONTAINS or COMPARE test
-static bool SljitStringFormulaTestPasses(const SljitStringMatchFormula::Node &node, const string_t &value) {
+bool SljitStringMatchFormula::TestPasses(const Node &node, const string_t &value) {
 	const auto data = value.GetData();
 	const auto size = value.GetSize();
 	auto &constant = *node.constant;
@@ -431,9 +431,6 @@ static bool SljitStringFormulaTestPasses(const SljitStringMatchFormula::Node &no
 	}
 }
 
-//! TRUE, FALSE or NULL
-enum class SljitStringMatchTruth : uint8_t { FALSE_VALUE, TRUE_VALUE, NULL_VALUE };
-
 static SljitStringMatchTruth SljitStringMatchFormulaTruth(const SljitStringMatchFormula &formula, idx_t node_index,
                                                           const string_t &value, bool valid) {
 	using Truth = SljitStringMatchTruth;
@@ -456,7 +453,7 @@ static SljitStringMatchTruth SljitStringMatchFormulaTruth(const SljitStringMatch
 		if (!valid) {
 			return Truth::NULL_VALUE;
 		}
-		return SljitStringFormulaTestPasses(node, value) ? Truth::TRUE_VALUE : Truth::FALSE_VALUE;
+		return SljitStringMatchFormula::TestPasses(node, value) ? Truth::TRUE_VALUE : Truth::FALSE_VALUE;
 	}
 	case SljitStringMatchFormula::NodeKind::NOT: {
 		auto child = SljitStringMatchFormulaTruth(formula, node.children[0], value, valid);
@@ -479,8 +476,8 @@ static SljitStringMatchTruth SljitStringMatchFormulaTruth(const SljitStringMatch
 	}
 }
 
-bool SljitStringMatchFormula::Passes(const string_t &value, bool valid) const {
-	return SljitStringMatchFormulaTruth(*this, 0, value, valid) == SljitStringMatchTruth::TRUE_VALUE;
+SljitStringMatchTruth SljitStringMatchFormula::Truth(const string_t &value, bool valid) const {
+	return SljitStringMatchFormulaTruth(*this, 0, value, valid);
 }
 
 bool SljitStringMatchFormula::HasNonMatchTest() const {
@@ -508,19 +505,89 @@ bool TryReadSljitTypedExpressionTreeFloatCompareConstant(const ExecutionExpressi
 		    constant_node.constant.IsNull()) {
 			return false;
 		}
-		const double constant = type == PhysicalType::DOUBLE ? constant_node.constant.GetValueUnsafe<double>()
-		                                                     : constant_node.constant.GetValueUnsafe<float>();
-		if (Value::IsNan(constant)) {
-			return false;
-		}
+		double constant = type == PhysicalType::DOUBLE ? constant_node.constant.GetValueUnsafe<double>()
+		                                               : constant_node.constant.GetValueUnsafe<float>();
 		const auto op = SljitTypedExpressionTreeCompareOp(node.binary_op);
 		compare.source_index = reference.ref_index;
 		compare.single_precision = type == PhysicalType::FLOAT;
+		compare.op = constant_on_left ? FlipNativeIntegerCompareOp(op) : op;
+		if (Value::IsNan(constant)) {
+			// DuckDB orders NaN above every number and equal to itself: only NaN exceeds +inf, and no value is below
+			// -inf, so a comparison with NaN is one with an infinity
+			constant = std::numeric_limits<double>::infinity();
+			switch (compare.op) {
+			case SljitNativeIntegerCompareOp::EQUAL:
+			case SljitNativeIntegerCompareOp::GREATER_THAN_OR_EQUAL:
+				compare.op = SljitNativeIntegerCompareOp::GREATER_THAN;
+				break;
+			case SljitNativeIntegerCompareOp::NOT_EQUAL:
+			case SljitNativeIntegerCompareOp::LESS_THAN:
+				compare.op = SljitNativeIntegerCompareOp::LESS_THAN_OR_EQUAL;
+				break;
+			case SljitNativeIntegerCompareOp::LESS_THAN_OR_EQUAL:
+				compare.op = SljitNativeIntegerCompareOp::GREATER_THAN_OR_EQUAL;
+				constant = -constant;
+				break;
+			case SljitNativeIntegerCompareOp::GREATER_THAN:
+				compare.op = SljitNativeIntegerCompareOp::LESS_THAN;
+				constant = -constant;
+				break;
+			}
+		}
 		compare.constant = constant;
+		return true;
+	};
+	if (try_read(*node.left, *node.right, false) || try_read(*node.right, *node.left, true)) {
+		return true;
+	}
+	auto &left = *node.left;
+	auto &right = *node.right;
+	if (left.kind != ExecutionExpressionIRKind::REFERENCE || right.kind != ExecutionExpressionIRKind::REFERENCE ||
+	    left.physical_type != PhysicalType::FLOAT || right.physical_type != PhysicalType::FLOAT) {
+		return false;
+	}
+	compare.source_index = left.ref_index;
+	compare.right_source_index = right.ref_index;
+	compare.single_precision = true;
+	compare.op = SljitTypedExpressionTreeCompareOp(node.binary_op);
+	return true;
+}
+
+bool TryReadSljitTypedExpressionTreeInt128Compare(const ExecutionExpressionIR &node,
+                                                  SljitTypedExpressionTreeInt128Compare &compare) {
+	if (node.kind != ExecutionExpressionIRKind::BINARY ||
+	    !SljitTypedExpressionTreeIs(node, SljitTypedValueClass::BOOLEAN) ||
+	    !SljitTypedExpressionTreeComparisonSupported(node.binary_op) || !node.left || !node.right) {
+		return false;
+	}
+	auto is_column = [](const ExecutionExpressionIR &operand) {
+		return operand.kind == ExecutionExpressionIRKind::REFERENCE && operand.physical_type == PhysicalType::INT128;
+	};
+	auto &left = *node.left;
+	auto &right = *node.right;
+	if (left.return_type != right.return_type || left.physical_type != PhysicalType::INT128 ||
+	    right.physical_type != PhysicalType::INT128) {
+		return false;
+	}
+	const auto op = SljitTypedExpressionTreeCompareOp(node.binary_op);
+	if (is_column(left) && is_column(right)) {
+		compare.source_index = left.ref_index;
+		compare.right_source_index = right.ref_index;
+		compare.op = op;
+		return true;
+	}
+	auto try_read = [&](const ExecutionExpressionIR &column, const ExecutionExpressionIR &constant,
+	                    bool constant_on_left) {
+		if (!is_column(column) || constant.kind != ExecutionExpressionIRKind::CONSTANT || constant.constant.IsNull()) {
+			return false;
+		}
+		compare.source_index = column.ref_index;
+		compare.right_source_index = DConstants::INVALID_INDEX;
+		compare.constant = constant.constant.GetValueUnsafe<hugeint_t>();
 		compare.op = constant_on_left ? FlipNativeIntegerCompareOp(op) : op;
 		return true;
 	};
-	return try_read(*node.left, *node.right, false) || try_read(*node.right, *node.left, true);
+	return try_read(left, right, false) || try_read(right, left, true);
 }
 
 static bool SljitTypedExpressionTreeDateYearSupported(const ExecutionExpressionIR &node) {
@@ -812,7 +879,9 @@ bool SljitTypedExpressionTreeIsSupported(const ExecutionExpressionIR &node) {
 		}
 		{
 			SljitTypedExpressionTreeFloatCompare float_compare;
-			if (TryReadSljitTypedExpressionTreeFloatCompareConstant(node, float_compare)) {
+			SljitTypedExpressionTreeInt128Compare int128_compare;
+			if (TryReadSljitTypedExpressionTreeFloatCompareConstant(node, float_compare) ||
+			    TryReadSljitTypedExpressionTreeInt128Compare(node, int128_compare)) {
 				return true;
 			}
 		}
@@ -918,10 +987,11 @@ bool SljitTypedExpressionTreeFastPathSupported(const ExecutionExpressionIR &node
 		return true;
 	}
 	{
-		// the fast emitters compare a floating-point source with a constant in place; the source itself is no fast
-		// value
+		// the fast emitters compare a floating-point or 128-bit source in place; the source itself is no fast value
 		SljitTypedExpressionTreeFloatCompare float_compare;
-		if (TryReadSljitTypedExpressionTreeFloatCompareConstant(node, float_compare)) {
+		SljitTypedExpressionTreeInt128Compare int128_compare;
+		if (TryReadSljitTypedExpressionTreeFloatCompareConstant(node, float_compare) ||
+		    TryReadSljitTypedExpressionTreeInt128Compare(node, int128_compare)) {
 			return true;
 		}
 	}

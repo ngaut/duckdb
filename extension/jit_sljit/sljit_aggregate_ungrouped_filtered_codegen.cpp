@@ -225,7 +225,7 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 	}
 	// An AND whose leading children pack while the others do not (a string match, say): a flat batch without NULLs
 	// appends the rows of each lane group the packed children keep to a selection, with no branch that depends on the
-	// rows, and runs the others and the updates on those rows alone (the predicate kernel's packed prefix). Every row
+	// rows, and runs the others and the updates on those rows alone (the select's packed prefix). Every row
 	// would otherwise run every child
 	unique_ptr<ExecutionExpressionIR> packed_prefix;
 	SljitTypedExpressionTreeSimdPlan prefix_plan;

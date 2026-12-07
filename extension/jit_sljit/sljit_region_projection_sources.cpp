@@ -41,54 +41,6 @@ static bool TryMapNativeExpressionTreeSourceIndicesThroughProjection(
 	return true;
 }
 
-static bool
-TryMapNativePredicateSourcesThroughProjection(const vector<SljitNativeRegionExpressionPlan> &input_projection,
-                                              SljitNativePredicate &predicate) {
-	switch (predicate.kind) {
-	case SljitNativePredicateKind::CONSTANT:
-		return true;
-	case SljitNativePredicateKind::REFERENCE:
-	case SljitNativePredicateKind::INTEGER_COMPARE_CONSTANT:
-	case SljitNativePredicateKind::DOUBLE_COMPARE_CONSTANT:
-	case SljitNativePredicateKind::INT128_COMPARE_CONSTANT:
-	case SljitNativePredicateKind::INTEGER_IN_LIST:
-	case SljitNativePredicateKind::INTEGER_BETWEEN:
-	case SljitNativePredicateKind::STRING_EQUAL_CONSTANT:
-	case SljitNativePredicateKind::STRING_COMPARE_CONSTANT:
-	case SljitNativePredicateKind::STRING_IN_LIST_CONSTANT:
-	case SljitNativePredicateKind::STRING_PREFIX_CONSTANT:
-	case SljitNativePredicateKind::STRING_SUFFIX_CONSTANT:
-	case SljitNativePredicateKind::STRING_CONTAINS_CONSTANT:
-	case SljitNativePredicateKind::STRING_LIKE_CONSTANT:
-	case SljitNativePredicateKind::STRING_SUBSTRING_IN_LIST_CONSTANT:
-	case SljitNativePredicateKind::NULL_CHECK:
-		return TryMapNativeProjectionSourceIndex(input_projection, predicate.source_index);
-	case SljitNativePredicateKind::INTEGER_COMPARE_REFERENCES:
-	case SljitNativePredicateKind::DOUBLE_COMPARE_REFERENCES:
-	case SljitNativePredicateKind::INT128_COMPARE_REFERENCES:
-		return TryMapNativeProjectionSourceIndex(input_projection, predicate.source_index) &&
-		       TryMapNativeProjectionSourceIndex(input_projection, predicate.right_source_index);
-	case SljitNativePredicateKind::CONSTANT_OR_NULL:
-		for (auto &source_index : predicate.guard_source_indices) {
-			if (!TryMapNativeProjectionSourceIndex(input_projection, source_index)) {
-				return false;
-			}
-		}
-		return predicate.child && TryMapNativePredicateSourcesThroughProjection(input_projection, *predicate.child);
-	case SljitNativePredicateKind::NOT:
-		return predicate.child && TryMapNativePredicateSourcesThroughProjection(input_projection, *predicate.child);
-	case SljitNativePredicateKind::CONJUNCTION:
-		for (auto &child : predicate.children) {
-			if (!child || !TryMapNativePredicateSourcesThroughProjection(input_projection, *child)) {
-				return false;
-			}
-		}
-		return true;
-	default:
-		return false;
-	}
-}
-
 static unique_ptr<ExecutionExpressionIR> MakeSljitTreeReference(idx_t source_index, const LogicalType &type) {
 	auto result = make_uniq<ExecutionExpressionIR>();
 	result->kind = ExecutionExpressionIRKind::REFERENCE;
@@ -214,12 +166,7 @@ bool TryMapNativeProjectionExpressionSources(const vector<SljitNativeRegionExpre
 		return TryMapNativeProjectionSourceIndex(input_projection, expr.source_index) &&
 		       TryMapNativeProjectionSourceIndex(input_projection, expr.right_source_index) &&
 		       TryMapNativeExpressionTreeSourceIndicesThroughProjection(input_projection, expr);
-	case SljitNativeRegionExpressionKind::PREDICATE:
-		if (!expr.predicate || !TryMapNativePredicateSourcesThroughProjection(input_projection, *expr.predicate)) {
-			return false;
-		}
-		FinalizeSljitNativePredicateSourceIndices(*expr.predicate);
-		return TryMapNativeExpressionTreeSourceIndicesThroughProjection(input_projection, expr);
+	case SljitNativeRegionExpressionKind::STRING_FORMULA:
 	case SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE:
 		return TryMapNativeExpressionTreeSourceIndicesThroughProjection(input_projection, expr);
 	default:

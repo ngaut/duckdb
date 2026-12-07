@@ -431,34 +431,6 @@ static bool HasSourceContractStageBreakdown(const ExecutionRegionManager &manage
 	return false;
 }
 
-TEST_CASE("SLJIT predicate source preparation uses referenced slots only", "[api][jit]") {
-	vector<LogicalType> types;
-	for (idx_t column_idx = 0; column_idx < 8; column_idx++) {
-		types.push_back(LogicalType::BIGINT);
-	}
-	DataChunk input;
-	input.Initialize(Allocator::DefaultAllocator(), types);
-	input.SetChildCardinality(5);
-	for (idx_t column_idx = 0; column_idx < input.ColumnCount(); column_idx++) {
-		auto data = FlatVector::GetDataMutable<int64_t>(input.data[column_idx]);
-		for (idx_t row_idx = 0; row_idx < input.size(); row_idx++) {
-			data[row_idx] = NumericCast<int64_t>(column_idx * 100 + row_idx);
-		}
-	}
-
-	SljitNativePredicateSourceAdapter adapter;
-	adapter.Prepare(&input, {6, 2});
-
-	REQUIRE(adapter.SourceCount() == 2);
-	auto source_data = adapter.DataArray();
-	REQUIRE(source_data[0] != nullptr);
-	REQUIRE(source_data[1] != nullptr);
-	auto first_source = reinterpret_cast<const int64_t *>(source_data[0]);
-	auto second_source = reinterpret_cast<const int64_t *>(source_data[1]);
-	REQUIRE(first_source[0] == 600);
-	REQUIRE(second_source[0] == 200);
-}
-
 TEST_CASE("Execution region events are bounded and counters are cumulative", "[api][jit]") {
 	DuckDB db;
 	Connection con(db);

@@ -58,66 +58,6 @@ static bool RewriteSljitDirectExpressionTreeSourcesThroughPartialProjection(
 	return true;
 }
 
-static bool RewriteSljitDirectPredicateSourcesThroughPartialProjection(
-    const vector<LogicalType> &input_types, vector<SljitNativeRegionExpressionPlan> &projections,
-    vector<LogicalType> &projection_types, vector<idx_t> &source_map, SljitNativePredicate &predicate,
-    bool render_diagnostics) {
-	switch (predicate.kind) {
-	case SljitNativePredicateKind::CONSTANT:
-		return true;
-	case SljitNativePredicateKind::REFERENCE:
-	case SljitNativePredicateKind::INTEGER_COMPARE_CONSTANT:
-	case SljitNativePredicateKind::DOUBLE_COMPARE_CONSTANT:
-	case SljitNativePredicateKind::INT128_COMPARE_CONSTANT:
-	case SljitNativePredicateKind::INTEGER_IN_LIST:
-	case SljitNativePredicateKind::INTEGER_BETWEEN:
-	case SljitNativePredicateKind::STRING_EQUAL_CONSTANT:
-	case SljitNativePredicateKind::STRING_COMPARE_CONSTANT:
-	case SljitNativePredicateKind::STRING_IN_LIST_CONSTANT:
-	case SljitNativePredicateKind::STRING_PREFIX_CONSTANT:
-	case SljitNativePredicateKind::STRING_SUFFIX_CONSTANT:
-	case SljitNativePredicateKind::STRING_CONTAINS_CONSTANT:
-	case SljitNativePredicateKind::STRING_LIKE_CONSTANT:
-	case SljitNativePredicateKind::STRING_SUBSTRING_IN_LIST_CONSTANT:
-	case SljitNativePredicateKind::NULL_CHECK:
-		return RewriteSljitDirectPayloadSourceThroughPartialProjection(
-		    input_types, projections, projection_types, source_map, predicate.source_index, render_diagnostics);
-	case SljitNativePredicateKind::INTEGER_COMPARE_REFERENCES:
-	case SljitNativePredicateKind::DOUBLE_COMPARE_REFERENCES:
-	case SljitNativePredicateKind::INT128_COMPARE_REFERENCES:
-		return RewriteSljitDirectPayloadSourceThroughPartialProjection(input_types, projections, projection_types,
-		                                                               source_map, predicate.source_index,
-		                                                               render_diagnostics) &&
-		       RewriteSljitDirectPayloadSourceThroughPartialProjection(input_types, projections, projection_types,
-		                                                               source_map, predicate.right_source_index,
-		                                                               render_diagnostics);
-	case SljitNativePredicateKind::CONSTANT_OR_NULL:
-		for (auto &source_index : predicate.guard_source_indices) {
-			if (!RewriteSljitDirectPayloadSourceThroughPartialProjection(
-			        input_types, projections, projection_types, source_map, source_index, render_diagnostics)) {
-				return false;
-			}
-		}
-		return predicate.child &&
-		       RewriteSljitDirectPredicateSourcesThroughPartialProjection(
-		           input_types, projections, projection_types, source_map, *predicate.child, render_diagnostics);
-	case SljitNativePredicateKind::NOT:
-		return predicate.child &&
-		       RewriteSljitDirectPredicateSourcesThroughPartialProjection(
-		           input_types, projections, projection_types, source_map, *predicate.child, render_diagnostics);
-	case SljitNativePredicateKind::CONJUNCTION:
-		for (auto &child : predicate.children) {
-			if (!child || !RewriteSljitDirectPredicateSourcesThroughPartialProjection(
-			                  input_types, projections, projection_types, source_map, *child, render_diagnostics)) {
-				return false;
-			}
-		}
-		return true;
-	default:
-		return false;
-	}
-}
-
 static bool RewriteSljitDirectPayloadSourcesThroughPartialProjection(
     const vector<LogicalType> &input_types, vector<SljitNativeRegionExpressionPlan> &payloads,
     vector<SljitNativeRegionExpressionPlan> &projections, vector<LogicalType> &projection_types,
@@ -145,14 +85,7 @@ static bool RewriteSljitDirectPayloadSourcesThroughPartialProjection(
 				return false;
 			}
 			break;
-		case SljitNativeRegionExpressionKind::PREDICATE:
-			if (!payload.predicate ||
-			    !RewriteSljitDirectPredicateSourcesThroughPartialProjection(
-			        input_types, projections, projection_types, source_map, *payload.predicate, render_diagnostics)) {
-				return false;
-			}
-			FinalizeSljitNativePredicateSourceIndices(*payload.predicate);
-			break;
+		case SljitNativeRegionExpressionKind::STRING_FORMULA:
 		case SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE:
 			break;
 		default:

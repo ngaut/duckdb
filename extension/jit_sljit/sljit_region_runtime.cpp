@@ -50,13 +50,8 @@ public:
 		}
 		idx_t selected_count;
 		auto &filter = *scan_filter.filter;
-		if (filter.batch_select) {
-			selected_count = SljitSelectNativeStringLikeBatch(*filter.batch_select, vector, *output_selection,
-			                                                  execute_selection, input_count);
-		} else {
-			selected_count = SljitSelectExpression(filter.expression, input, *output_selection, expression_scratch,
-			                                       execute_selection, input_count, false);
-		}
+		selected_count = SljitSelectExpression(filter.expression, input, *output_selection, expression_scratch,
+		                                       execute_selection, input_count, false);
 		if (selected_count < input_count) {
 			selection.Initialize(*output_selection);
 		}

@@ -430,6 +430,40 @@ TEST_CASE("JIT join aggregate layout preserves reordered producer casts and alia
 	REQUIRE(con.Query("SELECT CAST(3000000000::BIGINT AS INTEGER)")->HasError());
 }
 
+//! A BOOLEAN node of the given kind over children
+static unique_ptr<ExecutionExpressionIR> MakeStringFormulaBoolean(ExecutionExpressionIRKind kind) {
+	auto node = make_uniq<ExecutionExpressionIR>();
+	node->kind = kind;
+	node->return_type = LogicalType::BOOLEAN;
+	node->physical_type = PhysicalType::BOOL;
+	node->validity = ExecutionExpressionValidityKind::THREE_VALUED_BOOLEAN;
+	node->source = ExecutionExpressionSourceKind::DERIVED;
+	node->exception_behavior = ExecutionExpressionExceptionKind::NONE;
+	return node;
+}
+
+static unique_ptr<ExecutionExpressionIR> MakeStringFormulaLeaf(const Value &value) {
+	auto node = make_uniq<ExecutionExpressionIR>();
+	if (value.type().id() == LogicalTypeId::SQLNULL || !value.IsNull()) {
+		node->kind = ExecutionExpressionIRKind::CONSTANT;
+		node->source = ExecutionExpressionSourceKind::CONSTANT;
+		node->constant = value;
+	}
+	node->return_type = LogicalType::VARCHAR;
+	node->physical_type = PhysicalType::VARCHAR;
+	node->validity = ExecutionExpressionValidityKind::SOURCE;
+	node->exception_behavior = ExecutionExpressionExceptionKind::NONE;
+	return node;
+}
+
+static unique_ptr<ExecutionExpressionIR> MakeStringFormulaColumn() {
+	auto node = MakeStringFormulaLeaf(Value());
+	node->kind = ExecutionExpressionIRKind::REFERENCE;
+	node->source = ExecutionExpressionSourceKind::VECTOR;
+	node->ref_index = 0;
+	return node;
+}
+
 TEST_CASE("JIT MARK boundary binds its strategy once", "[api][jit]") {
 	vector<SljitExecutableRegionOp> ops(2);
 	auto &join = ops[0];
@@ -442,19 +476,21 @@ TEST_CASE("JIT MARK boundary binds its strategy once", "[api][jit]") {
 	ops[1].SetKind(SljitNativeRegionOpKind::FILTER);
 	ops[1].Filter() = make_uniq<SljitExecutableFilter>();
 	auto &filter = ops[1].Filter()->expression;
-	filter.plan.kind = SljitNativeRegionExpressionKind::PREDICATE;
+	filter.plan.kind = SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE;
 	filter.plan.return_type = LogicalType::BOOLEAN;
+	filter.plan.expression_tree_source_indices = {2};
 	filter.input_source_indices = {2};
 	for (bool invert : {false, true}) {
-		filter.plan.predicate = make_uniq<SljitNativePredicate>();
-		filter.plan.predicate->return_type = LogicalType::BOOLEAN;
-		filter.plan.predicate->kind = invert ? SljitNativePredicateKind::NOT : SljitNativePredicateKind::REFERENCE;
-		filter.plan.predicate->source_index = 0;
+		auto marker = MakeStringFormulaBoolean(ExecutionExpressionIRKind::REFERENCE);
+		marker->source = ExecutionExpressionSourceKind::VECTOR;
+		marker->validity = ExecutionExpressionValidityKind::SOURCE;
+		marker->ref_index = 0;
 		if (invert) {
-			filter.plan.predicate->child = make_uniq<SljitNativePredicate>();
-			filter.plan.predicate->child->kind = SljitNativePredicateKind::REFERENCE;
-			filter.plan.predicate->child->return_type = LogicalType::BOOLEAN;
-			filter.plan.predicate->child->source_index = 0;
+			filter.plan.expression_tree = MakeStringFormulaBoolean(ExecutionExpressionIRKind::UNARY);
+			filter.plan.expression_tree->unary_op = ExecutionExpressionUnaryOp::NOT;
+			filter.plan.expression_tree->left = std::move(marker);
+		} else {
+			filter.plan.expression_tree = std::move(marker);
 		}
 		for (bool materialize : {false, true}) {
 			for (bool perfect : {false, true}) {
@@ -486,6 +522,7 @@ TEST_CASE("JIT MARK boundary binds its strategy once", "[api][jit]") {
 	REQUIRE_FALSE(SljitTryBindMarkProbeFilterBoundaryPrimitive(ops, 0, 1, false, bound));
 	join.HashJoinProbe().plan.operator_info.HashJoin().contract.lhs_output_column_indices[0] = 1;
 	// a filter that does not read the marker
+	filter.plan.expression_tree_source_indices[0] = 0;
 	filter.input_source_indices[0] = 0;
 	REQUIRE_FALSE(SljitTryBindMarkProbeFilterBoundaryPrimitive(ops, 0, 1, false, bound));
 }
@@ -918,40 +955,6 @@ TEST_CASE("JIT aggregate sinks expose ready native state-update contracts", "[ap
 		REQUIRE(StringUtil::Contains(event.ir, "primitive_payloads=native:reference"));
 	}
 	REQUIRE(found_aggregate_update);
-}
-
-//! A BOOLEAN node of the given kind over children
-static unique_ptr<ExecutionExpressionIR> MakeStringFormulaBoolean(ExecutionExpressionIRKind kind) {
-	auto node = make_uniq<ExecutionExpressionIR>();
-	node->kind = kind;
-	node->return_type = LogicalType::BOOLEAN;
-	node->physical_type = PhysicalType::BOOL;
-	node->validity = ExecutionExpressionValidityKind::THREE_VALUED_BOOLEAN;
-	node->source = ExecutionExpressionSourceKind::DERIVED;
-	node->exception_behavior = ExecutionExpressionExceptionKind::NONE;
-	return node;
-}
-
-static unique_ptr<ExecutionExpressionIR> MakeStringFormulaLeaf(const Value &value) {
-	auto node = make_uniq<ExecutionExpressionIR>();
-	if (value.type().id() == LogicalTypeId::SQLNULL || !value.IsNull()) {
-		node->kind = ExecutionExpressionIRKind::CONSTANT;
-		node->source = ExecutionExpressionSourceKind::CONSTANT;
-		node->constant = value;
-	}
-	node->return_type = LogicalType::VARCHAR;
-	node->physical_type = PhysicalType::VARCHAR;
-	node->validity = ExecutionExpressionValidityKind::SOURCE;
-	node->exception_behavior = ExecutionExpressionExceptionKind::NONE;
-	return node;
-}
-
-static unique_ptr<ExecutionExpressionIR> MakeStringFormulaColumn() {
-	auto node = MakeStringFormulaLeaf(Value());
-	node->kind = ExecutionExpressionIRKind::REFERENCE;
-	node->source = ExecutionExpressionSourceKind::VECTOR;
-	node->ref_index = 0;
-	return node;
 }
 
 TEST_CASE("JIT string matches read one column's tests and decide entries by three-valued logic", "[api][jit]") {

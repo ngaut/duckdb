@@ -318,7 +318,7 @@ bool SljitRegionRunsGeneratedCode(const vector<SljitExecutableRegionOp> &ops, co
 		return false;
 	}
 	for (auto &scan_filter : scan_filters) {
-		if (scan_filter.CodeSize() > 0) {
+		if (scan_filter.HasExecutableBody()) {
 			return true;
 		}
 	}

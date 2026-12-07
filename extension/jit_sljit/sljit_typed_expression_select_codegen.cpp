@@ -122,6 +122,10 @@ static bool TryPlanSljitCompareSelectLeaf(const ExecutionExpressionIR &node, Slj
 	SljitCompareSelectLeaf leaf;
 	SljitTypedExpressionTreeFloatCompare float_compare;
 	if (TryReadSljitTypedExpressionTreeFloatCompareConstant(node, float_compare)) {
+		// two columns may both be NaN, which one branchless comparison does not decide
+		if (float_compare.right_source_index != DConstants::INVALID_INDEX) {
+			return false;
+		}
 		SljitCompareSelectSource source;
 		source.ref_index = float_compare.source_index;
 		source.is_float = true;

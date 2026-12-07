@@ -18,29 +18,9 @@ bool TryGetNativeIntegerCompareOp(ExecutionExpressionBinaryOp op, SljitNativeInt
 bool TryReadNativeIntegerCompareConstant(const ExecutionExpressionIR &root, SljitNativeIntegerCompareOp &compare_op,
                                          SljitNativeIntegerKind &kind, idx_t &source_index, int64_t &constant_value,
                                          bool &constant_on_left);
-bool TryReadNativeIntegerCompareReferences(const ExecutionExpressionIR &root, SljitNativeIntegerCompareOp &compare_op,
-                                           SljitNativeIntegerKind &kind, idx_t &left_source_index,
-                                           idx_t &right_source_index);
 //! The chain of bound casts rooted at root, innermost first
 SljitIntegerCastChain ReadNativeIntegerCastChain(const ExecutionExpressionIR &root);
-bool TryReadNativeIntegerInList(const ExecutionExpressionIR &root, SljitNativeIntegerKind &kind, idx_t &source_index,
-                                vector<int64_t> &constants, bool &list_has_null, bool &not_in);
-bool TryReadNativeIntegerBetween(const ExecutionExpressionIR &root, SljitNativeIntegerKind &kind, idx_t &source_index,
-                                 int64_t &lower, int64_t &upper, bool &lower_inclusive, bool &upper_inclusive,
-                                 bool &not_between);
-bool TryReadNativeStringPrefixConstant(const ExecutionExpressionIR &root, idx_t &source_index, string &prefix);
 bool TryReadNativeStringSubstringReference(const ExecutionExpressionIR &root, idx_t &source_index,
                                            idx_t &substring_length);
-bool TryReadNativeStringSubstringInListConstant(const ExecutionExpressionIR &root, idx_t &source_index,
-                                                idx_t &substring_length, vector<string> &constants);
-bool TryReadNativeNullCheck(const ExecutionExpressionIR &root, SljitNativeNullCheckOp &op, idx_t &source_index);
-bool ShouldTryNativePredicateRoot(const ExecutionExpressionIR &root);
-bool TryBuildNativeBasePredicate(const ExecutionExpressionIR &root, unique_ptr<SljitNativePredicate> &predicate);
-bool TryBuildNativeConstantOrNullPredicate(const ExecutionExpressionIR &root,
-                                           unique_ptr<SljitNativePredicate> &predicate);
-bool TryBuildNativeConjunctionPredicate(const ExecutionExpressionIR &root, unique_ptr<SljitNativePredicate> &predicate);
-bool TryBuildNativeNullCheckPredicate(const ExecutionExpressionIR &root, unique_ptr<SljitNativePredicate> &predicate);
-void FinalizeSljitNativePredicateSourceIndices(SljitNativePredicate &predicate);
-bool TryBuildNativePredicate(const ExecutionExpressionIR &root, unique_ptr<SljitNativePredicate> &predicate);
 
 } // namespace duckdb

@@ -1,12 +1,12 @@
 //===----------------------------------------------------------------------===//
 //                         DuckDB
 //
-// sljit_predicate_string_runtime.cpp
+// sljit_string_test_runtime.cpp
 //
 //
 //===----------------------------------------------------------------------===//
 
-#include "sljit_predicate_string_runtime.hpp"
+#include "sljit_string_test_runtime.hpp"
 
 #include "sljit_native_types.hpp"
 
@@ -255,13 +255,6 @@ SljitNativeStringConstant::SljitNativeStringConstant(string value_p) : value(std
 	}
 }
 
-SljitNativeStringConstantList::SljitNativeStringConstantList(vector<string> values_p) : values(std::move(values_p)) {
-}
-
-SljitNativeStringLikeBatchPlan::SljitNativeStringLikeBatchPlan(string pattern_p, idx_t source_index_p, bool negate_p)
-    : pattern(std::move(pattern_p)), source_index(source_index_p), negate(negate_p) {
-}
-
 sljit_sw SLJIT_FUNC SljitNativeStringLikePercentOnly(const char *sdata, idx_t slen,
                                                      const SljitNativeStringConstant *pattern) {
 	const auto &pattern_value = pattern->value;
@@ -346,109 +339,6 @@ sljit_sw SLJIT_FUNC SljitNativeStringLikeTwoUnanchoredFragments(const char *sdat
                                                                 const SljitNativeStringConstant *pattern) {
 	auto finders = SljitTwoUnanchoredFragmentFinders(*pattern);
 	return SljitStringLikeTwoUnanchoredFragments(sdata, slen, finders.first, finders.second);
-}
-
-bool TryBuildSljitNativeStringLikeBatchPlan(const SljitNativePredicate &predicate,
-                                            unique_ptr<SljitNativeStringLikeBatchPlan> &result) {
-	result.reset();
-	auto candidate = &predicate;
-	bool negate = false;
-	while (candidate->kind == SljitNativePredicateKind::NOT && candidate->child) {
-		negate = !negate;
-		candidate = candidate->child.get();
-	}
-	if (candidate->kind != SljitNativePredicateKind::STRING_LIKE_CONSTANT) {
-		return false;
-	}
-
-	auto plan = make_uniq<SljitNativeStringLikeBatchPlan>(candidate->string_constant, candidate->source_index, negate);
-	if (plan->pattern.like_anchor_start || plan->pattern.like_anchor_end || plan->pattern.like_fragments.size() != 2) {
-		return false;
-	}
-	result = std::move(plan);
-	return true;
-}
-
-template <bool HAS_EXECUTE_SELECTION, bool HAS_SOURCE_SELECTION, bool HAS_VALIDITY, bool NEGATE>
-static idx_t SljitSelectStringLikeBatchLoop(const SljitNativeStringConstant &pattern, const string_t *source_data,
-                                            const sel_t *source_sel, const ValidityMask &validity,
-                                            const sel_t *execute_sel, sel_t *result, idx_t count) {
-	const auto finders = SljitTwoUnanchoredFragmentFinders(pattern);
-	idx_t selected_count = 0;
-	for (idx_t row_idx = 0; row_idx < count; row_idx++) {
-		const auto logical_index = HAS_EXECUTE_SELECTION ? execute_sel[row_idx] : UnsafeNumericCast<sel_t>(row_idx);
-		const auto source_index = HAS_SOURCE_SELECTION ? source_sel[logical_index] : logical_index;
-		if (HAS_VALIDITY && !validity.RowIsValid(source_index)) {
-			continue;
-		}
-		const auto &value = source_data[source_index];
-		const auto matches =
-		    SljitStringLikeTwoUnanchoredFragments(value.GetData(), value.GetSize(), finders.first, finders.second);
-		if (matches != NEGATE) {
-			result[selected_count++] = logical_index;
-		}
-	}
-	return selected_count;
-}
-
-template <bool HAS_EXECUTE_SELECTION, bool HAS_SOURCE_SELECTION, bool HAS_VALIDITY>
-static idx_t SljitSelectStringLikeBatchNegation(const SljitNativeStringLikeBatchPlan &plan, const string_t *source_data,
-                                                const sel_t *source_sel, const ValidityMask &validity,
-                                                const sel_t *execute_sel, sel_t *result, idx_t count) {
-	if (plan.negate) {
-		return SljitSelectStringLikeBatchLoop<HAS_EXECUTE_SELECTION, HAS_SOURCE_SELECTION, HAS_VALIDITY, true>(
-		    plan.pattern, source_data, source_sel, validity, execute_sel, result, count);
-	}
-	return SljitSelectStringLikeBatchLoop<HAS_EXECUTE_SELECTION, HAS_SOURCE_SELECTION, HAS_VALIDITY, false>(
-	    plan.pattern, source_data, source_sel, validity, execute_sel, result, count);
-}
-
-template <bool HAS_EXECUTE_SELECTION, bool HAS_SOURCE_SELECTION>
-static idx_t SljitSelectStringLikeBatchValidity(const SljitNativeStringLikeBatchPlan &plan, const string_t *source_data,
-                                                const sel_t *source_sel, const ValidityMask &validity,
-                                                const sel_t *execute_sel, sel_t *result, idx_t count) {
-	if (validity.CanHaveNull()) {
-		return SljitSelectStringLikeBatchNegation<HAS_EXECUTE_SELECTION, HAS_SOURCE_SELECTION, true>(
-		    plan, source_data, source_sel, validity, execute_sel, result, count);
-	}
-	return SljitSelectStringLikeBatchNegation<HAS_EXECUTE_SELECTION, HAS_SOURCE_SELECTION, false>(
-	    plan, source_data, source_sel, validity, execute_sel, result, count);
-}
-
-idx_t SljitSelectNativeStringLikeBatch(const SljitNativeStringLikeBatchPlan &plan, Vector &source,
-                                       SelectionVector &result, const SelectionVector *execute_sel, idx_t count) {
-	UnifiedVectorFormat source_format;
-	source.ToUnifiedFormat(source_format);
-	const auto source_data = UnifiedVectorFormat::GetData<string_t>(source_format);
-	const auto source_sel = source_format.sel ? source_format.sel->data() : nullptr;
-	const auto execute_sel_data = execute_sel ? execute_sel->data() : nullptr;
-	if (execute_sel_data) {
-		if (source_sel) {
-			return SljitSelectStringLikeBatchValidity<true, true>(plan, source_data, source_sel, source_format.validity,
-			                                                      execute_sel_data, result.data(), count);
-		}
-		return SljitSelectStringLikeBatchValidity<true, false>(plan, source_data, nullptr, source_format.validity,
-		                                                       execute_sel_data, result.data(), count);
-	}
-	if (source_sel) {
-		return SljitSelectStringLikeBatchValidity<false, true>(plan, source_data, source_sel, source_format.validity,
-		                                                       nullptr, result.data(), count);
-	}
-	return SljitSelectStringLikeBatchValidity<false, false>(plan, source_data, nullptr, source_format.validity, nullptr,
-	                                                        result.data(), count);
-}
-
-sljit_sw SLJIT_FUNC SljitNativeStringInListConstant(const char *sdata, idx_t slen,
-                                                    const SljitNativeStringConstantList *list) {
-	for (auto &constant : list->values) {
-		if (constant.empty() && slen == 0) {
-			return true;
-		}
-		if (constant.size() == slen && memcmp(sdata, constant.data(), slen) == 0) {
-			return true;
-		}
-	}
-	return false;
 }
 
 } // namespace duckdb

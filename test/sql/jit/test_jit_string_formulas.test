@@ -1,0 +1,153 @@
+# name: test/sql/jit/test_jit_string_formulas.test
+# description: String tests the typed trees do not evaluate run as string formulas: in C++, per dictionary entry or per row
+# group: [jit]
+
+# A LIKE, a substring search or an ordering comparison of one string column, alone or under AND, OR and NOT with other
+# tests of that column, is a string formula. As a filter it narrows the rows the conjuncts the trees evaluate keep; as
+# a value it is TRUE, FALSE or NULL (a NULL string makes each test NULL). Every form must give DuckDB's rows.
+
+require jit_sljit
+
+load {TEST_DIR}/jit_string_formulas.db
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+CREATE TABLE r AS
+SELECT i::BIGINT AS id,
+       (hash(i) % 100)::INTEGER AS d,
+       (hash(i * 3) % 1000)::BIGINT AS b,
+       CASE hash(i * 5) % 9 WHEN 0 THEN NULL WHEN 1 THEN 'MAIL' WHEN 2 THEN 'SHIP' WHEN 3 THEN 'TRUCK'
+            WHEN 4 THEN 'a dictionary entry longer than twelve bytes' WHEN 5 THEN 'RAIL'
+            WHEN 6 THEN 'AIR' ELSE 'REG AIR' END AS s,
+       CASE WHEN i % 13 = 0 THEN NULL
+            ELSE 'comment ' || (hash(i * 7) % 1000003)::VARCHAR || CASE WHEN i % 17 = 0 THEN ' special requests'
+                                                                       ELSE ' plain' END END AS c
+FROM range(300000) tbl(i)
+
+statement ok
+CHECKPOINT
+
+statement ok
+CREATE TEMP TABLE r_flat AS SELECT * FROM r
+
+statement ok
+CREATE TABLE tiny AS SELECT * FROM r WHERE id < 11
+
+statement ok
+CREATE TABLE keys AS SELECT i::BIGINT AS k FROM range(0, 300000, 3) tbl(i)
+
+statement ok
+CREATE MACRO formulas(tbl) AS TABLE
+SELECT 1 AS q, d % 7 AS g, count(*) AS n, sum(b) AS v FROM query_table(tbl) WHERE s LIKE '%AI%' GROUP BY ALL
+UNION ALL
+SELECT 2, d % 7, count(*), sum(b) FROM query_table(tbl) WHERE s NOT LIKE '%AI%' GROUP BY ALL
+UNION ALL
+SELECT 3, d % 7, count(*), sum(b) FROM query_table(tbl) WHERE contains(c, 'special') GROUP BY ALL
+UNION ALL
+SELECT 4, d % 7, count(*), sum(b) FROM query_table(tbl) WHERE NOT contains(c, 'special') GROUP BY ALL
+UNION ALL
+SELECT 5, d % 7, count(*), sum(b) FROM query_table(tbl) WHERE c LIKE '%comment%special%' GROUP BY ALL
+UNION ALL
+SELECT 6, d % 7, count(*), sum(b) FROM query_table(tbl) WHERE s > 'MAIL' GROUP BY ALL
+UNION ALL
+SELECT 7, d % 7, count(*), sum(b) FROM query_table(tbl) WHERE s >= 'RAIL' AND s < 'TRUCK' GROUP BY ALL
+UNION ALL
+SELECT 8, d % 7, count(*), sum(b) FROM query_table(tbl) WHERE s LIKE 'a dict%' GROUP BY ALL
+UNION ALL
+SELECT 9, d % 7, count(*), sum(b) FROM query_table(tbl) WHERE d >= 10 AND d < 60 AND s LIKE '%AI%' GROUP BY ALL
+UNION ALL
+SELECT 10, d % 7, count(*), sum(b) FROM query_table(tbl) WHERE s LIKE '%AI%' AND d >= 10 AND d < 60 GROUP BY ALL
+UNION ALL
+SELECT 11, d % 7, count(*), sum(b) FROM query_table(tbl)
+WHERE d >= 10 AND contains(c, 'special') AND s <> 'MAIL' AND b < 900 GROUP BY ALL
+UNION ALL
+SELECT 12, d % 7, count(*), sum(b) FROM query_table(tbl) WHERE s = 'AIR' OR s LIKE '%RUC%' OR s < 'B' GROUP BY ALL
+UNION ALL
+SELECT 13, d % 7, count(*), sum(b) FROM query_table(tbl) WHERE NOT (s LIKE '%AI%' OR s = 'MAIL') GROUP BY ALL
+UNION ALL
+SELECT 14, d % 7, count(*), sum(b) FROM query_table(tbl) WHERE (s LIKE '%AI%') IS NULL GROUP BY ALL
+UNION ALL
+SELECT 15, d % 7, sum(CASE WHEN s LIKE '%AI%' THEN b ELSE 0 END), count(*) FILTER (WHERE contains(c, 'special'))
+FROM query_table(tbl) GROUP BY ALL
+UNION ALL
+SELECT 16, d % 7, count(*) FILTER (WHERE (s < 'RAIL') IS NULL), count(*) FILTER (WHERE NOT (s < 'RAIL'))
+FROM query_table(tbl) GROUP BY ALL
+
+statement ok
+CREATE MACRO joined() AS TABLE
+SELECT d % 7 AS g, count(*) AS n, sum(b) AS v FROM r JOIN keys ON id = k
+WHERE d >= 10 AND d < 60 AND c NOT LIKE '%special%' GROUP BY ALL
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+foreach tbl r r_flat tiny
+
+statement ok
+SET jit_policy='off'
+
+statement ok
+CREATE OR REPLACE TABLE expected AS FROM formulas('{tbl}')
+
+statement ok
+SET jit_policy='auto'
+
+statement ok
+CREATE OR REPLACE TABLE actual AS FROM formulas('{tbl}')
+
+query I
+SELECT count(*) FROM ((FROM expected EXCEPT ALL FROM actual) UNION ALL (FROM actual EXCEPT ALL FROM expected))
+----
+0
+
+endloop
+
+statement ok
+SET jit_policy='off'
+
+statement ok
+CREATE OR REPLACE TABLE expected AS FROM joined()
+
+statement ok
+SET jit_policy='auto'
+
+statement ok
+CREATE OR REPLACE TABLE actual AS FROM joined()
+
+query I
+SELECT count(*) FROM ((FROM expected EXCEPT ALL FROM actual) UNION ALL (FROM actual EXCEPT ALL FROM expected))
+----
+0
+
+endloop
+
+# a filter that is a formula runs it in the region
+statement ok
+SET threads=1
+
+statement ok
+SET jit_trace_runtime=true
+
+statement ok
+SET jit_event_log_size=1000
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+CREATE OR REPLACE TABLE actual AS SELECT d % 7 AS g, count(*) AS n FROM r WHERE d >= 10 AND s LIKE '%AI%' GROUP BY ALL
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events() WHERE phase = 'runtime'
+----
+true

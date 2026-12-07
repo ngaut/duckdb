@@ -14,7 +14,7 @@
 #include "sljit_function_types.hpp"
 #include "sljit_hash_join_probe_specialization.hpp"
 #include "sljit_perfect_hash_predicate_classification.hpp"
-#include "sljit_predicate_string_runtime.hpp"
+#include "sljit_string_test_runtime.hpp"
 
 #include "sljit_region_plan.hpp"
 #include "sljit_typed_expression_plan.hpp"
@@ -60,14 +60,8 @@ struct SljitExecutableRegionExpression {
 	//! the residual of the select's packed prefix that it reads per dictionary entry, after the matches' results (no
 	//! nodes when it reads none)
 	SljitStringMatchFormula select_residual;
-	SljitCompiledFunction<SljitNativePredicateFunction> predicate;
-	SljitCompiledFunction<SljitNativePredicateFunction> predicate_select;
 	//! The selection kernel runs a packed prefix before its residual; traces report the rows it saw
 	bool select_packed_prefix = false;
-	//! The partial-SIMD residual that reads one source, run over that source's dictionary: its result per entry lets
-	//! the selection predicate look rows up instead of evaluating them
-	SljitCompiledFunction<SljitNativePredicateFunction> predicate_residual_dictionary;
-	idx_t predicate_residual_dictionary_source = DConstants::INVALID_INDEX;
 
 	//! Resolve a compiled input slot. Aggregate payloads, predicates and typed trees use this map;
 	//! ordinary scalar projections still name input columns directly in their semantic plan.
@@ -78,8 +72,9 @@ struct SljitExecutableRegionExpression {
 
 	bool HasSelectionKernel() const {
 		switch (plan.kind) {
-		case SljitNativeRegionExpressionKind::PREDICATE:
-			return predicate_select.Function() != nullptr;
+		case SljitNativeRegionExpressionKind::STRING_FORMULA:
+			// the formulas run in C++ after the tree part's compiled selection
+			return !plan.string_formula_tree || select.Function() != nullptr;
 		case SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE:
 			return select.Function() != nullptr;
 		default:
@@ -88,14 +83,12 @@ struct SljitExecutableRegionExpression {
 	}
 
 	idx_t CodeSize() const {
-		return vector.CodeSize() + select.CodeSize() + predicate.CodeSize() + predicate_select.CodeSize() +
-		       predicate_residual_dictionary.CodeSize();
+		return vector.CodeSize() + select.CodeSize();
 	}
 };
 
 struct SljitExecutableFilter {
 	SljitExecutableRegionExpression expression;
-	unique_ptr<SljitNativeStringLikeBatchPlan> batch_select;
 
 	idx_t CodeSize() const {
 		return expression.CodeSize();
@@ -111,6 +104,11 @@ struct SljitExecutableScanFilter {
 
 	idx_t CodeSize() const {
 		return filter ? filter->CodeSize() : 0;
+	}
+	//! The scan runs work of the backend's for the filter: compiled code, a string formula's C++ or the automaton
+	bool HasExecutableBody() const {
+		return CodeSize() > 0 || string_pattern ||
+		       (filter && filter->expression.plan.kind == SljitNativeRegionExpressionKind::STRING_FORMULA);
 	}
 };
 
@@ -671,6 +669,10 @@ struct SljitExecutableRegionOp {
 	bool HasExecutableBody() const {
 		if (CodeSize() > 0) {
 			return true;
+		}
+		// a string formula filter selects in the backend's C++
+		if (Kind() == SljitNativeRegionOpKind::FILTER) {
+			return Filter() && Filter()->expression.plan.kind == SljitNativeRegionExpressionKind::STRING_FORMULA;
 		}
 		if (Kind() == SljitNativeRegionOpKind::HASH_JOIN_PROBE) {
 			return HashJoinProbe().HasDeferredCodegen();

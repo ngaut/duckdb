@@ -13,6 +13,7 @@
 #include "sljit_region_executable.hpp"
 #include "sljit_region_runtime_source.hpp"
 #include "sljit_region_runtime_trace.hpp"
+#include "sljit_string_formula_runtime.hpp"
 #include "sljit_typed_expression_plan.hpp"
 
 #include "duckdb/common/exception.hpp"
@@ -68,17 +69,23 @@ static void SljitExecuteProjectionExpression(SljitExecutableRegionExpression &ex
 	                                                      runtime)) {
 		return;
 	}
-	if (plan.kind == SljitNativeRegionExpressionKind::PREDICATE) {
+	if (plan.kind == SljitNativeRegionExpressionKind::STRING_FORMULA) {
+		D_ASSERT(plan.string_formulas.size() == 1);
 		result.SetVectorType(VectorType::FLAT_VECTOR);
 		auto &result_validity = FlatVector::ValidityMutable(result);
 		result_validity.Reset(count);
 		result_validity.EnsureWritable();
 		result_validity.SetAllValid(count);
 
-		auto native_input = SljitPrepareNativePredicateInput(
-		    adapter_scratch, input, expr.input_source_indices, execute_sel, count,
-		    reinterpret_cast<data_ptr_t>(FlatVector::GetDataMutable<bool>(result)), result_validity.GetData(), nullptr);
-		SljitExecuteNativeFunction(expr.predicate.Function(), native_input);
+		auto &formula = plan.string_formulas[0];
+		auto &source = input.data[expr.InputColumn(formula.source_index)];
+		auto result_data = FlatVector::GetDataMutable<bool>(result);
+		if (execute_sel) {
+			Vector rows(source, *execute_sel, count);
+			SljitEvaluateStringFormula(formula, rows, count, result_data, result_validity);
+		} else {
+			SljitEvaluateStringFormula(formula, source, count, result_data, result_validity);
+		}
 		if (runtime) {
 			RecordSljitRegionGeneratedWork(*runtime, SljitNativeRegionOpKind::PROJECTION, count);
 		}

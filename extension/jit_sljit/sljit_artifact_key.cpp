@@ -160,66 +160,6 @@ static void AppendSljitExpressionTreeSemanticKey(SljitArtifactKeyWriter &key, co
 	}
 }
 
-static void AppendSljitPredicateSemanticKey(SljitArtifactKeyWriter &key, const SljitNativePredicate &predicate) {
-	key.Field("kind", static_cast<uint8_t>(predicate.kind));
-	key.Field("return_type", predicate.return_type);
-	key.Field("constant_value", predicate.constant_value);
-	key.Field("constant_null", predicate.constant_is_null);
-	key.Field("conjunction", static_cast<uint8_t>(predicate.conjunction_op));
-	key.Field("source", predicate.source_index);
-	key.Field("right_source", predicate.right_source_index);
-	key.Field("constant", predicate.constant);
-	key.Field("int128_lower", predicate.int128_constant_lower);
-	key.Field("int128_upper", predicate.int128_constant_upper);
-	key.Field("constant_left", predicate.constant_on_left);
-	key.Field("integer_kind", static_cast<uint8_t>(predicate.integer_kind));
-	key.Field("double_source_kind", static_cast<uint8_t>(predicate.double_source_kind));
-	key.Field("double_right_source_kind", static_cast<uint8_t>(predicate.double_right_source_kind));
-	key.Field("double_constant", predicate.double_constant);
-	key.Field("double_source_decimal_scale", predicate.double_source_decimal_scale);
-	key.Field("double_right_source_decimal_scale", predicate.double_right_source_decimal_scale);
-	key.Field("compare", static_cast<uint8_t>(predicate.compare_op));
-	key.Field("null_check", static_cast<uint8_t>(predicate.null_check_op));
-	key.Field("constant_count", predicate.constants.size());
-	for (auto value : predicate.constants) {
-		key.Field("constant_item", value);
-	}
-	key.Field("list_null", predicate.list_has_null);
-	key.Field("not_in", predicate.not_in);
-	key.Field("lower", predicate.lower);
-	key.Field("upper", predicate.upper);
-	key.Field("lower_inclusive", predicate.lower_inclusive);
-	key.Field("upper_inclusive", predicate.upper_inclusive);
-	key.Field("not_between", predicate.not_between);
-	key.Field("string_constant", predicate.string_constant);
-	key.Field("string_constant_count", predicate.string_constants.size());
-	for (auto &value : predicate.string_constants) {
-		key.Field("string_constant_item", value);
-	}
-	key.Field("substring_length", predicate.substring_length);
-	key.Field("guard_null", predicate.guard_has_null_constant);
-	for (auto value : predicate.guard_source_indices) {
-		key.Field("guard_source", value);
-	}
-	for (auto value : predicate.source_indices) {
-		key.Field("source_item", value);
-	}
-	for (auto value : predicate.source_not_null) {
-		key.Field("source_not_null", value);
-	}
-	key.Field("has_child", predicate.child != nullptr);
-	if (predicate.child) {
-		key.Nested("child", [&]() { AppendSljitPredicateSemanticKey(key, *predicate.child); });
-	}
-	key.Field("child_count", predicate.children.size());
-	for (auto &child : predicate.children) {
-		key.Field("child_present", child != nullptr);
-		if (child) {
-			key.Nested("child_item", [&]() { AppendSljitPredicateSemanticKey(key, *child); });
-		}
-	}
-}
-
 static void AppendSljitExpressionArtifactKey(SljitArtifactKeyWriter &key, const SljitNativeRegionExpressionPlan &expr) {
 	key.Field("kind", static_cast<uint8_t>(expr.kind));
 	key.Field("integer_kind", static_cast<uint8_t>(expr.integer_kind));
@@ -241,9 +181,12 @@ static void AppendSljitExpressionArtifactKey(SljitArtifactKeyWriter &key, const 
 	key.Field("error", expr.error_message);
 	key.Field("references_region_input", expr.references_region_input);
 	key.Field("flat_nullable_fast_path", expr.emit_flat_nullable_fast_path);
-	key.Field("predicate", expr.predicate != nullptr);
-	if (expr.predicate) {
-		key.Nested("predicate_value", [&]() { AppendSljitPredicateSemanticKey(key, *expr.predicate); });
+	// a string formula's tests and tree part are read from expression_tree; the key names how many each has
+	key.Field("string_formulas", expr.string_formulas.size());
+	key.Field("string_formula_tree", expr.string_formula_tree != nullptr);
+	if (expr.string_formula_tree) {
+		key.Nested("string_formula_tree_value",
+		           [&]() { AppendSljitExpressionTreeSemanticKey(key, *expr.string_formula_tree); });
 	}
 	key.Field("expression_tree", expr.expression_tree != nullptr);
 	if (expr.expression_tree) {

@@ -14,6 +14,22 @@
 
 namespace duckdb {
 
+//! What the select of a boolean tree reads that its runtime provides: the string matches' results per dictionary
+//! entry, the sources it reads only through them, and its packed prefix's residual per dictionary entry
+static void BindSljitTreeSelectFacts(const ExecutionExpressionIR &tree, SljitExecutableRegionExpression &expr) {
+	auto select_facts = GetSljitTypedExpressionTreeSelectFacts(tree);
+	expr.select_packed_prefix = select_facts.packed_prefix;
+	expr.select_residual = std::move(select_facts.residual);
+	expr.select_string_matches.clear();
+	for (auto &node : CollectSljitTypedExpressionTreeStringMatches({tree})) {
+		SljitStringMatch match;
+		TryReadSljitStringMatch(node.get(), match);
+		expr.select_string_matches.push_back(std::move(match));
+	}
+	expr.select_match_only_sources = CollectSljitTypedExpressionTreeStringMatchOnlySources(&tree, {});
+	std::sort(expr.select_match_only_sources.begin(), expr.select_match_only_sources.end());
+}
+
 bool SljitCompilePreparedExecutableRegionExpression(SljitExecutableRegionExpression &expr, bool require_boolean,
                                                     string &error) {
 	auto &semantic = expr.plan;
@@ -35,26 +51,6 @@ bool SljitCompilePreparedExecutableRegionExpression(SljitExecutableRegionExpress
 			return false;
 		}
 		expr.select = std::move(compiled);
-		return true;
-	};
-	auto build_predicate = [&](auto build) {
-		SljitNativePredicateFunction function = nullptr;
-		auto code = build(function);
-		auto compiled = SljitCompiledFunction<SljitNativePredicateFunction>::TryCreate(std::move(code), function);
-		if (!compiled.IsExecutable()) {
-			return false;
-		}
-		expr.predicate = std::move(compiled);
-		return true;
-	};
-	auto build_predicate_select = [&](auto build) {
-		SljitNativePredicateFunction function = nullptr;
-		auto code = build(function);
-		auto compiled = SljitCompiledFunction<SljitNativePredicateFunction>::TryCreate(std::move(code), function);
-		if (!compiled.IsExecutable()) {
-			return false;
-		}
-		expr.predicate_select = std::move(compiled);
 		return true;
 	};
 	switch (semantic.kind) {
@@ -106,33 +102,15 @@ bool SljitCompilePreparedExecutableRegionExpression(SljitExecutableRegionExpress
 			return BuildSljitNativeErrorGuardedReference(semantic.guarded_value_size, semantic.guard_compare_op,
 			                                             semantic.guard_constant_on_left, function, error);
 		});
-	case SljitNativeRegionExpressionKind::PREDICATE:
-		if (require_boolean) {
-			if (!build_predicate_select([&](SljitNativePredicateFunction &function) {
-				    return BuildSljitNativePredicate(*semantic.predicate, false, function, error,
-				                                     semantic.expression_tree.get(), &expr.select_packed_prefix);
-			    })) {
-				return false;
-			}
-			if (expr.select_packed_prefix) {
-				// without it the residual still runs row by row
-				SljitNativePredicateFunction function = nullptr;
-				idx_t source_index = DConstants::INVALID_INDEX;
-				string residual_error;
-				auto code = BuildSljitNativePredicateDictionaryResidual(*semantic.expression_tree,
-				                                                        semantic.predicate->source_not_null,
-				                                                        source_index, function, residual_error);
-				auto compiled =
-				    SljitCompiledFunction<SljitNativePredicateFunction>::TryCreate(std::move(code), function);
-				if (compiled.IsExecutable()) {
-					expr.predicate_residual_dictionary = std::move(compiled);
-					expr.predicate_residual_dictionary_source = source_index;
-				}
-			}
+	case SljitNativeRegionExpressionKind::STRING_FORMULA:
+		// the formulas run in C++; a filter's conjuncts the trees evaluate select first
+		if (!require_boolean || !semantic.string_formula_tree) {
 			return true;
 		}
-		return build_predicate([&](SljitNativePredicateFunction &function) {
-			return BuildSljitNativePredicate(*semantic.predicate, true, function, error);
+		BindSljitTreeSelectFacts(*semantic.string_formula_tree, expr);
+		return build_select([&](SljitNativeVectorFunction &function) {
+			return BuildSljitNativeTypedExpressionTreeSelect(*semantic.string_formula_tree, function, error,
+			                                                 semantic.emit_flat_nullable_fast_path);
 		});
 	case SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE:
 		if (require_boolean && semantic.return_type.id() != LogicalTypeId::BOOLEAN) {
@@ -144,18 +122,7 @@ bool SljitCompilePreparedExecutableRegionExpression(SljitExecutableRegionExpress
 			return false;
 		}
 		if (require_boolean) {
-			auto select_facts = GetSljitTypedExpressionTreeSelectFacts(*semantic.expression_tree);
-			expr.select_packed_prefix = select_facts.packed_prefix;
-			expr.select_residual = std::move(select_facts.residual);
-			expr.select_string_matches.clear();
-			for (auto &node : CollectSljitTypedExpressionTreeStringMatches({*semantic.expression_tree})) {
-				SljitStringMatch match;
-				TryReadSljitStringMatch(node.get(), match);
-				expr.select_string_matches.push_back(std::move(match));
-			}
-			expr.select_match_only_sources =
-			    CollectSljitTypedExpressionTreeStringMatchOnlySources(semantic.expression_tree.get(), {});
-			std::sort(expr.select_match_only_sources.begin(), expr.select_match_only_sources.end());
+			BindSljitTreeSelectFacts(*semantic.expression_tree, expr);
 			return build_select([&](SljitNativeVectorFunction &function) {
 				return BuildSljitNativeTypedExpressionTreeSelect(*semantic.expression_tree, function, error,
 				                                                 semantic.emit_flat_nullable_fast_path);
@@ -189,14 +156,7 @@ void SljitPrepareExecutableFilter(const SljitNativeRegionExpressionPlan &plan, S
 bool SljitCompilePreparedExecutableFilter(SljitExecutableRegionOp &filter_op, string &error) {
 	D_ASSERT(filter_op.Kind() == SljitNativeRegionOpKind::FILTER);
 	D_ASSERT(filter_op.Filter());
-	if (!SljitCompilePreparedExecutableRegionExpression(filter_op.Filter()->expression, true, error)) {
-		return false;
-	}
-	if (filter_op.Filter()->expression.plan.predicate) {
-		TryBuildSljitNativeStringLikeBatchPlan(*filter_op.Filter()->expression.plan.predicate,
-		                                       filter_op.Filter()->batch_select);
-	}
-	return true;
+	return SljitCompilePreparedExecutableRegionExpression(filter_op.Filter()->expression, true, error);
 }
 
 bool SljitPrepareAndCompileExecutableFilter(const SljitNativeRegionExpressionPlan &plan,

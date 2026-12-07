@@ -20,14 +20,6 @@ namespace duckdb {
 class Vector;
 
 enum class SljitNativeIntegerBinaryOp : uint8_t { ADD, SUBTRACT, MULTIPLY };
-enum class SljitNativeDoubleSourceKind : uint8_t {
-	FLOAT,
-	DOUBLE,
-	INT64_TO_DOUBLE,
-	DECIMAL64_TO_DOUBLE,
-	INT128_TO_DOUBLE,
-	DECIMAL128_TO_DOUBLE
-};
 enum class SljitNativeIntegerCompareOp : uint8_t {
 	EQUAL,
 	NOT_EQUAL,
@@ -238,74 +230,6 @@ static inline bool SljitHashJoinProbeLayoutUsesDictionaryEmission(SljitHashJoinP
 	       kind == SljitHashJoinProbeLayoutKind::CHAIN_SALT_DICTIONARY;
 }
 
-enum class SljitNativeNullCheckOp : uint8_t { IS_NULL, IS_NOT_NULL };
-enum class SljitNativePredicateKind : uint8_t {
-	CONSTANT,
-	REFERENCE,
-	NOT,
-	CONJUNCTION,
-	CONSTANT_OR_NULL,
-	INTEGER_COMPARE_CONSTANT,
-	INTEGER_COMPARE_REFERENCES,
-	DOUBLE_COMPARE_CONSTANT,
-	DOUBLE_COMPARE_REFERENCES,
-	INT128_COMPARE_CONSTANT,
-	INT128_COMPARE_REFERENCES,
-	INTEGER_IN_LIST,
-	INTEGER_BETWEEN,
-	STRING_EQUAL_CONSTANT,
-	STRING_IN_LIST_CONSTANT,
-	STRING_PREFIX_CONSTANT,
-	STRING_SUFFIX_CONSTANT,
-	STRING_CONTAINS_CONSTANT,
-	STRING_LIKE_CONSTANT,
-	STRING_SUBSTRING_IN_LIST_CONSTANT,
-	NULL_CHECK,
-	STRING_COMPARE_CONSTANT
-};
-
-struct SljitNativePredicate {
-	SljitNativePredicateKind kind = SljitNativePredicateKind::CONSTANT;
-	LogicalType return_type;
-	bool constant_value = false;
-	bool constant_is_null = false;
-	ExecutionExpressionConjunctionOp conjunction_op = ExecutionExpressionConjunctionOp::AND;
-	idx_t source_index = 0;
-	idx_t right_source_index = 0;
-	int64_t constant = 0;
-	uint64_t int128_constant_lower = 0;
-	int64_t int128_constant_upper = 0;
-	bool constant_on_left = false;
-	SljitNativeIntegerKind integer_kind = SljitNativeIntegerKind::INT64;
-	SljitNativeDoubleSourceKind double_source_kind = SljitNativeDoubleSourceKind::DOUBLE;
-	SljitNativeDoubleSourceKind double_right_source_kind = SljitNativeDoubleSourceKind::DOUBLE;
-	double double_constant = 0;
-	//! the scale of a decimal double source, 0 for any other source kind
-	uint32_t double_source_decimal_scale = 0;
-	uint32_t double_right_source_decimal_scale = 0;
-	SljitNativeIntegerCompareOp compare_op = SljitNativeIntegerCompareOp::EQUAL;
-	SljitNativeNullCheckOp null_check_op = SljitNativeNullCheckOp::IS_NULL;
-	vector<int64_t> constants;
-	bool list_has_null = false;
-	bool not_in = false;
-	int64_t lower = 0;
-	int64_t upper = 0;
-	bool lower_inclusive = true;
-	bool upper_inclusive = true;
-	bool not_between = false;
-	string string_constant;
-	vector<string> string_constants;
-	idx_t substring_length = 0;
-	bool guard_has_null_constant = false;
-	vector<idx_t> guard_source_indices;
-	vector<idx_t> source_indices;
-	vector<bool> source_not_null;
-	unique_ptr<SljitNativePredicate> child;
-	vector<unique_ptr<SljitNativePredicate>> children;
-
-	unique_ptr<SljitNativePredicate> Copy() const;
-};
-
 struct SljitPerfectHashDictionaryGroupRuntime {
 	idx_t *contributions = nullptr;
 	sel_t *active_indices = nullptr;
@@ -372,16 +296,6 @@ struct SljitIntegerOverflowChecks {
 	//! the operation subtracts a value from zero to negate it: DuckDB reports its overflow as a failed negation
 	bool negation = false;
 };
-
-//! A decimal source's scale and the power of ten its fast-path conversion divides by. DuckDB converts a decimal to
-//! DOUBLE as `raw / 10^scale` only when the raw value is exactly representable (|raw| <= 2^53) and 10^scale is exact
-//! (scale <= 22); every other value takes its correctly rounded decimal conversion.
-struct SljitNativeDecimalSourceScale {
-	double factor = 1;
-	uint64_t scale = 0;
-};
-
-SljitNativeDecimalSourceScale SljitNativeDecimalSourceScaleFor(uint32_t scale);
 
 struct SljitNativeVectorInput {
 	const_data_ptr_t source_data = nullptr;
@@ -517,27 +431,6 @@ struct SljitNativePreaggregatedPrimitiveUpdateInput {
 	const sel_t *execute_sel = nullptr;
 	const SljitNativePreaggregatedPrimitiveLaneInput *lane_inputs = nullptr;
 	idx_t count = 0;
-};
-
-struct SljitNativePredicateInput {
-	const_data_ptr_t *source_data = nullptr;
-	const sel_t **source_sel = nullptr;
-	const validity_t **source_validity = nullptr;
-	const sel_t *execute_sel = nullptr;
-	data_ptr_t result_data = nullptr;
-	validity_t *result_validity = nullptr;
-	//! the matching rows' logical indices, when the predicate selects instead of materializing a result
-	sel_t *true_sel = nullptr;
-	idx_t selected_count = 0;
-	idx_t count = 0;
-	bool sources_all_valid = false;
-	//! neither the rows (execute_sel) nor any source (source_sel) carries a selection
-	bool rows_flat = false;
-	//! A partial-SIMD predicate whose residual reads one dictionary source: the residual's result for each dictionary
-	//! entry (1 passes; false and NULL do not), indexed through that source's selection; nullptr evaluates the residual
-	//! row by row
-	const uint8_t *residual_dictionary = nullptr;
-	std::exception_ptr error;
 };
 
 //! A chain probe's walk over the probe rows whose chains have build rows left. Each pass emits every listed row's

@@ -38,8 +38,8 @@ static bool TryReadNativeRegionExpressionKind(const ExecutionExpressionIR &root,
 	}
 
 	// A boolean the trees evaluate selects through the typed generated selector, which chooses packed evaluation, a
-	// packed prefix with its residual, or a generated scalar loop from the same plan. The generated predicate below
-	// takes the string tests the trees do not evaluate
+	// packed prefix with its residual, or a generated scalar loop from the same plan. A string formula below takes the
+	// string tests the trees do not evaluate
 	if (require_boolean && TryBuildSljitNativeTypedExpressionTreePlan(root, expr)) {
 		return true;
 	}
@@ -49,10 +49,7 @@ static bool TryReadNativeRegionExpressionKind(const ExecutionExpressionIR &root,
 		return true;
 	}
 
-	if (TryReadNativeRegionPredicateExpression(root, expr)) {
-		if (expr.kind == SljitNativeRegionExpressionKind::PREDICATE) {
-			AttachSljitNativeExpressionTree(root, expr);
-		}
+	if (TryReadNativeRegionStringFormula(root, require_boolean, expr)) {
 		return true;
 	}
 

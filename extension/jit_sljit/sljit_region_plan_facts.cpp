@@ -114,27 +114,6 @@ static bool SljitRegionPlanLocalSourceReferencesColumn(const vector<idx_t> &inpu
 	return local_source_index < input_source_indices.size() && input_source_indices[local_source_index] == column_index;
 }
 
-static bool SljitRegionPlanPredicateReferencesMarker(const SljitNativePredicate &predicate, idx_t marker_index) {
-	if (!SljitRegionPlanBooleanType(predicate.return_type)) {
-		return false;
-	}
-	switch (predicate.kind) {
-	case SljitNativePredicateKind::REFERENCE:
-		return predicate.source_index == marker_index;
-	case SljitNativePredicateKind::NOT:
-		return predicate.child && SljitRegionPlanPredicateReferencesMarker(*predicate.child, marker_index);
-	case SljitNativePredicateKind::CONJUNCTION:
-		for (auto &child : predicate.children) {
-			if (child && SljitRegionPlanPredicateReferencesMarker(*child, marker_index)) {
-				return true;
-			}
-		}
-		return false;
-	default:
-		return false;
-	}
-}
-
 static bool SljitRegionPlanExpressionTreeReferencesMarker(const ExecutionExpressionIR &node,
                                                           const vector<idx_t> &input_source_indices,
                                                           idx_t marker_index) {
@@ -147,7 +126,15 @@ static bool SljitRegionPlanExpressionTreeReferencesMarker(const ExecutionExpress
 	if (node.left && SljitRegionPlanExpressionTreeReferencesMarker(*node.left, input_source_indices, marker_index)) {
 		return true;
 	}
-	return node.right && SljitRegionPlanExpressionTreeReferencesMarker(*node.right, input_source_indices, marker_index);
+	if (node.right && SljitRegionPlanExpressionTreeReferencesMarker(*node.right, input_source_indices, marker_index)) {
+		return true;
+	}
+	for (auto &child : node.children) {
+		if (SljitRegionPlanExpressionTreeReferencesMarker(*child, input_source_indices, marker_index)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 static bool SljitRegionPlanFilterReferencesMarkProbeMarker(const SljitNativeRegionOpPlan &hash_join_op,
@@ -164,8 +151,7 @@ static bool SljitRegionPlanFilterReferencesMarkProbeMarker(const SljitNativeRegi
 	switch (filter.kind) {
 	case SljitNativeRegionExpressionKind::REFERENCE:
 		return filter.source_index == marker_index;
-	case SljitNativeRegionExpressionKind::PREDICATE:
-		return filter.predicate && SljitRegionPlanPredicateReferencesMarker(*filter.predicate, marker_index);
+	case SljitNativeRegionExpressionKind::STRING_FORMULA:
 	case SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE:
 		return filter.expression_tree &&
 		       SljitRegionPlanExpressionTreeReferencesMarker(*filter.expression_tree,
@@ -201,17 +187,18 @@ static bool SljitRegionPlanHasDirectSourceHashBuild(const vector<SljitNativeRegi
 	return true;
 }
 
-static bool SljitPredicateContainsOnlyStringSets(const SljitNativePredicate &predicate) {
-	if (predicate.kind == SljitNativePredicateKind::STRING_EQUAL_CONSTANT ||
-	    (predicate.kind == SljitNativePredicateKind::STRING_IN_LIST_CONSTANT && !predicate.not_in)) {
-		return true;
+//! Whether a filter only tests string columns for equality with constants: = or IN, or an AND of them
+static bool SljitExpressionTreeContainsOnlyStringSets(const ExecutionExpressionIR &node) {
+	SljitStringMatch match;
+	if (TryReadSljitStringMatchShape(node, match)) {
+		return match.kind == SljitStringMatchKind::EQUALS && !match.negated && match.constant_count > 0;
 	}
-	if (predicate.kind != SljitNativePredicateKind::CONJUNCTION ||
-	    predicate.conjunction_op != ExecutionExpressionConjunctionOp::AND || predicate.children.empty()) {
+	if (node.kind != ExecutionExpressionIRKind::CONJUNCTION ||
+	    node.conjunction_op != ExecutionExpressionConjunctionOp::AND || node.children.empty()) {
 		return false;
 	}
-	for (auto &child : predicate.children) {
-		if (!child || !SljitPredicateContainsOnlyStringSets(*child)) {
+	for (auto &child : node.children) {
+		if (!SljitExpressionTreeContainsOnlyStringSets(*child)) {
 			return false;
 		}
 	}
@@ -227,8 +214,9 @@ static bool SljitRegionPlanHasWeakStringSetSourceHashBuild(const vector<SljitNat
 		auto &op = ops[op_idx];
 		if (op.Kind() == SljitNativeRegionOpKind::FILTER) {
 			has_filter = true;
-			if (op.Filter().kind != SljitNativeRegionExpressionKind::PREDICATE || !op.Filter().predicate ||
-			    !SljitPredicateContainsOnlyStringSets(*op.Filter().predicate)) {
+			if (op.Filter().kind != SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE ||
+			    !op.Filter().expression_tree ||
+			    !SljitExpressionTreeContainsOnlyStringSets(*op.Filter().expression_tree)) {
 				return false;
 			}
 		} else if (op.Kind() == SljitNativeRegionOpKind::PROJECTION &&
