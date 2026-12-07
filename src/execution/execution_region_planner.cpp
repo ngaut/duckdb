@@ -485,7 +485,8 @@ static void AccumulateExecutionRegionOpenRequest(ExecutionRegionPlan &plan, cons
 		        ? ExecutionRegionSourceExecutionKind::SOURCE_CONTRACT
 		        : ExecutionRegionSourceExecutionKind::NONE;
 		plan_contract.scan_filter_mode =
-		    native_fused_source_owner && (!source.filters.empty() || table_scan_contract.dynamic_filters)
+		    native_fused_source_owner && (!source.filters.empty() || table_scan_contract.dynamic_filters ||
+		                                  table_scan_contract.pruning_filters)
 		        ? lowering_plan.ScanFilterMode()
 		        : ExecutionRegionScanFilterMode::NONE;
 		plan_contract.source_contract_input_types =

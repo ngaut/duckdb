@@ -229,6 +229,30 @@ sljit_s32 NativeDoubleCompareAgainstNumberJumpType(SljitNativeIntegerCompareOp o
 	}
 }
 
+void EmitSljitDuckDBDoubleCompareJumps(struct sljit_compiler *compiler, SljitNativeIntegerCompareOp op,
+                                       bool single_precision, bool right_is_number, vector<sljit_jump *> &true_jumps,
+                                       vector<sljit_jump *> &false_jumps) {
+	const sljit_s32 precision = single_precision ? SLJIT_32 : 0;
+	if (right_is_number) {
+		true_jumps.push_back(sljit_emit_fcmp(compiler, NativeDoubleCompareAgainstNumberJumpType(op) | precision,
+		                                     SLJIT_FR0, 0, SLJIT_FR1, 0));
+		false_jumps.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
+		return;
+	}
+	auto ordered = sljit_emit_fcmp(compiler, SLJIT_ORDERED | precision, SLJIT_FR0, 0, SLJIT_FR1, 0);
+	sljit_emit_fop1(compiler, SLJIT_CMP_F64 | precision | SLJIT_SET_UNORDERED, SLJIT_FR0, 0, SLJIT_FR0, 0);
+	sljit_emit_op_flags(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_UNORDERED);
+	sljit_emit_fop1(compiler, SLJIT_CMP_F64 | precision | SLJIT_SET_UNORDERED, SLJIT_FR1, 0, SLJIT_FR1, 0);
+	sljit_emit_op_flags(compiler, SLJIT_MOV, SLJIT_R3, 0, SLJIT_UNORDERED);
+	true_jumps.push_back(sljit_emit_cmp(compiler, NativeIntegerCompareJumpType(SljitNativeIntegerKind::INT64, op),
+	                                    SLJIT_R2, 0, SLJIT_R3, 0));
+	false_jumps.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
+	sljit_set_label(ordered, sljit_emit_label(compiler));
+	true_jumps.push_back(
+	    sljit_emit_fcmp(compiler, NativeDoubleOrderedCompareJumpType(op) | precision, SLJIT_FR0, 0, SLJIT_FR1, 0));
+	false_jumps.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
+}
+
 sljit_s32 SljitCompareConditionSetFlags(sljit_s32 condition) {
 	// each ordering condition shares its flag set with its negation, which sljit numbers next to it
 	return condition <= SLJIT_NOT_EQUAL ? SLJIT_SET_Z : SLJIT_SET(condition & ~1);

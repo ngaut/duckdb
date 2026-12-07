@@ -70,11 +70,12 @@ bool SljitTypedExpressionTreeIsDateShift(const ExecutionExpressionIR &node) {
 	}
 }
 
-//! Values a comparison orders as signed integers of one register kind
+//! Values a comparison orders: signed integers of one register kind, or DOUBLEs in DuckDB's order (a NaN above every
+//! other value and equal to every other NaN)
 static bool SljitTypedExpressionTreeComparable(const ExecutionExpressionIR &left, const ExecutionExpressionIR &right) {
 	const auto value_class = SljitTypedExpressionTreeValueClass(left);
 	return (value_class == SljitTypedValueClass::INTEGER || value_class == SljitTypedValueClass::DECIMAL ||
-	        value_class == SljitTypedValueClass::ORDERED) &&
+	        value_class == SljitTypedValueClass::ORDERED || value_class == SljitTypedValueClass::DOUBLE) &&
 	       SljitTypedExpressionTreeSameValue(left, right);
 }
 

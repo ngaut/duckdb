@@ -114,6 +114,9 @@ struct ExecutionRegionTableScanContract {
 	vector<idx_t> read_columns;
 	bool filter_pushdown = false;
 	bool dynamic_filters = false;
+	//! The scan prunes row groups by filters it never evaluates per row (a filter of several columns, which the
+	//! statistics of the row group's columns bound): a source that drops the scan's filters loses the pruning
+	bool pruning_filters = false;
 	bool finalized_dynamic_filter_cardinality_estimate = false;
 	//! The scan columns the finalized runtime join filters read
 	vector<idx_t> dynamic_filter_columns;

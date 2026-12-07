@@ -1,0 +1,108 @@
+# name: test/sql/jit/test_jit_double_comparisons.test
+# description: Comparisons of computed DOUBLE values in the generated expression loops order as DuckDB does: a NaN above every other value and equal to every other NaN, -0.0 equal to 0.0, NULL operands NULL; in projections, filters, aggregate FILTERs and CASE conditions
+# group: [jit]
+
+require jit_sljit
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+CREATE TABLE t AS
+SELECT i AS id,
+       CASE i % 11
+           WHEN 0 THEN 'nan'::DOUBLE
+           WHEN 1 THEN 'inf'::DOUBLE
+           WHEN 2 THEN '-inf'::DOUBLE
+           WHEN 3 THEN -0.0::DOUBLE
+           WHEN 4 THEN 0.0::DOUBLE
+           ELSE (i * 0.37)::DOUBLE - 400
+       END AS a,
+       CASE i % 7
+           WHEN 0 THEN 'nan'::DOUBLE
+           WHEN 1 THEN 0.0::DOUBLE
+           WHEN 2 THEN -0.0::DOUBLE
+           ELSE ((i * 13) % 101 - 50)::DOUBLE / 4
+       END AS b,
+       CASE WHEN i % 5 = 0 THEN NULL ELSE (i % 300)::DOUBLE END AS nb,
+       (i % 97)::INTEGER AS k
+FROM range(50021) r(i)
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r_{policy} AS
+SELECT id, a * 2 > b AS gt, a + 1 = b AS eq, a / b <= 0.5 AS le, a * b <> b * a AS ne, a - b >= nb AS ge,
+       a * 1 < b * 1 AS lt, a * 1 = 'nan'::DOUBLE AS eq_nan, b - 0.0 < 'nan'::DOUBLE AS lt_nan,
+       CASE WHEN a * 2 > b THEN k ELSE -k END AS case_value
+FROM t
+
+statement ok
+CREATE OR REPLACE TEMP TABLE s_{policy} AS
+SELECT count(*) AS c, sum(k) FILTER (WHERE a * 2 > b) AS s1, count(*) FILTER (WHERE a / b < 1.0) AS s2,
+       sum(k) FILTER (WHERE a + nb >= b * 2) AS s3, count(*) FILTER (WHERE a * 1 = b * 1) AS s4
+FROM t WHERE a * 3 < b + 100 OR k > 50
+
+statement ok
+CREATE OR REPLACE TEMP TABLE w_{policy} AS
+SELECT k, count(*) AS c FROM t WHERE a / 4 > b - 1 GROUP BY k
+
+endloop
+
+foreach result r s w
+
+query I
+SELECT count(*) FROM ((SELECT * FROM {result}_off EXCEPT ALL SELECT * FROM {result}_auto)
+                      UNION ALL (SELECT * FROM {result}_auto EXCEPT ALL SELECT * FROM {result}_off))
+----
+0
+
+endloop
+
+endloop
+
+# NaN equals NaN and ranks above every number
+query IIII
+SELECT count(*) FILTER (WHERE eq_nan), count(*) FILTER (WHERE lt_nan), count(*) FILTER (WHERE ne),
+       count(*) FILTER (WHERE eq)
+FROM r_auto
+----
+4548	42875	0	701
+
+# the comparisons run in the generated loops
+statement ok
+SET threads=1
+
+statement ok
+SET jit_policy='auto'
+
+statement ok
+SET jit_trace_runtime=true
+
+statement ok
+SET jit_event_log_size=1000
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+CREATE OR REPLACE TEMP TABLE traced AS SELECT count(*) AS c FROM t WHERE a * 2 > b
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events() WHERE status = 'executed' AND jit_runtime_path_counts LIKE '%filtered_primitive_update=%'
+----
+true

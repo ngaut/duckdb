@@ -1076,12 +1076,11 @@ TEST_CASE("JIT lowers casted numeric double comparison predicates as generated c
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(result->RowCount() == 1);
 	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int32_t>() == 1);
-	RequireNativeSljitIr(manager, "native:boolean-predicate", [](const ExecutionRegionEvent &event) {
-		REQUIRE(StringUtil::Contains(event.ir, "compare_less_than"));
-		REQUIRE(StringUtil::Contains(event.ir, "logical=DECIMAL(15,2),physical=INT64"));
-		REQUIRE(StringUtil::Contains(event.ir, "logical=DOUBLE,physical=DOUBLE"));
-		REQUIRE_FALSE(StringUtil::Contains(event.reason, "sljit-expression-lowering-unsupported"));
-	});
+	// a DECIMAL64 of at most 15 digits converts in the typed tree, which compares the DOUBLEs
+	RequireNativeSljitIr(manager, "tree=binary8:BOOLEAN(cast:DOUBLE(ref#0:DECIMAL(15,2)),ref#1:DOUBLE)",
+	                     [](const ExecutionRegionEvent &event) {
+		                     REQUIRE_FALSE(StringUtil::Contains(event.reason, "sljit-expression-lowering-unsupported"));
+	                     });
 
 	ClearJitTrace(manager, true);
 	result = con.Query("SELECT id FROM jit_casted_double_predicate "

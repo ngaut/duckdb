@@ -35,33 +35,6 @@ static sljit_s32 NativeIntegerUpperBoundFailureJump(SljitNativeIntegerKind kind,
 	return result;
 }
 
-//! Branches on `FR0 op FR1` in DuckDB's order, which ranks a NaN above every other value and equal to every other NaN.
-//! When the right operand is known not to be NaN one comparison decides; otherwise an unordered pair compares the
-//! operands' ranks (1 for a NaN, 0 for any other value). Clobbers R2 and R3
-static void EmitSljitDoubleCompareBranches(struct sljit_compiler *compiler, SljitNativeIntegerCompareOp op,
-                                           bool single_precision, bool right_is_number,
-                                           SljitPredicateBranches &result) {
-	const sljit_s32 precision = single_precision ? SLJIT_32 : 0;
-	if (right_is_number) {
-		result.true_jumps.push_back(sljit_emit_fcmp(compiler, NativeDoubleCompareAgainstNumberJumpType(op) | precision,
-		                                            SLJIT_FR0, 0, SLJIT_FR1, 0));
-		result.false_jumps.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
-		return;
-	}
-	auto ordered = sljit_emit_fcmp(compiler, SLJIT_ORDERED | precision, SLJIT_FR0, 0, SLJIT_FR1, 0);
-	sljit_emit_fop1(compiler, SLJIT_CMP_F64 | precision | SLJIT_SET_UNORDERED, SLJIT_FR0, 0, SLJIT_FR0, 0);
-	sljit_emit_op_flags(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_UNORDERED);
-	sljit_emit_fop1(compiler, SLJIT_CMP_F64 | precision | SLJIT_SET_UNORDERED, SLJIT_FR1, 0, SLJIT_FR1, 0);
-	sljit_emit_op_flags(compiler, SLJIT_MOV, SLJIT_R3, 0, SLJIT_UNORDERED);
-	result.true_jumps.push_back(sljit_emit_cmp(
-	    compiler, NativeIntegerCompareJumpType(SljitNativeIntegerKind::INT64, op), SLJIT_R2, 0, SLJIT_R3, 0));
-	result.false_jumps.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
-	sljit_set_label(ordered, sljit_emit_label(compiler));
-	result.true_jumps.push_back(
-	    sljit_emit_fcmp(compiler, NativeDoubleOrderedCompareJumpType(op) | precision, SLJIT_FR0, 0, SLJIT_FR1, 0));
-	result.false_jumps.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
-}
-
 bool TryEmitSljitNumericPredicateBranches(struct sljit_compiler *compiler, const SljitNativePredicate &predicate,
                                           const vector<bool> &source_not_null, const SljitPredicateRowShape &row,
                                           SljitPredicateBranches &result) {
@@ -111,8 +84,9 @@ bool TryEmitSljitNumericPredicateBranches(struct sljit_compiler *compiler, const
 		} else {
 			sljit_emit_fset64(compiler, SLJIT_FR1, predicate.double_constant);
 		}
-		EmitSljitDoubleCompareBranches(compiler, compare_op, single_precision, !Value::IsNan(predicate.double_constant),
-		                               result);
+		EmitSljitDuckDBDoubleCompareJumps(compiler, compare_op, single_precision,
+		                                  !Value::IsNan(predicate.double_constant), result.true_jumps,
+		                                  result.false_jumps);
 		return true;
 	}
 	case SljitNativePredicateKind::DOUBLE_COMPARE_REFERENCES: {
@@ -143,7 +117,8 @@ bool TryEmitSljitNumericPredicateBranches(struct sljit_compiler *compiler, const
 			EmitLoadPredicateDoubleOperand(compiler, predicate.double_right_source_kind, predicate.right_source_index,
 			                               SLJIT_S4, predicate.double_right_source_decimal_scale, SLJIT_FR1);
 		}
-		EmitSljitDoubleCompareBranches(compiler, predicate.compare_op, single_precision, false, result);
+		EmitSljitDuckDBDoubleCompareJumps(compiler, predicate.compare_op, single_precision, false, result.true_jumps,
+		                                  result.false_jumps);
 		return true;
 	}
 	case SljitNativePredicateKind::INT128_COMPARE_CONSTANT: {

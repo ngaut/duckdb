@@ -301,6 +301,11 @@ static SljitRegionNodePlan PlanSljitSourceContractNode(const ExecutionRegionNode
 			reason += ";source_contract_dynamic_filters=true";
 			return SljitStorageFilteredSourceNode(std::move(reason), node, context, render_diagnostics);
 		}
+		if (table_scan_contract.pruning_filters && table_scan_contract.filter_pushdown) {
+			// the scan keeps its filters: they skip row groups and filter no row
+			return SljitNativeSourceNode(SljitSourceContractName(node) + ";source_contract_pruning_filters=true", node,
+			                             render_diagnostics, SljitDuckDBScanFilteredSourceContractPlan());
+		}
 		return SljitNativeSourceNode(SljitSourceContractName(node), node, render_diagnostics);
 	}
 	vector<SljitNativeRegionOpPlan> generated_filter_ops;

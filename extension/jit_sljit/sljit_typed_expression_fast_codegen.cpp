@@ -127,9 +127,37 @@ static void EmitSljitTypedExpressionTreeFastImmediateOp(struct sljit_compiler *c
 	}
 }
 
-//! A comparison, modulo or division reads a constant right operand as an immediate, so it never takes a register
+//! A comparison of two DOUBLEs, which the float registers decide
+static bool SljitTypedExpressionTreeFastIsDoubleCompare(const ExecutionExpressionIR &node) {
+	return node.kind == ExecutionExpressionIRKind::BINARY && node.left &&
+	       SljitTypedExpressionTreeComparisonSupported(node.binary_op) &&
+	       SljitTypedExpressionTreeIs(*node.left, SljitTypedValueClass::DOUBLE);
+}
+
+//! Jumps taken where the comparison of the DOUBLEs whose bits left_reg and right_reg hold is `when`, in DuckDB's order;
+//! the other outcome falls through. Clobbers R2, R3, FR0 and FR1
+static vector<sljit_jump *> EmitSljitTypedExpressionTreeFastDoubleCompareJumps(struct sljit_compiler *compiler,
+                                                                               const ExecutionExpressionIR &node,
+                                                                               sljit_s32 left_reg, sljit_s32 right_reg,
+                                                                               bool when) {
+	sljit_emit_fcopy(compiler, SLJIT_COPY_TO_F64, SLJIT_FR0, left_reg);
+	sljit_emit_fcopy(compiler, SLJIT_COPY_TO_F64, SLJIT_FR1, right_reg);
+	const bool right_is_number = node.right->kind == ExecutionExpressionIRKind::CONSTANT &&
+	                             !node.right->constant.IsNull() &&
+	                             !Value::IsNan(node.right->constant.GetValueUnsafe<double>());
+	vector<sljit_jump *> true_jumps;
+	vector<sljit_jump *> false_jumps;
+	EmitSljitDuckDBDoubleCompareJumps(compiler, SljitTypedExpressionTreeCompareOp(node.binary_op), false,
+	                                  right_is_number, true_jumps, false_jumps);
+	SetSljitJumpLabels(when ? false_jumps : true_jumps, sljit_emit_label(compiler));
+	return when ? true_jumps : false_jumps;
+}
+
+//! An integer comparison, modulo or division reads a constant right operand as an immediate, so it never takes a
+//! register; a DOUBLE comparison's constant moves into a float register through one
 static bool SljitTypedExpressionTreeFastRightIsImmediate(const ExecutionExpressionIR &node) {
 	return node.right->kind == ExecutionExpressionIRKind::CONSTANT &&
+	       !SljitTypedExpressionTreeFastIsDoubleCompare(node) &&
 	       (SljitTypedExpressionTreeComparisonSupported(node.binary_op) ||
 	        node.binary_op == ExecutionExpressionBinaryOp::MODULO ||
 	        node.binary_op == ExecutionExpressionBinaryOp::INTEGER_DIVIDE);
@@ -192,6 +220,15 @@ static void EmitSljitTypedExpressionTreeFastBinaryOpReg(struct sljit_compiler *c
                                                         sljit_s32 right_reg, sljit_s32 target_reg,
                                                         vector<SljitArithmeticOverflowSite> &overflows,
                                                         const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists) {
+	if (SljitTypedExpressionTreeFastIsDoubleCompare(node)) {
+		auto holds = EmitSljitTypedExpressionTreeFastDoubleCompareJumps(compiler, node, left_reg, right_reg, true);
+		sljit_emit_op1(compiler, SLJIT_MOV, target_reg, 0, SLJIT_IMM, 0);
+		auto done = sljit_emit_jump(compiler, SLJIT_JUMP);
+		SetSljitJumpLabels(holds, sljit_emit_label(compiler));
+		sljit_emit_op1(compiler, SLJIT_MOV, target_reg, 0, SLJIT_IMM, 1);
+		sljit_set_label(done, sljit_emit_label(compiler));
+		return;
+	}
 	if (SljitTypedExpressionTreeComparisonSupported(node.binary_op)) {
 		// the flags of the subtraction set the result: a comparison takes no branch
 		auto condition = EmitSljitTypedExpressionTreeFastCompareFlags(compiler, node, left_reg, right_reg);
@@ -480,6 +517,7 @@ static bool SljitTypedExpressionTreeFastCaseSelects(const ExecutionExpressionIR 
 	return condition.kind == ExecutionExpressionIRKind::BINARY && condition.left && condition.right &&
 	       SljitTypedExpressionTreeComparisonSupported(condition.binary_op) &&
 	       !SljitTypedExpressionTreeFastIsStringCompare(condition) &&
+	       !SljitTypedExpressionTreeFastIsDoubleCompare(condition) &&
 	       !TryReadSljitTypedExpressionTreeFloatCompareConstant(condition, float_compare) &&
 	       SljitTypedExpressionTreeFastIsLeaf(*node.children[1]) && SljitTypedExpressionTreeFastIsLeaf(*node.else_node);
 }
@@ -740,6 +778,10 @@ EmitSljitTypedExpressionTreeFastLeafJumps(struct sljit_compiler *compiler, const
 	    !SljitTypedExpressionTreeFastIsStringCompare(node)) {
 		auto operands = EmitSljitTypedExpressionTreeFastBinaryOperands(compiler, node, spill_index, overflows,
 		                                                               index_mode, data_hoists);
+		if (SljitTypedExpressionTreeFastIsDoubleCompare(node)) {
+			return EmitSljitTypedExpressionTreeFastDoubleCompareJumps(compiler, node, operands.left, operands.right,
+			                                                          when);
+		}
 		const auto condition =
 		    EmitSljitTypedExpressionTreeFastCompareFlags(compiler, node, operands.left, operands.right);
 		// integer conditions pair with their inverse in the lowest bit
@@ -1062,6 +1104,11 @@ EmitSljitTypedExpressionTreeNullableBoolOutcomes(struct sljit_compiler *compiler
 		if (SljitTypedExpressionTreeComparisonSupported(node.binary_op)) {
 			auto operands = EmitSljitTypedExpressionTreeNullableBinaryOperands(compiler, node, spill_index, overflows,
 			                                                                   row, result.null_jumps);
+			if (SljitTypedExpressionTreeFastIsDoubleCompare(node)) {
+				outcome_jumps(!fallthrough) = EmitSljitTypedExpressionTreeFastDoubleCompareJumps(
+				    compiler, node, operands.left, operands.right, !fallthrough);
+				return result;
+			}
 			const auto condition =
 			    EmitSljitTypedExpressionTreeFastCompareFlags(compiler, node, operands.left, operands.right);
 			outcome_jumps(!fallthrough).push_back(sljit_emit_jump(compiler, fallthrough ? condition ^ 1 : condition));

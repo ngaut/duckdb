@@ -56,6 +56,13 @@ sljit_s32 NativeDoubleOrderedCompareJumpType(SljitNativeIntegerCompareOp op);
 //! (and equal to every other NaN), so a NaN on the left decides the comparison as it would a value above the right.
 //! The jump type of the comparison's negation is this one with its lowest bit flipped.
 sljit_s32 NativeDoubleCompareAgainstNumberJumpType(SljitNativeIntegerCompareOp op);
+//! Jumps on `FR0 op FR1` in DuckDB's order, which ranks a NaN above every other value and equal to every other NaN:
+//! into true_jumps where it holds, false_jumps where it does not. When the right operand is known not to be NaN one
+//! comparison decides; otherwise an unordered pair compares the operands' ranks (1 for a NaN, 0 for any other value).
+//! Clobbers R2 and R3
+void EmitSljitDuckDBDoubleCompareJumps(struct sljit_compiler *compiler, SljitNativeIntegerCompareOp op,
+                                       bool single_precision, bool right_is_number, vector<sljit_jump *> &true_jumps,
+                                       vector<sljit_jump *> &false_jumps);
 //! The flags a flag-setting subtraction must set for a comparison condition (without SLJIT_32) to be read from them
 sljit_s32 SljitCompareConditionSetFlags(sljit_s32 condition);
 

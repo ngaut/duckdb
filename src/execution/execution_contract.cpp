@@ -1899,6 +1899,7 @@ static ExecutionRegionTableScanContract BuildExecutionContractTableScanContract(
 	result.read_columns = result.source_contract_output_projection_map;
 	result.filter_pushdown = scan.function.filter_pushdown;
 	result.dynamic_filters = scan.dynamic_filters && scan.dynamic_filters->HasFilters();
+	result.pruning_filters = scan.table_filters && scan.table_filters->HasMultiColumnFilters();
 	result.compressed_storage = ExecutionContractTableStorageCompresses(scan);
 	if (GetExecutionSourceContractCapability(scan).uses_storage_scan) {
 		result.row_group_size = scan.bind_data->Cast<TableScanBindData>().table.GetStorage().GetRowGroupSize();
@@ -1925,6 +1926,7 @@ static string BuildExecutionContractTableScanSourceBoundaryReason(const Executio
 	          BuildExecutionContractIdxList(contract.source_contract_output_projection_map);
 	result += ";filter_pushdown=" + ExecutionContractBool(contract.filter_pushdown);
 	result += ";dynamic_filters=" + ExecutionContractBool(contract.dynamic_filters);
+	result += ";pruning_filters=" + ExecutionContractBool(contract.pruning_filters);
 	return result;
 }
 
