@@ -1,0 +1,89 @@
+# name: test/sql/jit/test_jit_grouped_predicate_compaction.test
+# description: A perfect-hash grouped kernel compacts the rows its predicate keeps and walks them where the outcome varies, else branches
+# group: [jit]
+
+# A batch whose sample's outcome changes in at least one row in four appends the kept rows' positions to a stack
+# selection without a branch, four rows an iteration, then updates the groups walking that selection. Rejected rows
+# must never reach the group lookup: their keys may lie outside the range the predicate narrows the group key to. Every
+# selectivity, clustered or random, with group keys local to the kernel (16 groups or fewer) or in the table, and
+# batches whose rows are not a multiple of four, must give DuckDB's results.
+
+require jit_sljit
+
+load {TEST_DIR}/jit_grouped_predicate_compaction.db
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+CREATE TABLE t AS
+SELECT i::BIGINT AS id,
+       (hash(i) % 100)::INTEGER AS d,
+       (hash(i * 3) % 1000)::BIGINT AS b,
+       CASE WHEN i % 13 = 0 THEN NULL ELSE (hash(i * 11) % 500)::BIGINT END AS bn,
+       CASE hash(i * 5) % 5 WHEN 0 THEN 'MAIL' WHEN 1 THEN 'SHIP' WHEN 2 THEN 'AIR' WHEN 3 THEN 'RAIL' ELSE 'TRUCK' END AS s
+FROM range(300003) tbl(i)
+
+statement ok
+CHECKPOINT
+
+statement ok
+CREATE TABLE tiny AS SELECT * FROM t WHERE id < 7
+
+statement ok
+CREATE MACRO q(tbl) AS TABLE
+SELECT 1 AS q, (d % 10)::BIGINT AS g, sum(b)::HUGEINT AS a, count(*)::HUGEINT AS c FROM query_table(tbl) WHERE b < 20 GROUP BY ALL
+UNION ALL
+SELECT 2, d % 10, sum(b), count(*) FROM query_table(tbl) WHERE b < 500 GROUP BY ALL
+UNION ALL
+SELECT 3, d % 10, sum(b), count(*) FROM query_table(tbl) WHERE b < 990 GROUP BY ALL
+UNION ALL
+SELECT 4, d, sum(b), count(*) FROM query_table(tbl) WHERE b < 500 GROUP BY ALL
+UNION ALL
+SELECT 5, d, sum(b), count(*) FROM query_table(tbl) WHERE d > 10 AND b < 300 GROUP BY ALL
+UNION ALL
+SELECT 6, d, sum(b), count(*) FROM query_table(tbl) WHERE d BETWEEN 40 AND 45 GROUP BY ALL
+UNION ALL
+SELECT 7, d, sum(b), count(*) FROM query_table(tbl) WHERE id < 150000 GROUP BY ALL
+UNION ALL
+SELECT 8, d, sum(bn), count(bn) FROM query_table(tbl) WHERE b < 500 AND id % 3 = 1 GROUP BY ALL
+UNION ALL
+SELECT 9, d, sum(b + id), count(*) FROM query_table(tbl) WHERE b + d < 600 GROUP BY ALL
+UNION ALL
+SELECT 10, d, sum(b) FILTER (WHERE id % 2 = 0), count(*) FROM query_table(tbl) WHERE b < 300 AND d > 10 GROUP BY ALL
+UNION ALL
+SELECT 11, hash(s) % 1000, sum(b), count(*) FROM query_table(tbl) WHERE b < 500 GROUP BY s
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+foreach tbl t tiny
+
+statement ok
+SET jit_policy='off'
+
+statement ok
+CREATE OR REPLACE TABLE expected AS FROM q('{tbl}')
+
+statement ok
+SET jit_policy='auto'
+
+statement ok
+CREATE OR REPLACE TABLE actual AS FROM q('{tbl}')
+
+query I
+SELECT count(*) FROM ((FROM expected EXCEPT ALL FROM actual) UNION ALL (FROM actual EXCEPT ALL FROM expected))
+----
+0
+
+endloop
+
+endloop

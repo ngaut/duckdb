@@ -45,39 +45,11 @@ static bool SljitPerfectHashFastRowsGuardPayloads(const vector<SljitNativeRegion
 	return any_payload_skips;
 }
 
-//! SljitPerfectHashFusedUpdatePlan::row_guard_offset
-static bool SljitPerfectHashFastRowsGuardPredicate(const ExecutionExpressionIR *predicate,
-                                                   const vector<SljitNativeRegionExpressionPlan> &payloads,
-                                                   const SljitPerfectHashFusedUpdatePlan &plan) {
-	auto &codegen_plan = plan.codegen_plan;
-	if (!predicate || predicate->kind == ExecutionExpressionIRKind::CONSTANT ||
-	    !SljitTypedExpressionTreeFastPathSupported(*predicate) || !codegen_plan.fast_path_supported ||
-	    plan.guard_offset >= 0 || codegen_plan.shared_binary.Enabled()) {
-		return false;
-	}
-	if (plan.dense_reduction_plan.Ready() || plan.valid_row_group_marking != SljitPerfectHashGroupMarking::DEFERRED) {
-		return false;
-	}
-	for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
-		auto kind = codegen_plan.payload_descriptors[payload_idx].primitive_kind;
-		if (kind == AggregatePrimitiveUpdateKind::COUNT_STAR) {
-			continue;
-		}
-		if ((kind != AggregatePrimitiveUpdateKind::COUNT && kind != AggregatePrimitiveUpdateKind::SUM_INT64) ||
-		    !codegen_plan.payloads[payload_idx].fast_path.fast_path_supported) {
-			return false;
-		}
-		auto &payload = payloads[payload_idx];
-		if (payload.kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE &&
-		    (!payload.expression_tree || !SljitExpressionIRCannotThrow(*payload.expression_tree))) {
-			return false;
-		}
-		if (payload.kind != SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE &&
-		    payload.kind != SljitNativeRegionExpressionKind::REFERENCE) {
-			return false;
-		}
-	}
-	return true;
+//! SljitPerfectHashFusedUpdatePlan::predicate_sample_offset: the rows compute the predicate's outcome as a value
+static bool SljitPerfectHashCompactsRows(const ExecutionExpressionIR *predicate,
+                                         const SljitPerfectHashFusedUpdatePlan &plan) {
+	return predicate && predicate->kind != ExecutionExpressionIRKind::CONSTANT &&
+	       SljitTypedExpressionTreeFastPathSupported(*predicate) && plan.codegen_plan.fast_path_supported;
 }
 
 static bool
@@ -151,6 +123,13 @@ static void PlanSljitPerfectHashLoopRegisters(const vector<SljitNativeRegionExpr
                                               SljitPerfectHashFusedUpdatePlan &plan) {
 	SljitKernelFrame frame(plan.scratch_register_count & 0xff, plan.saved_register_count);
 	auto &table = plan.table_registers;
+	if (plan.predicate_sample_offset >= 0) {
+		plan.compact_cursor = frame.AllocateRegister();
+		if (!plan.compact_cursor) {
+			plan.predicate_sample_offset = -1;
+			plan.compact_selection_offset = -1;
+		}
+	}
 	// a dense reduction keeps its states on the stack: its loops never read the table
 	if (!plan.dense_reduction_plan.Ready()) {
 		table.state_base = frame.AllocateRegister();
@@ -278,9 +257,11 @@ bool TryBuildSljitPerfectHashFusedUpdatePlan(
 		result.valid_row_group_marking = result.group_witness.deferred ? SljitPerfectHashGroupMarking::DEFERRED
 		                                                               : SljitPerfectHashGroupMarking::FIRST_TOUCH;
 	}
-	if (SljitPerfectHashFastRowsGuardPredicate(predicate, payloads, result)) {
-		result.row_guard_offset = result.local_size;
-		result.local_size += NumericCast<sljit_sw>(4 * sizeof(sljit_sw));
+	if (SljitPerfectHashCompactsRows(predicate, result)) {
+		result.predicate_sample_offset = result.local_size;
+		result.compact_selection_offset = AlignValue<sljit_sw, 16>(result.local_size + 4 * sizeof(sljit_sw));
+		result.local_size =
+		    result.compact_selection_offset + NumericCast<sljit_sw>(STANDARD_VECTOR_SIZE * sizeof(sel_t));
 	}
 	result.dedicated_state_register = registers.has_dedicated_state && !result.dense_reduction_plan.Ready();
 	result.dedicated_reduction_state_register = registers.has_dedicated_state && result.dense_reduction_plan.Ready();

@@ -39,8 +39,10 @@ struct SljitPerfectHashFusedUpdateEmitContext {
 	SljitPerfectHashGroupMarking valid_row_group_marking;
 	//! Stack slot of a guarded sum's mask, or -1 when the fast rows branch on the payloads that may skip them
 	sljit_sw guard_offset;
-	//! SljitPerfectHashFusedUpdatePlan::row_guard_offset
-	sljit_sw row_guard_offset;
+	//! SljitPerfectHashFusedUpdatePlan::predicate_sample_offset, compact_selection_offset and compact_cursor
+	sljit_sw predicate_sample_offset;
+	sljit_sw compact_selection_offset;
+	sljit_s32 compact_cursor;
 	//! SljitPerfectHashFusedUpdatePlan::table_registers, loaded when the kernel enters
 	const SljitPerfectHashTableRegisters &table_registers;
 	//! SljitPerfectHashFusedUpdatePlan::group_key_registers: their data pointers loaded when the kernel enters
@@ -79,9 +81,6 @@ struct SljitPerfectHashPayloadUpdateOptions {
 	bool null_rows = false;
 	//! The group lookup marks the states set on the group's first touch: the updates leave the flags alone
 	bool states_marked_on_first_touch = false;
-	//! The row runs whatever the predicate decides: every update is masked by the outcome's mask
-	//! (SljitPerfectHashFusedUpdatePlan::row_guard_offset)
-	bool row_guarded = false;
 	const vector<SljitTypedExpressionTreeLoopHoist> *payload_data_hoists = nullptr;
 };
 
@@ -114,12 +113,15 @@ struct SljitPerfectHashFusedUpdatePlan {
 	//! an error: the fast rows update them without a branch (a COUNT adds c, a sum adds v masked by -c, kept in this
 	//! stack slot, and ORs c into its set flag). -1 otherwise
 	sljit_sw guard_offset = -1;
-	//! The flat fast rows update by the predicate's outcome where a batch's sample chooses it
-	//! (SLJIT_PREDICATE_SAMPLE_ROWS): every payload is COUNT(*), or a COUNT or 64-bit sum that never skips a row of a
-	//! value that cannot throw, and a group's presence comes from its DEFERRED witness, which a rejected row leaves
-	//! zero. Four stack words: the outcome's mask -p, then the sample's kept rows, count and first row. -1: the rows
-	//! branch on the predicate
-	sljit_sw row_guard_offset = -1;
+	//! A loop whose rows the predicate decides without NULLs samples a batch's first SLJIT_PREDICATE_SAMPLE_ROWS rows:
+	//! where the outcome changes from one row to the next in under one row in four (runs, an outcome nearly always the
+	//! same) the rows branch on it, which predicts; else the rows it keeps are appended to the stack selection at
+	//! compact_selection_offset without a branch on it, and the row updates then walk that selection, compact_cursor
+	//! holding the walk's position. Four stack words at predicate_sample_offset: the sample's changes, the batch's
+	//! count and first row, then the previous outcome and later the selection's end. -1 (and 0) when the loops branch
+	sljit_sw predicate_sample_offset = -1;
+	sljit_sw compact_selection_offset = -1;
+	sljit_s32 compact_cursor = 0;
 	//! Flat batches whose payload sources hold NULLs run a fast loop: every payload and the predicate are null-strict
 	//! (a payload skips its update on a NULL source, the predicate decides NULL as FALSE) and every group is a column
 	bool null_checked_loop = false;
