@@ -130,38 +130,33 @@ idx_t SljitTypedExpressionTreeSimdMaskRegisterCount(const SljitTypedExpressionTr
 // Appends `index_reg` to the true-selection vector (shared with the scalar path).
 void EmitStoreSljitTypedExpressionTreeTrueSelection(struct sljit_compiler *compiler, sljit_s32 index_reg);
 
-// Emits the packed-lane COUNT(*)-filter loop: counts rows matching `root` with
-// packed SIMD and adds the total into the running count at `count_offset`.
-// Assumes the flat all-valid context (S1 = 0 on entry, S2 = count, S5 =
-// source_data_array). Advances S1 to the last full lane group; the caller's
-// scalar fast loop handles the < lanes tail. `mask_offset` is a 16-byte,
-// 16-aligned scratch slot in the local frame.
-void EmitSljitTypedExpressionTreeSimdCountLoop(struct sljit_compiler *compiler, const ExecutionExpressionIR &root,
-                                               const SljitTypedExpressionTreeSimdPlan &plan, sljit_sw count_offset,
-                                               sljit_sw mask_offset, const vector<idx_t> *validity_refs = nullptr,
-                                               const vector<SljitTypedExpressionTreeLoopHoist> *hoists = nullptr);
-
 // Plan for a pure integer value expression (references, constants, add/sub/mul) at a
 // required element width; used to gate SUM payloads (which must be values, not masks).
 SljitTypedExpressionTreeSimdPlan TryPlanSljitTypedExpressionTreeSimdValue(const ExecutionExpressionIR &root,
                                                                           sljit_s32 want_scale);
 
-// Emits the packed-lane SUM(payload) filter loop: for a 4-lane int32 predicate and a
-// 32-bit column payload, accumulates the masked payload (widened to int64) and the
-// match count, then folds the sum into sum_offset and the count into every slot of
-// count_offsets (the sum's own count and any COUNT(*) beside it) and sets the aggregate
-// "seen a value" flag at saw_value_offset. Assumes the flat all-valid context
-// (S1 = 0 on entry, S2 = count, S5 = source_data_array). Advances S1 to the last full
-// lane group; the caller's scalar fast loop handles the < lanes tail. scratch_offset
-// is a 16-byte, 16-aligned scratch slot in the local frame.
-//! payload_scale: the payload's lane width, the predicate's or 64 bits under a 32-bit predicate (ARM64)
-void EmitSljitTypedExpressionTreeSimdSumLoop(struct sljit_compiler *compiler, const ExecutionExpressionIR &predicate,
-                                             const ExecutionExpressionIR &payload,
-                                             const SljitTypedExpressionTreeSimdPlan &plan, sljit_s32 payload_scale,
-                                             sljit_sw sum_offset, const vector<sljit_sw> &count_offsets,
-                                             sljit_sw saw_value_offset, sljit_sw scratch_offset,
-                                             const vector<idx_t> *validity_refs = nullptr,
-                                             const vector<SljitTypedExpressionTreeLoopHoist> *hoists = nullptr);
+//! A SUM the packed aggregate loop adds: its payload at its value width (the mask's, or 64 bits under a 32-bit mask
+//! on ARM64), and the frame slots of its running sum and its seen-a-value flag
+struct SljitSimdPackedSum {
+	const ExecutionExpressionIR *payload = nullptr;
+	sljit_s32 scale = 0;
+	sljit_sw sum_offset = 0;
+	sljit_sw saw_value_offset = 0;
+};
+
+//! The packed-lane loop of an ungrouped kernel's filter and its integer sums: per full lane group, the predicate's mask
+//! counts the matches and masks each sum's payload, which adds into the sum's 64-bit lanes. The span's matches add to
+//! every slot of count_offsets (COUNT(*)), and a span that matched sets every sum's flag. Assumes the flat all-valid
+//! context (S1 = 0 on entry, S2 = count, S5 = source_data_array), or with validity_refs the lanes' validity ANDed into
+//! the mask. Advances S1 to the last full lane group; the caller's scalar loop takes the tail. scratch_offset is a
+//! 16-byte, 16-aligned frame slot
+void EmitSljitTypedExpressionTreeSimdAggregateLoop(struct sljit_compiler *compiler,
+                                                   const ExecutionExpressionIR &predicate,
+                                                   const SljitTypedExpressionTreeSimdPlan &plan,
+                                                   const vector<SljitSimdPackedSum> &sums,
+                                                   const vector<sljit_sw> &count_offsets, sljit_sw scratch_offset,
+                                                   const vector<idx_t> *validity_refs = nullptr,
+                                                   const vector<SljitTypedExpressionTreeLoopHoist> *hoists = nullptr);
 
 //! Per 4-bit lane mask: the passing lanes' offsets packed first, and how many pass
 struct SljitSimdCompactTables {

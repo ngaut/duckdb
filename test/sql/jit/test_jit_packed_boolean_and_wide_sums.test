@@ -6,7 +6,7 @@
 # comparison, a BOOLEAN column, mixed widths) splits the mask into two 64-bit halves; under a 64-bit mask it adds lanes
 # as they are. Aggregates that all carry one FILTER guard run it as the kernel's predicate (a COUNT(*), or another
 # guard, keeps the guards in the payloads). Every form must give DuckDB's results, with NULLs, OR, batches whose rows
-# are not a multiple of the lanes, and a predicate beside the guard.
+# are not a multiple of the lanes, a predicate beside the guard, and several sums (up to three pack, a fourth does not).
 
 require jit_sljit
 
@@ -77,6 +77,14 @@ UNION ALL
 SELECT 18, count(*), 0 FROM query_table(tbl) WHERE flag
 UNION ALL
 SELECT 19, count(*), 0 FROM query_table(tbl) WHERE flagn AND d < 30
+UNION ALL
+SELECT 20, sum(b) + sum(id), count(*) FROM query_table(tbl) WHERE d < 50
+UNION ALL
+SELECT 21, sum(b) * 1000 + sum(d), sum(id) FROM query_table(tbl) WHERE flag
+UNION ALL
+SELECT 22, sum(id) + sum(b), sum(big) FROM query_table(tbl) WHERE b < 500
+UNION ALL
+SELECT 23, sum(id) + sum(b) + sum(d), sum(big) FROM query_table(tbl) WHERE b < 500 AND flagn
 
 foreach threads 1 4
 
