@@ -1549,8 +1549,10 @@ void EmitSljitTypedExpressionTreeSimdSelectLoop(struct sljit_compiler *compiler,
 		FreeSimdValue(ctx, mask);
 	};
 
-	// S1 is the flat row base (already 0 after the loop-init helper). The sample counts the lanes the predicate keeps
-	// in S3, with the count in S4 and the sample's end in S2 until it is done
+	// S1 is the flat row base (already 0 after the loop-init helper). The branching loop below mispredicts where a lane
+	// group's class (no lane kept, some, all) changes from the group before, however many lanes it keeps: the sample
+	// counts those changes, (changes << 2) | the last group's class in S3, with the count in S4 and the sample's end in
+	// S2 until it is done
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S3, 0, SLJIT_IMM, 0);
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S4, 0, SLJIT_S2, 0);
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_IMM, SLJIT_PREDICATE_SAMPLE_ROWS);
@@ -1559,20 +1561,33 @@ void EmitSljitTypedExpressionTreeSimdSelectLoop(struct sljit_compiler *compiler,
 	sljit_set_label(whole_batch, sljit_emit_label(compiler));
 	auto sample_loop = EmitSljitSimdLaneLoopEntry(compiler, plan.lanes);
 	emit_mask_bits();
-	for (sljit_s32 lane = 0; lane < plan.lanes; lane++) {
-		EmitSljitAddLaneBit(compiler, lane);
-	}
+	// the class: (some lane kept) + (every lane kept)
+	sljit_emit_op2u(compiler, SLJIT_SUB | SLJIT_SET_Z, SLJIT_R3, 0, SLJIT_IMM, 0);
+	sljit_emit_op_flags(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_NOT_ZERO);
+	sljit_emit_op2u(compiler, SLJIT_SUB | SLJIT_SET_Z, SLJIT_R3, 0, SLJIT_IMM,
+	                NumericCast<sljit_sw>((sljit_uw(1) << plan.lanes) - 1));
+	sljit_emit_op_flags(compiler, SLJIT_MOV, SLJIT_R1, 0, SLJIT_ZERO);
+	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_R1, 0);
+	sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R1, 0, SLJIT_S3, 0, SLJIT_IMM, 3);
+	sljit_emit_op2u(compiler, SLJIT_SUB | SLJIT_SET_Z, SLJIT_R0, 0, SLJIT_R1, 0);
+	sljit_emit_op_flags(compiler, SLJIT_MOV, SLJIT_R1, 0, SLJIT_NOT_ZERO);
+	sljit_emit_op2(compiler, SLJIT_LSHR, SLJIT_S3, 0, SLJIT_S3, 0, SLJIT_IMM, 2);
+	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_S3, 0, SLJIT_S3, 0, SLJIT_R1, 0);
+	sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_S3, 0, SLJIT_S3, 0, SLJIT_IMM, 2);
+	sljit_emit_op2(compiler, SLJIT_OR, SLJIT_S3, 0, SLJIT_S3, 0, SLJIT_R0, 0);
 	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_S1, 0, SLJIT_S1, 0, SLJIT_IMM, plan.lanes);
 	EmitSljitSimdLaneLoopLatch(compiler, sample_loop, plan.lanes);
+	// fewer than one group in four changing class branches: changes * 4 * lanes < sampled rows
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_S1, 0);
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R3, 0, SLJIT_S3, 0);
+	sljit_emit_op2(compiler, SLJIT_LSHR, SLJIT_R3, 0, SLJIT_S3, 0, SLJIT_IMM, 2);
+	sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R3, 0, SLJIT_R3, 0, SLJIT_IMM, plan.lanes == 4 ? 4 : 3);
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_IMM, 0);
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S2, 0, SLJIT_S4, 0);
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S3, 0, SLJIT_MEM1(SLJIT_S0),
 	               offsetof(SljitNativeVectorInput, selected_count));
 	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_S4, 0, SLJIT_MEM1(SLJIT_S0),
 	               offsetof(SljitNativeVectorInput, true_sel));
-	auto classified = EmitSljitPredicateSampleBranchJumps(compiler, SLJIT_R3, 0, SLJIT_R0);
+	vector<sljit_jump *> classified {sljit_emit_cmp(compiler, SLJIT_LESS, SLJIT_R3, 0, SLJIT_R0, 0)};
 
 	// A mask that varies: every group compacts its lanes without a branch (EmitSljitCompactLanes)
 	auto compact_loop = EmitSljitSimdLaneLoopEntry(compiler, plan.lanes);
