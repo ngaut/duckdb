@@ -258,8 +258,7 @@ private:
 	                         SljitRegionExecutionScratch &scratch,
 	                         const SljitFullPipelinePrimitiveStep &terminal_step) {
 		if (!state.grouped_aggregate_native_pipeline) {
-			state.grouped_aggregate_update.BeginNativePipelineDelegation(runtime, ops, scratch,
-			                                                             terminal_step.grouped_aggregate_update);
+			state.grouped_aggregate_update.HandOverHeldRows(runtime, ops, terminal_step.grouped_aggregate_update);
 			state.grouped_aggregate_native_pipeline = true;
 		}
 	}

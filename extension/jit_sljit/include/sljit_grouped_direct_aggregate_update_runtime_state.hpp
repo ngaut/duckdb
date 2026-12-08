@@ -167,15 +167,14 @@ public:
 		           : primitive.aggregate_idx;
 	}
 
-	//! Groups the sample batch left pending, or claimed as unique appends, must reach the table before the native sink
-	//! looks groups up in it.
-	void BeginNativePipelineDelegation(ExecutionRegionRuntime &runtime, vector<SljitExecutableRegionOp> &ops,
-	                                   SljitRegionExecutionScratch &scratch,
-	                                   const SljitGroupedAggregateUpdatePrimitive &primitive) {
+	//! Groups the update holds, or claimed as unique appends, reach the table before a writer that looks groups up in
+	//! it: DuckDB's sink, or the bound update of a materialized batch the pending groups could not take
+	void HandOverHeldRows(ExecutionRegionRuntime &runtime, vector<SljitExecutableRegionOp> &ops,
+	                      const SljitGroupedAggregateUpdatePrimitive &primitive) {
 		string failure;
-		if (!grouped_update.BeginNativeDelegation(runtime, primitive.aggregate_idx, ops[primitive.aggregate_idx],
-		                                          grouped_update_sources, failure)) {
-			throw InternalException("SLJIT grouped update failed handing its rows to DuckDB's sink: %s",
+		if (!grouped_update.HandOver(runtime, primitive.aggregate_idx, ops[primitive.aggregate_idx],
+		                             grouped_update_sources, failure)) {
+			throw InternalException("SLJIT grouped update failed handing its rows to a group lookup: %s",
 			                        failure.c_str());
 		}
 	}
@@ -204,8 +203,7 @@ private:
 		                                                      input.count)) {
 			sink_result = SinkResultType::NEED_MORE_INPUT;
 		} else {
-			TransitionMaterializedDirectPendingToFallback(runtime, scratch, primitive.aggregate_idx, aggregate_op,
-			                                              bound_direct_update);
+			HandOverHeldRows(runtime, ops, primitive);
 			sink_result = SljitExecuteBoundGroupedPrimitiveAggregateUpdate(
 			    runtime, scratch, bound_direct_update, input_chunk, input.selection, input.count, true);
 		}
@@ -280,26 +278,6 @@ private:
 			return true;
 		}
 		return false;
-	}
-
-	void TransitionMaterializedDirectPendingToFallback(ExecutionRegionRuntime &runtime,
-	                                                   SljitRegionExecutionScratch &scratch, idx_t op_idx,
-	                                                   SljitExecutableRegionOp &op,
-	                                                   SljitBoundGroupedPrimitiveAggregateUpdate &bound) {
-		auto &pending = grouped_update.Pending(scratch);
-		if (!pending.HasPending() && !pending.proven_unique_append_active) {
-			return;
-		}
-		if (!bound.grouped_state) {
-			throw InternalException("SLJIT materialized direct pending grouped update lost its grouped state");
-		}
-		if (pending.HasPending() && !SljitFlushPendingPreaggregatedPrimitiveGroups(runtime, scratch, op_idx, op,
-		                                                                           pending, *bound.grouped_state)) {
-			throw InternalException("SLJIT materialized direct pending grouped update flush failed");
-		}
-		if (pending.proven_unique_append_active) {
-			SljitInvalidateProvenUniqueAppendContract(runtime, op, pending, *bound.grouped_state);
-		}
 	}
 
 	bool ExecuteFilteredPrimitivePayloadUpdate(ExecutionRegionRuntime &runtime, ExecutionRegionResult &result,

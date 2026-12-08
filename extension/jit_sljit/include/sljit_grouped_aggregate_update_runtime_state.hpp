@@ -63,10 +63,9 @@ struct SljitGroupedAggregateUpdateRuntimeState {
 		return direct_payload_update.MayDelegateToNativePipeline(primitive);
 	}
 
-	void BeginNativePipelineDelegation(ExecutionRegionRuntime &runtime, vector<SljitExecutableRegionOp> &ops,
-	                                   SljitRegionExecutionScratch &scratch,
-	                                   const SljitGroupedAggregateUpdatePrimitive &primitive) {
-		direct_payload_update.BeginNativePipelineDelegation(runtime, ops, scratch, primitive);
+	void HandOverHeldRows(ExecutionRegionRuntime &runtime, vector<SljitExecutableRegionOp> &ops,
+	                      const SljitGroupedAggregateUpdatePrimitive &primitive) {
+		direct_payload_update.HandOverHeldRows(runtime, ops, primitive);
 	}
 
 private:

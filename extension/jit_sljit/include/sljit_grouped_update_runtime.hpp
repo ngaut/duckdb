@@ -91,10 +91,10 @@ public:
 		return true;
 	}
 
-	//! DuckDB's sink takes the aggregate's next rows and looks their groups up: every held row reaches the table first,
-	//! and groups appended without a lookup make the table rehash them at the end
-	bool BeginNativeDelegation(ExecutionRegionRuntime &runtime, idx_t op_idx, SljitExecutableRegionOp &op,
-	                           const SljitGroupedUpdateSources &sources, string &failure) {
+	//! A writer that looks groups up takes the aggregate's next rows: every held row reaches the table first, and
+	//! groups appended without a lookup make the table rehash them at the end
+	bool HandOver(ExecutionRegionRuntime &runtime, idx_t op_idx, SljitExecutableRegionOp &op,
+	              const SljitGroupedUpdateSources &sources, string &failure) {
 		if (!Flush(runtime, op_idx, op, sources, failure)) {
 			return false;
 		}
