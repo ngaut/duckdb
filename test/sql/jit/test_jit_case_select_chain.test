@@ -1,0 +1,72 @@
+# name: test/sql/jit/test_jit_case_select_chain.test
+# description: A CASE of several WHENs between leaf results selects without jumps, the first WHEN that holds winning
+# group: [jit]
+
+# The chain evaluates the WHENs from the last to the first, each choosing its result over the one chosen so far (the
+# ELSE to begin with), so where several hold the first wins. Conditions compare leaves or are BOOLEAN columns; the
+# last WHEN's comparison may compute its operands, others that compute keep their jumps. Every form must give
+# DuckDB's results, over random conditions, NULLs, behind filters and grouped.
+
+require jit_sljit
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+CREATE TABLE t AS
+SELECT i::BIGINT AS id, (hash(i) % 50)::INTEGER AS q, (hash(i * 3) % 100000)::BIGINT AS p,
+       (hash(i * 5) % 9)::BIGINT AS tax, (hash(i * 7) % 2 = 0) AS flag, (hash(i * 11) % 1000)::DECIMAL(15, 2) AS dp,
+       CASE WHEN i % 13 = 0 THEN NULL ELSE (hash(i * 17) % 50)::INTEGER END AS qn, (hash(i * 19) % 10)::INTEGER AS g
+FROM range(300007) tbl(i)
+
+statement ok
+CREATE MACRO m() AS TABLE
+SELECT 1 AS k, NULL::INTEGER AS g, sum(CASE WHEN q > 25 THEN p WHEN q > 10 THEN tax ELSE 0 END) AS s FROM t
+UNION ALL
+SELECT 2, NULL, sum(CASE WHEN q > 10 THEN p WHEN q > 25 THEN tax WHEN q > 40 THEN 7 ELSE id END) FROM t
+UNION ALL
+SELECT 3, NULL, sum(CASE WHEN flag THEN p WHEN q < 5 THEN tax ELSE 3 END) FROM t
+UNION ALL
+SELECT 4, NULL, sum(CASE WHEN q > 25 THEN p WHEN q + tax > 20 THEN tax ELSE 1 END) FROM t
+UNION ALL
+SELECT 5, NULL, sum(CASE WHEN q + tax > 30 THEN p WHEN q > 25 THEN tax ELSE 1 END) FROM t
+UNION ALL
+SELECT 6, NULL, sum(CASE WHEN q > 40 THEN dp WHEN q > 20 THEN 1.5 ELSE dp END)::BIGINT FROM t
+UNION ALL
+SELECT 7, NULL, sum(CASE WHEN qn > 25 THEN p WHEN qn > 10 THEN tax ELSE 0 END) FROM t
+UNION ALL
+SELECT 8, NULL, sum(CASE WHEN q > 25 THEN p WHEN q > 10 THEN tax ELSE 0 END) FROM t WHERE p < 30000
+UNION ALL
+SELECT 9, g, sum(CASE WHEN q > 25 THEN p WHEN q > 10 THEN tax ELSE 0 END) FROM t GROUP BY g
+UNION ALL
+SELECT 10, NULL, count(CASE WHEN q = 1 THEN 1 WHEN q = 2 THEN 2 WHEN q = 3 THEN 3 END) FROM t
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+statement ok
+SET jit_policy='off'
+
+statement ok
+CREATE OR REPLACE TABLE expected AS FROM m()
+
+statement ok
+SET jit_policy='auto'
+
+statement ok
+CREATE OR REPLACE TABLE actual AS FROM m()
+
+query I
+SELECT count(*) FROM ((FROM expected EXCEPT ALL FROM actual) UNION ALL (FROM actual EXCEPT ALL FROM expected))
+----
+0
+
+endloop
