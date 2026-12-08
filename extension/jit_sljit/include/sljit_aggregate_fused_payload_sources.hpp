@@ -35,30 +35,22 @@ SljitFusedAggregatePayloadsUseTypedExpressionTrees(const vector<SljitExecutableR
 	return has_typed_payload;
 }
 
-static bool
-SljitFusedGroupedAggregatePayloadsUseReferenceAdapter(const vector<SljitExecutableRegionExpression> &payloads,
-                                                      const vector<SljitAggregatePayloadDescriptor> &descriptors) {
-	if (payloads.size() != descriptors.size()) {
-		return false;
-	}
-	bool has_payload_reference = false;
-	for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
-		if (!descriptors[payload_idx].has_payload) {
-			continue;
-		}
-		if (payloads[payload_idx].plan.kind != SljitNativeRegionExpressionKind::REFERENCE) {
-			return false;
-		}
-		has_payload_reference = true;
-	}
-	return has_payload_reference;
-}
-
+//! Whether the direct update's runtime input adapters feed every payload that reads an input: each is a reference or
+//! a typed tree (a COUNT(*) reads none)
 static bool
 SljitFusedGroupedAggregatePayloadsUseRuntimeInputAdapter(const vector<SljitExecutableRegionExpression> &payloads,
                                                          const vector<SljitAggregatePayloadDescriptor> &descriptors) {
-	return SljitFusedAggregatePayloadsUseTypedExpressionTrees(payloads, descriptors) ||
-	       SljitFusedGroupedAggregatePayloadsUseReferenceAdapter(payloads, descriptors);
+	if (payloads.size() != descriptors.size()) {
+		return false;
+	}
+	for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
+		const auto kind = payloads[payload_idx].plan.kind;
+		if (descriptors[payload_idx].has_payload && kind != SljitNativeRegionExpressionKind::REFERENCE &&
+		    kind != SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE) {
+			return false;
+		}
+	}
+	return true;
 }
 
 } // namespace duckdb

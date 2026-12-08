@@ -272,7 +272,8 @@ static bool SljitProjectionPreservesDistinctness(const SljitNativeRegionExpressi
 
 //! Follows a column back through filters, projections that keep one input column's values distinct and a join
 //! probe's probe-side output
-static bool SljitTraceColumnToOpInput(const SljitExecutableRegionOp &op, idx_t &column) {
+static bool SljitTraceColumnToOpInput(const SljitExecutableRegionOp &op, idx_t &column, bool &build_column) {
+	build_column = false;
 	switch (op.Kind()) {
 	case SljitNativeRegionOpKind::FILTER:
 		return true;
@@ -302,6 +303,7 @@ static bool SljitTraceColumnToOpInput(const SljitExecutableRegionOp &op, idx_t &
 			return false;
 		}
 		column = probe.keys[0].key_input_index;
+		build_column = true;
 		return true;
 	}
 	default:
@@ -309,21 +311,27 @@ static bool SljitTraceColumnToOpInput(const SljitExecutableRegionOp &op, idx_t &
 	}
 }
 
-//! The fetched source chunk's column the hash aggregate's single group key derives from
+//! The fetched source chunk's column the hash aggregate's single group key derives from, and the hash join probe op
+//! nearest the aggregate whose build column it is, if any
 static idx_t SljitTraceGroupKeySourceColumn(const vector<SljitExecutableRegionOp> &ops,
-                                            const vector<SljitExecutableRegionOp> &source_ops) {
+                                            const vector<SljitExecutableRegionOp> &source_ops, idx_t &build_join_idx) {
+	build_join_idx = DConstants::INVALID_INDEX;
 	auto &groups = ops.back().AggregateUpdate().plan.sink_info.groups;
 	if (groups.size() != 1) {
 		return DConstants::INVALID_INDEX;
 	}
 	auto column = groups[0].input_index;
+	bool build_column;
 	for (idx_t op_idx = ops.size() - 1; op_idx > 0; op_idx--) {
-		if (!SljitTraceColumnToOpInput(ops[op_idx - 1], column)) {
+		if (!SljitTraceColumnToOpInput(ops[op_idx - 1], column, build_column)) {
 			return DConstants::INVALID_INDEX;
+		}
+		if (build_column && build_join_idx == DConstants::INVALID_INDEX) {
+			build_join_idx = op_idx - 1;
 		}
 	}
 	for (idx_t op_idx = source_ops.size(); op_idx > 0; op_idx--) {
-		if (!SljitTraceColumnToOpInput(source_ops[op_idx - 1], column)) {
+		if (!SljitTraceColumnToOpInput(source_ops[op_idx - 1], column, build_column)) {
 			return DConstants::INVALID_INDEX;
 		}
 	}
@@ -351,7 +359,8 @@ static bool BuildSljitNativeContinuation(const SljitNativeRegionPlan &region, Sl
 		SljitUpdateExecutableCurrentRanges(op, current_min_values, current_max_values);
 	}
 	auto &sink_info = executable.ops.back().AggregateUpdate().plan.sink_info;
-	continuation->group_key_source_column = SljitTraceGroupKeySourceColumn(executable.ops, continuation->source_ops);
+	continuation->group_key_source_column = SljitTraceGroupKeySourceColumn(executable.ops, continuation->source_ops,
+	                                                                       continuation->group_key_build_join_idx);
 	continuation->measured = SljitAggregateSinkAdmitsNativeChunks(sink_info) ||
 	                         (delegates_sink && SljitAggregateSinkTakesUnsortedChunks(sink_info));
 	executable.native_continuation = std::move(continuation);

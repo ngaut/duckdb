@@ -764,6 +764,9 @@ struct SljitExecutableNativeContinuation {
 	//! The fetched chunk's column the hash aggregate's single group key derives from, sampled for group runs; invalid
 	//! when the key does not derive from one source column
 	idx_t group_key_source_column = DConstants::INVALID_INDEX;
+	//! The hash join probe op whose build column the group key is, when it is one: a perfect hash join keeps one
+	//! dictionary over its build rows, whose groups resolve once per row
+	idx_t group_key_build_join_idx = DConstants::INVALID_INDEX;
 	//! The region's chunks and DuckDB's may alternate into the sink: which is faster is measured, not decided
 	bool measured = false;
 };

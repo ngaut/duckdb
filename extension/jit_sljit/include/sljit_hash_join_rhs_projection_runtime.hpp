@@ -130,6 +130,19 @@ static bool SljitTryMaterializeBoundHashJoinRHSProjectionToBatch(
 			target.Dictionary(ExecutionHashJoinPerfectRHSDictionary(binding, rhs_idx), build_selection, count);
 			return true;
 		}
+		// a value computed from a build column, once per build row: a dictionary over the probe's build rows, as the
+		// build column itself is
+		if (current_size == 0 && target.GetType() == expression.plan.return_type) {
+			D_ASSERT(source.adapter);
+			DataChunk input;
+			input.InitializeEmpty(vector<LogicalType> {type});
+			input.data[0].Dictionary(ExecutionHashJoinPerfectRHSDictionary(binding, rhs_idx), build_selection, count);
+			input.SetChildCardinality(count);
+			if (SljitTryExecuteProjectionExpressionOverDictionary(expression, input, target, nullptr, count,
+			                                                      *source.adapter, &runtime)) {
+				return true;
+			}
+		}
 	}
 	Vector value(type);
 	if (binding.layout_kind == ExecutionHashJoinProbeLayoutKind::PERFECT_HASH_TABLE) {

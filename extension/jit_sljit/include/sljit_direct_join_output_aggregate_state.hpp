@@ -134,10 +134,15 @@ struct SljitPendingInputVectorAggregateBatch {
 		}
 		input.Reset();
 		source_key0_int64_to_int32_unchecked = false;
+		key_dictionary.reset();
 	}
 
 	DataChunk input;
 	bool initialized = false;
+	//! A group key that arrives as a dictionary keeps it: the batch gathers its rows' entries in key_selection, and the
+	//! key column becomes the dictionary over them when the batch flushes
+	buffer_ptr<DictionaryEntry> key_dictionary;
+	SelectionVector key_selection {STANDARD_VECTOR_SIZE};
 	bool source_key0_int64_to_int32_unchecked = false;
 	optional_ptr<SljitRegionExecutionScratch> scratch;
 };

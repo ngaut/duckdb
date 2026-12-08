@@ -142,6 +142,8 @@ public:
 	//! Whether a single group column of count rows resolves its groups once per dictionary entry: a storage
 	//! dictionary small enough to cache across vectors, or without an id smaller than half the rows
 	static bool ResolvesDictionaryGroupsPerEntry(const Vector &groups, idx_t count);
+	//! Whether the groups of a dictionary with an id and this many entries are cached per entry across vectors
+	static bool CachesDictionaryGroupsPerEntry(idx_t dictionary_size);
 	optional_idx TryResolveDictionaryGroups(DataChunk &groups, Vector &addresses_out, idx_t address_offset,
 	                                        GroupRowAddresses mode);
 	optional_idx TryResolveConstantGroups(DataChunk &groups, Vector &addresses_out, idx_t address_offset);

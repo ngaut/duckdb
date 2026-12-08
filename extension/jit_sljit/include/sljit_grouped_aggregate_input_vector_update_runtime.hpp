@@ -63,6 +63,19 @@ static bool TryExecuteDirectInputVectorGroupedTargetPayloadUpdate(
 	return true;
 }
 
+//! Whether the batch's single group key is a dictionary vector that resolves its groups once per dictionary entry
+static bool SljitInputVectorGroupKeyResolvesPerEntry(DataChunk &input,
+                                                     const vector<ExecutionRowPointerGroupKeySource> &group_sources) {
+	if (group_sources.size() != 1 || !group_sources[0].ready || group_sources[0].HasOutputTransform() ||
+	    group_sources[0].source_kind != ExecutionRowPointerGroupKeySourceKind::INPUT_VECTOR ||
+	    group_sources[0].input_vector_index >= input.ColumnCount()) {
+		return false;
+	}
+	auto &key = input.data[group_sources[0].input_vector_index];
+	return GroupedAggregateHashTable::ResolvesDictionaryGroupsPerEntry(key, input.size()) &&
+	       !DictionaryVector::DictionaryId(key).empty();
+}
+
 //! A single group key that arrives as a storage dictionary resolves its groups once per dictionary entry: the key
 //! is materialized for the dictionary's entries once per dictionary, DuckDB finds or creates the row of each entry the
 //! rows use, and the generated update reaches every row's states through the dictionary's selection
@@ -74,19 +87,13 @@ static bool SljitTryExecuteDictionaryGroupedAggregateUpdate(
     const vector<SljitGroupedReductionLaneBinding> &reduction_lanes,
     ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitAggregatePayloadAdapterScratch &payload_scratch,
     optional_ptr<SljitPendingPreaggregatedPrimitiveGroupBatch> pending_preaggregated_groups) {
-	if (group_sources.size() != 1 || !op.AggregateUpdate().fused_payload_update.Function()) {
+	if (!op.AggregateUpdate().fused_payload_update.Function() ||
+	    !SljitInputVectorGroupKeyResolvesPerEntry(payload_input, group_sources)) {
 		return false;
 	}
 	auto &source = group_sources[0];
-	if (!source.ready || source.HasOutputTransform() ||
-	    source.source_kind != ExecutionRowPointerGroupKeySourceKind::INPUT_VECTOR ||
-	    source.input_vector_index >= payload_input.ColumnCount()) {
-		return false;
-	}
 	auto &key = payload_input.data[source.input_vector_index];
-	if (!GroupedAggregateHashTable::ResolvesDictionaryGroupsPerEntry(key, payload_input.size()) ||
-	    DictionaryVector::DictionaryId(key).empty() ||
-	    !SljitCanExecuteDirectGroupedStateAddressPayloadUpdate(scratch, op_idx, op, payload_input, reduction_lanes,
+	if (!SljitCanExecuteDirectGroupedStateAddressPayloadUpdate(scratch, op_idx, op, payload_input, reduction_lanes,
 	                                                           nullptr, payload_input.size())) {
 		return false;
 	}

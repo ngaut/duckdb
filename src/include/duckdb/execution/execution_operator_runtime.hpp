@@ -42,6 +42,8 @@ struct ExecutionOperatorReadiness {
 	ExecutionOperatorReadinessStatus status = ExecutionOperatorReadinessStatus::INVALID;
 	ExecutionRegionOperatorContractKind kind = ExecutionRegionOperatorContractKind::NONE;
 	string blocker;
+	//! A ready probe of a perfect hash join table: the rows its build columns' dictionaries hold (0 for any other)
+	idx_t perfect_hash_build_rows = 0;
 
 	bool Ready() const {
 		return status == ExecutionOperatorReadinessStatus::READY;

@@ -3365,7 +3365,11 @@ PhysicalHashJoin::GetExecutionOperatorReadiness(ClientContext &context,
 	if (!layout_blocker.empty()) {
 		return invalid(std::move(layout_blocker));
 	}
-	return ready();
+	auto result = ready();
+	if (resolution.kind == ExecutionHashJoinProbeLayoutKind::PERFECT_HASH_TABLE) {
+		result.perfect_hash_build_rows = resolution.perfect_layout.build_capacity;
+	}
+	return result;
 }
 
 ExecutionOperatorBindResult PhysicalHashJoin::BindExecutionOperator(ExecutionContext &context, DataChunk &input,

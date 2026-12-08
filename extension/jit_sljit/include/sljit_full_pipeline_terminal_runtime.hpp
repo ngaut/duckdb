@@ -166,12 +166,31 @@ public:
 				return PendingHandover(runtime, ops, scratch, terminal_step);
 			}
 		}
+		if (GroupKeyResolvesPerBuildRow(runtime, ops, aggregate_update, continuation)) {
+			return SljitNativeHandover::GENERATED;
+		}
 		// a join's output preaggregates runs of a single key, which the probe's source column carries
 		const auto column = continuation.group_key_source_column;
 		return aggregate_update.plan.sink_info.groups.size() == 1 && column < source_chunk.ColumnCount() &&
 		               !SljitVectorHasProfitableRuns(source_chunk.data[column], source_chunk.size())
 		           ? SljitNativeHandover::NATIVE
 		           : SljitNativeHandover::GENERATED;
+	}
+
+	//! A group key that is a perfect hash join's build column arrives as a dictionary over the join's build rows: a
+	//! generated update resolves its groups once per build row, as DuckDB's does, when the rows are few enough to cache
+	static bool GroupKeyResolvesPerBuildRow(ExecutionRegionRuntime &runtime, vector<SljitExecutableRegionOp> &ops,
+	                                        const SljitExecutableAggregateUpdate &aggregate_update,
+	                                        const SljitExecutableNativeContinuation &continuation) {
+		if (continuation.group_key_build_join_idx == DConstants::INVALID_INDEX ||
+		    !aggregate_update.fused_payload_update.Function()) {
+			return false;
+		}
+		auto &join_op = ops[continuation.group_key_build_join_idx];
+		const auto readiness = runtime.ExecutionOperators().GetOperatorReadiness(
+		    join_op.operator_index, join_op.HashJoinProbe().plan.operator_info);
+		return readiness.Ready() && readiness.perfect_hash_build_rows != 0 &&
+		       GroupedAggregateHashTable::CachesDictionaryGroupsPerEntry(readiness.perfect_hash_build_rows);
 	}
 
 	//! A grouped update whose batches found no group runs hands the pipeline to DuckDB's operators at the next source

@@ -107,24 +107,20 @@ static void SljitFlushPendingRowPointerAggregateBatch(ExecutionRegionRuntime &ru
 	SljitFlushPendingRowPointerBatch(runtime, aggregate_idx, aggregate_op, descriptor, batches.classes);
 }
 
-static void SljitFlushPendingInputVectorAggregateBatch(ExecutionRegionRuntime &runtime,
-                                                       SljitRegionExecutionScratch &scratch, idx_t aggregate_idx,
-                                                       SljitExecutableRegionOp &aggregate_op,
-                                                       SljitDirectJoinOutputAggregateStrategy &strategy) {
-	auto &batch = strategy.pending_input_vector_batch;
-	const auto pending_count = batch.Count();
-	if (pending_count == 0) {
-		return;
-	}
+//! Updates the aggregate with one chunk of the direct join output's aggregate inputs
+static void SljitExecuteInputVectorAggregateBatch(ExecutionRegionRuntime &runtime, SljitRegionExecutionScratch &scratch,
+                                                  idx_t aggregate_idx, SljitExecutableRegionOp &aggregate_op,
+                                                  SljitDirectJoinOutputAggregateStrategy &strategy,
+                                                  DataChunk &aggregate_input,
+                                                  bool source_key0_int64_to_int32_unchecked) {
+	const auto count = aggregate_input.size();
 	auto batch_group_sources = strategy.descriptor.group_sources;
-	auto &aggregate_input = batch.input;
-	SljitApplyInputVectorGroupBatchCastProofs(aggregate_input, batch_group_sources, pending_count);
+	SljitApplyInputVectorGroupBatchCastProofs(aggregate_input, batch_group_sources, count);
 	ExecutionDenseGroupDomain dense_domain;
 	optional_ptr<const ExecutionDenseGroupDomain> dense_domain_ptr;
 	if (SljitTryBuildDirectJoinOutputAggregateDenseDomain(strategy, strategy.descriptor, dense_domain)) {
 		dense_domain_ptr = &dense_domain;
-		RecordSljitRegionRuntimePath(runtime, aggregate_op.Kind(), "projection_aggregate.dense_group_domain",
-		                             pending_count);
+		RecordSljitRegionRuntimePath(runtime, aggregate_op.Kind(), "projection_aggregate.dense_group_domain", count);
 	}
 	string input_vector_failure;
 	if (!strategy.pending_preaggregated_groups) {
@@ -134,14 +130,29 @@ static void SljitFlushPendingInputVectorAggregateBatch(ExecutionRegionRuntime &r
 	if (!SljitTryExecuteNativeInputVectorGroupedAggregateUpdate(
 	        runtime, runtime.ExecutionOperators(), scratch, aggregate_idx, aggregate_op, aggregate_input,
 	        batch_group_sources, strategy.descriptor.payload_source_indices, strategy.descriptor.payload_source_layout,
-	        true, batch.source_key0_int64_to_int32_unchecked, dense_domain_ptr,
-	        optional_ptr<string>(&input_vector_failure),
+	        true, source_key0_int64_to_int32_unchecked, dense_domain_ptr, optional_ptr<string>(&input_vector_failure),
 	        optional_ptr<SljitPendingPreaggregatedPrimitiveGroupBatch>(strategy.pending_preaggregated_groups.get()))) {
 		throw InternalException("SLJIT batched direct input-vector aggregate update failed: %s",
 		                        input_vector_failure.empty() ? "unknown" : input_vector_failure.c_str());
 	}
 	RecordSljitRegionMaterializationElision(runtime, aggregate_op.Kind(),
-	                                        "projection_aggregate.input_vector_grouped_update", pending_count);
+	                                        "projection_aggregate.input_vector_grouped_update", count);
+}
+
+static void SljitFlushPendingInputVectorAggregateBatch(ExecutionRegionRuntime &runtime,
+                                                       SljitRegionExecutionScratch &scratch, idx_t aggregate_idx,
+                                                       SljitExecutableRegionOp &aggregate_op,
+                                                       SljitDirectJoinOutputAggregateStrategy &strategy) {
+	auto &batch = strategy.pending_input_vector_batch;
+	if (batch.Count() == 0) {
+		return;
+	}
+	if (batch.key_dictionary) {
+		batch.input.data[strategy.descriptor.group_sources[0].input_vector_index].Dictionary(
+		    batch.key_dictionary, batch.key_selection, batch.Count());
+	}
+	SljitExecuteInputVectorAggregateBatch(runtime, scratch, aggregate_idx, aggregate_op, strategy, batch.input,
+	                                      batch.source_key0_int64_to_int32_unchecked);
 	batch.Reset();
 }
 
@@ -219,6 +230,47 @@ static void SljitAppendPendingInputVectorAggregateBatch(ExecutionRegionRuntime &
 		batch.Ensure(runtime.GetAllocator(), strategy.descriptor);
 	}
 	batch.source_key0_int64_to_int32_unchecked = source_key0_int64_to_int32_unchecked;
+	// a key that resolves its groups once per dictionary entry keeps its dictionary: the batch gathers small chunks'
+	// rows (their entries, and copies of the other columns) into a vector's worth, while a chunk of half a vector or
+	// more updates the aggregate as it is. Rows of another dictionary, or none, flush the batch first
+	const auto append_count = aggregate_input.size();
+	if (SljitInputVectorGroupKeyResolvesPerEntry(aggregate_input, strategy.descriptor.group_sources)) {
+		if (batch.Count() == 0 && append_count * 2 >= STANDARD_VECTOR_SIZE) {
+			SljitExecuteInputVectorAggregateBatch(runtime, scratch, aggregate_idx, aggregate_op, strategy,
+			                                      aggregate_input, source_key0_int64_to_int32_unchecked);
+			return;
+		}
+		const auto key_column = strategy.descriptor.group_sources[0].input_vector_index;
+		auto &key = aggregate_input.data[key_column];
+		auto key_dictionary = key.BufferMutable().Cast<DictionaryBuffer>().GetEntryPtr();
+		if (batch.Count() != 0 &&
+		    (batch.key_dictionary != key_dictionary || batch.Count() + append_count > STANDARD_VECTOR_SIZE)) {
+			SljitFlushPendingInputVectorAggregateBatch(runtime, scratch, aggregate_idx, aggregate_op, strategy);
+			batch.Ensure(runtime.GetAllocator(), strategy.descriptor);
+			batch.source_key0_int64_to_int32_unchecked = source_key0_int64_to_int32_unchecked;
+		}
+		const auto offset = batch.Count();
+		for (idx_t column = 0; column < aggregate_input.ColumnCount(); column++) {
+			if (column != key_column) {
+				VectorOperations::Copy(aggregate_input.data[column], batch.input.data[column], append_count, 0, offset);
+			}
+		}
+		auto &entries = DictionaryVector::SelVector(key);
+		for (idx_t row_idx = 0; row_idx < append_count; row_idx++) {
+			batch.key_selection.set_index(offset + row_idx, entries.get_index(row_idx));
+		}
+		batch.key_dictionary = std::move(key_dictionary);
+		batch.input.SetChildCardinality(offset + append_count);
+		if (batch.Count() == STANDARD_VECTOR_SIZE) {
+			SljitFlushPendingInputVectorAggregateBatch(runtime, scratch, aggregate_idx, aggregate_op, strategy);
+		}
+		return;
+	}
+	if (batch.key_dictionary) {
+		SljitFlushPendingInputVectorAggregateBatch(runtime, scratch, aggregate_idx, aggregate_op, strategy);
+		batch.Ensure(runtime.GetAllocator(), strategy.descriptor);
+		batch.source_key0_int64_to_int32_unchecked = source_key0_int64_to_int32_unchecked;
+	}
 	if (batch.Count() + aggregate_input.size() > STANDARD_VECTOR_SIZE) {
 		SljitFlushPendingInputVectorAggregateBatch(runtime, scratch, aggregate_idx, aggregate_op, strategy);
 		batch.Ensure(runtime.GetAllocator(), strategy.descriptor);

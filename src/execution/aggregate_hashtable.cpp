@@ -1158,8 +1158,12 @@ GroupedAggregateHashTable::AggregateCompressedGroupState::AggregateCompressedGro
     : hashes(LogicalType::HASH), unique_group_pointers(LogicalType::POINTER), unique_entries(STANDARD_VECTOR_SIZE) {
 }
 
-bool GroupedAggregateHashTable::ResolvesDictionaryGroupsPerEntry(const Vector &groups, idx_t count) {
+bool GroupedAggregateHashTable::CachesDictionaryGroupsPerEntry(idx_t dictionary_size) {
 	static constexpr idx_t MAX_DICTIONARY_SIZE_THRESHOLD = 20000;
+	return dictionary_size < MAX_DICTIONARY_SIZE_THRESHOLD;
+}
+
+bool GroupedAggregateHashTable::ResolvesDictionaryGroupsPerEntry(const Vector &groups, idx_t count) {
 	static constexpr idx_t DICTIONARY_THRESHOLD = 2;
 	if (groups.GetVectorType() != VectorType::DICTIONARY_VECTOR) {
 		return false;
@@ -1178,7 +1182,7 @@ bool GroupedAggregateHashTable::ResolvesDictionaryGroupsPerEntry(const Vector &g
 	}
 	// dictionary has an id - we can cache across vectors
 	// use a much larger limit for dictionary
-	return dict_size < MAX_DICTIONARY_SIZE_THRESHOLD;
+	return CachesDictionaryGroupsPerEntry(dict_size);
 }
 
 optional_idx GroupedAggregateHashTable::TryResolveDictionaryGroups(DataChunk &groups, Vector &addresses_out,
