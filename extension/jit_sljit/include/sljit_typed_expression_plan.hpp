@@ -234,6 +234,10 @@ bool SljitExpressionIRCannotThrow(const ExecutionExpressionIR &node);
 bool SljitTypedExpressionTreeIsFastGuardedValue(const ExecutionExpressionIR &node);
 //! A NULL in any source the node reads makes it NULL
 bool SljitTypedExpressionTreeIsNullStrict(const ExecutionExpressionIR &node);
+//! Whether the tree is NULL at every row where one of its sources is NULL (a null-strict tree, or a CASE of one
+//! null-strict condition and value without an ELSE, as an aggregate FILTER lowers): an aggregate skips such rows on
+//! their sources' validity alone
+bool SljitTypedExpressionTreeIsNullOnNullSource(const ExecutionExpressionIR &node);
 //! A projection one fused loop computes with others: valid sources give it a valid value and it raises no error, so
 //! computing the projections row by row stores and raises what DuckDB's projections one after another do
 bool SljitTypedExpressionTreeProjectionFuses(const ExecutionExpressionIR &root);

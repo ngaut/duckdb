@@ -1116,6 +1116,19 @@ bool SljitTypedExpressionTreeIsNullStrict(const ExecutionExpressionIR &node) {
 	return true;
 }
 
+bool SljitTypedExpressionTreeIsNullOnNullSource(const ExecutionExpressionIR &node) {
+	if (SljitTypedExpressionTreeIsNullStrict(node)) {
+		return true;
+	}
+	// CASE WHEN c THEN v END: a NULL source makes c NULL, which takes the ELSE, or v NULL; a row c rejects is NULL. A
+	// second condition could take a value while the first's source is NULL
+	const bool null_else = !node.else_node || (node.else_node->kind == ExecutionExpressionIRKind::CONSTANT &&
+	                                           node.else_node->constant.IsNull());
+	return node.kind == ExecutionExpressionIRKind::CASE && node.children.size() == 2 && null_else &&
+	       SljitTypedExpressionTreeIsNullStrict(*node.children[0]) &&
+	       SljitTypedExpressionTreeIsNullStrict(*node.children[1]);
+}
+
 bool SljitTypedExpressionTreeProjectionFuses(const ExecutionExpressionIR &root) {
 	return SljitTypedExpressionTreeIsSupported(root) && SljitTypedExpressionTreeIsNullStrict(root) &&
 	       SljitExpressionIRCannotThrow(root);

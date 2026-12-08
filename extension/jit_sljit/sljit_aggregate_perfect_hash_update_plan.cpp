@@ -69,14 +69,9 @@ static bool SljitPerfectHashNullCheckedLoopSupported(const ExecutionExpressionIR
 	    (predicate && !SljitTypedExpressionTreeNullDecidesFalse(*predicate))) {
 		return false;
 	}
-	for (auto &group_plan : plan.group_plans) {
-		if (group_plan.expression_kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE) {
-			return false;
-		}
-	}
 	for (auto &payload : payloads) {
 		if (payload.kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE &&
-		    !SljitTypedExpressionTreeIsNullStrict(*payload.expression_tree)) {
+		    !SljitTypedExpressionTreeIsNullOnNullSource(*payload.expression_tree)) {
 			return false;
 		}
 	}

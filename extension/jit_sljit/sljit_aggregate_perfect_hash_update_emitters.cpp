@@ -69,11 +69,18 @@ EmitSljitPerfectHashPredicateSkipJumps(const SljitPerfectHashFusedUpdateEmitCont
 void EmitSljitPerfectHashPredicateValue(const SljitPerfectHashFusedUpdateEmitContext &context, bool fast_path,
                                         bool all_valid, bool no_source_selection,
                                         const vector<SljitTypedExpressionTreeLoopHoist> *predicate_data_hoists) {
-	D_ASSERT(context.predicate && (fast_path || all_valid));
+	D_ASSERT(context.predicate);
 	vector<sljit_jump *> predicate_null;
 	EmitSljitPerfectHashExpressionTreeValue(context, *context.predicate, fast_path, all_valid, no_source_selection,
 	                                        predicate_data_hoists, predicate_null);
-	D_ASSERT(predicate_null.empty());
+	if (predicate_null.empty()) {
+		return;
+	}
+	// a NULL outcome rejects the row
+	auto valued = sljit_emit_jump(context.compiler, SLJIT_JUMP);
+	SetSljitJumpLabels(predicate_null, sljit_emit_label(context.compiler));
+	sljit_emit_op1(context.compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM, 0);
+	sljit_set_label(valued, sljit_emit_label(context.compiler));
 }
 
 void EmitSljitPerfectHashPredicateSkipLabel(struct sljit_compiler *compiler,
@@ -325,8 +332,9 @@ void EmitSljitPerfectHashPayloadUpdates(const SljitPerfectHashFusedUpdateEmitCon
 		                                 context.binary_shared_value_offset, shared_index_mode, context.overflows,
 		                                 options.payload_data_hoists, selected_shared_payload);
 	}
-	// Fast rows update the payloads that may skip them without a branch (SljitPerfectHashFusedUpdatePlan::guard_offset)
-	const bool guard_rows = context.guard_offset >= 0 && !options.null_rows && (options.fast_path || options.all_valid);
+	// Fast rows update the payloads that may skip them without a branch
+	// (SljitPerfectHashFusedUpdatePlan::guard_offset), past the NULL test of a row with NULLs
+	const bool guard_rows = context.guard_offset >= 0 && (options.fast_path || options.all_valid);
 	const auto guard_index_mode = options.fast_path
 	                                  ? SljitTypedExpressionTreeFastIndexMode::FLAT
 	                                  : (options.no_source_selection ? SljitTypedExpressionTreeFastIndexMode::LOGICAL
@@ -412,7 +420,7 @@ void EmitSljitPerfectHashPayloadUpdates(const SljitPerfectHashFusedUpdateEmitCon
 				if (payloads[payload_idx].kind == SljitNativeRegionExpressionKind::REFERENCE) {
 					sources.push_back(payloads[payload_idx].source_index);
 				} else {
-					D_ASSERT(SljitTypedExpressionTreeIsNullStrict(*payloads[payload_idx].expression_tree));
+					D_ASSERT(SljitTypedExpressionTreeIsNullOnNullSource(*payloads[payload_idx].expression_tree));
 					CollectSljitTypedExpressionTreeReferences(*payloads[payload_idx].expression_tree, sources);
 				}
 			}

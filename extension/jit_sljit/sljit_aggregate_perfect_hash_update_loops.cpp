@@ -63,11 +63,9 @@ static void EmitSljitPerfectHashRowUpdate(const SljitPerfectHashFusedUpdateEmitC
 	EmitSljitPerfectHashPayloadUpdates(context, updates);
 }
 
-//! SljitPerfectHashFusedUpdatePlan::predicate_sample_offset: the loop's rows compute the predicate's outcome as a value
-static bool SljitPerfectHashLoopCompactsRows(const SljitPerfectHashFusedUpdateEmitContext &context,
-                                             const SljitPerfectHashUpdateLoopOptions &options) {
-	return context.predicate_sample_offset >= 0 && context.predicate &&
-	       (options.predicate_fast_path || options.all_valid);
+//! SljitPerfectHashFusedUpdatePlan::predicate_sample_offset
+static bool SljitPerfectHashLoopCompactsRows(const SljitPerfectHashFusedUpdateEmitContext &context) {
+	return context.predicate_sample_offset >= 0 && context.predicate;
 }
 
 static sljit_jump *EmitSljitPerfectHashUpdateLoop(const SljitPerfectHashFusedUpdateEmitContext &context,
@@ -112,7 +110,7 @@ static sljit_jump *EmitSljitPerfectHashUpdateLoop(const SljitPerfectHashFusedUpd
 		EmitSljitPerfectHashPredicateSkipLabel(compiler, predicate_skip_jumps);
 		return EmitSljitRowLoopLatchExit(compiler, loop, done);
 	};
-	if (!SljitPerfectHashLoopCompactsRows(context, options)) {
+	if (!SljitPerfectHashLoopCompactsRows(context)) {
 		return emit_branching_rows();
 	}
 	// the batch's first rows count how often the outcome changes from one row to the next: rarely (runs, an outcome
@@ -324,6 +322,9 @@ EmitSljitPerfectHashNullCheckedLoop(const SljitPerfectHashFusedUpdateEmitContext
 	loops.emit_row = [&](SljitRowShape, const SljitTreeRowAccess &) {
 		auto lookup = SljitPerfectHashDirectGroupLookupOptions(context);
 		lookup.group_marking = SljitPerfectHashGroupMarking::PER_ROW;
+		// a computed key's sources may hold NULLs: it reads their validity, a NULL key taking the NULL group
+		lookup.expression_no_source_selection = true;
+		lookup.expression_data_hoists = data_hoists;
 		auto payload_update = SljitPerfectHashPayloadUpdateOptionsForLoop(true, false, false, data_hoists);
 		payload_update.null_rows = true;
 		EmitSljitPerfectHashRowUpdate(context, lookup, payload_update, false);

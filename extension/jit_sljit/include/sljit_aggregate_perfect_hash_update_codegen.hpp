@@ -113,7 +113,7 @@ struct SljitPerfectHashFusedUpdatePlan {
 	//! an error: the fast rows update them without a branch (a COUNT adds c, a sum adds v masked by -c, kept in this
 	//! stack slot, and ORs c into its set flag). -1 otherwise
 	sljit_sw guard_offset = -1;
-	//! A loop whose rows the predicate decides without NULLs samples a batch's first SLJIT_PREDICATE_SAMPLE_ROWS rows:
+	//! A loop with a predicate samples a batch's first SLJIT_PREDICATE_SAMPLE_ROWS rows (a NULL outcome rejects a row):
 	//! where the outcome changes from one row to the next in under one row in four (runs, an outcome nearly always the
 	//! same) the rows branch on it, which predicts; else the rows it keeps are appended to the stack selection at
 	//! compact_selection_offset without a branch on it, and the row updates then walk that selection, compact_cursor
@@ -122,8 +122,9 @@ struct SljitPerfectHashFusedUpdatePlan {
 	sljit_sw predicate_sample_offset = -1;
 	sljit_sw compact_selection_offset = -1;
 	sljit_s32 compact_cursor = 0;
-	//! Flat batches whose payload sources hold NULLs run a fast loop: every payload and the predicate are null-strict
-	//! (a payload skips its update on a NULL source, the predicate decides NULL as FALSE) and every group is a column
+	//! Flat batches whose payload sources hold NULLs run a fast loop: every payload is NULL where one of its sources is
+	//! (SljitTypedExpressionTreeIsNullOnNullSource: a payload skips its update on a NULL source, then runs as a valid
+	//! row would, guarded included) and the predicate decides NULL as FALSE
 	bool null_checked_loop = false;
 	bool dedicated_state_register = false;
 	bool dedicated_reduction_state_register = false;
@@ -157,7 +158,7 @@ vector<sljit_jump *>
 EmitSljitPerfectHashPredicateSkipJumps(const SljitPerfectHashFusedUpdateEmitContext &context, bool fast_path,
                                        bool all_valid, bool no_source_selection,
                                        const vector<SljitTypedExpressionTreeLoopHoist> *predicate_data_hoists);
-//! The predicate's outcome, 0 or 1, into R2 at a row whose sources are valid, read as the index flags say
+//! The predicate's outcome, 0 or 1, into R2, read as the index flags say: a NULL outcome is 0
 void EmitSljitPerfectHashPredicateValue(const SljitPerfectHashFusedUpdateEmitContext &context, bool fast_path,
                                         bool all_valid, bool no_source_selection,
                                         const vector<SljitTypedExpressionTreeLoopHoist> *predicate_data_hoists);
