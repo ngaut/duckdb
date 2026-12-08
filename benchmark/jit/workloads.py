@@ -248,7 +248,7 @@ GENERIC_WORKLOADS = (
             "count(*) AS row_count "
             "FROM __jit_generic_dense_multi GROUP BY key ORDER BY key"
         ),
-        "floor": {1: 1.80, 4: 1.72},
+        "floor": {1: 1.80, 4: 2.19},
         "ceiling": {1: 1_782_800_000, 4: 1_787_100_000},
         "compiled": {1: True, 4: True},
     },
@@ -785,7 +785,7 @@ ENCODINGS_THRESHOLDS = {
     "aggregate_filter_random_groups": ({1: 1.32, 4: 1.35}, {1: 457_400_000, 4: 413_200_000}),
     "aggregate_filter_random_sums": ({1: 0.93, 4: 0.93}, {1: 225_100_000, 4: 206_100_000}),
     "validity_only_filter_sums": ({1: 1.23, 4: 1.07}, {1: 371_500_000, 4: 376_200_000}),
-    "random_filter_groups": ({1: 1.39, 4: 1.39}, {1: 423_900_000, 4: 428_000_000}),
+    "random_filter_groups": ({1: 1.72, 4: 1.70}, {1: 295_500_000, 4: 299_500_000}),
     "random_filter_distinct": ({1: 1.15, 4: 1.12}, {1: 295_100_000, 4: 297_100_000}),
     "random_filter_sums": ({1: 1.63, 4: 1.61}, {1: 157_800_000, 4: 160_400_000}),
     "expression_key_groups": ({1: 1.57, 4: 1.52}, {1: 288_000_000, 4: 307_700_000}),
