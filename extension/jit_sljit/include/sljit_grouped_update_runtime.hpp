@@ -50,9 +50,11 @@ public:
 			return false;
 		}
 		gathered.Ensure(runtime.GetAllocator(), input.GetTypes());
+		// the gathered rows copy the columns the update reads: its keys' and payloads' (a dictionary key keeps its
+		// entries instead)
 		const auto key_column = dictionary_key ? KeyColumn(sources) : DConstants::INVALID_INDEX;
 		for (idx_t column = 0; column < input.ColumnCount(); column++) {
-			if (column != key_column) {
+			if (column != key_column && SourcesRead(sources, column)) {
 				VectorOperations::Copy(input.data[column], gathered.chunk.data[column], count, 0, gathered_count);
 			}
 		}
@@ -108,11 +110,36 @@ public:
 		return pending;
 	}
 
+	//! Whether the update pre-aggregates its key runs: undecided until its first batch samples them
+	SljitPendingRunStrategy RunStrategy() const {
+		return pending.run_strategy;
+	}
+
+	//! Decides, before a row arrived, that the update has no key runs to pre-aggregate
+	void DecideNoRuns() {
+		pending.run_strategy = SljitPendingRunStrategy::BUFFERED;
+	}
+
 	bool HoldsRows() const {
 		return gathered_count != 0 || pending.HasPending();
 	}
 
 private:
+	static bool SourcesRead(const SljitGroupedUpdateSources &sources, idx_t column) {
+		for (auto &source : *sources.group_sources) {
+			if (source.source_kind == ExecutionRowPointerGroupKeySourceKind::INPUT_VECTOR &&
+			    source.input_vector_index == column) {
+				return true;
+			}
+		}
+		for (auto source_idx : *sources.payload_source_indices) {
+			if (source_idx == column) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	static idx_t KeyColumn(const SljitGroupedUpdateSources &sources) {
 		return (*sources.group_sources)[0].input_vector_index;
 	}

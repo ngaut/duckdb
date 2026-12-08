@@ -15,6 +15,7 @@
 #include "sljit_grouped_aggregate_input_vector_update_runtime.hpp"
 #include "sljit_grouped_aggregate_preaggregation_common_runtime.hpp"
 #include "sljit_grouped_aggregate_update_primitive.hpp"
+#include "sljit_grouped_update_runtime.hpp"
 #include "sljit_grouped_primitive_aggregate_update_runtime.hpp"
 #include "sljit_pending_preaggregated_group_batch_runtime.hpp"
 #include "sljit_projected_input_grouped_aggregate_descriptor.hpp"
@@ -42,19 +43,24 @@ public:
 		if (primitive.input_kind == SljitGroupedAggregateUpdateInputKind::PROJECTED_INPUT) {
 			projected_direct_update = primitive.projected_direct_update;
 			if (!projected_direct_update ||
-			    !SljitProjectedInputGroupedAggregateCanUseSourceInput(*projected_direct_update)) {
+			    !SljitProjectedInputGroupedAggregateCanUseSourceInput(*projected_direct_update) ||
+			    primitive.aggregate_idx >= ops.size()) {
 				return false;
 			}
-			if (projected_direct_update->group_sources.size() == 1) {
-				return direct_preaggregated_batch.ConfigureGroupOutputTransform(
-				    projected_direct_update->group_sources[0]);
-			}
-			return direct_preaggregated_batch.ClearGroupOutputTransform();
+			auto &aggregate_update = ops[primitive.aggregate_idx].AggregateUpdate();
+			projected_group_sources = projected_direct_update->group_sources;
+			SljitApplyExecutableIntegralGroupKeyRangeProofs(aggregate_update.integral_group_key_ranges,
+			                                                projected_group_sources);
+			grouped_update_sources.group_sources = &projected_group_sources;
+			grouped_update_sources.payload_source_indices = &projected_direct_update->payload_source_indices;
+			grouped_update_sources.payload_source_layout = projected_direct_update->payload_source_layout;
+			grouped_update_sources.payload_source_not_null = &projected_direct_update->payload_source_not_null;
+			grouped_update_sources.dense_domain =
+			    aggregate_update.dense_group_domain.ready ? &aggregate_update.dense_group_domain : nullptr;
+			grouped_update_sources.elision_path = "projected_source_input_grouped_update";
+			return true;
 		}
 		if (primitive.aggregate_idx >= ops.size()) {
-			return false;
-		}
-		if (!direct_preaggregated_batch.ClearGroupOutputTransform()) {
 			return false;
 		}
 		materialized_direct_descriptor_ready = PrepareMaterializedDirectDescriptor(ops[primitive.aggregate_idx]);
@@ -76,9 +82,7 @@ public:
 
 	bool Flush(ExecutionRegionRuntime &runtime, vector<SljitExecutableRegionOp> &ops,
 	           SljitRegionExecutionScratch &scratch, const SljitGroupedAggregateUpdatePrimitive &primitive) {
-		if (!FlushDirectPreaggregatedBatch(runtime, ops, scratch, primitive)) {
-			throw InternalException("SLJIT direct preaggregated grouped update flush failed");
-		}
+		FlushGroupedUpdate(runtime, ops, primitive);
 		return false;
 	}
 
@@ -105,7 +109,7 @@ public:
 				return SljitSourceGroupRuns::ABSENT;
 			}
 			if (ProjectedDirectSourceInputMatches(source_chunk)) {
-				auto &group_sources = PrepareProjectedDirectGroupSources(aggregate_op, source_chunk);
+				auto &group_sources = SampledGroupSources(source_chunk);
 				return SljitPendingPrimitiveRunsSupported(aggregate_op, group_sources) &&
 				               SljitInputVectorGroupKeyHasProfitableRuns(source_chunk, group_sources[0])
 				           ? SljitSourceGroupRuns::PRESENT
@@ -132,21 +136,21 @@ public:
 	bool DelegatesToNativePipeline(const SljitGroupedAggregateUpdatePrimitive &primitive) const {
 		return native_pipeline_takes_input &&
 		       primitive.strategy == SljitGroupedAggregateUpdateStrategyKind::DIRECT_PRIMITIVE_PAYLOAD_UPDATE &&
-		       direct_preaggregated_batch.run_strategy == SljitPendingRunStrategy::BUFFERED;
+		       grouped_update.RunStrategy() == SljitPendingRunStrategy::BUFFERED;
 	}
 
 	//! Whether the update's own batches may still find no group runs and hand the pipeline to DuckDB's operators
 	bool MayDelegateToNativePipeline(const SljitGroupedAggregateUpdatePrimitive &primitive) const {
 		return native_pipeline_takes_input &&
 		       primitive.strategy == SljitGroupedAggregateUpdateStrategyKind::DIRECT_PRIMITIVE_PAYLOAD_UPDATE &&
-		       direct_preaggregated_batch.run_strategy == SljitPendingRunStrategy::UNDECIDED;
+		       grouped_update.RunStrategy() == SljitPendingRunStrategy::UNDECIDED;
 	}
 
 	//! Decides, before the update saw a row, that its batches take DuckDB's operators, when they can
 	bool DelegateToNativePipeline(const SljitGroupedAggregateUpdatePrimitive &primitive) {
 		if (native_pipeline_takes_input &&
 		    primitive.strategy == SljitGroupedAggregateUpdateStrategyKind::DIRECT_PRIMITIVE_PAYLOAD_UPDATE) {
-			direct_preaggregated_batch.run_strategy = SljitPendingRunStrategy::BUFFERED;
+			grouped_update.DecideNoRuns();
 		}
 		return DelegatesToNativePipeline(primitive);
 	}
@@ -168,13 +172,11 @@ public:
 	void BeginNativePipelineDelegation(ExecutionRegionRuntime &runtime, vector<SljitExecutableRegionOp> &ops,
 	                                   SljitRegionExecutionScratch &scratch,
 	                                   const SljitGroupedAggregateUpdatePrimitive &primitive) {
-		if (!FlushDirectPreaggregatedBatch(runtime, ops, scratch, primitive)) {
-			throw InternalException("SLJIT direct preaggregated grouped update flush failed");
-		}
-		if (direct_preaggregated_batch.proven_unique_append_active) {
-			auto &binding = scratch.SinkBinding(primitive.aggregate_idx);
-			SljitInvalidateProvenUniqueAppendContract(runtime, ops[primitive.aggregate_idx], direct_preaggregated_batch,
-			                                          binding.aggregate_update.grouped_state);
+		string failure;
+		if (!grouped_update.BeginNativeDelegation(runtime, primitive.aggregate_idx, ops[primitive.aggregate_idx],
+		                                          grouped_update_sources, failure)) {
+			throw InternalException("SLJIT grouped update failed handing its rows to DuckDB's sink: %s",
+			                        failure.c_str());
 		}
 	}
 
@@ -272,7 +274,7 @@ private:
 		if (SljitTryPreaggregateInputVectorPrimitiveGroupsIntoPending(
 		        runtime, scratch, op_idx, op, input, materialized_direct_group_sources,
 		        materialized_direct_payload_source_indices, *bound.payload_lanes, *bound.grouped_state,
-		        direct_preaggregated_batch, false)) {
+		        grouped_update.Pending(scratch), false)) {
 			RecordSljitRegionMaterializationElision(runtime, op.Kind(),
 			                                        "direct_materialized_pending_preaggregated_grouped_update", count);
 			return true;
@@ -284,19 +286,19 @@ private:
 	                                                   SljitRegionExecutionScratch &scratch, idx_t op_idx,
 	                                                   SljitExecutableRegionOp &op,
 	                                                   SljitBoundGroupedPrimitiveAggregateUpdate &bound) {
-		if (!direct_preaggregated_batch.HasPending() && !direct_preaggregated_batch.proven_unique_append_active) {
+		auto &pending = grouped_update.Pending(scratch);
+		if (!pending.HasPending() && !pending.proven_unique_append_active) {
 			return;
 		}
 		if (!bound.grouped_state) {
 			throw InternalException("SLJIT materialized direct pending grouped update lost its grouped state");
 		}
-		if (direct_preaggregated_batch.HasPending() &&
-		    !SljitFlushPendingPreaggregatedPrimitiveGroups(runtime, scratch, op_idx, op, direct_preaggregated_batch,
-		                                                   *bound.grouped_state)) {
+		if (pending.HasPending() && !SljitFlushPendingPreaggregatedPrimitiveGroups(runtime, scratch, op_idx, op,
+		                                                                           pending, *bound.grouped_state)) {
 			throw InternalException("SLJIT materialized direct pending grouped update flush failed");
 		}
-		if (direct_preaggregated_batch.proven_unique_append_active) {
-			SljitInvalidateProvenUniqueAppendContract(runtime, op, direct_preaggregated_batch, *bound.grouped_state);
+		if (pending.proven_unique_append_active) {
+			SljitInvalidateProvenUniqueAppendContract(runtime, op, pending, *bound.grouped_state);
 		}
 	}
 
@@ -387,19 +389,17 @@ private:
 			source_input = &selected_input;
 		}
 		auto &aggregate_op = ops[primitive.aggregate_idx];
-		auto &group_sources = PrepareProjectedDirectGroupSources(aggregate_op, *source_input);
-		if (TryExecuteProjectedDirectSourceInputPayloadUpdate(runtime, ops, scratch, primitive, *source_input,
-		                                                      group_sources)) {
+		string failure;
+		if (!grouped_update.Consume(runtime, scratch, primitive.aggregate_idx, aggregate_op, *source_input,
+		                            grouped_update_sources, false, failure)) {
 			RecordSljitRegionStageRuntime(runtime, primitive.aggregate_idx, aggregate_op.Kind(),
-			                              "projected_source_input_grouped_update", stage_start);
-			return false;
+			                              "projected_source_input_grouped_update_miss", stage_start);
+			throw InternalException(
+			    "SLJIT projected source-input grouped aggregate update rejected bound descriptor: %s", failure.c_str());
 		}
 		RecordSljitRegionStageRuntime(runtime, primitive.aggregate_idx, aggregate_op.Kind(),
-		                              "projected_source_input_grouped_update_miss", stage_start);
-		const auto failure_reason =
-		    projected_direct_failure_reason.empty() ? "unknown" : projected_direct_failure_reason.c_str();
-		throw InternalException("SLJIT projected source-input grouped aggregate update rejected bound descriptor: %s",
-		                        failure_reason);
+		                              "projected_source_input_grouped_update", stage_start);
+		return false;
 	}
 
 	bool ProjectedDirectSourceInputMatches(DataChunk &input) const {
@@ -430,79 +430,41 @@ private:
 		return true;
 	}
 
-	vector<ExecutionRowPointerGroupKeySource> &PrepareProjectedDirectGroupSources(SljitExecutableRegionOp &aggregate_op,
-	                                                                              DataChunk &source_input) {
-		projected_direct_group_sources = projected_direct_update->group_sources;
-		SljitApplyExecutableIntegralGroupKeyRangeProofs(aggregate_op.AggregateUpdate().integral_group_key_ranges,
-		                                                projected_direct_group_sources);
-		SljitApplyInputVectorGroupBatchCastProofs(source_input, projected_direct_group_sources, source_input.size());
-		return projected_direct_group_sources;
+	//! The projected input's group sources as a source chunk proves their casts, for the run sample
+	vector<ExecutionRowPointerGroupKeySource> &SampledGroupSources(DataChunk &source_chunk) {
+		sampled_group_sources = projected_group_sources;
+		SljitApplyInputVectorGroupBatchCastProofs(source_chunk, sampled_group_sources, source_chunk.size());
+		return sampled_group_sources;
 	}
 
-	bool TryExecuteProjectedDirectSourceInputPayloadUpdate(
-	    ExecutionRegionRuntime &runtime, vector<SljitExecutableRegionOp> &ops, SljitRegionExecutionScratch &scratch,
-	    const SljitGroupedAggregateUpdatePrimitive &primitive, DataChunk &source_input,
-	    const vector<ExecutionRowPointerGroupKeySource> &group_sources) {
-		projected_direct_failure_reason.clear();
-		if (!SljitProjectedInputGroupedAggregateCanUseSourceInput(*projected_direct_update)) {
-			projected_direct_failure_reason = "descriptor";
-			return false;
-		}
-		auto &aggregate_op = ops[primitive.aggregate_idx];
-		auto &native_runtime = runtime.ExecutionOperators();
-		optional_ptr<const ExecutionDenseGroupDomain> dense_domain;
-		if (aggregate_op.AggregateUpdate().dense_group_domain.ready) {
-			dense_domain = &aggregate_op.AggregateUpdate().dense_group_domain;
-		}
-		string failure_reason;
-		if (!SljitTryExecuteNativeInputVectorGroupedAggregateUpdate(
-		        runtime, native_runtime, scratch, primitive.aggregate_idx, aggregate_op, source_input, group_sources,
-		        projected_direct_update->payload_source_indices, projected_direct_update->payload_source_layout, true,
-		        false, dense_domain, optional_ptr<string>(&failure_reason),
-		        optional_ptr<SljitPendingPreaggregatedPrimitiveGroupBatch>(&direct_preaggregated_batch),
-		        optional_ptr<const vector<bool>>(&projected_direct_update->payload_source_not_null))) {
-			RecordSljitRegionRuntimePath(
-			    runtime, aggregate_op.Kind(), "projected_source_input_grouped_update_unsupported.",
-			    failure_reason.empty() ? "unknown" : failure_reason.c_str(), source_input.size());
-			projected_direct_failure_reason = failure_reason.empty() ? "unknown" : failure_reason;
-			return false;
-		}
-		RecordSljitRegionMaterializationElision(runtime, aggregate_op.Kind(), "projected_source_input_grouped_update",
-		                                        source_input.size());
-		return true;
-	}
-
-	bool FlushDirectPreaggregatedBatch(ExecutionRegionRuntime &runtime, vector<SljitExecutableRegionOp> &ops,
-	                                   SljitRegionExecutionScratch &scratch,
-	                                   const SljitGroupedAggregateUpdatePrimitive &primitive) {
-		if (!direct_preaggregated_batch.HasPending()) {
-			return true;
+	void FlushGroupedUpdate(ExecutionRegionRuntime &runtime, vector<SljitExecutableRegionOp> &ops,
+	                        const SljitGroupedAggregateUpdatePrimitive &primitive) {
+		if (!grouped_update.HoldsRows()) {
+			return;
 		}
 		if (primitive.aggregate_idx >= ops.size()) {
-			throw InternalException("SLJIT direct preaggregated grouped update has no aggregate operator");
+			throw InternalException("SLJIT grouped update has no aggregate operator");
 		}
-		auto &aggregate_op = ops[primitive.aggregate_idx];
-		auto &binding = scratch.SinkBinding(primitive.aggregate_idx);
-		if (!binding.ready || !binding.aggregate_update.ready || !binding.aggregate_update.grouped_state.ready ||
-		    !binding.aggregate_update.grouped_state.state) {
-			throw InternalException("SLJIT direct preaggregated grouped update has no grouped state");
+		string failure;
+		if (!grouped_update.Flush(runtime, primitive.aggregate_idx, ops[primitive.aggregate_idx],
+		                          grouped_update_sources, failure)) {
+			throw InternalException("SLJIT grouped update flush failed: %s", failure.c_str());
 		}
-		return SljitFlushPendingPreaggregatedPrimitiveGroups(runtime, scratch, primitive.aggregate_idx, aggregate_op,
-		                                                     direct_preaggregated_batch,
-		                                                     binding.aggregate_update.grouped_state);
 	}
 
 private:
 	shared_ptr<SljitProjectedInputGroupedAggregateDescriptor> projected_direct_update;
 	SljitDataChunkBatch projected_direct_selected_input;
-	SljitPendingPreaggregatedPrimitiveGroupBatch direct_preaggregated_batch;
+	//! the aggregate's update from projected source chunks, or from the materialized input's pending runs
+	SljitGroupedUpdate grouped_update;
+	SljitGroupedUpdateSources grouped_update_sources;
+	vector<ExecutionRowPointerGroupKeySource> projected_group_sources;
+	vector<ExecutionRowPointerGroupKeySource> sampled_group_sources;
 	bool native_pipeline_takes_input = false;
 	bool native_pipeline_follows_computing_ops = false;
 	bool materialized_direct_descriptor_ready = false;
 	vector<ExecutionRowPointerGroupKeySource> materialized_direct_group_sources;
 	vector<idx_t> materialized_direct_payload_source_indices;
-	vector<ExecutionRowPointerGroupKeySource> projected_direct_group_sources;
-	string projected_direct_failure_reason;
 };
 
 } // namespace duckdb
