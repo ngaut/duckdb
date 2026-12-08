@@ -38,7 +38,7 @@ static bool SljitTryBuildUngroupedAggregateRequiredProjectionOutputs(const Sljit
 	    aggregate_update.payloads.size() != sink_info.aggregates.size()) {
 		return false;
 	}
-	if (!aggregate_update.ungrouped_kernel.IsExecutable() && !aggregate_update.fused_payload_update.Function() &&
+	if (!aggregate_update.ungrouped_kernel.IsExecutable() &&
 	    aggregate_update.payload_updates.size() != sink_info.aggregates.size()) {
 		return false;
 	}

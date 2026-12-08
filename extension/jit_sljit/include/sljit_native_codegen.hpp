@@ -121,10 +121,6 @@ BuildSljitNativePreaggregatedPrimitiveUpdate(const vector<AggregatePrimitiveUpda
                                              const vector<idx_t> &state_offsets, bool initialize_states,
                                              SljitNativePreaggregatedPrimitiveUpdateFunction &function, string &error,
                                              bool address_selected = false, bool row_selected = false);
-unique_ptr<ExecutionRegionCodeHandle>
-BuildSljitNativeUngroupedFusedPrimitiveAggregateUpdate(const vector<SljitNativeRegionExpressionPlan> &payloads,
-                                                       const vector<ExecutionRegionAggregateInput> &aggregates,
-                                                       SljitNativeAggregateUpdateFunction &function, string &error);
 unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeGroupedFusedPrimitiveAggregateUpdate(
     const vector<SljitNativeRegionExpressionPlan> &payloads, const vector<ExecutionRegionAggregateInput> &aggregates,
     const ExecutionRegionAggregateContract &contract, SljitNativeAggregateUpdateFunction &function, string &error);

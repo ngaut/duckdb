@@ -30,7 +30,6 @@ set(JIT_SLJIT_EXTENSION_FILES
     sljit_aggregate_run_codegen.cpp
     sljit_aggregate_source_hoist_codegen.cpp
     sljit_aggregate_typed_payload_codegen.cpp
-    sljit_aggregate_ungrouped_codegen.cpp
     sljit_aggregate_ungrouped_filtered_codegen.cpp
     sljit_aggregate_ungrouped_shared_codegen.cpp
     sljit_arithmetic_overflow_codegen.cpp

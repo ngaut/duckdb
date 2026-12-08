@@ -280,22 +280,6 @@ bool SljitBuildExecutableAggregateUpdatePayloadCode(const SljitNativeAggregateUp
 	if (executable.ungrouped_kernel.IsExecutable()) {
 		return true;
 	}
-	if (op.UsesPrimitivePayloads() && !op.use_grouped_state_addresses && !op.payloads.empty()) {
-		SljitNativeAggregateUpdateFunction fused_function = nullptr;
-		string fused_error;
-		auto fused_code = BuildSljitNativeUngroupedFusedPrimitiveAggregateUpdate(op.payloads, op.sink_info.aggregates,
-		                                                                         fused_function, fused_error);
-		auto compiled =
-		    SljitCompiledFunction<SljitNativeAggregateUpdateFunction>::TryCreate(std::move(fused_code), fused_function);
-		if (compiled.IsExecutable()) {
-			executable.fused_payload_update = std::move(compiled);
-			return true;
-		}
-		if (!fused_error.empty() && fused_error.rfind("unsupported", 0) != 0) {
-			error = fused_error;
-			return false;
-		}
-	}
 	if (!TryBuildPerfectHashGroupedFusedAggregateUpdate(op, executable, error, input_not_null, input_min_values,
 	                                                    input_max_values)) {
 		return false;

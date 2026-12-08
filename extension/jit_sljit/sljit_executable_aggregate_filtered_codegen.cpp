@@ -158,6 +158,19 @@ static void SljitHoistSharedAggregateGuard(unique_ptr<ExecutionExpressionIR> &pr
 	predicate->children.push_back(std::move(hoisted));
 }
 
+//! A sum of a DECIMAL column stored in 32 bits adds its raw integers, which share one scale: the kernel reads the
+//! column as the INTEGER it is stored as
+static void SljitReadNarrowDecimalPayloadAsInteger(SljitNativeRegionExpressionPlan &payload,
+                                                   AggregatePrimitiveUpdateKind kind) {
+	auto &tree = payload.expression_tree;
+	if ((kind != AggregatePrimitiveUpdateKind::SUM_INT64 && kind != AggregatePrimitiveUpdateKind::SUM_HUGEINT) ||
+	    !tree || tree->kind != ExecutionExpressionIRKind::REFERENCE ||
+	    tree->return_type.id() != LogicalTypeId::DECIMAL || tree->physical_type != PhysicalType::INT32) {
+		return;
+	}
+	tree->return_type = LogicalType::INTEGER;
+}
+
 //! The kernel that adds the payloads of each row `filter` accepts to an ungrouped aggregate's states, planned and
 //! compiled together (SljitUngroupedUpdateKernel). `kernel` holds no code for a shape the kernel does not compile.
 static bool SljitTryBuildUngroupedUpdateKernel(const SljitExecutableRegionExpression &filter,
@@ -203,8 +216,9 @@ static bool SljitTryBuildUngroupedUpdateKernel(const SljitExecutableRegionExpres
 		}
 		payloads.push_back(std::move(payload.plan));
 	}
-	for (auto &payload : payloads) {
-		payload.expression_tree_source_indices = combined_sources;
+	for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
+		payloads[payload_idx].expression_tree_source_indices = combined_sources;
+		SljitReadNarrowDecimalPayloadAsInteger(payloads[payload_idx], aggregates[payload_idx].primitive_update_kind);
 	}
 	// the aggregates by dictionary entry read the payloads' CASEs, which hoisting the shared guard takes apart
 	if (!SljitTryBuildDictionaryEntryAggregate(*predicate, payloads, aggregates, combined_source_not_null,
