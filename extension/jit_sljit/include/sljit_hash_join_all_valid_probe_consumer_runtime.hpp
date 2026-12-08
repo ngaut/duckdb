@@ -43,11 +43,13 @@ struct SljitHashJoinMatchedRowConsumer {
 	      selected_count(input.selected_count), build_match_marker(plan) {
 	}
 
-	inline void EmitNoChainMatch(const idx_t row_idx, const data_ptr_t row_location) {
-		build_match_marker.Mark(row_location);
-		row_pointers[selected_count] = row_location;
-		match_sel[selected_count] = UnsafeNumericCast<sel_t>(row_idx);
-		selected_count++;
+	void Consume(const sel_t *rows, data_ptr_t const *pointers, idx_t count) {
+		for (idx_t match_idx = 0; match_idx < count; match_idx++) {
+			build_match_marker.Mark(pointers[match_idx]);
+			row_pointers[selected_count + match_idx] = pointers[match_idx];
+			match_sel[selected_count + match_idx] = rows[match_idx];
+		}
+		selected_count += count;
 	}
 
 	void Finish() {
@@ -63,6 +65,27 @@ private:
 	sel_t *__restrict match_sel;
 	idx_t selected_count;
 	SljitHashJoinBuildMatchMarker<MARK_BUILD_MATCH> build_match_marker;
+};
+
+//! Leaves a no-chain probe's matches in the input's probe lists, as many as its selected count
+struct SljitHashJoinMatchListConsumer {
+	explicit SljitHashJoinMatchListConsumer(SljitNativeRegularHashJoinProbeInput &input) : input(input) {
+	}
+
+	void Consume(const sel_t *, data_ptr_t const *, idx_t count) {
+		matched_count = count;
+	}
+
+	void Finish() {
+		input.selected_count = matched_count;
+		input.input_offset = input.count;
+		input.resume_row_pointer = nullptr;
+		input.finished = true;
+	}
+
+private:
+	SljitNativeRegularHashJoinProbeInput &input;
+	idx_t matched_count = 0;
 };
 
 template <SljitHashJoinMarkSelectionMode MODE, bool MARK_BUILD_MATCH>

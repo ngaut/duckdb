@@ -444,6 +444,26 @@ struct SljitHashJoinChainWalk {
 	idx_t kept = 0;
 };
 
+//! Whether a probe's bloom filter rejects enough rows to pay for testing them, from the share of its rows the last
+//! chunk that tested it rejected. Below one row in eight, testing a row costs more than the probes the rejected rows
+//! save; the probe then tests one chunk in sixteen, which keeps the verdict current
+struct SljitHashJoinBloomFilterVerdict {
+	static constexpr idx_t REJECTED_SHARE_DIVISOR = 8;
+	static constexpr idx_t RETEST_PERIOD = 16;
+
+	//! whether the probe's next chunk tests the bloom filter
+	bool TestsNextChunk() {
+		return pays || ++untested_chunks % RETEST_PERIOD == 0;
+	}
+
+	void Record(idx_t tested_rows, idx_t rejected_rows) {
+		pays = rejected_rows * REJECTED_SHARE_DIVISOR >= tested_rows;
+	}
+
+	bool pays = true;
+	idx_t untested_chunks = 0;
+};
+
 struct SljitNativeRegularHashJoinProbeInput {
 	const_data_ptr_t *source_data = nullptr;
 	const sel_t **source_sel = nullptr;
@@ -463,15 +483,18 @@ struct SljitNativeRegularHashJoinProbeInput {
 	const data_ptr_t *aux_next_ptrs = nullptr;
 	const uint64_t *bloom_filter_bits = nullptr;
 	uint64_t bloom_filter_bitmask = 0;
+	//! where a probe that lists its matches records how many rows the bloom filter rejected
+	SljitHashJoinBloomFilterVerdict *bloom_filter_verdict = nullptr;
 	sel_t *match_sel = nullptr;
 	data_ptr_t *row_pointers = nullptr;
 	idx_t output_capacity = 0;
 	idx_t selected_count = 0;
 	idx_t input_offset = 0;
 	data_ptr_t resume_row_pointer = nullptr;
-	//! A chain probe's walk: the listed probe rows and each one's current build row, STANDARD_VECTOR_SIZE entries each
-	sel_t *chain_rows = nullptr;
-	data_ptr_t *chain_pointers = nullptr;
+	//! A probe's lists: probe rows and each one's build row, STANDARD_VECTOR_SIZE entries each (a chain walk keeps its
+	//! place in them)
+	sel_t *probe_rows = nullptr;
+	data_ptr_t *probe_pointers = nullptr;
 	SljitHashJoinChainWalk chain_walk;
 	bool finished = false;
 	std::exception_ptr error;

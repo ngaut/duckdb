@@ -75,13 +75,12 @@ static bool SljitTryExecuteHashJoinDirectUngroupedAggregateConsumer(
 	default:
 		return false;
 	}
-	SljitHashJoinDirectUngroupedAggregateProbeConsumer consumer(native_input, plan.primitive_kind, rhs_source);
-	const auto executed = SljitTryExecuteAllValidSingleKeyNoChainDirectUngroupedAggregateProbe(selected, probe_plan,
-	                                                                                           native_input, consumer);
-	if (!executed) {
+	if (!SljitTryListAllValidSingleKeyNoChainMatches(selected, probe_plan, native_input)) {
 		return false;
 	}
-	matched_count = consumer.MatchedCount();
+	SljitHashJoinDirectUngroupedAggregateProbeConsumer consumer(plan.primitive_kind, rhs_source);
+	consumer.Consume(native_input.probe_pointers, native_input.selected_count);
+	matched_count = native_input.selected_count;
 	if (native_input.error) {
 		std::rethrow_exception(native_input.error);
 	}

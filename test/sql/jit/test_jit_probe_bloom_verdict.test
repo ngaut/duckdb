@@ -1,0 +1,92 @@
+# name: test/sql/jit/test_jit_probe_bloom_verdict.test
+# description: A probe tests its bloom filter only while the filter rejects at least one row in eight
+# group: [jit]
+
+# Every chunk that tests the bloom filter records the share of its rows the filter rejected. A key join's probe keys
+# all match, so the filter rejects none: the probe stops testing it, but for one chunk in sixteen. Sparse probe keys
+# keep it. Keys that start matching and then stop must give DuckDB's results either way.
+
+statement ok
+LOAD jit_sljit
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+SET jit_trace_runtime=true
+
+statement ok
+SET jit_event_log_size=100000
+
+# Regular hash tables: a perfect hash table never asks for a bloom filter
+statement ok
+SET perfect_ht_threshold=0
+
+statement ok
+CREATE TABLE build AS SELECT (i * 7)::BIGINT AS k, i::BIGINT AS v FROM range(200000) t(i)
+
+# hit: every key matches; miss: one key in fifty matches; drift: the first half matches, the second misses
+statement ok
+CREATE TABLE probe AS
+SELECT i::BIGINT AS id, ((hash(i) % 200000) * 7)::BIGINT AS hit,
+       ((hash(i) % 200000) * 7 + CASE WHEN i % 50 = 0 THEN 0 ELSE 3 END)::BIGINT AS miss,
+       ((hash(i) % 200000) * 7 + CASE WHEN i < 500000 THEN 0 ELSE 3 END)::BIGINT AS drift
+FROM range(1000000) t(i)
+
+statement ok
+SET threads=1
+
+# Without the optimizer no filter from the build side reaches the probe's scan: every probe row meets the probe
+statement ok
+PRAGMA disable_optimizer
+
+foreach key hit miss drift
+
+statement ok
+SET jit_policy='off'
+
+statement ok
+CREATE OR REPLACE TABLE expected AS SELECT count(*) AS c, sum(b.v) AS s FROM probe p JOIN build b ON p.{key} = b.k
+
+statement ok
+SET jit_policy='auto'
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+CREATE OR REPLACE TABLE actual AS SELECT count(*) AS c, sum(b.v) AS s FROM probe p JOIN build b ON p.{key} = b.k
+
+query I
+SELECT count(*) FROM expected JOIN actual USING (c, s)
+----
+1
+
+statement ok
+CREATE OR REPLACE TABLE paths_{key} AS
+SELECT count(*) FILTER (jit_runtime_path_counts LIKE '%hash_join_probe.bloom_filter.built%') AS built,
+       count(*) FILTER (jit_runtime_path_counts LIKE '%hash_join_probe.bloom_filter.untested_chunk%') AS untested
+FROM duckdb_jit_events() WHERE phase = 'runtime'
+
+endloop
+
+query II
+SELECT built > 0, untested > 0 FROM paths_hit
+----
+true	true
+
+query II
+SELECT built > 0, untested > 0 FROM paths_miss
+----
+true	false
+
+query II
+SELECT built > 0, untested > 0 FROM paths_drift
+----
+true	true

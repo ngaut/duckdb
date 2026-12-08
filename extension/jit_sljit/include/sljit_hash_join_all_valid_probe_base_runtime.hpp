@@ -10,6 +10,7 @@
 
 #include "sljit_hash_join_runtime.hpp"
 
+#include "duckdb/common/exception.hpp"
 #include "duckdb/common/hash_bloom_filter.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/types/hash.hpp"
@@ -163,6 +164,100 @@ static inline data_ptr_t SljitHashJoinFindFirstChainPointer(const SljitNativeReg
 		}
 		ht_offset = UnsafeNumericCast<idx_t>((ht_offset + 1) & input.bitmask);
 	}
+}
+
+//! How many listed rows ahead a probe pass prefetches the memory a row will read: enough to cover a load from memory
+//! while the rows between run, mispredicted steps along a bucket's probe sequence included
+static constexpr idx_t SLJIT_HASH_JOIN_PROBE_PREFETCH_DISTANCE = 64;
+
+//! Lists the probe rows from the input offset on whose keys match a build row, each with the first build row it
+//! matches, in row order. The rows run in passes, each prefetching what a row further on reads: the rows' hashes, then
+//! the bloom filter's verdicts and the entries the rows' buckets lead to, then the keys of the build rows those point
+//! at. The salt skips other keys' entries; a build row whose key differs all the same sends its probe row along its
+//! bucket's sequence alone
+template <bool SELECTED, bool USE_SALT, bool HAS_BLOOM, class MATCHER>
+static idx_t SljitHashJoinListFirstMatches(const SljitNativeRegularHashJoinProbeInput &input, const MATCHER &matcher,
+                                           sel_t *__restrict rows, data_ptr_t *__restrict pointers) {
+	if (!rows || !pointers || input.count - input.input_offset > STANDARD_VECTOR_SIZE ||
+	    (HAS_BLOOM && !input.bloom_filter_verdict)) {
+		throw InternalException("SLJIT hash join probe input exceeds its probe lists");
+	}
+	constexpr auto distance = SLJIT_HASH_JOIN_PROBE_PREFETCH_DISTANCE;
+	const auto key_sel = SELECTED ? input.source_sel[0] : nullptr;
+	const uint64_t *__restrict entries = input.entries;
+	const auto bitmask = input.bitmask;
+	const auto bucket_shift = input.bucket_shift;
+	const SljitHashJoinEntryDecoder entry_decoder(input);
+	auto load_row = [&](idx_t row_idx) {
+		return matcher.Load(SELECTED ? key_sel[row_idx] : UnsafeNumericCast<sel_t>(row_idx));
+	};
+	auto bucket = [&](hash_t hash) {
+		return UnsafeNumericCast<idx_t>((hash >> bucket_shift) & bitmask);
+	};
+
+	// a row's hash waits in its pointer slot until its entry replaces it
+	const auto count = input.count - input.input_offset;
+	for (idx_t list_idx = 0; list_idx < count; list_idx++) {
+		const auto row_idx = input.input_offset + list_idx;
+		rows[list_idx] = UnsafeNumericCast<sel_t>(row_idx);
+		pointers[list_idx] = cast_uint64_to_pointer(matcher.BuildHash(load_row(row_idx)));
+	}
+	idx_t listed = 0;
+	idx_t rejected = 0;
+	for (idx_t list_idx = 0; list_idx < count; list_idx++) {
+		if (list_idx + distance < count) {
+			const auto ahead = cast_pointer_to_uint64(pointers[list_idx + distance]);
+			if constexpr (HAS_BLOOM) {
+				__builtin_prefetch(input.bloom_filter_bits + HashBloomFilterSector(ahead, input.bloom_filter_bitmask));
+			}
+			SljitPrefetchHashJoinEntry(entries, bucket(ahead));
+		}
+		const auto hash = cast_pointer_to_uint64(pointers[list_idx]);
+		const bool may_match = SljitBloomFilterMayContainTemplated<HAS_BLOOM>(input, hash);
+		rejected += !may_match;
+		if (!may_match) {
+			continue;
+		}
+		auto ht_offset = bucket(hash);
+		auto entry = entries[ht_offset];
+		if constexpr (USE_SALT) {
+			const auto salt = entry_decoder.Salt(hash);
+			while (entry && !entry_decoder.SaltMatches(entry, salt)) {
+				ht_offset = UnsafeNumericCast<idx_t>((ht_offset + 1) & bitmask);
+				entry = entries[ht_offset];
+			}
+		}
+		// an empty entry decodes to no build row
+		rows[listed] = rows[list_idx];
+		pointers[listed] = entry_decoder.Pointer(entry);
+		listed += entry != 0;
+	}
+	if constexpr (HAS_BLOOM) {
+		input.bloom_filter_verdict->Record(count, rejected);
+	}
+	const auto key_offset = matcher.PrefetchOffset();
+	idx_t matched = 0;
+	for (idx_t list_idx = 0; list_idx < listed; list_idx++) {
+		if (list_idx + distance < listed) {
+			SljitPrefetchHashJoinRow(pointers[list_idx + distance], key_offset);
+		}
+		auto row_location = pointers[list_idx];
+		const auto row_idx = rows[list_idx];
+		const auto key_row = load_row(row_idx);
+		if (!matcher.Matches(key_row, row_location)) {
+			const auto hash = matcher.BuildHash(key_row);
+			row_location = SljitHashJoinFindFirstChainPointer<USE_SALT, false>(
+			    input, entry_decoder, entries, hash, bucket(hash), key_offset,
+			    [&](data_ptr_t candidate) { return matcher.Matches(key_row, candidate); });
+			if (!row_location) {
+				continue;
+			}
+		}
+		rows[matched] = row_idx;
+		pointers[matched] = row_location;
+		matched++;
+	}
+	return matched;
 }
 
 } // namespace duckdb

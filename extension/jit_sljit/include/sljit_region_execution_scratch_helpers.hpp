@@ -105,20 +105,25 @@ struct SljitHashJoinProbeSourceScratch {
 		return sources.HasCommonSelection();
 	}
 
-	//! A chain probe's walk lists: allocated on first use, STANDARD_VECTOR_SIZE entries each
-	void PrepareChainWalk(SljitNativeRegularHashJoinProbeInput &input) {
-		if (!chain_rows) {
-			chain_rows = make_unsafe_uniq_array_uninitialized<sel_t>(STANDARD_VECTOR_SIZE);
-			chain_pointers = make_unsafe_uniq_array_uninitialized<data_ptr_t>(STANDARD_VECTOR_SIZE);
+	SljitHashJoinBloomFilterVerdict &BloomFilterVerdict() {
+		return bloom_filter_verdict;
+	}
+
+	//! A probe's lists of rows and their build rows: allocated on first use, STANDARD_VECTOR_SIZE entries each
+	void PrepareProbeLists(SljitNativeRegularHashJoinProbeInput &input) {
+		if (!probe_rows) {
+			probe_rows = make_unsafe_uniq_array_uninitialized<sel_t>(STANDARD_VECTOR_SIZE);
+			probe_pointers = make_unsafe_uniq_array_uninitialized<data_ptr_t>(STANDARD_VECTOR_SIZE);
 		}
-		input.chain_rows = chain_rows.get();
-		input.chain_pointers = chain_pointers.get();
+		input.probe_rows = probe_rows.get();
+		input.probe_pointers = probe_pointers.get();
 	}
 
 private:
 	SljitSourceVectorScratch sources;
-	unsafe_unique_array<sel_t> chain_rows;
-	unsafe_unique_array<data_ptr_t> chain_pointers;
+	unsafe_unique_array<sel_t> probe_rows;
+	unsafe_unique_array<data_ptr_t> probe_pointers;
+	SljitHashJoinBloomFilterVerdict bloom_filter_verdict;
 };
 
 struct SljitDirectAggregateUpdateTracker {

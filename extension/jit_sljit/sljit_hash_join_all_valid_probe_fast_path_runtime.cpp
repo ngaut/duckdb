@@ -7,10 +7,8 @@
 //===----------------------------------------------------------------------===//
 
 #include "sljit_hash_join_all_valid_probe_api.hpp"
-#include "sljit_hash_join_direct_ungrouped_aggregate_probe_consumer_runtime.hpp"
 #include "sljit_hash_join_all_valid_probe_fast_path_runtime.hpp"
 #include "sljit_hash_join_all_valid_probe_dispatch_runtime.hpp"
-#include "sljit_hash_join_matched_row_batch_consumer_runtime.hpp"
 
 namespace duckdb {
 
@@ -148,26 +146,10 @@ SljitAllValidHashJoinMarkSelectionProbeFastPaths(bool selected) {
 	                : SljitAllValidHashJoinMarkSelectionProbeFastPaths<false>();
 }
 
-bool SljitTryExecuteAllValidUncheckedInt64ToInt32SingleKeyNoChainProbe(bool selected,
-                                                                       const SljitNativeHashJoinProbePlan &plan,
-                                                                       SljitNativeRegularHashJoinProbeInput &input) {
-	return selected ? TryExecuteAllValidUncheckedInt64ToInt32SingleKeyNoChainProbe<true>(plan, input)
-	                : TryExecuteAllValidUncheckedInt64ToInt32SingleKeyNoChainProbe<false>(plan, input);
-}
-
-bool SljitTryExecuteAllValidSingleKeyNoChainProbeWithBatchConsumer(bool selected,
-                                                                   const SljitNativeHashJoinProbePlan &plan,
-                                                                   SljitNativeRegularHashJoinProbeInput &input,
-                                                                   SljitHashJoinMatchedRowBatchConsumer &consumer) {
-	return selected ? TryExecuteAllValidSingleKeyNoChainProbeWithConsumer<true>(plan, input, consumer)
-	                : TryExecuteAllValidSingleKeyNoChainProbeWithConsumer<false>(plan, input, consumer);
-}
-
-bool SljitTryExecuteAllValidSingleKeyNoChainDirectUngroupedAggregateProbe(
-    bool selected, const SljitNativeHashJoinProbePlan &plan, SljitNativeRegularHashJoinProbeInput &input,
-    SljitHashJoinDirectUngroupedAggregateProbeConsumer &consumer) {
-	return selected ? TryExecuteAllValidSingleKeyNoChainProbeWithConsumer<true>(plan, input, consumer)
-	                : TryExecuteAllValidSingleKeyNoChainProbeWithConsumer<false>(plan, input, consumer);
+bool SljitTryListAllValidSingleKeyNoChainMatches(bool selected, const SljitNativeHashJoinProbePlan &plan,
+                                                 SljitNativeRegularHashJoinProbeInput &input) {
+	return selected ? TryListAllValidSingleKeyNoChainMatches<true>(plan, input)
+	                : TryListAllValidSingleKeyNoChainMatches<false>(plan, input);
 }
 
 const char *SljitAllValidHashJoinProbeFastPathStage(const SljitAllValidHashJoinProbeFastPath &fast_path,

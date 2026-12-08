@@ -11,7 +11,6 @@
 #include "sljit_direct_join_output_aggregate_api.hpp"
 #include "sljit_hash_join_all_valid_probe_api.hpp"
 #include "sljit_hash_join_consumer_result.hpp"
-#include "sljit_hash_join_matched_row_batch_consumer_runtime.hpp"
 #include "sljit_hash_join_probe_execution_contract.hpp"
 #include "sljit_hash_join_probe_executor_runtime.hpp"
 #include "sljit_hash_join_probe_input_filter_runtime.hpp"
@@ -23,25 +22,6 @@
 #include "duckdb/common/vector/dictionary_vector.hpp"
 
 namespace duckdb {
-
-template <class CONSUMER>
-static bool TryExecuteAllValidUncheckedInt64ToInt32SingleKeyNoChainBufferedConsumer(
-    bool selected, ExecutionRegionRuntime &runtime, idx_t hash_join_idx, SljitNativeRegionOpKind hash_join_kind,
-    const SljitNativeHashJoinProbePlan &plan, SljitNativeRegularHashJoinProbeInput &input, CONSUMER &consumer,
-    idx_t &matched_count) {
-	auto probe_start = SljitRegionStageStart(runtime);
-	if (!SljitTryExecuteAllValidUncheckedInt64ToInt32SingleKeyNoChainProbe(selected, plan, input)) {
-		return false;
-	}
-	RecordSljitRegionStageRuntime(runtime, hash_join_idx, hash_join_kind, "direct_aggregate_consumer_probe",
-	                              probe_start);
-	matched_count = input.selected_count;
-	auto consume_start = SljitRegionStageStart(runtime);
-	consumer.Consume(input.match_sel, input.row_pointers, matched_count);
-	RecordSljitRegionStageRuntime(runtime, hash_join_idx, hash_join_kind, "direct_aggregate_consumer_accumulate",
-	                              consume_start);
-	return true;
-}
 
 template <class GROUP_TYPE, class LOAD_GROUP, class PREDICATE_MATCHER, class FLUSH_ACCUMULATOR>
 struct SljitJoinInputComplementarySumProbeConsumer {
@@ -96,17 +76,12 @@ static bool SljitTryExecuteComplementarySumProbeConsumerWithGroupLoader(
 		SljitJoinInputComplementarySumProbeConsumer<GROUP_TYPE, LOAD_GROUP, decltype(predicate_matcher),
 		                                            FLUSH_ACCUMULATOR>
 		    typed_consumer(accumulator, load_group, predicate_matcher, flush_accumulator);
-		if (TryExecuteAllValidUncheckedInt64ToInt32SingleKeyNoChainBufferedConsumer(
-		        SELECTED, runtime, hash_join_idx, hash_join_kind, plan, input, typed_consumer, matched_count)) {
-			used_unchecked_narrowing = true;
-			return true;
-		}
-		SljitHashJoinMatchedRowBatchConsumer consumer(input, typed_consumer);
-		used_unchecked_narrowing = false;
-		if (!SljitTryExecuteAllValidSingleKeyNoChainProbeWithBatchConsumer(SELECTED, plan, input, consumer)) {
+		if (!SljitTryListAllValidSingleKeyNoChainMatches(SELECTED, plan, input)) {
 			return false;
 		}
-		matched_count = consumer.MatchedCount();
+		matched_count = input.selected_count;
+		typed_consumer.Consume(input.probe_rows, input.probe_pointers, matched_count);
+		used_unchecked_narrowing = input.source_key0_int64_to_int32_unchecked;
 		return true;
 	};
 	return SljitWithComplementarySumRHSMatcher(predicate_field, classification, execute_with_predicate);

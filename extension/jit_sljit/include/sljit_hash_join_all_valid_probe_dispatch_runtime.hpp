@@ -26,208 +26,6 @@ static bool SljitHashJoinHasUint64PairEqualityKeys(const SljitNativeHashJoinProb
 	return true;
 }
 
-template <bool SELECTED>
-static bool TryExecuteAllValidUint64PairNoChainProbeFastest(const SljitNativeHashJoinProbePlan &plan,
-                                                            SljitNativeRegularHashJoinProbeInput &input) {
-	// Without chains every probe row matches at most once, so semi and inner joins select the same rows.
-	if (!SljitHashJoinHasUint64PairEqualityKeys(plan) ||
-	    !SljitHashJoinCanUseAllValidNoChainProbe(plan, input, SELECTED) ||
-	    input.layout_kind != SljitHashJoinProbeLayoutKind::NO_CHAIN || input.bloom_filter_bits ||
-	    plan.mark_build_match) {
-		return false;
-	}
-
-	const auto count = input.count;
-	if (count > input.output_capacity) {
-		throw InternalException("SLJIT no-chain hash join probe input exceeds output capacity");
-	}
-
-	const auto key0_data = reinterpret_cast<const uint64_t *__restrict>(input.source_data[0]);
-	const auto key1_data = reinterpret_cast<const uint64_t *__restrict>(input.source_data[1]);
-	const sel_t *__restrict key_sel = nullptr;
-	if constexpr (SELECTED) {
-		key_sel = input.source_sel[0];
-	}
-	const uint64_t *__restrict entries = input.entries;
-	const auto bitmask = input.bitmask;
-	const auto bucket_shift = input.bucket_shift;
-	const auto key0_offset = plan.keys[0].key_layout_offset;
-	const auto key1_offset = plan.keys[1].key_layout_offset;
-	data_ptr_t *__restrict row_pointers = input.row_pointers;
-	sel_t *__restrict match_sel = input.match_sel;
-	const SljitHashJoinEntryDecoder entry_decoder(input);
-	auto selected_count = input.selected_count;
-
-	auto row_idx = input.input_offset;
-	if (row_idx < count) {
-		auto source_idx = SELECTED ? key_sel[row_idx] : UnsafeNumericCast<sel_t>(row_idx);
-		auto key0 = key0_data[source_idx];
-		auto key1 = key1_data[source_idx];
-		auto ht_offset = UnsafeNumericCast<idx_t>(
-		    (SljitHashJoinCombineHashScalar(Hash<uint64_t>(key0), Hash<uint64_t>(key1)) >> bucket_shift) & bitmask);
-		while (true) {
-			const auto next_row_idx = row_idx + 1;
-			const bool has_next = next_row_idx < count;
-			uint64_t next_key0 = 0;
-			uint64_t next_key1 = 0;
-			idx_t next_ht_offset = 0;
-			if (has_next) {
-				const auto next_source_idx = SELECTED ? key_sel[next_row_idx] : UnsafeNumericCast<sel_t>(next_row_idx);
-				next_key0 = key0_data[next_source_idx];
-				next_key1 = key1_data[next_source_idx];
-				const auto next_hash =
-				    SljitHashJoinCombineHashScalar(Hash<uint64_t>(next_key0), Hash<uint64_t>(next_key1));
-				next_ht_offset = UnsafeNumericCast<idx_t>((next_hash >> bucket_shift) & bitmask);
-				SljitPrefetchHashJoinEntry(entries, next_ht_offset);
-			}
-
-			while (true) {
-				const auto entry_value = entries[ht_offset];
-				if (!entry_value) {
-					break;
-				}
-				auto row_location = entry_decoder.Pointer(entry_value);
-				if (SljitHashJoinKeysEqual<uint64_t>(row_location, key0_offset, key0) &&
-				    SljitHashJoinKeysEqual<uint64_t>(row_location, key1_offset, key1)) {
-					row_pointers[selected_count] = row_location;
-					match_sel[selected_count] = UnsafeNumericCast<sel_t>(row_idx);
-					selected_count++;
-					break;
-				}
-				ht_offset = UnsafeNumericCast<idx_t>((ht_offset + 1) & bitmask);
-			}
-			if (!has_next) {
-				break;
-			}
-			row_idx = next_row_idx;
-			key0 = next_key0;
-			key1 = next_key1;
-			ht_offset = next_ht_offset;
-		}
-	}
-
-	input.selected_count = selected_count;
-	input.input_offset = count;
-	input.resume_row_pointer = nullptr;
-	input.finished = true;
-	return true;
-}
-
-template <bool SELECTED, bool USE_SALT, bool HAS_BLOOM>
-static void ExecuteAllValidUncheckedInt64ToInt32SingleKeyNoChainProbe(const SljitNativeHashJoinProbePlan &plan,
-                                                                      SljitNativeRegularHashJoinProbeInput &input) {
-	const auto count = input.count;
-	if (count > input.output_capacity) {
-		throw InternalException("SLJIT no-chain hash join probe input exceeds output capacity");
-	}
-
-	const auto key_data = reinterpret_cast<const int64_t *__restrict>(input.source_data[0]);
-	const sel_t *__restrict key_sel = nullptr;
-	if constexpr (SELECTED) {
-		key_sel = input.source_sel[0];
-	}
-	const uint64_t *__restrict entries = input.entries;
-	const auto bitmask = input.bitmask;
-	const auto bucket_shift = input.bucket_shift;
-	const auto key_offset = plan.keys[0].key_layout_offset;
-	data_ptr_t *__restrict row_pointers = input.row_pointers;
-	sel_t *__restrict match_sel = input.match_sel;
-	const SljitHashJoinEntryDecoder entry_decoder(input);
-	auto selected_count = input.selected_count;
-
-	auto row_idx = input.input_offset;
-	if (row_idx < count) {
-		auto source_idx = SELECTED ? key_sel[row_idx] : UnsafeNumericCast<sel_t>(row_idx);
-		auto key = UnsafeNumericCast<int32_t>(key_data[source_idx]);
-		auto hash = Hash<int32_t>(key);
-		auto ht_offset = UnsafeNumericCast<idx_t>((hash >> bucket_shift) & bitmask);
-
-		while (true) {
-			const auto next_row_idx = row_idx + 1;
-			const bool has_next = next_row_idx < count;
-			int32_t next_key = 0;
-			hash_t next_hash = 0;
-			idx_t next_ht_offset = 0;
-			if (has_next) {
-				const auto next_source_idx = SELECTED ? key_sel[next_row_idx] : UnsafeNumericCast<sel_t>(next_row_idx);
-				next_key = UnsafeNumericCast<int32_t>(key_data[next_source_idx]);
-				next_hash = Hash<int32_t>(next_key);
-				next_ht_offset = UnsafeNumericCast<idx_t>((next_hash >> bucket_shift) & bitmask);
-				SljitPrefetchHashJoinEntry(entries, next_ht_offset);
-			}
-
-			if (SljitBloomFilterMayContainTemplated<HAS_BLOOM>(input, hash)) {
-				hash_t salt = 0;
-				if constexpr (USE_SALT) {
-					salt = entry_decoder.Salt(hash);
-				}
-				while (true) {
-					const auto entry_value = entries[ht_offset];
-					if (!entry_value) {
-						break;
-					}
-					if constexpr (USE_SALT) {
-						if (!entry_decoder.SaltMatches(entry_value, salt)) {
-							ht_offset = UnsafeNumericCast<idx_t>((ht_offset + 1) & bitmask);
-							continue;
-						}
-					}
-					auto row_location = entry_decoder.Pointer(entry_value);
-					if (SljitHashJoinKeysEqual<int32_t>(row_location, key_offset, key)) {
-						row_pointers[selected_count] = row_location;
-						match_sel[selected_count] = UnsafeNumericCast<sel_t>(row_idx);
-						selected_count++;
-						break;
-					}
-					ht_offset = UnsafeNumericCast<idx_t>((ht_offset + 1) & bitmask);
-				}
-			}
-			if (!has_next) {
-				break;
-			}
-			row_idx = next_row_idx;
-			key = next_key;
-			hash = next_hash;
-			ht_offset = next_ht_offset;
-		}
-	}
-
-	input.selected_count = selected_count;
-	input.input_offset = count;
-	input.resume_row_pointer = nullptr;
-	input.finished = true;
-}
-
-template <bool SELECTED, bool USE_SALT>
-static void ExecuteAllValidUncheckedInt64ToInt32SingleKeyNoChainProbe(const SljitNativeHashJoinProbePlan &plan,
-                                                                      SljitNativeRegularHashJoinProbeInput &input) {
-	if (input.bloom_filter_bits) {
-		return ExecuteAllValidUncheckedInt64ToInt32SingleKeyNoChainProbe<SELECTED, USE_SALT, true>(plan, input);
-	}
-	return ExecuteAllValidUncheckedInt64ToInt32SingleKeyNoChainProbe<SELECTED, USE_SALT, false>(plan, input);
-}
-
-template <bool SELECTED>
-static bool TryExecuteAllValidUncheckedInt64ToInt32SingleKeyNoChainProbe(const SljitNativeHashJoinProbePlan &plan,
-                                                                         SljitNativeRegularHashJoinProbeInput &input) {
-	if (!input.source_key0_int64_to_int32 || !input.source_key0_int64_to_int32_unchecked || plan.keys.size() != 1 ||
-	    plan.keys[0].key_kind != SljitNativeHashJoinKeyKind::INT32 ||
-	    !SljitHashJoinHasAllValidEqualityKey(plan.keys[0]) || plan.mark_build_match || plan.residual_predicate ||
-	    !SljitHashJoinCanUseAllValidNoChainProbe(plan, input, SELECTED)) {
-		return false;
-	}
-	switch (input.layout_kind) {
-	case SljitHashJoinProbeLayoutKind::NO_CHAIN:
-		ExecuteAllValidUncheckedInt64ToInt32SingleKeyNoChainProbe<SELECTED, false>(plan, input);
-		return true;
-	case SljitHashJoinProbeLayoutKind::NO_CHAIN_SALT:
-		ExecuteAllValidUncheckedInt64ToInt32SingleKeyNoChainProbe<SELECTED, true>(plan, input);
-		return true;
-	default:
-		return false;
-	}
-}
-
 template <bool SELECTED, bool CHAIN>
 static bool TryExecuteAllValidUint64PairProbe(const SljitNativeHashJoinProbePlan &plan,
                                               SljitNativeRegularHashJoinProbeInput &input,
@@ -240,9 +38,6 @@ static bool TryExecuteAllValidUint64PairProbe(const SljitNativeHashJoinProbePlan
 			return false;
 		}
 	} else {
-		if (TryExecuteAllValidUint64PairNoChainProbeFastest<SELECTED>(plan, input)) {
-			return true;
-		}
 		if (!SljitHashJoinCanUseAllValidNoChainProbe(plan, input, SELECTED)) {
 			return false;
 		}
@@ -257,6 +52,20 @@ static void ExecuteAllValidSingleKeyProbeForInput(const SljitNativeHashJoinProbe
                                                   SljitNativeRegularHashJoinProbeInput &input) {
 	SljitHashJoinSingleKeyMatcher<KEY_READER> matcher(plan, input);
 	ExecuteAllValidHashJoinProbeWithMatcher<SELECTED, CHAIN>(plan, input, matcher);
+}
+
+//! A no-chain single-key probe whose INT64 keys narrow to the table's INT32 keys without a check
+template <bool SELECTED>
+static bool TryExecuteAllValidUncheckedInt64ToInt32SingleKeyNoChainProbe(const SljitNativeHashJoinProbePlan &plan,
+                                                                         SljitNativeRegularHashJoinProbeInput &input) {
+	if (!input.source_key0_int64_to_int32 || !input.source_key0_int64_to_int32_unchecked || plan.keys.size() != 1 ||
+	    plan.keys[0].key_kind != SljitNativeHashJoinKeyKind::INT32 ||
+	    !SljitHashJoinHasAllValidEqualityKey(plan.keys[0]) || plan.mark_build_match || plan.residual_predicate ||
+	    !SljitHashJoinCanUseAllValidNoChainProbe(plan, input, SELECTED)) {
+		return false;
+	}
+	ExecuteAllValidSingleKeyProbeForInput<SljitHashJoinInt64ToInt32KeyReader<true>, SELECTED, false>(plan, input);
+	return true;
 }
 
 template <bool SELECTED, bool CHAIN>
@@ -289,36 +98,35 @@ static bool TryExecuteAllValidSingleKeyProbe(const SljitNativeHashJoinProbePlan 
 	return SljitDispatchHashJoinSingleKeyReader(plan, input, dispatch);
 }
 
-template <class KEY_READER, bool SELECTED, class CONSUMER>
-static void ExecuteAllValidSingleKeyNoChainProbeWithConsumer(const SljitNativeHashJoinProbePlan &plan,
-                                                             SljitNativeRegularHashJoinProbeInput &input,
-                                                             CONSUMER &consumer) {
+template <class KEY_READER, bool SELECTED>
+static void ListAllValidSingleKeyNoChainMatches(const SljitNativeHashJoinProbePlan &plan,
+                                                SljitNativeRegularHashJoinProbeInput &input) {
 	SljitHashJoinSingleKeyMatcher<KEY_READER> matcher(plan, input);
+	SljitHashJoinMatchListConsumer consumer(input);
 	ExecuteAllValidHashJoinNoChainProbeForInput<SELECTED>(input, matcher, consumer);
 }
 
-template <bool SELECTED, class CONSUMER>
-struct SljitAllValidSingleKeyNoChainConsumerDispatch {
+template <bool SELECTED>
+struct SljitAllValidSingleKeyNoChainListDispatch {
 	const SljitNativeHashJoinProbePlan &plan;
 	SljitNativeRegularHashJoinProbeInput &input;
-	CONSUMER &consumer;
 
 	template <class KEY_READER>
 	void Execute() {
-		ExecuteAllValidSingleKeyNoChainProbeWithConsumer<KEY_READER, SELECTED>(plan, input, consumer);
+		ListAllValidSingleKeyNoChainMatches<KEY_READER, SELECTED>(plan, input);
 	}
 };
 
-template <bool SELECTED, class CONSUMER>
-static bool TryExecuteAllValidSingleKeyNoChainProbeWithConsumer(const SljitNativeHashJoinProbePlan &plan,
-                                                                SljitNativeRegularHashJoinProbeInput &input,
-                                                                CONSUMER &consumer) {
+//! Lists a no-chain single-key probe's matches in the input's probe lists
+template <bool SELECTED>
+static bool TryListAllValidSingleKeyNoChainMatches(const SljitNativeHashJoinProbePlan &plan,
+                                                   SljitNativeRegularHashJoinProbeInput &input) {
 	if (!SljitHashJoinCanUseSingleKeyProbe(plan) || plan.mark_build_match ||
 	    plan.output_mode != ExecutionHashJoinProbeOutputMode::MATCHED_PROBE_AND_BUILD || input.input_offset != 0 ||
 	    !SljitHashJoinCanUseAllValidNoChainProbe(plan, input, SELECTED)) {
 		return false;
 	}
-	SljitAllValidSingleKeyNoChainConsumerDispatch<SELECTED, CONSUMER> dispatch {plan, input, consumer};
+	SljitAllValidSingleKeyNoChainListDispatch<SELECTED> dispatch {plan, input};
 	return SljitDispatchHashJoinSingleKeyReader(plan, input, dispatch);
 }
 

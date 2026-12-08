@@ -16,30 +16,17 @@ namespace duckdb {
 template <bool SELECTED, bool USE_SALT, bool HAS_BLOOM, class MATCHER, class CONSUMER>
 static void ExecuteAllValidHashJoinChainMarkSelectionExistenceProbe(SljitNativeRegularHashJoinProbeInput &input,
                                                                     MATCHER matcher, CONSUMER &consumer) {
-	using Row = typename MATCHER::Row;
-	const auto key_sel = SELECTED ? input.source_sel[0] : nullptr;
-	const auto entries = input.entries;
-	const auto bitmask = input.bitmask;
-	const auto bucket_shift = input.bucket_shift;
-	const auto count = input.count;
-	const auto prefetch_offset = matcher.PrefetchOffset();
-	const SljitHashJoinEntryDecoder entry_decoder(input);
-
-	for (idx_t row_idx = input.input_offset; row_idx < count; row_idx++) {
-		const auto source_idx = SELECTED ? key_sel[row_idx] : UnsafeNumericCast<sel_t>(row_idx);
-		const Row key_row = matcher.Load(source_idx);
-		const auto hash = matcher.BuildHash(key_row);
-		const auto ht_offset = UnsafeNumericCast<idx_t>((hash >> bucket_shift) & bitmask);
-		auto row_location = SljitHashJoinFindFirstChainPointer<USE_SALT, HAS_BLOOM>(
-		    input, entry_decoder, entries, hash, ht_offset, prefetch_offset,
-		    [&](data_ptr_t candidate) { return matcher.Matches(key_row, candidate); });
-		if (row_location) {
-			consumer.EmitMatch(row_idx, row_location);
+	const auto rows = input.probe_rows;
+	const auto pointers = input.probe_pointers;
+	const auto matched = SljitHashJoinListFirstMatches<SELECTED, USE_SALT, HAS_BLOOM>(input, matcher, rows, pointers);
+	idx_t list_idx = 0;
+	for (idx_t row_idx = input.input_offset; row_idx < input.count; row_idx++) {
+		if (list_idx < matched && rows[list_idx] == row_idx) {
+			consumer.EmitMatch(row_idx, pointers[list_idx++]);
 		} else {
 			consumer.EmitNoMatch(row_idx);
 		}
 	}
-
 	consumer.Finish();
 }
 

@@ -169,15 +169,21 @@ static SljitPreparedRegularHashJoinProbeInput SljitPrepareRegularHashJoinProbeIn
 	native_input.rhs_keys_have_validity = rhs_keys_have_null;
 	native_input.pointer_offset = layout.pointer_offset;
 	native_input.aux_next_ptrs = layout.entries.aux_next_ptrs;
-	native_input.bloom_filter_bits = use_bloom_filter ? layout.bloom_filter.words : nullptr;
-	native_input.bloom_filter_bitmask = use_bloom_filter ? layout.bloom_filter.bitmask : 0;
+	auto &bloom_filter_verdict = source_scratch.BloomFilterVerdict();
+	const bool tests_bloom_filter = use_bloom_filter && bloom_filter_verdict.TestsNextChunk();
+	if (use_bloom_filter && !tests_bloom_filter) {
+		runtime.RecordJitRuntimePath("hash_join_probe.bloom_filter.untested_chunk");
+	}
+	native_input.bloom_filter_bits = tests_bloom_filter ? layout.bloom_filter.words : nullptr;
+	native_input.bloom_filter_bitmask = tests_bloom_filter ? layout.bloom_filter.bitmask : 0;
+	native_input.bloom_filter_verdict = &bloom_filter_verdict;
 	native_input.match_sel = match_selection.data();
 	native_input.row_pointers = row_pointer_data;
 	native_input.output_capacity = STANDARD_VECTOR_SIZE;
 	native_input.selected_count = 0;
 	native_input.input_offset = state.input_offset;
 	native_input.resume_row_pointer = state.resume_row_pointer;
-	source_scratch.PrepareChainWalk(native_input);
+	source_scratch.PrepareProbeLists(native_input);
 	native_input.chain_walk = state.chain_walk;
 	native_input.finished = false;
 	return result;

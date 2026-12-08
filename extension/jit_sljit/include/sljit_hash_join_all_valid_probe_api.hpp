@@ -12,21 +12,9 @@
 
 namespace duckdb {
 
-struct SljitHashJoinDirectUngroupedAggregateProbeConsumer;
-struct SljitHashJoinMatchedRowBatchConsumer;
-
-//! Consumer-specialized probe templates are owned by the runtime translation
-//! unit. These vector-level boundaries keep the hot match loop specialized
-//! without exposing the heavy dispatch templates to pipeline orchestration.
-bool SljitTryExecuteAllValidUncheckedInt64ToInt32SingleKeyNoChainProbe(bool selected,
-                                                                       const SljitNativeHashJoinProbePlan &plan,
-                                                                       SljitNativeRegularHashJoinProbeInput &input);
-bool SljitTryExecuteAllValidSingleKeyNoChainProbeWithBatchConsumer(bool selected,
-                                                                   const SljitNativeHashJoinProbePlan &plan,
-                                                                   SljitNativeRegularHashJoinProbeInput &input,
-                                                                   SljitHashJoinMatchedRowBatchConsumer &consumer);
-bool SljitTryExecuteAllValidSingleKeyNoChainDirectUngroupedAggregateProbe(
-    bool selected, const SljitNativeHashJoinProbePlan &plan, SljitNativeRegularHashJoinProbeInput &input,
-    SljitHashJoinDirectUngroupedAggregateProbeConsumer &consumer);
+//! Probes a no-chain table on a single key, leaving the matching probe rows and their build rows in the input's probe
+//! lists, in row order, as many as its selected count. False when the probe does not take the input
+bool SljitTryListAllValidSingleKeyNoChainMatches(bool selected, const SljitNativeHashJoinProbePlan &plan,
+                                                 SljitNativeRegularHashJoinProbeInput &input);
 
 } // namespace duckdb

@@ -16,48 +16,6 @@
 
 namespace duckdb {
 
-//! Lists each probe row whose key heads a chain, with that chain's first build row, in row order
-template <bool SELECTED, bool USE_SALT, bool HAS_BLOOM, class MATCHER>
-static idx_t SljitHashJoinListChainHeads(const SljitNativeRegularHashJoinProbeInput &input, const MATCHER &matcher,
-                                         sel_t *__restrict rows, data_ptr_t *__restrict pointers) {
-	using Row = typename MATCHER::Row;
-	const auto key_sel = SELECTED ? input.source_sel[0] : nullptr;
-	const auto entries = input.entries;
-	const auto bitmask = input.bitmask;
-	const auto bucket_shift = input.bucket_shift;
-	const auto count = input.count;
-	const auto prefetch_offset = matcher.PrefetchOffset();
-	const SljitHashJoinEntryDecoder entry_decoder(input);
-	auto load_row = [&](idx_t row_idx) {
-		return matcher.Load(SELECTED ? key_sel[row_idx] : UnsafeNumericCast<sel_t>(row_idx));
-	};
-
-	idx_t listed = 0;
-	if (count == 0) {
-		return listed;
-	}
-	Row key_row = load_row(0);
-	hash_t hash = matcher.BuildHash(key_row);
-	for (idx_t row_idx = 0; row_idx < count; row_idx++) {
-		Row next_key_row {};
-		hash_t next_hash = 0;
-		if (row_idx + 1 < count) {
-			next_key_row = load_row(row_idx + 1);
-			next_hash = matcher.BuildHash(next_key_row);
-			SljitPrefetchHashJoinEntry(entries, UnsafeNumericCast<idx_t>((next_hash >> bucket_shift) & bitmask));
-		}
-		const auto head = SljitHashJoinFindFirstChainPointer<USE_SALT, HAS_BLOOM>(
-		    input, entry_decoder, entries, hash, UnsafeNumericCast<idx_t>((hash >> bucket_shift) & bitmask),
-		    prefetch_offset, [&](data_ptr_t candidate) { return matcher.Matches(key_row, candidate); });
-		rows[listed] = UnsafeNumericCast<sel_t>(row_idx);
-		pointers[listed] = head;
-		listed += head != nullptr;
-		key_row = next_key_row;
-		hash = next_hash;
-	}
-	return listed;
-}
-
 //! Emits every (probe row, build row) match of the input. A table whose chains hold only equal keys answers the key
 //! comparison once per chain, at its head, so walking a chain needs no comparison: the walk lists the rows with a
 //! chain head, then passes over the list, emitting each row's current build row and keeping the rows whose chains
@@ -68,14 +26,14 @@ template <bool SELECTED, bool DICTIONARY_EMISSION, bool USE_SALT, bool HAS_BLOOM
 static void ExecuteAllValidHashJoinChainProbe(const SljitNativeHashJoinProbePlan &plan,
                                               SljitNativeRegularHashJoinProbeInput &input, MATCHER matcher) {
 	if (input.count > STANDARD_VECTOR_SIZE) {
-		throw InternalException("SLJIT chain hash join probe input exceeds its walk lists");
+		throw InternalException("SLJIT chain hash join probe input exceeds its probe lists");
 	}
-	sel_t *__restrict rows = input.chain_rows;
-	data_ptr_t *__restrict pointers = input.chain_pointers;
+	sel_t *__restrict rows = input.probe_rows;
+	data_ptr_t *__restrict pointers = input.probe_pointers;
 	auto &walk = input.chain_walk;
 	if (input.input_offset != input.count) {
 		D_ASSERT(input.input_offset == 0);
-		walk = {SljitHashJoinListChainHeads<SELECTED, USE_SALT, HAS_BLOOM>(input, matcher, rows, pointers), 0, 0};
+		walk = {SljitHashJoinListFirstMatches<SELECTED, USE_SALT, HAS_BLOOM>(input, matcher, rows, pointers), 0, 0};
 		input.input_offset = input.count;
 	}
 
@@ -148,79 +106,17 @@ static void ExecuteAllValidHashJoinChainProbeForInput(const SljitNativeHashJoinP
 	}
 }
 
+//! Emits each probe row's match: without chains a probe row matches at most one build row
 template <bool SELECTED, bool USE_SALT, bool HAS_BLOOM, class MATCHER, class CONSUMER>
 static void ExecuteAllValidHashJoinNoChainProbe(SljitNativeRegularHashJoinProbeInput &input, MATCHER matcher,
                                                 CONSUMER &consumer) {
-	using Row = typename MATCHER::Row;
-	const uint64_t *__restrict entries = input.entries;
-	const sel_t *__restrict key_sel = nullptr;
-	if (SELECTED) {
-		key_sel = input.source_sel[0];
-	}
-	const auto bitmask = input.bitmask;
-	const auto bucket_shift = input.bucket_shift;
-	const auto count = input.count;
-	const SljitHashJoinEntryDecoder entry_decoder(input);
-
-	if (count > input.output_capacity) {
+	if (input.count > input.output_capacity) {
 		throw InternalException("SLJIT no-chain hash join probe input exceeds output capacity");
 	}
-
-	auto row_idx = input.input_offset;
-	if (row_idx < count) {
-		auto source_idx = SELECTED ? key_sel[row_idx] : UnsafeNumericCast<sel_t>(row_idx);
-		auto key_row = matcher.Load(source_idx);
-		auto hash = matcher.BuildHash(key_row);
-		auto ht_offset = UnsafeNumericCast<idx_t>((hash >> bucket_shift) & bitmask);
-
-		while (true) {
-			const auto next_row_idx = row_idx + 1;
-			const bool has_next = next_row_idx < count;
-			Row next_key_row {};
-			hash_t next_hash = 0;
-			idx_t next_ht_offset = 0;
-			if (has_next) {
-				const auto next_source_idx = SELECTED ? key_sel[next_row_idx] : UnsafeNumericCast<sel_t>(next_row_idx);
-				next_key_row = matcher.Load(next_source_idx);
-				next_hash = matcher.BuildHash(next_key_row);
-				next_ht_offset = UnsafeNumericCast<idx_t>((next_hash >> bucket_shift) & bitmask);
-				SljitPrefetchHashJoinEntry(entries, next_ht_offset);
-			}
-
-			if (SljitBloomFilterMayContainTemplated<HAS_BLOOM>(input, hash)) {
-				hash_t salt = 0;
-				if constexpr (USE_SALT) {
-					salt = entry_decoder.Salt(hash);
-				}
-				while (true) {
-					const auto entry_value = entries[ht_offset];
-					if (!entry_value) {
-						break;
-					}
-					if constexpr (USE_SALT) {
-						if (!entry_decoder.SaltMatches(entry_value, salt)) {
-							ht_offset = UnsafeNumericCast<idx_t>((ht_offset + 1) & bitmask);
-							continue;
-						}
-					}
-					auto row_location = entry_decoder.Pointer(entry_value);
-					if (matcher.Matches(key_row, row_location)) {
-						consumer.EmitNoChainMatch(row_idx, row_location);
-						break;
-					}
-					ht_offset = UnsafeNumericCast<idx_t>((ht_offset + 1) & bitmask);
-				}
-			}
-			if (!has_next) {
-				break;
-			}
-			row_idx = next_row_idx;
-			key_row = next_key_row;
-			hash = next_hash;
-			ht_offset = next_ht_offset;
-		}
-	}
-
+	const auto rows = input.probe_rows;
+	const auto pointers = input.probe_pointers;
+	const auto matched = SljitHashJoinListFirstMatches<SELECTED, USE_SALT, HAS_BLOOM>(input, matcher, rows, pointers);
+	consumer.Consume(rows, pointers, matched);
 	consumer.Finish();
 }
 
