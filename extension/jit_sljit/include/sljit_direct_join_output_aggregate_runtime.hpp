@@ -34,12 +34,6 @@ static bool SljitTryExecuteDirectJoinOutputPerfectHashAggregateUpdate(
 	    sink_info.aggregates.size() != aggregate_update.payloads.size()) {
 		return false;
 	}
-	if (sink_info.aggregates.empty()) {
-		if (failure_reason) {
-			*failure_reason = "shape";
-		}
-		return false;
-	}
 	auto &binding = SljitBindRecordedNativeSink(runtime, native_runtime, scratch, op_idx, op.Kind(), aggregate_input,
 	                                            sink_info, "aggregate-update-runtime-binding-failed",
 	                                            "SLJIT direct join-output perfect-hash aggregate update");

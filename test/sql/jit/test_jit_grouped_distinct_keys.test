@@ -1,0 +1,80 @@
+# name: test/sql/jit/test_jit_grouped_distinct_keys.test
+# description: A perfect-hash group-by without aggregates runs the generated lookup: its update marks the rows' groups
+# group: [jit]
+
+# SELECT DISTINCT, a GROUP BY without aggregates and the inner group-by of a count(DISTINCT) have no aggregate to
+# update: the generated kernel computes each row's group from its keys (computed keys and NULL keys included) and marks
+# it, behind a filter too. Every form must give DuckDB's groups, over a table and over a few rows.
+
+require jit_sljit
+
+load {TEST_DIR}/jit_grouped_distinct_keys.db
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+CREATE TABLE n AS
+SELECT i::BIGINT AS id, (hash(i) % 100)::INTEGER AS d, (hash(i * 3) % 1000)::BIGINT AS b,
+       CASE WHEN i % 11 = 0 THEN NULL ELSE (hash(i * 13) % 500)::BIGINT END AS bn,
+       ((hash(i * 7) % 2000)::INTEGER - 1000)::SMALLINT AS s16,
+       DATE '2020-01-01' + (hash(i * 5) % 300)::INTEGER AS dt
+FROM range(300007) tbl(i)
+
+statement ok
+CHECKPOINT
+
+statement ok
+CREATE TABLE tiny AS SELECT * FROM n WHERE id < 9
+
+statement ok
+CREATE MACRO q(tbl) AS TABLE
+SELECT 1 AS q, d::BIGINT AS a, NULL::BIGINT AS c, NULL::DATE AS t FROM (SELECT DISTINCT d FROM query_table(tbl))
+UNION ALL
+SELECT 2, bn, NULL, NULL FROM (SELECT DISTINCT bn FROM query_table(tbl))
+UNION ALL
+SELECT 3, d % 10, bn % 7, NULL FROM query_table(tbl) GROUP BY d % 10, bn % 7
+UNION ALL
+SELECT 4, s16, NULL, dt FROM (SELECT DISTINCT s16, dt FROM query_table(tbl) WHERE dt < DATE '2020-01-20')
+UNION ALL
+SELECT 5, d, NULL, NULL FROM (SELECT DISTINCT d FROM query_table(tbl) WHERE b < 300 AND bn IS NOT NULL)
+UNION ALL
+SELECT 6, d % 10, count(DISTINCT bn), NULL FROM query_table(tbl) GROUP BY d % 10
+UNION ALL
+SELECT 7, d, NULL, NULL FROM (SELECT DISTINCT d FROM query_table(tbl) WHERE id < 0)
+UNION ALL
+SELECT 8, b - 500, NULL, NULL FROM (SELECT DISTINCT b - 500 AS b FROM query_table(tbl) WHERE bn IS NULL)
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+foreach tbl n tiny
+
+statement ok
+SET jit_policy='off'
+
+statement ok
+CREATE OR REPLACE TABLE expected AS FROM q('{tbl}')
+
+statement ok
+SET jit_policy='auto'
+
+statement ok
+CREATE OR REPLACE TABLE actual AS FROM q('{tbl}')
+
+query I
+SELECT count(*) FROM ((FROM expected EXCEPT ALL FROM actual) UNION ALL (FROM actual EXCEPT ALL FROM expected))
+----
+0
+
+endloop
+
+endloop

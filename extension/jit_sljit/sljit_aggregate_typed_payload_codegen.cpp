@@ -243,7 +243,7 @@ void TryBuildSljitSharedBinaryPayloadPlan(const vector<SljitNativeRegionExpressi
 bool BuildSljitFusedAggregateCodegenPlan(const vector<SljitNativeRegionExpressionPlan> &payloads,
                                          const vector<ExecutionRegionAggregateInput> &aggregates,
                                          SljitFusedAggregateCodegenPlan &codegen_plan) {
-	if (payloads.size() != aggregates.size() || payloads.empty()) {
+	if (payloads.size() != aggregates.size()) {
 		return false;
 	}
 	codegen_plan = SljitFusedAggregateCodegenPlan();

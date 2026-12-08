@@ -169,8 +169,9 @@ BuildPerfectHashAggregatePrimitiveUpdateBinding(const PhysicalPerfectHashAggrega
 		lane.state_offset = contract.grouped_state_offsets[aggregate_info.aggregate_index];
 		result.lanes.push_back(lane);
 	}
-	result.ready = !result.lanes.empty() && result.lanes.size() == sink_info.aggregates.size();
-	result.blocker = result.ready ? string() : "perfect-hash-aggregate-primitive-update-empty";
+	// without aggregates the update marks the rows' groups
+	result.ready = result.lanes.size() == sink_info.aggregates.size();
+	result.blocker = result.ready ? string() : "perfect-hash-aggregate-primitive-update-lanes";
 	return result;
 }
 

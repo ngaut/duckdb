@@ -554,7 +554,8 @@ bool ExecutionRegionAggregateUpdateGeneratesBody(const ExecutionRegionSinkInfo &
 	         .empty()) {
 		return false;
 	}
-	if (sink.Aggregate().aggregates.empty()) {
+	// without aggregates the update is the perfect hash lookup's group marking
+	if (sink.Aggregate().aggregates.empty() && sink.Kind() != ExecutionRegionSinkKind::PERFECT_HASH_AGGREGATE_UPDATE) {
 		return false;
 	}
 	for (auto &aggregate : sink.Aggregate().aggregates) {

@@ -365,8 +365,7 @@ static bool SljitPerfectHashGroupLookupSupported(
 	auto &contract = sink.contract;
 	if (sink.Kind() != ExecutionRegionSinkKind::PERFECT_HASH_AGGREGATE_UPDATE ||
 	    contract.kind != ExecutionRegionAggregateOperatorKind::PERFECT_HASH || !contract.grouped_state_layout_ready ||
-	    payloads.empty() || payloads.size() != sink.aggregates.size() ||
-	    contract.perfect_required_bits_total >= 8 * sizeof(idx_t)) {
+	    payloads.size() != sink.aggregates.size() || contract.perfect_required_bits_total >= 8 * sizeof(idx_t)) {
 		return false;
 	}
 	static const vector<SljitNativeRegionExpressionPlan> empty_group_expressions;

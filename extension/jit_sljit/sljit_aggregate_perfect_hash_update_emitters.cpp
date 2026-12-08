@@ -314,6 +314,10 @@ void EmitSljitPerfectHashGroupLookup(const SljitPerfectHashFusedUpdateEmitContex
 	case SljitPerfectHashGroupMarking::DEFERRED:
 		break;
 	}
+	// without payloads marking the group is the whole update
+	if (context.payloads.empty()) {
+		return;
+	}
 	const auto computed_state_reg = context.dedicated_state_register ? context.state_pointer_reg : SLJIT_S4;
 	EmitSljitPerfectHashStatePointer(compiler, SLJIT_S4, computed_state_reg, table);
 	if (!context.dedicated_state_register) {

@@ -77,7 +77,7 @@ static void SljitExecuteFusedPerfectHashGroupedPrimitiveAggregatePayloadUpdate(
 		throw InternalException("SLJIT fused perfect-hash aggregate update is missing generated code");
 	}
 	if (!layout.ready || !layout.data || !layout.group_is_set || !layout.group_states_marked ||
-	    !layout.deferred_group_marks || layout.total_groups == 0 || layout.tuple_size == 0) {
+	    !layout.deferred_group_marks || layout.total_groups == 0) {
 		auto blocker = layout.blocker.empty() ? "perfect-hash-state-layout-missing" : layout.blocker;
 		throw InternalException("SLJIT fused perfect-hash aggregate state layout is incomplete: %s", blocker.c_str());
 	}

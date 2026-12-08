@@ -27,7 +27,7 @@ bool TryPartiallyFuseNativeProjectionIntoPerfectHashAggregateUpdate(const vector
 	if (!aggregate_update.AggregateUpdate().CanInitializePrimitivePayloads()) {
 		return false;
 	}
-	if (!SljitAggregateUpdateUsesGeneratedPerfectHashLookup(sink) || sink.aggregates.empty() || sink.groups.empty()) {
+	if (!SljitAggregateUpdateUsesGeneratedPerfectHashLookup(sink) || sink.groups.empty()) {
 		return false;
 	}
 

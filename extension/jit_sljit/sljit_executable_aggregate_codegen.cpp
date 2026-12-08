@@ -104,7 +104,7 @@ static bool TryBuildPerfectHashGroupedFusedAggregateUpdate(const SljitNativeAggr
                                                            const vector<bool> &input_not_null,
                                                            const vector<Value> &input_min_values,
                                                            const vector<Value> &input_max_values) {
-	if (!op.UsesPrimitivePayloads() || !op.use_perfect_hash_group_lookup || op.payloads.empty() ||
+	if (!op.UsesPrimitivePayloads() || !op.use_perfect_hash_group_lookup ||
 	    op.payloads.size() != op.sink_info.aggregates.size()) {
 		return true;
 	}

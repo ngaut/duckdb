@@ -150,7 +150,7 @@ bool TryFuseNativeProjectionIntoPerfectHashAggregateUpdate(const vector<LogicalT
 		return false;
 	}
 	auto &sink = aggregate_update.AggregateUpdate().sink_info;
-	if (!SljitAggregateUpdateUsesGeneratedPerfectHashLookup(sink) || sink.aggregates.empty() || sink.groups.empty()) {
+	if (!SljitAggregateUpdateUsesGeneratedPerfectHashLookup(sink) || sink.groups.empty()) {
 		return false;
 	}
 

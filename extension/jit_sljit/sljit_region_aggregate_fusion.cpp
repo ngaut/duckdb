@@ -24,9 +24,6 @@ static bool TryUsePrimitiveReferenceAggregateUpdate(const vector<LogicalType> &i
 		return false;
 	}
 	auto &sink = aggregate_update.AggregateUpdate().sink_info;
-	if (sink.aggregates.empty()) {
-		return false;
-	}
 	const bool grouped_state =
 	    (sink.Kind() == ExecutionRegionSinkKind::HASH_AGGREGATE_UPDATE ||
 	     sink.Kind() == ExecutionRegionSinkKind::PERFECT_HASH_AGGREGATE_UPDATE) &&
@@ -54,7 +51,8 @@ static bool TryUsePrimitiveReferenceAggregateUpdate(const vector<LogicalType> &i
 	const bool perfect_hash_state = grouped_state && SljitAggregateUpdateUsesGeneratedPerfectHashLookup(sink);
 	const bool perfect_hash_group_lookup =
 	    perfect_hash_state && build_payloads(true) && SljitPerfectHashGroupLookupSupported(sink, payloads);
-	if (!perfect_hash_group_lookup && !build_payloads(false)) {
+	// without aggregates the update is the generated lookup's group marking
+	if (!perfect_hash_group_lookup && (sink.aggregates.empty() || !build_payloads(false))) {
 		return false;
 	}
 
