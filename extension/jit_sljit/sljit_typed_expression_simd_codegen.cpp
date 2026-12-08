@@ -1551,11 +1551,12 @@ void EmitSljitTypedExpressionTreeSimdSelectLoop(struct sljit_compiler *compiler,
 
 	// S1 is the flat row base (already 0 after the loop-init helper). The branching loop below mispredicts where a lane
 	// group's class (no lane kept, some, all) changes from the group before, however many lanes it keeps: the sample
-	// counts those changes, (changes << 2) | the last group's class in S3, with the count in S4 and the sample's end in
-	// S2 until it is done
+	// counts those changes over SLJIT_PREDICATE_SAMPLE_ROWS groups (fewer misjudge rare outcomes, whose few kept groups
+	// each change class twice), (changes << 2) | the last group's class in S3, with the count in S4 and the sample's
+	// end in S2 until it is done
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S3, 0, SLJIT_IMM, 0);
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S4, 0, SLJIT_S2, 0);
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_IMM, SLJIT_PREDICATE_SAMPLE_ROWS);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_IMM, SLJIT_PREDICATE_SAMPLE_ROWS * plan.lanes);
 	auto whole_batch = sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_R0, 0, SLJIT_S2, 0);
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S2, 0, SLJIT_R0, 0);
 	sljit_set_label(whole_batch, sljit_emit_label(compiler));
