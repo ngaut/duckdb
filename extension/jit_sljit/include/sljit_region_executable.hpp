@@ -28,6 +28,8 @@ namespace duckdb {
 
 struct SljitFullPipelineRecipePlan;
 
+struct SljitDictionaryEntryAggregate;
+
 struct SljitCombinedSourceFacts {
 	//! numbered as the compiled kernel numbers SljitNativeVectorInput::string_matches
 	vector<SljitStringMatch> string_matches;
@@ -41,6 +43,9 @@ struct SljitCombinedSourceFacts {
 	//! their NULLs leave a batch on the loops for rows without NULLs
 	//! (CollectSljitTypedExpressionTreeValidityOnlySources)
 	vector<bool> validity_only_sources;
+	//! the kernel's aggregates by dictionary entry, for batches where one of its sources is a small storage dictionary
+	//! (SljitDictionaryEntryAggregate), or none
+	shared_ptr<SljitDictionaryEntryAggregate> dictionary_entry_aggregate;
 };
 
 struct SljitExecutableRegionExpression {
@@ -84,6 +89,56 @@ struct SljitExecutableRegionExpression {
 
 	idx_t CodeSize() const {
 		return vector.CodeSize() + select.CodeSize();
+	}
+};
+
+//! One kind of update of one leaf's values, at its place among an entry's states
+struct SljitDictionaryEntryLane {
+	idx_t leaf = 0;
+	SljitAggregatePayloadDescriptor descriptor;
+	idx_t state_offset = 0;
+};
+
+//! An ungrouped kernel's aggregates whose payloads read one source only through the conditions of CASEs (an aggregate
+//! FILTER is one): where a batch brings that source as a small storage dictionary, its rows add the values the CASEs
+//! can take (their leaves, which do not read the source) into states of the row's dictionary entry, and each aggregate
+//! then takes, per entry, the states of the leaf its CASE takes for that entry. No row evaluates a condition: a row
+//! costs the same whichever leaf it takes and however many aggregates read the source
+struct SljitDictionaryEntryAggregate {
+	//! the entries a batch's dictionary may have, and the copies of each entry's states: consecutive rows update
+	//! different copies, so rows of one entry do not wait on each other's updates
+	static constexpr idx_t MAX_ENTRIES = 128;
+	static constexpr idx_t BANKS = 4;
+	//! the entry source's position among the kernel's sources, and the positions of the sources the leaves and the
+	//! predicate read, which the entry kernel numbers in order
+	idx_t entry_source = 0;
+	vector<idx_t> sources;
+	vector<bool> sources_not_null;
+	//! the leaves: trees over the entry kernel's sources, or constants
+	vector<unique_ptr<ExecutionExpressionIR>> leaves;
+	vector<SljitDictionaryEntryLane> lanes;
+	//! What an entry keeps of its rows, past its lanes' states: their count where a COUNT(*) or a constant counts them,
+	//! a byte its rows set where an aggregate saw a value only on the rows of some entries, else nothing
+	enum class Rows : uint8_t { NONE, PRESENCE, COUNT };
+	//! What the rows of a batch without NULLs in its sources ([0]) or with ([1]) record: whether a leaf's value may
+	//! be NULL there, and what an entry keeps of its rows
+	struct BatchRows {
+		vector<bool> leaf_may_be_null;
+		Rows rows = Rows::NONE;
+	};
+	BatchRows batch_rows[2];
+	idx_t rows_offset = 0;
+	//! the size of an entry's states, a power of two
+	idx_t entry_size = 0;
+	//! per aggregate: the expression of the entry source whose value is the leaf its CASE takes, and per leaf the lane
+	//! the aggregate reads (none for a constant or a leaf it does not take)
+	vector<SljitExecutableRegionExpression> choosers;
+	vector<vector<idx_t>> aggregate_leaf_lanes;
+	SljitCompiledFunction<SljitNativeAggregateUpdateFunction> compiled;
+
+	//! an entry's copies lie next to each other: a row reaches its copy at a small offset from its entry's
+	idx_t EntryStride() const {
+		return BANKS * entry_size;
 	}
 };
 

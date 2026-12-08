@@ -45,6 +45,9 @@ static SinkResultType SljitExecuteNativeFilteredAggregateUpdate(ExecutionRegionR
 	                                             op.AggregateUpdate().payload_descriptors, payload_lanes, input,
 	                                             input.size(), payload_scratch);
 	RecordSljitRegionGeneratedWork(runtime, op.Kind(), input.size());
+	if (payload_scratch.dictionary_entry_batch) {
+		RecordSljitRegionRuntimePath(runtime, op.Kind(), "dictionary_entry_update", input.size());
+	}
 	RecordSljitRegionStageRuntimePath(runtime, op_idx, op.Kind(), "filtered_primitive_update", aggregate_stage_start);
 	RecordSljitRegionMaterializationElision(runtime, op.Kind(), "filtered_primitive_update", input.size());
 	return SinkResultType::NEED_MORE_INPUT;

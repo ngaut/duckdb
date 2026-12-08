@@ -8,6 +8,7 @@
 
 #include "sljit_executable_aggregate_codegen.hpp"
 
+#include "sljit_aggregate_dictionary_entry_codegen.hpp"
 #include "sljit_executable_aggregate_payload_sources.hpp"
 #include "sljit_native_codegen.hpp"
 #include "sljit_native_util.hpp"
@@ -202,6 +203,11 @@ static bool SljitTryBuildUngroupedFilteredAggregateKernel(const SljitExecutableR
 	    kernel.source_facts.fast_null_rows, filtered_error);
 	auto compiled = SljitCompiledFunction<SljitNativeAggregateUpdateFunction>::TryCreate(std::move(code), function);
 	if (compiled.IsExecutable()) {
+		if (!SljitTryBuildDictionaryEntryAggregate(*kernel.filter.plan.expression_tree, codegen_payloads,
+		                                           aggregate_update.plan.sink_info.aggregates, combined_source_not_null,
+		                                           kernel.source_facts.dictionary_entry_aggregate, error)) {
+			return false;
+		}
 		kernel.compiled = std::move(compiled);
 		kernel.kind = SljitFilteredAggregateKernelKind::UNGROUPED_PAYLOAD;
 		kernel.payload_source_layout = SljitAggregatePayloadSourceLayout::FUSED_COMBINED;

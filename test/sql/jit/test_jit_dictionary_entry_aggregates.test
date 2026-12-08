@@ -1,0 +1,168 @@
+# name: test/sql/jit/test_jit_dictionary_entry_aggregates.test
+# description: Ungrouped aggregates whose payloads read a dictionary string only through CASE conditions add up per dictionary entry
+# group: [jit]
+
+# Where a batch brings the string as a small storage dictionary, its rows add the values the CASEs can take (the
+# leaves) per entry, and each aggregate takes, per entry, the leaf its CASE takes there. Every form must give DuckDB's
+# results: constants (0, others, NULL), columns with NULLs, expressions, nested CASEs, FILTERs, COUNT(*) beside them,
+# NULL strings, a predicate, rows a selection picks, an entry no row takes, hugeint sums near the int64 limits,
+# DECIMAL constants, and batches the entries do not take (flat strings, few rows, a large dictionary).
+
+require jit_sljit
+
+load {TEST_DIR}/jit_dictionary_entry_aggregates.db
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+CREATE TABLE r AS
+SELECT i::BIGINT AS id,
+       (hash(i) % 100)::INTEGER AS d,
+       (hash(i * 3) % 1000)::BIGINT AS b,
+       CASE WHEN i % 11 = 0 THEN NULL ELSE (hash(i * 13) % 500)::BIGINT END AS bn,
+       CASE WHEN i % 3 = 0 THEN 9223372036854775000 - (i % 7) ELSE -9223372036854775000 + (i % 5) END AS huge,
+       ((hash(i * 17) % 100000) / 100)::DECIMAL(15, 2) AS price,
+       CASE hash(i * 5) % 9 WHEN 0 THEN NULL WHEN 1 THEN 'MAIL' WHEN 2 THEN 'SHIP' WHEN 3 THEN 'TRUCK'
+            WHEN 4 THEN 'a dictionary entry longer than twelve bytes' WHEN 5 THEN 'RAIL'
+            WHEN 6 THEN 'AIR' ELSE 'REG AIR' END AS s,
+       CASE WHEN i < 150000 THEN 'MAIL' ELSE 'SHIP' END AS clustered,
+       'value_' || (hash(i * 7) % 1000)::VARCHAR AS wide,
+       (hash(i * 5) % 9 = 6)::INTEGER AS air
+FROM range(300000) tbl(i)
+
+statement ok
+CHECKPOINT
+
+statement ok
+CREATE TEMP TABLE r_flat AS SELECT * FROM r
+
+statement ok
+CREATE TABLE tiny AS SELECT * FROM r WHERE id < 40
+
+statement ok
+CREATE MACRO entries(tbl) AS TABLE
+SELECT 1 AS q, sum(CASE WHEN s = 'AIR' THEN b ELSE 0 END)::HUGEINT AS a, sum(b)::HUGEINT AS v, count(*) AS n
+FROM query_table(tbl)
+UNION ALL
+SELECT 2, sum(CASE WHEN s = 'AIR' THEN b END), sum(CASE WHEN s IN ('MAIL', 'SHIP') THEN b ELSE 7 END), count(*)
+FROM query_table(tbl)
+UNION ALL
+SELECT 3, sum(b) FILTER (WHERE s LIKE '%AI%'), count(*) FILTER (WHERE s LIKE '%AI%'),
+       count(bn) FILTER (WHERE s = 'MAIL')
+FROM query_table(tbl)
+UNION ALL
+SELECT 4, sum(CASE WHEN s = 'AIR' THEN bn ELSE d END), sum(CASE WHEN s IS NULL THEN b ELSE 0 END),
+       count(CASE WHEN s > 'MAIL' THEN bn END)
+FROM query_table(tbl)
+UNION ALL
+SELECT 5, sum(CASE WHEN s = 'AIR' THEN b * 2 + d WHEN s = 'RAIL' THEN -b ELSE NULL END),
+       sum(CASE WHEN s = 'TRUCK' THEN CASE WHEN s < 'U' THEN b ELSE 1 END ELSE 0 END), count(*)
+FROM query_table(tbl)
+UNION ALL
+SELECT 6, sum(CASE WHEN s = 'AIR' THEN b ELSE 0 END), sum(CASE WHEN s = 'MAIL' THEN b ELSE 0 END),
+       sum(CASE WHEN s = 'SHIP' THEN b ELSE 0 END)
+FROM query_table(tbl)
+UNION ALL
+SELECT 7, sum(CASE WHEN s = 'AIR' THEN huge ELSE -3 END), sum(huge) FILTER (WHERE s <> 'MAIL'), count(*)
+FROM query_table(tbl)
+UNION ALL
+SELECT 8, sum(CASE WHEN s = 'AIR' THEN price ELSE 1.5 END)::HUGEINT, sum(price) FILTER (WHERE s IS NOT NULL)::HUGEINT,
+       count(*)
+FROM query_table(tbl)
+UNION ALL
+SELECT 9, sum(CASE WHEN clustered = 'MAIL' THEN b ELSE 0 END), sum(CASE WHEN wide = 'value_7' THEN b ELSE 0 END),
+       count(*) FILTER (WHERE clustered = 'SHIP')
+FROM query_table(tbl)
+UNION ALL
+SELECT 10, sum(CASE WHEN s = 'AIR' THEN b ELSE 0 END), sum(bn) FILTER (WHERE s = 'SHIP'), count(*)
+FROM query_table(tbl) WHERE d < 40
+UNION ALL
+SELECT 11, sum(CASE WHEN s = 'AIR' THEN b END), count(*), 0 FROM query_table(tbl) WHERE d > 1000
+UNION ALL
+SELECT 12, sum(CASE WHEN s = 'AIR' THEN b ELSE 0 END), sum(bn) FILTER (WHERE s <> 'MAIL'), count(*)
+FROM query_table(tbl) WHERE bn IS NOT NULL AND wide < 'value_5'
+UNION ALL
+SELECT 13, sum(b) FILTER (WHERE s = 'AIR'), sum(CASE WHEN s = 'AIR' THEN b ELSE 0 END), 0
+FROM query_table(tbl) WHERE air = 0
+
+statement ok
+CREATE MACRO joined() AS TABLE
+SELECT sum(CASE WHEN r.s = 'AIR' THEN r.b ELSE 0 END)::HUGEINT AS a, sum(r.b) FILTER (WHERE r.s LIKE '%AI%') AS v,
+       count(*) AS n
+FROM r JOIN (SELECT i::BIGINT AS k FROM range(0, 300000, 3) t(i)) keys ON r.id = keys.k
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+foreach tbl r r_flat tiny
+
+statement ok
+SET jit_policy='off'
+
+statement ok
+CREATE OR REPLACE TABLE expected AS FROM entries('{tbl}')
+
+statement ok
+SET jit_policy='auto'
+
+statement ok
+CREATE OR REPLACE TABLE actual AS FROM entries('{tbl}')
+
+query I
+SELECT count(*) FROM ((FROM expected EXCEPT ALL FROM actual) UNION ALL (FROM actual EXCEPT ALL FROM expected))
+----
+0
+
+endloop
+
+statement ok
+SET jit_policy='off'
+
+statement ok
+CREATE OR REPLACE TABLE expected AS FROM joined()
+
+statement ok
+SET jit_policy='auto'
+
+statement ok
+CREATE OR REPLACE TABLE actual AS FROM joined()
+
+query I
+SELECT count(*) FROM ((FROM expected EXCEPT ALL FROM actual) UNION ALL (FROM actual EXCEPT ALL FROM expected))
+----
+0
+
+endloop
+
+# the rows add up per entry
+statement ok
+SET threads=1
+
+statement ok
+SET jit_trace_runtime=true
+
+statement ok
+SET jit_event_log_size=1000
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+query II
+SELECT sum(CASE WHEN s = 'AIR' THEN b ELSE 0 END), count(*) FILTER (WHERE s = 'AIR') FROM r
+----
+16493803	33059
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%aggregate_update.dictionary_entry_update=%'
+----
+true

@@ -192,6 +192,9 @@ SljitExecuteBoundUngroupedPrimitiveAggregateUpdate(ExecutionRegionRuntime &runti
 			    payload_scratch);
 		}
 		if (trace_runtime) {
+			if (payload_scratch.dictionary_entry_batch) {
+				RecordSljitRegionRuntimePath(runtime, op.Kind(), "dictionary_entry_update", count);
+			}
 			RecordSljitRegionMaterializationElision(runtime, op.Kind(), "fused_payload_update");
 			RecordSljitRegionStageRuntime(runtime, bound.op_idx, op.Kind(), "primitive_payload_update_fused",
 			                              payload_stage_start);

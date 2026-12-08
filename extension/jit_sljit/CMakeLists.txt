@@ -22,6 +22,7 @@ set(JIT_SLJIT_EXTENSION_FILES
     sljit_aggregate_perfect_hash_range_plan.cpp
     sljit_aggregate_perfect_hash_update_plan.cpp
     sljit_aggregate_perfect_hash_update_codegen.cpp
+    sljit_aggregate_dictionary_entry_codegen.cpp
     sljit_aggregate_perfect_hash_update_emitters.cpp
     sljit_aggregate_perfect_hash_update_loops.cpp
     sljit_aggregate_primitive_codegen.cpp

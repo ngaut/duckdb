@@ -27,6 +27,78 @@ struct SljitPerfectHashDictionaryGroupCache {
 
 //! A string match's results for the entries of one storage dictionary, kept for the batches that bring it again
 
+struct SljitExpressionAdapterScratch {
+	void PrepareExpressionTree(DataChunk &input, const SljitExecutableRegionExpression &expr,
+	                           SljitNativeVectorInput &native_input, const SelectionVector *execute_sel, idx_t count) {
+		auto &plan = expr.plan;
+		auto &source_indices =
+		    expr.input_source_indices.empty() ? plan.expression_tree_source_indices : expr.input_source_indices;
+		auto &match_only = expr.select_match_only_sources;
+		idx_t next_match_only = 0;
+		sources.Resize(source_indices.size());
+		for (idx_t source_idx = 0; source_idx < source_indices.size(); source_idx++) {
+			auto input_index = source_indices[source_idx];
+			auto known_not_null = SljitInputSourceKnownNotNull(expr.input_source_not_null, source_idx);
+			if (next_match_only < match_only.size() && match_only[next_match_only] == source_idx) {
+				// a source a select reads only through string matches whose results this batch brings: its NULL
+				// entries match FALSE, which rejects the row as its NULL would
+				next_match_only++;
+				known_not_null = known_not_null || (input_index < input.ColumnCount() &&
+				                                    SljitStringMatchHasDictionary(input.data[input_index], count));
+			}
+			sources.PrepareTypedExpressionSource(input, input_index, source_idx, execute_sel, count,
+			                                     "SLJIT expression-tree source is out of range", known_not_null);
+		}
+		sources.SetValidityOnly(expr.input_source_validity_only);
+		// a batch with the residual's pass table runs the packed prefix and looks its residual up there: the rows that
+		// read the matches' own results are only those the packed loops leave, so it binds none
+		auto &residual = expr.select_residual;
+		auto pass_table = residual.nodes.empty()
+		                      ? nullptr
+		                      : SljitStringMatchFormulaPassTable(input.data[source_indices[residual.source_index]],
+		                                                         sources.DataArray()[residual.source_index], residual,
+		                                                         count, residual_pass_storage);
+		if (pass_table) {
+			// the residual's pass table follows the matches' results
+			string_matches.assign(expr.select_string_matches.size() + 1, nullptr);
+			string_matches.back() = pass_table;
+			native_input.string_matches = string_matches.data();
+		} else {
+			native_input.string_matches =
+			    SljitBindStringMatchResults(expr.select_string_matches, input, source_indices, sources.DataArray(),
+			                                count, string_match_storage, string_matches);
+			if (!residual.nodes.empty()) {
+				string_matches.resize(expr.select_string_matches.size() + 1);
+				string_matches.back() = nullptr;
+				native_input.string_matches = string_matches.data();
+			}
+		}
+		const auto any_selection = sources.HasAnySelection();
+		const auto all_valid = sources.AllValid();
+		source_can_have_null = !all_valid;
+		native_input.source_data_array = sources.DataArray();
+		native_input.source_sel_array = sources.SelectionArray();
+		native_input.source_validity_array = sources.ValidityArray();
+		native_input.expression_tree_flat_no_selection = !execute_sel && !any_selection;
+		native_input.expression_tree_flat_all_valid = !execute_sel && !any_selection && all_valid;
+		native_input.expression_tree_logical_no_selection = !any_selection;
+		native_input.expression_tree_logical_all_valid = !any_selection && all_valid;
+		native_input.expression_tree_all_valid = all_valid;
+	}
+
+	SljitSourceVectorScratch sources;
+	bool source_can_have_null = false;
+	//! per string match of a select, its dictionary's results and the pointer the kernel reads
+	vector<SljitStringMatchDictionaryCache> string_match_storage;
+	SljitStringMatchFormulaCache residual_pass_storage;
+	vector<const uint8_t *> string_matches;
+	//! per string formula of a STRING_FORMULA filter, its results per dictionary entry
+	vector<SljitStringMatchFormulaCache> string_formula_caches;
+	//! The expression's results over the entries of the storage dictionary named by dictionary_result_source_id
+	buffer_ptr<DictionaryEntry> dictionary_result;
+	string dictionary_result_source_id;
+};
+
 struct SljitAggregatePayloadAdapterScratch {
 	void PrepareUngrouped(idx_t payload_count) {
 		payload_sources.Resize(payload_count);
@@ -113,6 +185,15 @@ struct SljitAggregatePayloadAdapterScratch {
 	vector<const uint8_t *> string_matches;
 	//! per input source of a filtered kernel, whether the batch prepares it as valid
 	vector<bool> string_matched_valid_sources;
+	//! A dictionary entry kernel's copies of every entry's states (SljitDictionaryEntryAggregate), zero between
+	//! batches; per aggregate, the leaf each entry of the dictionary dictionary_entry_choices_id takes, and the scratch
+	//! the choosers run in
+	vector<hugeint_t> dictionary_entry_states;
+	vector<vector<int32_t>> dictionary_entry_choices;
+	string dictionary_entry_choices_id;
+	SljitExpressionAdapterScratch dictionary_entry_chooser_scratch;
+	//! whether the last batch ran by dictionary entry
+	bool dictionary_entry_batch = false;
 };
 
 struct SljitProjectionAdapterScratch {
@@ -129,78 +210,6 @@ struct SljitProjectionAdapterScratch {
 	SljitSourceVectorScratch sources;
 	vector<data_ptr_t> result_data;
 	vector<uint8_t> fused;
-};
-
-struct SljitExpressionAdapterScratch {
-	void PrepareExpressionTree(DataChunk &input, const SljitExecutableRegionExpression &expr,
-	                           SljitNativeVectorInput &native_input, const SelectionVector *execute_sel, idx_t count) {
-		auto &plan = expr.plan;
-		auto &source_indices =
-		    expr.input_source_indices.empty() ? plan.expression_tree_source_indices : expr.input_source_indices;
-		auto &match_only = expr.select_match_only_sources;
-		idx_t next_match_only = 0;
-		sources.Resize(source_indices.size());
-		for (idx_t source_idx = 0; source_idx < source_indices.size(); source_idx++) {
-			auto input_index = source_indices[source_idx];
-			auto known_not_null = SljitInputSourceKnownNotNull(expr.input_source_not_null, source_idx);
-			if (next_match_only < match_only.size() && match_only[next_match_only] == source_idx) {
-				// a source a select reads only through string matches whose results this batch brings: its NULL
-				// entries match FALSE, which rejects the row as its NULL would
-				next_match_only++;
-				known_not_null = known_not_null || (input_index < input.ColumnCount() &&
-				                                    SljitStringMatchHasDictionary(input.data[input_index], count));
-			}
-			sources.PrepareTypedExpressionSource(input, input_index, source_idx, execute_sel, count,
-			                                     "SLJIT expression-tree source is out of range", known_not_null);
-		}
-		sources.SetValidityOnly(expr.input_source_validity_only);
-		// a batch with the residual's pass table runs the packed prefix and looks its residual up there: the rows that
-		// read the matches' own results are only those the packed loops leave, so it binds none
-		auto &residual = expr.select_residual;
-		auto pass_table = residual.nodes.empty()
-		                      ? nullptr
-		                      : SljitStringMatchFormulaPassTable(input.data[source_indices[residual.source_index]],
-		                                                         sources.DataArray()[residual.source_index], residual,
-		                                                         count, residual_pass_storage);
-		if (pass_table) {
-			// the residual's pass table follows the matches' results
-			string_matches.assign(expr.select_string_matches.size() + 1, nullptr);
-			string_matches.back() = pass_table;
-			native_input.string_matches = string_matches.data();
-		} else {
-			native_input.string_matches =
-			    SljitBindStringMatchResults(expr.select_string_matches, input, source_indices, sources.DataArray(),
-			                                count, string_match_storage, string_matches);
-			if (!residual.nodes.empty()) {
-				string_matches.resize(expr.select_string_matches.size() + 1);
-				string_matches.back() = nullptr;
-				native_input.string_matches = string_matches.data();
-			}
-		}
-		const auto any_selection = sources.HasAnySelection();
-		const auto all_valid = sources.AllValid();
-		source_can_have_null = !all_valid;
-		native_input.source_data_array = sources.DataArray();
-		native_input.source_sel_array = sources.SelectionArray();
-		native_input.source_validity_array = sources.ValidityArray();
-		native_input.expression_tree_flat_no_selection = !execute_sel && !any_selection;
-		native_input.expression_tree_flat_all_valid = !execute_sel && !any_selection && all_valid;
-		native_input.expression_tree_logical_no_selection = !any_selection;
-		native_input.expression_tree_logical_all_valid = !any_selection && all_valid;
-		native_input.expression_tree_all_valid = all_valid;
-	}
-
-	SljitSourceVectorScratch sources;
-	bool source_can_have_null = false;
-	//! per string match of a select, its dictionary's results and the pointer the kernel reads
-	vector<SljitStringMatchDictionaryCache> string_match_storage;
-	SljitStringMatchFormulaCache residual_pass_storage;
-	vector<const uint8_t *> string_matches;
-	//! per string formula of a STRING_FORMULA filter, its results per dictionary entry
-	vector<SljitStringMatchFormulaCache> string_formula_caches;
-	//! The expression's results over the entries of the storage dictionary named by dictionary_result_source_id
-	buffer_ptr<DictionaryEntry> dictionary_result;
-	string dictionary_result_source_id;
 };
 
 } // namespace duckdb
