@@ -23,9 +23,10 @@ EmitSljitPerfectHashTreeRowAccess(const SljitPerfectHashFusedUpdateEmitContext &
 	SljitTreeRowAccess row;
 	row.hoists = data_hoists;
 	row.nullable = !(fast_path || all_valid);
+	// sources without selections of their own read the row's logical index, NULLs or not
 	if (!fast_path) {
-		row.index_mode = all_valid && no_source_selection ? SljitTypedExpressionTreeFastIndexMode::LOGICAL
-		                                                  : SljitTypedExpressionTreeFastIndexMode::SELECTED;
+		row.index_mode = no_source_selection ? SljitTypedExpressionTreeFastIndexMode::LOGICAL
+		                                     : SljitTypedExpressionTreeFastIndexMode::SELECTED;
 	}
 	if (row.index_mode == SljitTypedExpressionTreeFastIndexMode::SELECTED) {
 		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_S4, 0, SLJIT_MEM1(SLJIT_S0),
