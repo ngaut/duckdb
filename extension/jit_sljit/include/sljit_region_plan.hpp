@@ -34,9 +34,6 @@ enum class SljitNativeRegionExpressionKind : uint8_t {
 	STRING_DECOMPRESS,
 	STRING_SUBSTRING,
 	ERROR_GUARDED_REFERENCE,
-	//! A boolean of string tests the trees do not evaluate (TryReadNativeRegionStringFormula): string_formulas, after
-	//! string_formula_tree's selection as a filter
-	STRING_FORMULA,
 	TYPED_EXPRESSION_TREE
 };
 
@@ -80,11 +77,6 @@ struct SljitNativeRegionExpressionPlan {
 	bool guard_constant_on_left = false;
 	idx_t guarded_value_size = 0;
 	string error_message;
-	//! STRING_FORMULA: the formulas, reading expression_tree's sources
-	vector<SljitStringMatchFormula> string_formulas;
-	//! STRING_FORMULA as a filter: the AND of the conjuncts the trees evaluate, reading expression_tree's sources, or
-	//! nullptr
-	unique_ptr<ExecutionExpressionIR> string_formula_tree;
 	unique_ptr<ExecutionExpressionIR> expression_tree;
 	vector<idx_t> expression_tree_source_indices;
 	bool references_region_input = true;

@@ -1,10 +1,10 @@
 # name: test/sql/jit/test_jit_string_formulas.test
-# description: String tests the typed trees do not evaluate run as string formulas: in C++, per dictionary entry or per row
+# description: Searches of one string column under AND, OR and NOT run in the typed trees, as filters and as values
 # group: [jit]
 
 # A LIKE, a substring search or an ordering comparison of one string column, alone or under AND, OR and NOT with other
-# tests of that column, is a string formula. As a filter it narrows the rows the conjuncts the trees evaluate keep; as
-# a value it is TRUE, FALSE or NULL (a NULL string makes each test NULL). Every form must give DuckDB's rows.
+# tests of that column and with other conjuncts, is a string match of the typed trees. As a filter it narrows the rows;
+# as a value it is TRUE, FALSE or NULL (a NULL string makes each test NULL). Every form must give DuckDB's rows.
 
 require jit_sljit
 
@@ -131,7 +131,7 @@ SELECT count(*) FROM ((FROM expected EXCEPT ALL FROM actual) UNION ALL (FROM act
 
 endloop
 
-# a filter that is a formula runs it in the region
+# a filter of searches runs in the region
 statement ok
 SET threads=1
 

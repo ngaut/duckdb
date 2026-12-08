@@ -1030,7 +1030,6 @@ TEST_CASE("JIT string matches read one column's tests and decide entries by thre
 	tests->children.push_back(intrinsic(ExecutionExpressionIntrinsicKind::STRING_LIKE, "%pec%ial%"));
 	tests->children.push_back(std::move(contains_below));
 	REQUIRE(TryReadSljitStringMatchFormula(*tests, formula));
-	REQUIRE(formula.HasSearch());
 	REQUIRE(formula.Passes(string_t("a special one"), true));
 	REQUIRE_FALSE(formula.Passes(string_t("a speci al"), true));
 	REQUIRE(formula.Passes(string_t("Axy"), true));

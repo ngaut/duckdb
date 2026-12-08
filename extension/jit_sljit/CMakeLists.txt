@@ -68,7 +68,6 @@ set(JIT_SLJIT_EXTENSION_FILES
     sljit_native_util.cpp
     sljit_platform.cpp
     sljit_register_layout.cpp
-    sljit_string_formula_runtime.cpp
     sljit_string_test_runtime.cpp
     sljit_full_pipeline_primitive_contract.cpp
     sljit_full_pipeline_primitive_sequence.cpp
@@ -92,7 +91,6 @@ set(JIT_SLJIT_EXTENSION_FILES
     sljit_region_plan_facts.cpp
     sljit_region_plan_copy.cpp
     sljit_region_plan.cpp
-    sljit_region_string_formula_plan.cpp
     sljit_region_projection_fusion.cpp
     sljit_region_projection_sources.cpp
     sljit_region_pipeline_runtime.cpp

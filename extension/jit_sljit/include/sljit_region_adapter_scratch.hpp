@@ -92,8 +92,6 @@ struct SljitExpressionAdapterScratch {
 	vector<SljitStringMatchDictionaryCache> string_match_storage;
 	SljitStringMatchFormulaCache residual_pass_storage;
 	vector<const uint8_t *> string_matches;
-	//! per string formula of a STRING_FORMULA filter, its results per dictionary entry
-	vector<SljitStringMatchFormulaCache> string_formula_caches;
 	//! The expression's results over the entries of the storage dictionary named by dictionary_result_source_id
 	buffer_ptr<DictionaryEntry> dictionary_result;
 	string dictionary_result_source_id;

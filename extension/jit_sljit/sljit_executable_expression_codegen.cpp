@@ -102,16 +102,6 @@ bool SljitCompilePreparedExecutableRegionExpression(SljitExecutableRegionExpress
 			return BuildSljitNativeErrorGuardedReference(semantic.guarded_value_size, semantic.guard_compare_op,
 			                                             semantic.guard_constant_on_left, function, error);
 		});
-	case SljitNativeRegionExpressionKind::STRING_FORMULA:
-		// the formulas run in C++; a filter's conjuncts the trees evaluate select first
-		if (!require_boolean || !semantic.string_formula_tree) {
-			return true;
-		}
-		BindSljitTreeSelectFacts(*semantic.string_formula_tree, expr);
-		return build_select([&](SljitNativeVectorFunction &function) {
-			return BuildSljitNativeTypedExpressionTreeSelect(*semantic.string_formula_tree, function, error,
-			                                                 semantic.emit_flat_nullable_fast_path);
-		});
 	case SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE:
 		if (require_boolean && semantic.return_type.id() != LogicalTypeId::BOOLEAN) {
 			error = "SLJIT typed expression tree predicate must return BOOLEAN";

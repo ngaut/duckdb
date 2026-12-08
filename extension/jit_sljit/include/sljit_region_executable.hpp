@@ -72,9 +72,6 @@ struct SljitExecutableRegionExpression {
 
 	bool HasSelectionKernel() const {
 		switch (plan.kind) {
-		case SljitNativeRegionExpressionKind::STRING_FORMULA:
-			// the formulas run in C++ after the tree part's compiled selection
-			return !plan.string_formula_tree || select.Function() != nullptr;
 		case SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE:
 			return select.Function() != nullptr;
 		default:
@@ -179,10 +176,9 @@ struct SljitExecutableScanFilter {
 	idx_t CodeSize() const {
 		return filter ? filter->CodeSize() : 0;
 	}
-	//! The scan runs work of the backend's for the filter: compiled code, a string formula's C++ or the automaton
+	//! The scan runs work of the backend's for the filter: compiled code or the automaton
 	bool HasExecutableBody() const {
-		return CodeSize() > 0 || string_pattern ||
-		       (filter && filter->expression.plan.kind == SljitNativeRegionExpressionKind::STRING_FORMULA);
+		return CodeSize() > 0 || string_pattern;
 	}
 };
 
@@ -743,10 +739,6 @@ struct SljitExecutableRegionOp {
 	bool HasExecutableBody() const {
 		if (CodeSize() > 0) {
 			return true;
-		}
-		// a string formula filter selects in the backend's C++
-		if (Kind() == SljitNativeRegionOpKind::FILTER) {
-			return Filter() && Filter()->expression.plan.kind == SljitNativeRegionExpressionKind::STRING_FORMULA;
 		}
 		if (Kind() == SljitNativeRegionOpKind::HASH_JOIN_PROBE) {
 			return HashJoinProbe().HasDeferredCodegen();

@@ -190,7 +190,6 @@ static void PrepareSljitExecutableAggregatePayloadInputs(SljitExecutableRegionEx
 		plan.source_index = 0;
 		return;
 	case SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE:
-	case SljitNativeRegionExpressionKind::STRING_FORMULA:
 		payload.input_source_indices = plan.expression_tree_source_indices;
 		payload.input_source_not_null.reserve(payload.input_source_indices.size());
 		for (auto source_idx : payload.input_source_indices) {

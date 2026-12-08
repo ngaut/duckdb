@@ -31,12 +31,9 @@ SljitNativeRegionExpressionPlan SljitNativeRegionExpressionPlan::Copy(bool copy_
 	result.guard_constant_on_left = guard_constant_on_left;
 	result.guarded_value_size = guarded_value_size;
 	result.error_message = error_message;
-	result.string_formulas = string_formulas;
-	result.string_formula_tree = string_formula_tree ? string_formula_tree->Copy() : nullptr;
 	const bool copy_expression_tree =
 	    expression_tree &&
-	    (copy_auxiliary_expression_tree || kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE ||
-	     kind == SljitNativeRegionExpressionKind::STRING_FORMULA);
+	    (copy_auxiliary_expression_tree || kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE);
 	if (copy_expression_tree) {
 		result.expression_tree = expression_tree->Copy();
 		result.expression_tree_source_indices = expression_tree_source_indices;

@@ -166,7 +166,6 @@ bool TryMapNativeProjectionExpressionSources(const vector<SljitNativeRegionExpre
 		return TryMapNativeProjectionSourceIndex(input_projection, expr.source_index) &&
 		       TryMapNativeProjectionSourceIndex(input_projection, expr.right_source_index) &&
 		       TryMapNativeExpressionTreeSourceIndicesThroughProjection(input_projection, expr);
-	case SljitNativeRegionExpressionKind::STRING_FORMULA:
 	case SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE:
 		return TryMapNativeExpressionTreeSourceIndicesThroughProjection(input_projection, expr);
 	default:

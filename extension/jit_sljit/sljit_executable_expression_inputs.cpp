@@ -30,17 +30,13 @@ static void PrepareExecutableRegionExpressionInputs(SljitExecutableRegionExpress
 	expr.input_source_not_null.clear();
 	expr.input_source_validity_only.clear();
 	switch (semantic.kind) {
-	case SljitNativeRegionExpressionKind::STRING_FORMULA:
 	case SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE:
 		// the tree reads its sources by its own positions, which expression_tree_source_indices maps to input columns
 		expr.input_source_indices = semantic.expression_tree_source_indices;
 		PopulateSljitExecutableInputSourceFacts(expr.input_source_indices, expr.input_source_not_null, input_not_null);
-		if (semantic.kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE && semantic.expression_tree) {
+		if (semantic.expression_tree) {
 			expr.input_source_validity_only = CollectSljitTypedExpressionTreeValidityOnlySources(
 			    {*semantic.expression_tree}, expr.input_source_indices.size());
-		} else if (semantic.string_formula_tree) {
-			expr.input_source_validity_only = CollectSljitTypedExpressionTreeValidityOnlySources(
-			    {*semantic.string_formula_tree}, expr.input_source_indices.size());
 		}
 		return;
 	default:

@@ -8,8 +8,10 @@
 
 #include "sljit_region_plan_internal.hpp"
 
+#include "sljit_native_codegen.hpp"
 #include "sljit_native_plan.hpp"
 #include "sljit_native_util.hpp"
+#include "sljit_register_layout.hpp"
 #include "sljit_typed_expression_plan.hpp"
 #include "sljit_typed_expression_simd_codegen.hpp"
 
@@ -37,14 +39,16 @@ static bool TryReadNativeRegionExpressionKind(const ExecutionExpressionIR &root,
 		return true;
 	}
 
-	// A boolean of string searches on one column, as a filter one AND'ed with conjuncts the trees evaluate, runs as a
-	// string formula: once per dictionary entry, or through the storage's compressed matchers. Any other expression,
-	// searches inside it included, is a typed tree, whose generated selector chooses packed evaluation, a packed prefix
-	// with its residual, or a generated scalar loop from the same plan
-	if (TryReadNativeRegionStringFormula(root, require_boolean, expr)) {
-		return true;
-	}
+	// any other expression is a typed tree, whose generated selector chooses packed evaluation, a packed prefix with
+	// its residual, or a generated scalar loop from the same plan
 	return TryBuildSljitNativeTypedExpressionTreePlan(root, expr);
+}
+
+bool SljitStringFilterHasPackedPrefix(const SljitNativeRegionExpressionPlan &filter) {
+	return GetSljitNativeVectorRegisterLayout().HasOptionalInvariant() &&
+	       filter.kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE && filter.expression_tree &&
+	       SljitTypedExpressionTreeReadsStrings(*filter.expression_tree) &&
+	       GetSljitTypedExpressionTreeSelectFacts(*filter.expression_tree).packed_prefix;
 }
 
 //! Every plan carries the typed expression tree of its expression when the trees evaluate it, so the kernels that

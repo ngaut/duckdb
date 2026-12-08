@@ -148,8 +148,6 @@ struct SljitStringMatchFormula {
 	bool Passes(const string_t &value, bool valid) const {
 		return Truth(value, valid) == SljitStringMatchTruth::TRUE_VALUE;
 	}
-	//! Whether a match is a search (contains, LIKE, an ordering comparison)
-	bool HasSearch() const;
 };
 //! The formula of the AND of root's children [begin, end), when each is one of tests of one column
 bool TryReadSljitStringMatchFormula(const ExecutionExpressionIR &root, idx_t begin, idx_t end,

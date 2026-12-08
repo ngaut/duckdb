@@ -181,13 +181,6 @@ static void AppendSljitExpressionArtifactKey(SljitArtifactKeyWriter &key, const 
 	key.Field("error", expr.error_message);
 	key.Field("references_region_input", expr.references_region_input);
 	key.Field("flat_nullable_fast_path", expr.emit_flat_nullable_fast_path);
-	// a string formula's tests and tree part are read from expression_tree; the key names how many each has
-	key.Field("string_formulas", expr.string_formulas.size());
-	key.Field("string_formula_tree", expr.string_formula_tree != nullptr);
-	if (expr.string_formula_tree) {
-		key.Nested("string_formula_tree_value",
-		           [&]() { AppendSljitExpressionTreeSemanticKey(key, *expr.string_formula_tree); });
-	}
 	key.Field("expression_tree", expr.expression_tree != nullptr);
 	if (expr.expression_tree) {
 		key.Nested("expression_tree_value",

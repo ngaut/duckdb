@@ -211,13 +211,12 @@ TEST_CASE("JIT lowers fixed-prefix substring as native scalar projection", "[api
 	RequireNoUnsupportedReason(manager, "function=substring");
 }
 
-//! A region the JIT runs that selects with a string formula holding ir_fragment: the backend's C++ decides it, so the
-//! region needs no machine code
-static void RequireNativeSljitStringFormula(ExecutionRegionManager &manager, const string &ir_fragment) {
+//! A region the JIT runs that selects with a typed tree holding the string search ir_fragment
+static void RequireNativeSljitStringSearch(ExecutionRegionManager &manager, const string &ir_fragment) {
 	bool found = false;
 	for (auto &event : manager.GetEvents()) {
 		found = found || (IsCompiledSljitRegionEvent(event) && EventExecutionMode(event) == "native" &&
-		                  StringUtil::Contains(event.ir, "native:string-formula") &&
+		                  StringUtil::Contains(event.ir, "native:typed-expression-tree") &&
 		                  StringUtil::Contains(event.ir, ir_fragment));
 	}
 	REQUIRE(found);
@@ -247,9 +246,9 @@ TEST_CASE("JIT lowers string predicates without aggregate sink dependence", "[ap
 	RequireNoUnsupportedReason(manager, "function=suffix");
 	RequireNoUnsupportedReason(manager, "function=contains");
 	RequireNoUnsupportedReason(manager, "function=~~");
-	RequireNativeSljitStringFormula(manager, "string_suffix");
-	RequireNativeSljitStringFormula(manager, "string_contains");
-	RequireNativeSljitStringFormula(manager, "string_like");
+	RequireNativeSljitStringSearch(manager, "string_suffix");
+	RequireNativeSljitStringSearch(manager, "string_contains");
+	RequireNativeSljitStringSearch(manager, "string_like");
 
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_string_pair_scan(id INTEGER, s VARCHAR)"));
 	REQUIRE_NO_FAIL(con.Query("INSERT INTO jit_string_pair_scan VALUES "
@@ -278,7 +277,7 @@ TEST_CASE("JIT lowers string predicates without aggregate sink dependence", "[ap
 	                   "SELECT id FROM t WHERE s LIKE '%x%' ORDER BY id");
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(CHECK_COLUMN(result, 0, {2}));
-	RequireNativeSljitStringFormula(manager, "string_like");
+	RequireNativeSljitStringSearch(manager, "string_like");
 
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_sparse_not_like AS "
 	                          "SELECT i, CASE WHEN i % 100 = 0 "

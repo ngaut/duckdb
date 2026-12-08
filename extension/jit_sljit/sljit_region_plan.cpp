@@ -19,27 +19,28 @@ namespace duckdb {
 
 //! The rows below which a region skips the flat nullable fast path, calibrated as four vectors of DuckDB's default size
 static constexpr idx_t SLJIT_FLAT_NULLABLE_FAST_PATH_MIN_CARDINALITY = DEFAULT_STANDARD_VECTOR_SIZE * 4;
-//! Whether a string formula filter tests a column of few distinct values with LIKE, and that column's distinct count
-static bool SljitFilterHasLowCardinalityStringLike(const SljitNativeRegionExpressionPlan &filter,
-                                                   const vector<idx_t> &input_distinct_counts, idx_t &distinct_count) {
-	if (filter.kind != SljitNativeRegionExpressionKind::STRING_FORMULA) {
-		return false;
+//! Whether a tree tests a column of few distinct values with LIKE, and that column's distinct count
+static bool SljitTreeHasLowCardinalityStringLike(const ExecutionExpressionIR &node, const vector<idx_t> &source_columns,
+                                                 const vector<idx_t> &input_distinct_counts, idx_t &distinct_count) {
+	SljitStringMatch match;
+	if (TryReadSljitStringMatchShape(node, match)) {
+		if (match.kind != SljitStringMatchKind::LIKE || match.source_index >= source_columns.size() ||
+		    source_columns[match.source_index] >= input_distinct_counts.size()) {
+			return false;
+		}
+		distinct_count = input_distinct_counts[source_columns[match.source_index]];
+		return distinct_count > 0 && distinct_count <= EXECUTION_REGION_LOW_CARDINALITY_STRING_SEARCH_LIMIT;
 	}
-	for (auto &formula : filter.string_formulas) {
-		bool like = false;
-		for (auto &node : formula.nodes) {
-			like = like || (node.kind == SljitStringMatchFormula::NodeKind::MATCH &&
-			                node.match.kind == SljitStringMatchKind::LIKE);
+	for (auto child : {node.left.get(), node.right.get(), node.else_node.get()}) {
+		if (child &&
+		    SljitTreeHasLowCardinalityStringLike(*child, source_columns, input_distinct_counts, distinct_count)) {
+			return true;
 		}
-		if (!like || formula.source_index >= filter.expression_tree_source_indices.size()) {
-			continue;
-		}
-		const auto column = filter.expression_tree_source_indices[formula.source_index];
-		if (column < input_distinct_counts.size()) {
-			distinct_count = input_distinct_counts[column];
-			if (distinct_count > 0 && distinct_count <= EXECUTION_REGION_LOW_CARDINALITY_STRING_SEARCH_LIMIT) {
-				return true;
-			}
+	}
+	for (auto &child : node.children) {
+		if (child &&
+		    SljitTreeHasLowCardinalityStringLike(*child, source_columns, input_distinct_counts, distinct_count)) {
+			return true;
 		}
 	}
 	return false;
@@ -52,8 +53,10 @@ static void AddSljitLowCardinalityStringPredicatePreferences(const SljitNativeRe
 	auto current_max_values = region.source_max_values;
 	for (auto &op : region.ops) {
 		idx_t distinct_count;
-		if (op.Kind() == SljitNativeRegionOpKind::FILTER &&
-		    SljitFilterHasLowCardinalityStringLike(op.Filter(), current_distinct_counts, distinct_count)) {
+		if (op.Kind() == SljitNativeRegionOpKind::FILTER && op.Filter().expression_tree &&
+		    SljitTreeHasLowCardinalityStringLike(*op.Filter().expression_tree,
+		                                         op.Filter().expression_tree_source_indices, current_distinct_counts,
+		                                         distinct_count)) {
 			lowering_plan.AddBackendLowCardinalityStringPredicatePreference(distinct_count);
 		}
 		SljitUpdateExecutableCurrentDistinctCounts(op, current_distinct_counts, current_min_values, current_max_values);

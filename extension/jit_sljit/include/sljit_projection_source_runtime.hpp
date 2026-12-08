@@ -112,7 +112,6 @@ static bool SljitTryApplyProjectionPlanSources(PLAN &plan, HANDLE_SOURCE &&handl
 	case SljitNativeRegionExpressionKind::DECIMAL128_WIDENING_MULTIPLY:
 		return handle_source(plan.source_index) && handle_source(plan.right_source_index) &&
 		       handle_sources(plan.expression_tree_source_indices);
-	case SljitNativeRegionExpressionKind::STRING_FORMULA:
 	case SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE:
 		return handle_sources(plan.expression_tree_source_indices);
 	default:

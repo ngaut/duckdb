@@ -471,15 +471,6 @@ SljitStringMatchTruth SljitStringMatchFormula::Truth(const string_t &value, bool
 	return SljitStringMatchFormulaTruth(*this, 0, value, valid);
 }
 
-bool SljitStringMatchFormula::HasSearch() const {
-	for (auto &node : nodes) {
-		if (node.kind == NodeKind::MATCH && !node.match.TestsConstantList()) {
-			return true;
-		}
-	}
-	return false;
-}
-
 bool TryReadSljitTypedExpressionTreeFloatCompareConstant(const ExecutionExpressionIR &node,
                                                          SljitTypedExpressionTreeFloatCompare &compare) {
 	if (node.kind != ExecutionExpressionIRKind::BINARY ||

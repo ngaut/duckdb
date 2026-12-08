@@ -85,7 +85,6 @@ static bool RewriteSljitDirectPayloadSourcesThroughPartialProjection(
 				return false;
 			}
 			break;
-		case SljitNativeRegionExpressionKind::STRING_FORMULA:
 		case SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE:
 			break;
 		default:

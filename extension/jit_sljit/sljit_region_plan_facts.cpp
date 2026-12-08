@@ -151,7 +151,6 @@ static bool SljitRegionPlanFilterReferencesMarkProbeMarker(const SljitNativeRegi
 	switch (filter.kind) {
 	case SljitNativeRegionExpressionKind::REFERENCE:
 		return filter.source_index == marker_index;
-	case SljitNativeRegionExpressionKind::STRING_FORMULA:
 	case SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE:
 		return filter.expression_tree &&
 		       SljitRegionPlanExpressionTreeReferencesMarker(*filter.expression_tree,
