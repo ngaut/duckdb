@@ -1039,7 +1039,7 @@ TEST_CASE("JIT perfect hash join feeds a fused post-join projection its selectio
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 	REQUIRE_NO_FAIL(con.Query("SET perfect_ht_threshold=10"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_perfect_post_join_fact AS "
-	                          "SELECT (i % 1024)::BIGINT AS k, "
+	                          "SELECT ((i // 32) % 1024)::BIGINT AS k, "
 	                          "       CAST(100 + (i % 1000) AS DECIMAL(15,2)) AS price "
 	                          "FROM range(32768) tbl(i)"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_perfect_post_join_dim AS "
@@ -1387,7 +1387,7 @@ TEST_CASE("JIT hash join grouped aggregate proves probe-key casts from matched b
 	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='join_order,build_side_probe_side,partial_aggregate_pushdown,"
 	                          "compressed_materialization'"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_matched_key_proof_l AS "
-	                          "SELECT ((i % 8192) * 100003)::BIGINT AS k, "
+	                          "SELECT (((i // 8) % 8192) * 100003)::BIGINT AS k, "
 	                          "       CAST(100 + (i % 1000) AS DECIMAL(15,2)) AS p, "
 	                          "       CAST(i % 11 AS DECIMAL(15,2)) AS d, "
 	                          "       DATE '1992-01-01' + (i % 2000)::INTEGER AS shipdate "
@@ -1448,7 +1448,7 @@ TEST_CASE("JIT row-pointer aggregate accepts identity-cast build-side group keys
 	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='expression_rewriter,join_order,build_side_probe_side,"
 	                          "partial_aggregate_pushdown,compressed_materialization'"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_identity_group_l AS "
-	                          "SELECT ((i % 8192) * 100003)::BIGINT AS k, "
+	                          "SELECT (((i // 8) % 8192) * 100003)::BIGINT AS k, "
 	                          "       (i % 13)::BIGINT AS v "
 	                          "FROM range(65536) tbl(i)"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_identity_group_r AS "
@@ -1573,7 +1573,7 @@ TEST_CASE("JIT join grouped aggregate direct-projects RHS keys", "[api][jit]") {
 	REQUIRE_NO_FAIL(con.Query("PRAGMA threads=1"));
 	REQUIRE_NO_FAIL(con.Query("SET perfect_ht_threshold=0"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_row_pointer_group_l AS "
-	                          "SELECT ((i % 8192) * 100003)::BIGINT AS k, "
+	                          "SELECT (((i // 8) % 8192) * 100003)::BIGINT AS k, "
 	                          "       CAST(100 + (i % 1000) AS DECIMAL(15,2)) AS p, "
 	                          "       CAST(i % 11 AS DECIMAL(15,2)) AS d, "
 	                          "       DATE '1992-01-01' + (i % 2000)::INTEGER AS shipdate "
@@ -1629,7 +1629,7 @@ TEST_CASE("JIT row-pointer grouped aggregate separates groups sharing a constant
 	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='join_order,build_side_probe_side,partial_aggregate_pushdown,"
 	                          "compressed_materialization'"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_leading_key_hash_l AS "
-	                          "SELECT ((i % 512) * 100003)::BIGINT AS k, "
+	                          "SELECT (((i // 128) % 512) * 100003)::BIGINT AS k, "
 	                          "       CAST(1 + (i % 23) AS DECIMAL(15,2)) AS amount "
 	                          "FROM range(65536) tbl(i)"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_leading_key_hash_r AS "

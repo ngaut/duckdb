@@ -14,6 +14,7 @@
 #include "sljit_hash_join_probe_input_filter_runtime.hpp"
 #include "sljit_hash_join_probe_runtime.hpp"
 #include "sljit_hash_join_projection_runtime.hpp"
+#include "sljit_native_tail_delegation_runtime.hpp"
 #include "sljit_post_join_projection_aggregate_primitive.hpp"
 #include "sljit_projection_executor_runtime.hpp"
 #include "sljit_projection_reference_runtime.hpp"
@@ -86,7 +87,7 @@ struct SljitPostJoinProjectionAggregateRuntimeState {
 		if (strategy_ptr && strategy_ptr->aggregate_idx != contract.aggregate_idx) {
 			throw InternalException("SLJIT bound direct aggregate terminal has inconsistent aggregate ownership");
 		}
-		if (!strategy_ptr || strategy_ptr->disabled) {
+		if (!strategy_ptr || strategy_ptr->disabled || native_sink) {
 			return result;
 		}
 		strategy_ptr->last_failure.clear();
@@ -126,6 +127,26 @@ struct SljitPostJoinProjectionAggregateRuntimeState {
 		}
 		auto hash_join_idx = post_join_projection.hash_join_idx;
 		auto &hash_join_op = ops[hash_join_idx];
+		if (!native_sink && GeneratedUpdateLosesToNativeSink(ops, scratch)) {
+			native_sink = true;
+			if (Flush(runtime, result, ops, scratch)) {
+				return true;
+			}
+			HandOverHeldRows(runtime, ops);
+		}
+		if (native_sink) {
+			auto source = SljitBindHashJoinOutputSource(runtime, ops, scratch, hash_join_idx, join_input, output_proof,
+			                                            output_layout);
+			if (!SljitMaterializeSelectionOnlyHashJoinProbeOutput(runtime, hash_join_idx, hash_join_op, source,
+			                                                      match_selection, build_selection, row_pointers,
+			                                                      join_output.size(), join_output)) {
+				return false;
+			}
+			const auto start_idx = post_join_projection.HasProjectionChain() ? post_join_projection.first_projection_idx
+			                                                                 : AggregateIndex();
+			return native_tail.Execute(runtime, result, ops, scratch, start_idx,
+			                           SljitRuntimeBatchViewFromChunk(join_output));
+		}
 		auto direct_strategy = DirectAggregateStrategyPtr();
 		if (!post_join_projection.HasProjectionChain()) {
 			if (SljitTryExecuteDirectJoinOutputAggregate(runtime, ops, scratch, direct_strategy, post_join_projection,
@@ -186,6 +207,47 @@ private:
 		return direct_join_output_aggregate_strategy->aggregate_idx;
 	}
 
+	//! The generated update of a hash aggregate wins where it pre-aggregates key runs: of a single key its batches
+	//! found runs in, or of build-row keys the row-pointer update found runs of. Elsewhere it looks every row's groups
+	//! up, which DuckDB's sink does faster, so the sink takes the join's output after the generated probe, as it does
+	//! when the update cannot read the join's output. A perfect-hash aggregate keeps its generated lookup
+	bool GeneratedUpdateLosesToNativeSink(vector<SljitExecutableRegionOp> &ops, SljitRegionExecutionScratch &scratch) {
+		const auto aggregate_idx = AggregateIndex();
+		if (ops[aggregate_idx].AggregateUpdate().plan.sink_info.Kind() !=
+		    ExecutionRegionSinkKind::HASH_AGGREGATE_UPDATE) {
+			return false;
+		}
+		auto &strategy = *direct_join_output_aggregate_strategy;
+		if (!strategy.descriptor.Built()) {
+			return false;
+		}
+		if (!strategy.descriptor.Ready() || strategy.disabled) {
+			return true;
+		}
+		auto &group_sources = strategy.descriptor.group_sources;
+		for (auto &source : group_sources) {
+			if (source.source_kind == ExecutionRowPointerGroupKeySourceKind::ROW_POINTER_FIELD) {
+				return scratch.RowPointerPreaggregateDisabled(aggregate_idx);
+			}
+		}
+		return group_sources.size() != 1 ||
+		       (strategy.grouped_update && strategy.grouped_update->RunStrategy() == SljitPendingRunStrategy::BUFFERED);
+	}
+
+	//! Groups appended without a lookup stop claiming uniqueness before DuckDB's sink looks groups up
+	void HandOverHeldRows(ExecutionRegionRuntime &runtime, vector<SljitExecutableRegionOp> &ops) {
+		auto &strategy = *direct_join_output_aggregate_strategy;
+		if (!strategy.grouped_update) {
+			return;
+		}
+		string failure;
+		if (!strategy.grouped_update->HandOver(runtime, strategy.aggregate_idx, ops[strategy.aggregate_idx],
+		                                       strategy.grouped_update_sources, failure)) {
+			throw InternalException("SLJIT post-join grouped update failed handing its rows to DuckDB's sink: %s",
+			                        failure.c_str());
+		}
+	}
+
 	optional_ptr<SljitDirectJoinOutputAggregateStrategy> DirectAggregateStrategyPtr() {
 		return optional_ptr<SljitDirectJoinOutputAggregateStrategy>(direct_join_output_aggregate_strategy.get());
 	}
@@ -220,6 +282,9 @@ private:
 	SljitPostJoinProjectionStrategy post_join_projection;
 	unique_ptr<SljitDirectJoinOutputAggregateStrategy> direct_join_output_aggregate_strategy;
 	SljitHashJoinProbeInputFilterCache probe_input_filter_cache;
+	//! DuckDB's operators after the join take its materialized output
+	bool native_sink = false;
+	SljitNativeTailDelegationRuntimeState native_tail;
 };
 
 } // namespace duckdb
