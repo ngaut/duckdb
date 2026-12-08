@@ -3,10 +3,11 @@
 # group: [jit]
 
 # A batch whose sample's outcome changes in at least one row in four appends the kept rows' positions to a stack
-# selection without a branch, four rows an iteration, then updates the groups walking that selection. Rejected rows
-# must never reach the group lookup: their keys may lie outside the range the predicate narrows the group key to. Every
-# selectivity, clustered or random, with group keys local to the kernel (16 groups or fewer) or in the table, and
-# batches whose rows are not a multiple of four, must give DuckDB's results.
+# selection without a branch (whole lane groups first where a 32-bit predicate packs, then four rows an iteration),
+# then updates the groups walking that selection. Rejected rows must never reach the group lookup: their keys may lie
+# outside the range the predicate narrows the group key to. Every selectivity, clustered or random, with group keys
+# local to the kernel (16 groups or fewer) or in the table, and batches whose rows are not a multiple of four, must
+# give DuckDB's results.
 
 require jit_sljit
 
@@ -59,6 +60,10 @@ UNION ALL
 SELECT 10, d, sum(b) FILTER (WHERE id % 2 = 0), count(*) FROM query_table(tbl) WHERE b < 300 AND d > 10 GROUP BY ALL
 UNION ALL
 SELECT 11, hash(s) % 1000, sum(b), count(*) FROM query_table(tbl) WHERE b < 500 GROUP BY s
+UNION ALL
+SELECT 12, d % 10, sum(b), count(*) FROM query_table(tbl) WHERE d < 50 GROUP BY ALL
+UNION ALL
+SELECT 13, d, sum(b), count(*) FROM query_table(tbl) WHERE d % 3 = 1 AND d < 70 GROUP BY ALL
 
 foreach threads 1 4
 

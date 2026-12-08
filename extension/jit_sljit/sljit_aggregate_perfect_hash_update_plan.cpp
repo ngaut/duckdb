@@ -254,9 +254,20 @@ bool TryBuildSljitPerfectHashFusedUpdatePlan(
 	}
 	if (SljitPerfectHashCompactsRows(predicate, result)) {
 		result.predicate_sample_offset = result.local_size;
-		result.compact_selection_offset = AlignValue<sljit_sw, 16>(result.local_size + 4 * sizeof(sljit_sw));
+		result.compact_selection_offset = AlignValue<sljit_sw, 16>(result.local_size + 5 * sizeof(sljit_sw));
 		result.local_size =
 		    result.compact_selection_offset + NumericCast<sljit_sw>(STANDARD_VECTOR_SIZE * sizeof(sel_t));
+		// four lanes a group: a group of two 64-bit lanes compacts at about the cost of the rows' branches
+		auto compact_simd_plan = TryPlanSljitTypedExpressionTreeSimd(*predicate);
+		if (compact_simd_plan.supported && compact_simd_plan.lanes == 4) {
+			const auto vector_register_count = NumericCast<sljit_s32>(
+			    compact_simd_plan.constant_count + compact_simd_plan.max_live_temps +
+			    (compact_simd_plan.needs_all_ones ? idx_t(1) : idx_t(0)) + SLJIT_SIMD_COMPACT_VECTOR_REGISTERS);
+			const auto planned_vectors = result.scratch_register_count >> 16;
+			result.scratch_register_count = (result.scratch_register_count & 0xffff) |
+			                                SLJIT_ENTER_VECTOR(MaxValue(planned_vectors, vector_register_count));
+			result.compact_simd_plan = std::move(compact_simd_plan);
+		}
 	}
 	result.dedicated_state_register = registers.has_dedicated_state && !result.dense_reduction_plan.Ready();
 	result.dedicated_reduction_state_register = registers.has_dedicated_state && result.dense_reduction_plan.Ready();

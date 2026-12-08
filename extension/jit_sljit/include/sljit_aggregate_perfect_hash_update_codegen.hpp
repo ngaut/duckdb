@@ -39,10 +39,12 @@ struct SljitPerfectHashFusedUpdateEmitContext {
 	SljitPerfectHashGroupMarking valid_row_group_marking;
 	//! Stack slot of a guarded sum's mask, or -1 when the fast rows branch on the payloads that may skip them
 	sljit_sw guard_offset;
-	//! SljitPerfectHashFusedUpdatePlan::predicate_sample_offset, compact_selection_offset and compact_cursor
+	//! SljitPerfectHashFusedUpdatePlan::predicate_sample_offset, compact_selection_offset, compact_cursor and
+	//! compact_simd_plan
 	sljit_sw predicate_sample_offset;
 	sljit_sw compact_selection_offset;
 	sljit_s32 compact_cursor;
+	const SljitTypedExpressionTreeSimdPlan &compact_simd_plan;
 	//! SljitPerfectHashFusedUpdatePlan::table_registers, loaded when the kernel enters
 	const SljitPerfectHashTableRegisters &table_registers;
 	//! SljitPerfectHashFusedUpdatePlan::group_key_registers: their data pointers loaded when the kernel enters
@@ -117,11 +119,14 @@ struct SljitPerfectHashFusedUpdatePlan {
 	//! where the outcome changes from one row to the next in under one row in four (runs, an outcome nearly always the
 	//! same) the rows branch on it, which predicts; else the rows it keeps are appended to the stack selection at
 	//! compact_selection_offset without a branch on it, and the row updates then walk that selection, compact_cursor
-	//! holding the walk's position. Four stack words at predicate_sample_offset: the sample's changes, the batch's
-	//! count and first row, then the previous outcome and later the selection's end. -1 (and 0) when the loops branch
+	//! holding the walk's position; a flat loop whose predicate packs four lanes (compact_simd_plan) appends whole lane
+	//! groups first. Five stack words at predicate_sample_offset: the sample's changes, the batch's count and first
+	//! row, the previous outcome and later the selection's end, and the lane groups' compaction tables. -1 (and 0) when
+	//! the loops branch
 	sljit_sw predicate_sample_offset = -1;
 	sljit_sw compact_selection_offset = -1;
 	sljit_s32 compact_cursor = 0;
+	SljitTypedExpressionTreeSimdPlan compact_simd_plan;
 	//! Flat batches whose payload sources hold NULLs run a fast loop: every payload is NULL where one of its sources is
 	//! (SljitTypedExpressionTreeIsNullOnNullSource: a payload skips its update on a NULL source, then runs as a valid
 	//! row would, guarded included) and the predicate decides NULL as FALSE

@@ -115,13 +115,17 @@ static sljit_jump *EmitSljitPerfectHashUpdateLoop(const SljitPerfectHashFusedUpd
 		return emit_branching_rows();
 	}
 	// the batch's first rows count how often the outcome changes from one row to the next: rarely (runs, an outcome
-	// that is nearly always the same) and every row branches on it, which predicts
+	// that is nearly always the same) and every row branches on it, which predicts. A flat loop whose predicate packs
+	// compacts whole lane groups first
+	const bool packed_compaction = context.compact_simd_plan.supported && options.direct_logical_index &&
+	                               options.predicate_fast_path && options.all_valid;
 	const auto word = NumericCast<sljit_sw>(sizeof(sljit_sw));
 	const auto changes_offset = context.predicate_sample_offset;
 	const auto count_offset = changes_offset + word;
 	const auto start_offset = changes_offset + 2 * word;
 	const auto end_offset = changes_offset + 3 * word;
 	const auto previous_offset = end_offset;
+	const auto tables_offset = changes_offset + 4 * word;
 	const auto cursor = context.compact_cursor;
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), changes_offset, SLJIT_IMM, 0);
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), previous_offset, SLJIT_IMM, 0);
@@ -147,9 +151,19 @@ static sljit_jump *EmitSljitPerfectHashUpdateLoop(const SljitPerfectHashFusedUpd
 	sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_SP), changes_offset, SLJIT_IMM, 2);
 	auto branching = sljit_emit_cmp(compiler, SLJIT_LESS, SLJIT_R1, 0, SLJIT_R0, 0);
 
-	// else the rows it keeps are appended to the selection, their loop positions with no branch on the outcome, four
-	// rows an iteration (the selection's end slot holds the last position a whole iteration starts at, plus one)
+	// else the rows it keeps are appended to the selection, their loop positions with no branch on the outcome: whole
+	// lane groups packed, then four rows an iteration (the selection's end slot holds the last position a whole
+	// iteration starts at, plus one)
 	sljit_get_local_base(compiler, cursor, 0, context.compact_selection_offset);
+	if (packed_compaction) {
+		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_MEM1(SLJIT_SP), tables_offset, SLJIT_IMM,
+		               reinterpret_cast<sljit_sw>(&GetSljitSimdCompactTables()));
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S4, 0, SLJIT_IMM, 0);
+		EmitSljitTypedExpressionTreeSimdCompactLoop(compiler, *context.predicate, context.compact_simd_plan, cursor,
+		                                            SLJIT_S4, SljitOperand::Stack(tables_offset));
+		sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R0, 0, SLJIT_S4, 0, SLJIT_IMM, 2);
+		sljit_emit_op2(compiler, SLJIT_ADD, cursor, 0, cursor, 0, SLJIT_R0, 0);
+	}
 	auto emit_compact_row = [&]() {
 		emit_row_start();
 		emit_predicate_value();
