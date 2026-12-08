@@ -195,12 +195,27 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 	           codegen_plan.payload_descriptors[sum_payload_idx].primitive_kind ==
 	               AggregatePrimitiveUpdateKind::SUM_INT64 &&
 	           payloads[sum_payload_idx].expression_tree) {
+		// The packed SUM sums a 4-lane int32 payload under a 4-lane predicate, widened by SADALP (ARM64 only), or a
+		// 2-lane int64 payload under a 2-lane predicate
+		auto &payload = *payloads[sum_payload_idx].expression_tree;
 		auto predicate_plan = TryPlanSljitTypedExpressionTreeSimd(predicate);
-		// SADALP widens int32->int64, so the packed SUM path needs a 4-lane int32
-		// predicate and a 4-lane int32 value payload; it is ARM64-only.
-		if (GetSljitTargetCapabilities().IsArm64()) {
-			auto payload_plan = TryPlanSljitTypedExpressionTreeSimdValue(*payloads[sum_payload_idx].expression_tree, 2);
-			if (predicate_plan.supported && predicate_plan.elem_scale == 2 && payload_plan.supported) {
+		auto payload_plan = TryPlanSljitTypedExpressionTreeSimdValue(payload, 2);
+		if (predicate_plan.supported && predicate_plan.elem_scale == 2 && payload_plan.supported &&
+		    GetSljitTargetCapabilities().IsArm64()) {
+			simd_plan = predicate_plan;
+			simd_payload_plan = payload_plan;
+			simd_is_sum = true;
+		} else if (predicate_plan.supported && predicate_plan.elem_scale == 2 &&
+		           GetSljitTargetCapabilities().IsArm64() &&
+		           (payload_plan = TryPlanSljitTypedExpressionTreeSimdValue(payload, 3)).supported) {
+			// a 4-lane int32 mask splits into two halves over the int64 payload
+			simd_plan = predicate_plan;
+			simd_payload_plan = payload_plan;
+			simd_is_sum = true;
+		} else {
+			predicate_plan = TryPlanSljitTypedExpressionTreeSimd(predicate, 3);
+			payload_plan = TryPlanSljitTypedExpressionTreeSimdValue(payload, 3);
+			if (predicate_plan.supported && predicate_plan.elem_scale == 3 && payload_plan.supported) {
 				simd_plan = predicate_plan;
 				simd_payload_plan = payload_plan;
 				simd_is_sum = true;
@@ -298,6 +313,7 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 		auto vector_regs = simd_plan.constant_count + simd_payload_plan.constant_count +
 		                   (simd_plan.needs_all_ones ? 1 : 0) + accumulators + simd_plan.max_live_temps +
 		                   simd_payload_plan.max_live_temps + (simd_is_sum ? idx_t(1) : idx_t(0)) +
+		                   (simd_is_sum && simd_payload_plan.elem_scale != simd_plan.elem_scale ? idx_t(2) : idx_t(0)) +
 		                   (simd_nullable_ok ? idx_t(2) : idx_t(0));
 		simd_scratches = 5 | SLJIT_ENTER_VECTOR(NumericCast<sljit_s32>(vector_regs));
 	}
@@ -813,11 +829,11 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 	};
 	auto emit_packed_loop = [&](const vector<idx_t> *validity_refs) {
 		if (simd_is_sum) {
-			// sums full lane groups (the masked payload widened via SADALP)
-			EmitSljitTypedExpressionTreeSimdSumLoop(compiler, predicate, *payloads[sum_payload_idx].expression_tree,
-			                                        simd_plan, local_sum_offsets[sum_payload_idx], simd_count_offsets,
-			                                        saw_value_offsets[sum_payload_idx], simd_mask_offset, validity_refs,
-			                                        hoists);
+			// sums full lane groups
+			EmitSljitTypedExpressionTreeSimdSumLoop(
+			    compiler, predicate, *payloads[sum_payload_idx].expression_tree, simd_plan,
+			    simd_payload_plan.elem_scale, local_sum_offsets[sum_payload_idx], simd_count_offsets,
+			    saw_value_offsets[sum_payload_idx], simd_mask_offset, validity_refs, hoists);
 		} else if (simd_is_hybrid) {
 			// the predicate mask packed, the payload updates scalar per kept lane
 			EmitSljitTypedExpressionTreeSimdHybridFilterLoop(compiler, predicate, simd_plan, simd_mask_offset,

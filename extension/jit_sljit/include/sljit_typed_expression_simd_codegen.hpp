@@ -53,7 +53,9 @@ bool SljitSimd128Op2Supported(sljit_s32 elem_type, sljit_s32 operation);
 // Returns a supported plan iff the boolean predicate can be evaluated with
 // packed SIMD ops profitably on the current architecture (single element width,
 // no overflow-trapping arithmetic, packed ops available for every op).
-SljitTypedExpressionTreeSimdPlan TryPlanSljitTypedExpressionTreeSimd(const ExecutionExpressionIR &root);
+//! unanchored_scale: the lane width of a mask that compares no value, such as a BOOLEAN column alone
+SljitTypedExpressionTreeSimdPlan TryPlanSljitTypedExpressionTreeSimd(const ExecutionExpressionIR &root,
+                                                                     sljit_s32 unanchored_scale = 2);
 
 // Hybrid loops vectorize only the predicate and retain scalar terminal work. This
 // cost contract rejects predicates whose saved scalar operations cannot amortize
@@ -152,11 +154,13 @@ SljitTypedExpressionTreeSimdPlan TryPlanSljitTypedExpressionTreeSimdValue(const 
 // (S1 = 0 on entry, S2 = count, S5 = source_data_array). Advances S1 to the last full
 // lane group; the caller's scalar fast loop handles the < lanes tail. scratch_offset
 // is a 16-byte, 16-aligned scratch slot in the local frame.
+//! payload_scale: the payload's lane width, the predicate's or 64 bits under a 32-bit predicate (ARM64)
 void EmitSljitTypedExpressionTreeSimdSumLoop(struct sljit_compiler *compiler, const ExecutionExpressionIR &predicate,
                                              const ExecutionExpressionIR &payload,
-                                             const SljitTypedExpressionTreeSimdPlan &plan, sljit_sw sum_offset,
-                                             const vector<sljit_sw> &count_offsets, sljit_sw saw_value_offset,
-                                             sljit_sw scratch_offset, const vector<idx_t> *validity_refs = nullptr,
+                                             const SljitTypedExpressionTreeSimdPlan &plan, sljit_s32 payload_scale,
+                                             sljit_sw sum_offset, const vector<sljit_sw> &count_offsets,
+                                             sljit_sw saw_value_offset, sljit_sw scratch_offset,
+                                             const vector<idx_t> *validity_refs = nullptr,
                                              const vector<SljitTypedExpressionTreeLoopHoist> *hoists = nullptr);
 
 //! Per 4-bit lane mask: the passing lanes' offsets packed first, and how many pass

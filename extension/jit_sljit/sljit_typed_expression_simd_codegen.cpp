@@ -383,6 +383,13 @@ static bool CheckSljitSimdEligibleMask(const ExecutionExpressionIR &node,
 		has_scale64 = has_scale64 || comparison_scale == 3;
 		return true;
 	}
+	case ExecutionExpressionIRKind::REFERENCE:
+		// a BOOLEAN column's bytes, 0 or 1, subtract from a zero register into the mask (EmitSljitSimdBooleanMask)
+		if (node.physical_type != PhysicalType::BOOL) {
+			return false;
+		}
+		distinct_constants.insert({0, 0});
+		return true;
 	case ExecutionExpressionIRKind::CONJUNCTION: {
 		if (node.conjunction_op != ExecutionExpressionConjunctionOp::AND &&
 		    node.conjunction_op != ExecutionExpressionConjunctionOp::OR) {
@@ -435,7 +442,8 @@ static void SljitSimdSimulateRegPressure(const ExecutionExpressionIR &node, idx_
 	switch (node.kind) {
 	case ExecutionExpressionIRKind::REFERENCE:
 		live++;
-		peak = MaxValue<idx_t>(peak, live);
+		// a BOOLEAN column's mask is its bytes subtracted from zero into a second register
+		peak = MaxValue<idx_t>(peak, live + (node.physical_type == PhysicalType::BOOL ? 1 : 0));
 		return;
 	case ExecutionExpressionIRKind::CONSTANT:
 		return; // persistent broadcast register, not a temp
@@ -514,13 +522,14 @@ static idx_t SljitSimdScalarOperationCount(const ExecutionExpressionIR &node) {
 	}
 }
 
-SljitTypedExpressionTreeSimdPlan TryPlanSljitTypedExpressionTreeSimd(const ExecutionExpressionIR &root) {
+SljitTypedExpressionTreeSimdPlan TryPlanSljitTypedExpressionTreeSimd(const ExecutionExpressionIR &root,
+                                                                     sljit_s32 unanchored_scale) {
 	SljitTypedExpressionTreeSimdPlan plan;
 	if (getenv("DUCKDB_JIT_NO_SIMD")) {
 		return plan; // A/B measurement toggle: fall back to the scalar fast path
 	}
-	// The root must produce a boolean mask (comparison or conjunction of them).
-	if (root.kind != ExecutionExpressionIRKind::CONJUNCTION &&
+	// The root must produce a boolean mask (a comparison, a BOOLEAN column, or a conjunction of them).
+	if (root.kind != ExecutionExpressionIRKind::CONJUNCTION && root.kind != ExecutionExpressionIRKind::REFERENCE &&
 	    !(root.kind == ExecutionExpressionIRKind::BINARY &&
 	      SljitTypedExpressionTreeComparisonSupported(root.binary_op))) {
 		return plan;
@@ -548,8 +557,12 @@ SljitTypedExpressionTreeSimdPlan TryPlanSljitTypedExpressionTreeSimd(const Execu
 	if (persistent + max_live + 1 > 28) {
 		return plan;
 	}
-	// Mixed masks combine at the 32-bit width (4 lanes); pure trees keep their width.
-	const auto loop_scale = mixed ? sljit_s32(2) : (has_scale64 ? sljit_s32(3) : sljit_s32(2));
+	// Mixed masks combine at the 32-bit width (4 lanes); pure trees keep their width, and BOOLEAN columns alone take
+	// the width the caller's values need
+	const auto loop_scale = mixed         ? sljit_s32(2)
+	                        : has_scale64 ? sljit_s32(3)
+	                        : has_scale32 ? sljit_s32(2)
+	                                      : unanchored_scale;
 	plan.supported = true;
 	plan.mixed_width = mixed;
 	plan.elem_scale = loop_scale;
@@ -1089,6 +1102,17 @@ SljitSimdValue EmitSljitSimdConjunction(struct sljit_compiler *compiler, const E
 	return acc;
 }
 
+//! A BOOLEAN column's mask: its bytes, 0 or 1, extended to the loop's lanes and subtracted from zero
+static SljitSimdValue EmitSljitSimdBooleanMask(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
+                                               SljitSimdEmitContext &ctx) {
+	auto value = EmitSljitSimdColumnLoad(compiler, node.ref_index, ctx, 0, false, ctx.scale, 0);
+	auto mask = AllocSimdTemp(ctx);
+	EmitSljitSimdOp2(compiler, ctx.simd_type | SLJIT_SIMD_OP2_SUB, SLJIT_VR(mask),
+	                 SLJIT_VR(ctx.constant_reg.at({0, ctx.scale})), SLJIT_VR(value.reg), 0);
+	FreeSimdValue(ctx, value);
+	return {mask, true};
+}
+
 SljitSimdValue EmitSljitSimdMask(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
                                  SljitSimdEmitContext &ctx) {
 	switch (node.kind) {
@@ -1100,6 +1124,10 @@ SljitSimdValue EmitSljitSimdMask(struct sljit_compiler *compiler, const Executio
 		// pure-width payload evaluation; route through the value emitter.
 		return EmitSljitSimdValueExpr(compiler, node, ctx, ctx.scale, 0);
 	case ExecutionExpressionIRKind::REFERENCE:
+		if (node.physical_type == PhysicalType::BOOL) {
+			return EmitSljitSimdBooleanMask(compiler, node, ctx);
+		}
+		return EmitSljitSimdValueExpr(compiler, node, ctx, ctx.scale, 0);
 	case ExecutionExpressionIRKind::CONSTANT:
 	case ExecutionExpressionIRKind::CAST:
 		return EmitSljitSimdValueExpr(compiler, node, ctx, ctx.scale, 0);
@@ -1288,6 +1316,15 @@ void EmitSljitSimdBroadcastConstants(struct sljit_compiler *compiler, const Exec
 	case ExecutionExpressionIRKind::CONJUNCTION:
 		for (auto &child : node.children) {
 			EmitSljitSimdBroadcastConstants(compiler, *child, ctx);
+		}
+		return;
+	case ExecutionExpressionIRKind::REFERENCE:
+		// a BOOLEAN column's mask subtracts its bytes from zero
+		if (node.physical_type == PhysicalType::BOOL && !ctx.constant_reg.count({0, ctx.scale})) {
+			auto reg = ctx.next_temp++;
+			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_IMM, 0);
+			sljit_emit_simd_replicate(compiler, SljitSimdTypeForScale(ctx.scale), SLJIT_VR(reg), SLJIT_R0, 0);
+			ctx.constant_reg[{0, ctx.scale}] = reg;
 		}
 		return;
 	default:
@@ -1628,13 +1665,28 @@ static void EmitSljitSimdSadalp2d4s(struct sljit_compiler *compiler, sljit_s32 d
 	sljit_emit_op_custom(compiler, &instruction, sizeof(instruction));
 }
 
+//! SSHLL Vd.2D, Vn.2S / SSHLL2 Vd.2D, Vn.4S (#0): sign-extends the low or high two 32-bit lanes of src into dst's
+//! 64-bit lanes. ARM-specific, emitted as a raw instruction like SADALP
+static void EmitSljitSimdSignExtendHalf(struct sljit_compiler *compiler, sljit_s32 dst_vreg, sljit_s32 src_vreg,
+                                        bool high) {
+	auto dst = sljit_get_register_index(SLJIT_SIMD_REG_128, SLJIT_VR(dst_vreg));
+	auto src = sljit_get_register_index(SLJIT_SIMD_REG_128, SLJIT_VR(src_vreg));
+	uint32_t instruction =
+	    (high ? 0x4f20a400u : 0x0f20a400u) | (UnsafeNumericCast<uint32_t>(src) << 5) | UnsafeNumericCast<uint32_t>(dst);
+	sljit_emit_op_custom(compiler, &instruction, sizeof(instruction));
+}
+
 void EmitSljitTypedExpressionTreeSimdSumLoop(struct sljit_compiler *compiler, const ExecutionExpressionIR &predicate,
                                              const ExecutionExpressionIR &payload,
-                                             const SljitTypedExpressionTreeSimdPlan &plan, sljit_sw sum_offset,
-                                             const vector<sljit_sw> &count_offsets, sljit_sw saw_value_offset,
-                                             sljit_sw scratch_offset, const vector<idx_t> *validity_refs,
+                                             const SljitTypedExpressionTreeSimdPlan &plan, sljit_s32 payload_scale,
+                                             sljit_sw sum_offset, const vector<sljit_sw> &count_offsets,
+                                             sljit_sw saw_value_offset, sljit_sw scratch_offset,
+                                             const vector<idx_t> *validity_refs,
                                              const vector<SljitTypedExpressionTreeLoopHoist> *hoists) {
-	// plan is the predicate plan; the packed path requires a 32-bit (4-lane) predicate.
+	// plan is the predicate plan: 4 int32 lanes widen into the sums (SADALP), 2 int64 lanes add into them, and 4
+	// int32 mask lanes over int64 values split into two halves (SSHLL, SSHLL2) that mask two loads each
+	const bool wide_payload = payload_scale != plan.elem_scale;
+	D_ASSERT(!wide_payload || (plan.elem_scale == 2 && payload_scale == 3));
 	SljitSimdEmitContext ctx;
 	ctx.simd_type = plan.simd_type;
 	ctx.scale = plan.elem_scale;
@@ -1644,7 +1696,7 @@ void EmitSljitTypedExpressionTreeSimdSumLoop(struct sljit_compiler *compiler, co
 
 	// Predicate and payload constants share one broadcast map (deduplicated by value).
 	EmitSljitSimdBroadcastConstants(compiler, predicate, ctx);
-	EmitSljitSimdBroadcastConstants(compiler, payload, ctx);
+	EmitSljitSimdBroadcastValueConstants(compiler, payload, ctx, payload_scale);
 	if (plan.needs_all_ones) {
 		ctx.all_ones_reg = ctx.next_temp++;
 		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_IMM, -1);
@@ -1668,8 +1720,25 @@ void EmitSljitTypedExpressionTreeSimdSumLoop(struct sljit_compiler *compiler, co
 		if (validity_refs) {
 			EmitSljitSimdValidityAnd(compiler, ctx, *validity_refs, plan.lanes, mask.reg);
 		}
-		// Compute the int32 payload value (column load or arithmetic) and mask it: masked
-		// lanes are 0 where the predicate is false.
+		if (wide_payload) {
+			for (idx_t half = 0; half < 2; half++) {
+				auto half_mask = AllocSimdTemp(ctx);
+				EmitSljitSimdSignExtendHalf(compiler, half_mask, mask.reg, half == 1);
+				auto value = EmitSljitSimdValueExpr(compiler, payload, ctx, 3, NumericCast<sljit_sw>(half * 2));
+				EmitSljitSimdOp2(compiler, sum_type | SLJIT_SIMD_OP2_AND, SLJIT_VR(half_mask), SLJIT_VR(half_mask),
+				                 SLJIT_VR(value.reg), 0);
+				EmitSljitSimdOp2(compiler, sum_type | SLJIT_SIMD_OP2_ADD, SLJIT_VR(sum_accs[set]),
+				                 SLJIT_VR(sum_accs[set]), SLJIT_VR(half_mask), 0);
+				FreeSimdValue(ctx, value);
+				FreeSimdValue(ctx, {half_mask, true});
+			}
+			EmitSljitSimdOp2(compiler, ctx.simd_type | SLJIT_SIMD_OP2_SUB, SLJIT_VR(count_accs[set]),
+			                 SLJIT_VR(count_accs[set]), SLJIT_VR(mask.reg), 0);
+			FreeSimdValue(ctx, mask);
+			return;
+		}
+		// Compute the payload value (column load or arithmetic) and mask it: masked lanes are 0 where the predicate is
+		// false.
 		auto payload_val = EmitSljitSimdMask(compiler, payload, ctx);
 		if (!payload_val.is_temp) {
 			// A bare constant payload shares a persistent register; copy before the in-place AND.
@@ -1679,8 +1748,13 @@ void EmitSljitTypedExpressionTreeSimdSumLoop(struct sljit_compiler *compiler, co
 		}
 		EmitSljitSimdOp2(compiler, ctx.simd_type | SLJIT_SIMD_OP2_AND, SLJIT_VR(payload_val.reg),
 		                 SLJIT_VR(payload_val.reg), SLJIT_VR(mask.reg), 0);
-		// sum_acc.2d += widened pairwise sum of masked.4s ; count_acc -= mask
-		EmitSljitSimdSadalp2d4s(compiler, sum_accs[set], payload_val.reg);
+		// sum_acc.2d += widened pairwise sum of masked.4s, or masked.2d ; count_acc -= mask
+		if (ctx.scale == 2) {
+			EmitSljitSimdSadalp2d4s(compiler, sum_accs[set], payload_val.reg);
+		} else {
+			EmitSljitSimdOp2(compiler, sum_type | SLJIT_SIMD_OP2_ADD, SLJIT_VR(sum_accs[set]), SLJIT_VR(sum_accs[set]),
+			                 SLJIT_VR(payload_val.reg), 0);
+		}
 		EmitSljitSimdOp2(compiler, ctx.simd_type | SLJIT_SIMD_OP2_SUB, SLJIT_VR(count_accs[set]),
 		                 SLJIT_VR(count_accs[set]), SLJIT_VR(mask.reg), 0);
 		FreeSimdValue(ctx, payload_val);
@@ -1693,12 +1767,15 @@ void EmitSljitTypedExpressionTreeSimdSumLoop(struct sljit_compiler *compiler, co
 	EmitSljitSimdOp2(compiler, sum_type | SLJIT_SIMD_OP2_ADD, SLJIT_VR(sum_acc), SLJIT_VR(sum_acc),
 	                 SLJIT_VR(sum_accs[1]), 0);
 
-	// Horizontal count: sum the 4 int32 lanes of count_acc into R2 (the span's matches) and add it to every count.
+	// Horizontal count: sum the lanes of count_acc into R2 (the span's matches) and add it to every count.
 	sljit_emit_simd_mov(compiler, ctx.simd_type | SLJIT_SIMD_STORE, SLJIT_VR(count_acc), SLJIT_MEM1(SLJIT_SP),
 	                    scratch_offset);
-	sljit_emit_op1(compiler, SLJIT_MOV_S32, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_SP), scratch_offset);
-	for (sljit_s32 lane = 1; lane < 4; lane++) {
-		sljit_emit_op1(compiler, SLJIT_MOV_S32, SLJIT_R3, 0, SLJIT_MEM1(SLJIT_SP), scratch_offset + lane * 4);
+	const auto count_load = ctx.scale == 2 ? SLJIT_MOV_S32 : SLJIT_MOV;
+	const auto count_lanes = NumericCast<sljit_s32>(plan.lanes);
+	const auto lane_bytes = sljit_sw(1) << ctx.scale;
+	sljit_emit_op1(compiler, count_load, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_SP), scratch_offset);
+	for (sljit_s32 lane = 1; lane < count_lanes; lane++) {
+		sljit_emit_op1(compiler, count_load, SLJIT_R3, 0, SLJIT_MEM1(SLJIT_SP), scratch_offset + lane * lane_bytes);
 		sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_R3, 0);
 	}
 	for (auto count_offset : count_offsets) {

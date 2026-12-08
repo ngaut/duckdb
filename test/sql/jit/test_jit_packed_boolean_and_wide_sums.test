@@ -1,0 +1,107 @@
+# name: test/sql/jit/test_jit_packed_boolean_and_wide_sums.test
+# description: Packed filters read BOOLEAN columns as masks, sum 64-bit values under 32- and 64-bit masks, and take a FILTER every aggregate shares as their predicate
+# group: [jit]
+
+# A BOOLEAN column is a mask leaf: its bytes subtract from zero. A SUM of a BIGINT under a 4-lane mask (an INTEGER
+# comparison, a BOOLEAN column, mixed widths) splits the mask into two 64-bit halves; under a 64-bit mask it adds lanes
+# as they are. Aggregates that all carry one FILTER guard run it as the kernel's predicate (a COUNT(*), or another
+# guard, keeps the guards in the payloads). Every form must give DuckDB's results, with NULLs, OR, batches whose rows
+# are not a multiple of the lanes, and a predicate beside the guard.
+
+require jit_sljit
+
+load {TEST_DIR}/jit_packed_boolean_and_wide_sums.db
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+CREATE TABLE t AS
+SELECT i::BIGINT AS id,
+       (hash(i) % 100)::INTEGER AS d,
+       (hash(i * 3) % 1000)::BIGINT AS b,
+       CASE WHEN i % 7 = 0 THEN 9223372036854775 - (i % 5) ELSE -(i % 11) END AS big,
+       hash(i * 5) % 9 < 4 AS flag,
+       CASE WHEN i % 10 = 0 THEN NULL ELSE hash(i * 7) % 3 = 0 END AS flagn,
+       CASE WHEN i % 13 = 0 THEN NULL ELSE (hash(i * 11) % 500)::BIGINT END AS bn
+FROM range(300001) tbl(i)
+
+statement ok
+CHECKPOINT
+
+statement ok
+CREATE TABLE tiny AS SELECT * FROM t WHERE id < 7
+
+statement ok
+CREATE MACRO sums(tbl) AS TABLE
+SELECT 1 AS q, sum(b)::HUGEINT AS a, count(*)::HUGEINT AS c FROM query_table(tbl) WHERE flag
+UNION ALL
+SELECT 2, sum(b), count(*) FROM query_table(tbl) WHERE flagn
+UNION ALL
+SELECT 3, sum(b), count(*) FROM query_table(tbl) WHERE NOT flag
+UNION ALL
+SELECT 4, sum(b), count(*) FROM query_table(tbl) WHERE flagn OR b < 10
+UNION ALL
+SELECT 5, sum(b), count(*) FROM query_table(tbl) WHERE flag AND d < 50
+UNION ALL
+SELECT 6, sum(id), count(*) FROM query_table(tbl) WHERE d < 50
+UNION ALL
+SELECT 7, sum(b + 5), count(*) FROM query_table(tbl) WHERE d < 50 AND b > 100
+UNION ALL
+SELECT 8, sum(big), count(*) FROM query_table(tbl) WHERE b < 500
+UNION ALL
+SELECT 9, sum(bn), count(bn) FROM query_table(tbl) WHERE flag
+UNION ALL
+SELECT 10, sum(b) FILTER (WHERE flag), 0 FROM query_table(tbl)
+UNION ALL
+SELECT 11, sum(b) FILTER (WHERE flagn), count(b) FILTER (WHERE flagn) FROM query_table(tbl)
+UNION ALL
+SELECT 12, sum(b) FILTER (WHERE b < 500), count(*) FILTER (WHERE b < 500) FROM query_table(tbl)
+UNION ALL
+SELECT 13, sum(b) FILTER (WHERE flag), count(*) FROM query_table(tbl)
+UNION ALL
+SELECT 14, sum(b) FILTER (WHERE flag), sum(b) FILTER (WHERE flagn) FROM query_table(tbl)
+UNION ALL
+SELECT 15, sum(b) FILTER (WHERE flag), count(bn) FILTER (WHERE flag) FROM query_table(tbl) WHERE d % 3 = 1
+UNION ALL
+SELECT 16, sum(CASE WHEN flag THEN b END), sum(CASE WHEN flag THEN bn END) FROM query_table(tbl)
+UNION ALL
+SELECT 17, sum(b) FILTER (WHERE flag), count(*) FILTER (WHERE flag) FROM query_table(tbl) WHERE flag = false
+UNION ALL
+SELECT 18, count(*), 0 FROM query_table(tbl) WHERE flag
+UNION ALL
+SELECT 19, count(*), 0 FROM query_table(tbl) WHERE flagn AND d < 30
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+foreach tbl t tiny
+
+statement ok
+SET jit_policy='off'
+
+statement ok
+CREATE OR REPLACE TABLE expected AS FROM sums('{tbl}')
+
+statement ok
+SET jit_policy='auto'
+
+statement ok
+CREATE OR REPLACE TABLE actual AS FROM sums('{tbl}')
+
+query I
+SELECT count(*) FROM ((FROM expected EXCEPT ALL FROM actual) UNION ALL (FROM actual EXCEPT ALL FROM expected))
+----
+0
+
+endloop
+
+endloop
