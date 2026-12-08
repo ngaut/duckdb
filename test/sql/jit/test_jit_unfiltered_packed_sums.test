@@ -1,0 +1,69 @@
+# name: test/sql/jit/test_jit_unfiltered_packed_sums.test
+# description: An aggregate without a filter sums its computed values in packed lanes under a TRUE mask
+# group: [jit]
+
+# An unfiltered aggregate's predicate is TRUE: its mask keeps every lane (the all-ones register), so sums of computed
+# values run packed like filtered ones. Batches with NULLs, partial lane groups and every value width must give
+# DuckDB's results.
+
+require jit_sljit
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+# NULLs only in the rows past 200000, so early batches are all valid and later ones are not
+statement ok
+CREATE TABLE t AS
+SELECT i::BIGINT AS a, (hash(i) % 100000)::BIGINT AS b, (hash(i * 3) % 1000)::INTEGER AS c,
+       (hash(i * 5) % 100000)::DECIMAL(15, 2) / 100 AS d,
+       CASE WHEN i > 200000 AND i % 7 = 0 THEN NULL ELSE (hash(i * 7) % 1000)::BIGINT END AS n
+FROM range(300007) tbl(i)
+
+statement ok
+CREATE TABLE tail AS SELECT * FROM t WHERE a < 1003
+
+statement ok
+CREATE MACRO s(tbl) AS TABLE
+SELECT 1 AS k, sum(a + b)::HUGEINT AS x, NULL::HUGEINT AS y, count(*) AS z FROM query_table(tbl)
+UNION ALL
+SELECT 2, sum(c * 3 - 1), sum(b - a), count(*) FROM query_table(tbl)
+UNION ALL
+SELECT 3, sum(d + d)::HUGEINT, NULL, count(*) FROM query_table(tbl)
+UNION ALL
+SELECT 4, sum(n + 1), sum(coalesce(n, 0) + b), count(n) FROM query_table(tbl)
+UNION ALL
+SELECT 5, sum(c + 1), NULL, count(*) FROM query_table(tbl)
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+foreach tbl t tail
+
+statement ok
+SET jit_policy='off'
+
+statement ok
+CREATE OR REPLACE TABLE expected AS FROM s('{tbl}')
+
+statement ok
+SET jit_policy='auto'
+
+statement ok
+CREATE OR REPLACE TABLE actual AS FROM s('{tbl}')
+
+query I
+SELECT count(*) FROM ((FROM expected EXCEPT ALL FROM actual) UNION ALL (FROM actual EXCEPT ALL FROM expected))
+----
+0
+
+endloop
+
+endloop

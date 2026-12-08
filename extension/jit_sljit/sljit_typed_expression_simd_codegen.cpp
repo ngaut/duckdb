@@ -392,6 +392,13 @@ static bool CheckSljitSimdEligibleMask(const ExecutionExpressionIR &node,
 		}
 		distinct_constants.insert({0, 0});
 		return true;
+	case ExecutionExpressionIRKind::CONSTANT:
+		// TRUE keeps every lane (an unfiltered aggregate's predicate): the all-ones register
+		if (node.physical_type != PhysicalType::BOOL || node.constant.IsNull() || !BooleanValue::Get(node.constant)) {
+			return false;
+		}
+		needs_all_ones = true;
+		return true;
 	case ExecutionExpressionIRKind::CONJUNCTION: {
 		if (node.conjunction_op != ExecutionExpressionConjunctionOp::AND &&
 		    node.conjunction_op != ExecutionExpressionConjunctionOp::OR) {
@@ -530,8 +537,9 @@ SljitTypedExpressionTreeSimdPlan TryPlanSljitTypedExpressionTreeSimd(const Execu
 	if (getenv("DUCKDB_JIT_NO_SIMD")) {
 		return plan; // A/B measurement toggle: fall back to the scalar fast path
 	}
-	// The root must produce a boolean mask (a comparison, a BOOLEAN column, or a conjunction of them).
+	// The root must produce a boolean mask (a comparison, a BOOLEAN column, TRUE, or a conjunction of them).
 	if (root.kind != ExecutionExpressionIRKind::CONJUNCTION && root.kind != ExecutionExpressionIRKind::REFERENCE &&
+	    root.kind != ExecutionExpressionIRKind::CONSTANT &&
 	    !(root.kind == ExecutionExpressionIRKind::BINARY &&
 	      SljitTypedExpressionTreeComparisonSupported(root.binary_op))) {
 		return plan;
@@ -1131,6 +1139,11 @@ SljitSimdValue EmitSljitSimdMask(struct sljit_compiler *compiler, const Executio
 		}
 		return EmitSljitSimdValueExpr(compiler, node, ctx, ctx.scale, 0);
 	case ExecutionExpressionIRKind::CONSTANT:
+		if (node.physical_type == PhysicalType::BOOL) {
+			D_ASSERT(ctx.all_ones_reg >= 0);
+			return {ctx.all_ones_reg, false};
+		}
+		return EmitSljitSimdValueExpr(compiler, node, ctx, ctx.scale, 0);
 	case ExecutionExpressionIRKind::CAST:
 		return EmitSljitSimdValueExpr(compiler, node, ctx, ctx.scale, 0);
 	case ExecutionExpressionIRKind::CONJUNCTION:
