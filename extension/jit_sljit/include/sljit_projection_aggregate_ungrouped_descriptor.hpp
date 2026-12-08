@@ -38,20 +38,15 @@ static bool SljitTryBuildUngroupedAggregateRequiredProjectionOutputs(const Sljit
 	    aggregate_update.payloads.size() != sink_info.aggregates.size()) {
 		return false;
 	}
-	if (!aggregate_update.fused_payload_update.Function() &&
+	if (!aggregate_update.ungrouped_kernel.IsExecutable() && !aggregate_update.fused_payload_update.Function() &&
 	    aggregate_update.payload_updates.size() != sink_info.aggregates.size()) {
 		return false;
 	}
 
 	required_projection_outputs.assign(projection_op.Projections().size(), 0);
-	if (aggregate_update.fused_payload_update.Function() &&
-	    aggregate_update.payload_source_layout == SljitAggregatePayloadSourceLayout::FUSED_COMBINED) {
-		if (aggregate_update.combined_payload_source_not_null.size() !=
-		    aggregate_update.combined_payload_source_indices.size()) {
-			throw InternalException("SLJIT fused projection aggregate payload source layout is not normalized");
-		}
-		auto &combined_sources = aggregate_update.combined_payload_source_indices;
-		for (auto source_idx : combined_sources) {
+	// the kernel reads its own sources, which need not be the payloads' (it may read a hoisted FILTER's)
+	if (aggregate_update.ungrouped_kernel.IsExecutable()) {
+		for (auto source_idx : aggregate_update.ungrouped_kernel.source_indices) {
 			if (!SljitTryMarkProjectionAggregateRequiredOutput(projection_op, source_idx,
 			                                                   required_projection_outputs)) {
 				return false;
@@ -205,13 +200,14 @@ static bool SljitTryBuildProjectionUngroupedAggregateDescriptor(
 	                                                     descriptor.remapped_payloads)) {
 		return descriptor.Block("ungrouped_payload_remap");
 	}
-	descriptor.payload_source_layout = aggregate_op.AggregateUpdate().payload_source_layout;
-	if (descriptor.payload_source_layout == SljitAggregatePayloadSourceLayout::FUSED_COMBINED) {
-		if (descriptor.remapped_payloads.empty()) {
-			return descriptor.Block("ungrouped_payload_sources");
+	descriptor.payload_source_layout = SljitAggregatePayloadSourceLayout::DIRECT_PER_LANE;
+	auto &kernel = aggregate_op.AggregateUpdate().ungrouped_kernel;
+	if (kernel.IsExecutable()) {
+		descriptor.payload_source_indices = kernel.source_indices;
+		descriptor.payload_source_not_null = kernel.source_not_null;
+		if (!SljitTryRemapSourceIndices(projection_to_input, descriptor.payload_source_indices)) {
+			return descriptor.Block("ungrouped_kernel_sources");
 		}
-		descriptor.payload_source_indices = descriptor.remapped_payloads.front().input_source_indices;
-		descriptor.payload_source_not_null = descriptor.remapped_payloads.front().input_source_not_null;
 	}
 	SljitBindHashJoinDirectUngroupedAggregateDescriptor(binding, aggregate_op, descriptor);
 	return true;

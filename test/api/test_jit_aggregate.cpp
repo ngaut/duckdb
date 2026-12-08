@@ -208,16 +208,19 @@ TEST_CASE("JIT combined aggregate references and auxiliary trees share input slo
 	string error;
 	REQUIRE(SljitBuildExecutableAggregateUpdatePayloadCode(semantic, executable, error, not_null, {}, {}));
 	INFO(error);
-	REQUIRE(executable.fused_payload_update.IsExecutable());
-	REQUIRE(executable.payload_source_layout == SljitAggregatePayloadSourceLayout::FUSED_COMBINED);
-	REQUIRE(executable.combined_payload_source_indices == vector<idx_t> {5, 2});
-	// the reference reads its column through the slot the combined sources give it
-	auto &reference = executable.payloads[1];
-	REQUIRE(reference.plan.expression_tree->kind == ExecutionExpressionIRKind::REFERENCE);
-	const auto slot = reference.plan.expression_tree->ref_index;
+	auto &kernel = executable.ungrouped_kernel;
+	REQUIRE(kernel.IsExecutable());
+	REQUIRE(kernel.source_indices == vector<idx_t> {5, 2});
+	// the kernel's reference reads its column through the slot the kernel's sources give it
+	auto &reference = *kernel.payloads[1];
+	REQUIRE(reference.kind == ExecutionExpressionIRKind::REFERENCE);
+	const auto slot = reference.ref_index;
 	REQUIRE(slot == 1);
-	REQUIRE(reference.InputColumn(slot) == 2);
-	REQUIRE(reference.input_source_not_null[slot]);
+	REQUIRE(kernel.source_indices[slot] == 2);
+	REQUIRE(kernel.source_not_null[slot]);
+	// the aggregates' payloads keep what they compute, over their own sources
+	REQUIRE(executable.payloads[1].plan.kind == SljitNativeRegionExpressionKind::REFERENCE);
+	REQUIRE(executable.payloads[1].InputColumn(executable.payloads[1].plan.source_index) == 2);
 	REQUIRE(semantic.payloads[1].source_index == 2);
 	REQUIRE(semantic.payloads[1].expression_tree->ref_index == 0);
 }

@@ -208,14 +208,19 @@ static bool SljitTryExecuteDictionaryEntryAggregate(SljitDictionaryEntryAggregat
 	return true;
 }
 
-//! Runs an ungrouped kernel over combined input sources (sljit_aggregate_ungrouped_filtered_codegen.cpp), filtered or
-//! over every row, on the rows the selection picks
-static void SljitExecuteUngroupedCombinedSourceAggregateUpdate(
-    SljitNativeAggregateUpdateFunction function, const vector<SljitExecutableRegionExpression> &payloads,
-    const vector<SljitAggregatePayloadDescriptor> &payload_descriptors, const vector<idx_t> &source_indices,
-    const vector<bool> &source_not_null, const SljitCombinedSourceFacts &source_facts,
-    const vector<const ExecutionPrimitiveAggregateUpdateLane *> &lanes, DataChunk &input,
-    const SelectionVector *execute_sel, idx_t count, SljitAggregatePayloadAdapterScratch &adapter_scratch) {
+//! Runs an ungrouped update's kernel (SljitUngroupedUpdateKernel) on the rows the selection picks: by dictionary entry
+//! where the batch allows, else its compiled rows. source_indices are the input columns of the kernel's sources, its
+//! own or, where the input is another operator's output, remapped onto it
+static void SljitExecuteUngroupedUpdateKernel(const SljitUngroupedUpdateKernel &kernel,
+                                              const vector<idx_t> &source_indices,
+                                              const vector<SljitAggregatePayloadDescriptor> &payload_descriptors,
+                                              const vector<const ExecutionPrimitiveAggregateUpdateLane *> &lanes,
+                                              DataChunk &input, const SelectionVector *execute_sel, idx_t count,
+                                              SljitAggregatePayloadAdapterScratch &adapter_scratch) {
+	auto function = kernel.compiled.Function();
+	auto &payloads = kernel.payloads;
+	auto &source_not_null = kernel.source_not_null;
+	auto &source_facts = kernel.source_facts;
 	if (!function) {
 		throw InternalException("SLJIT ungrouped aggregate kernel is missing generated code");
 	}
@@ -225,9 +230,9 @@ static void SljitExecuteUngroupedCombinedSourceAggregateUpdate(
 	}
 
 	adapter_scratch.dictionary_entry_batch = false;
-	if (source_facts.dictionary_entry_aggregate &&
-	    SljitTryExecuteDictionaryEntryAggregate(*source_facts.dictionary_entry_aggregate, source_indices, lanes, input,
-	                                            execute_sel, count, adapter_scratch)) {
+	if (kernel.dictionary_entry &&
+	    SljitTryExecuteDictionaryEntryAggregate(*kernel.dictionary_entry, source_indices, lanes, input, execute_sel,
+	                                            count, adapter_scratch)) {
 		return;
 	}
 	adapter_scratch.PrepareFiltered(source_indices.size(), payload_descriptors.size());
@@ -249,7 +254,7 @@ static void SljitExecuteUngroupedCombinedSourceAggregateUpdate(
 		    lane.kind != AggregatePrimitiveUpdateKind::SUM_DOUBLE) {
 			throw InternalException("SLJIT ungrouped aggregate kernel lane has unsupported state kind");
 		}
-		if (payloads[payload_idx].plan.return_type.InternalType() != lane.payload_type) {
+		if (!payloads[payload_idx] || payloads[payload_idx]->return_type.InternalType() != lane.payload_type) {
 			throw InternalException("SLJIT ungrouped aggregate kernel payload type mismatch");
 		}
 		SljitBindUngroupedSumPrimitiveLane(lane, aggregate_int64_values, aggregate_hugeint_values,
@@ -314,18 +319,6 @@ static void SljitExecuteUngroupedCombinedSourceAggregateUpdate(
 	native_input.count = count;
 	native_input.has_error = false;
 	SljitExecuteNativeAggregatePayloadFunction(function, native_input);
-}
-
-static void
-SljitExecuteFilteredPrimitiveAggregateUpdate(SljitExecutableFilteredAggregateUpdate &filtered_update,
-                                             const vector<SljitAggregatePayloadDescriptor> &payload_descriptors,
-                                             const vector<const ExecutionPrimitiveAggregateUpdateLane *> &lanes,
-                                             DataChunk &input, idx_t count,
-                                             SljitAggregatePayloadAdapterScratch &adapter_scratch) {
-	SljitExecuteUngroupedCombinedSourceAggregateUpdate(
-	    filtered_update.compiled.Function(), filtered_update.payloads, payload_descriptors,
-	    filtered_update.input_source_indices, filtered_update.input_source_not_null, filtered_update.source_facts,
-	    lanes, input, nullptr, count, adapter_scratch);
 }
 
 } // namespace duckdb

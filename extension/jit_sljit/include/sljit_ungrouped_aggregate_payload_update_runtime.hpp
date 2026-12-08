@@ -18,8 +18,7 @@ namespace duckdb {
 static SinkResultType SljitExecuteNativeUngroupedAggregateUpdateWithPayloads(
     ExecutionRegionRuntime &runtime, ExecutionOperatorRuntime &native_runtime, SljitRegionExecutionScratch &scratch,
     idx_t op_idx, SljitExecutableRegionOp &op, DataChunk &payload_input,
-    vector<SljitExecutableRegionExpression> &payloads, SljitAggregatePayloadSourceLayout payload_source_layout,
-    const vector<idx_t> &combined_payload_source_indices, const vector<bool> &combined_payload_source_not_null,
+    vector<SljitExecutableRegionExpression> &payloads, const vector<idx_t> &kernel_source_indices,
     const char *stage_name, const char *runtime_path) {
 	auto &sink_info = op.AggregateUpdate().plan.sink_info;
 	if (sink_info.Kind() != ExecutionRegionSinkKind::UNGROUPED_AGGREGATE_UPDATE ||
@@ -36,7 +35,8 @@ static SinkResultType SljitExecuteNativeUngroupedAggregateUpdateWithPayloads(
 	if (aggregates.size() != payloads.size()) {
 		throw InternalException("SLJIT ungrouped aggregate direct update payload count mismatch");
 	}
-	if (!op.AggregateUpdate().fused_payload_update.Function() &&
+	auto &kernel = op.AggregateUpdate().ungrouped_kernel;
+	if (!kernel.IsExecutable() && !op.AggregateUpdate().fused_payload_update.Function() &&
 	    aggregates.size() != op.AggregateUpdate().payload_updates.size()) {
 		throw InternalException("SLJIT ungrouped aggregate direct update payload function count mismatch");
 	}
@@ -46,13 +46,16 @@ static SinkResultType SljitExecuteNativeUngroupedAggregateUpdateWithPayloads(
 		throw InternalException("SLJIT ungrouped aggregate direct update primitive lane count mismatch");
 	}
 	auto &payload_scratch = scratch.AggregatePayloadScratch(op_idx);
-	if (op.AggregateUpdate().fused_payload_update.Function()) {
+	if (kernel.IsExecutable()) {
 		auto payload_stage_start = SljitRegionStageStart(runtime);
-		SljitExecuteFusedPrimitiveAggregatePayloadUpdate(
-		    payloads, op.AggregateUpdate().fused_payload_update.Function(), op.AggregateUpdate().payload_descriptors,
-		    payload_source_layout, combined_payload_source_indices, combined_payload_source_not_null,
-		    op.AggregateUpdate().combined_payload_source_facts, payload_lanes, payload_input, nullptr,
-		    payload_input.size(), payload_scratch);
+		SljitExecuteUngroupedUpdateKernel(kernel, kernel_source_indices, op.AggregateUpdate().payload_descriptors,
+		                                  payload_lanes, payload_input, nullptr, payload_input.size(), payload_scratch);
+		RecordSljitRegionStageRuntime(runtime, op_idx, op.Kind(), stage_name, payload_stage_start);
+	} else if (op.AggregateUpdate().fused_payload_update.Function()) {
+		auto payload_stage_start = SljitRegionStageStart(runtime);
+		SljitExecuteFusedPrimitiveAggregatePayloadUpdate(payloads, op.AggregateUpdate().fused_payload_update.Function(),
+		                                                 op.AggregateUpdate().payload_descriptors, payload_lanes,
+		                                                 payload_input, nullptr, payload_input.size(), payload_scratch);
 		RecordSljitRegionStageRuntime(runtime, op_idx, op.Kind(), stage_name, payload_stage_start);
 	} else {
 		for (idx_t payload_idx = 0; payload_idx < aggregates.size(); payload_idx++) {

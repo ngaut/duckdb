@@ -277,7 +277,7 @@ bool SljitBuildExecutableAggregateUpdatePayloadCode(const SljitNativeAggregateUp
 	if (!SljitTryBuildUngroupedAggregateKernel(executable, error, input_not_null)) {
 		return false;
 	}
-	if (executable.fused_payload_update.Function()) {
+	if (executable.ungrouped_kernel.IsExecutable()) {
 		return true;
 	}
 	if (op.UsesPrimitivePayloads() && !op.use_grouped_state_addresses && !op.payloads.empty()) {

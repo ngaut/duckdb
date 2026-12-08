@@ -214,8 +214,7 @@ static bool SljitTryExecuteDirectJoinOutputAggregate(
 		}
 		SljitExecuteNativeUngroupedAggregateUpdateWithPayloads(
 		    runtime, runtime.ExecutionOperators(), scratch, strategy.aggregate_idx, aggregate_op, aggregate_input,
-		    descriptor.remapped_payloads, descriptor.payload_source_layout, descriptor.payload_source_indices,
-		    descriptor.payload_source_not_null, "join_output_ungrouped_payload_update",
+		    descriptor.remapped_payloads, descriptor.payload_source_indices, "join_output_ungrouped_payload_update",
 		    "join_output_ungrouped_payload_update");
 		RecordSljitRegionMaterializationElision(runtime, aggregate_op.Kind(), "join_output_ungrouped_update",
 		                                        aggregate_input.size());

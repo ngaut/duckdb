@@ -158,81 +158,64 @@ static void SljitHoistSharedAggregateGuard(unique_ptr<ExecutionExpressionIR> &pr
 	predicate->children.push_back(std::move(hoisted));
 }
 
-//! Compiles the kernel that adds the payloads of each row `filter` accepts to an ungrouped aggregate's states, over the
-//! input sources the filter and the payloads read. `kernel` holds no code for a shape the kernel does not compile.
-static bool SljitTryBuildUngroupedFilteredAggregateKernel(const SljitExecutableRegionExpression &filter,
-                                                          const SljitExecutableAggregateUpdate &aggregate_update,
-                                                          const vector<bool> &input_not_null,
-                                                          SljitExecutableFilteredAggregateUpdate &kernel,
-                                                          string &error) {
+//! The kernel that adds the payloads of each row `filter` accepts to an ungrouped aggregate's states, planned and
+//! compiled together (SljitUngroupedUpdateKernel). `kernel` holds no code for a shape the kernel does not compile.
+static bool SljitTryBuildUngroupedUpdateKernel(const SljitExecutableRegionExpression &filter,
+                                               const SljitExecutableAggregateUpdate &aggregate_update,
+                                               const vector<bool> &input_not_null, SljitUngroupedUpdateKernel &kernel,
+                                               string &error) {
+	auto &aggregates = aggregate_update.plan.sink_info.aggregates;
 	if (!aggregate_update.plan.UsesPrimitivePayloads() || aggregate_update.plan.use_grouped_state_addresses ||
 	    aggregate_update.plan.sink_info.Kind() != ExecutionRegionSinkKind::UNGROUPED_AGGREGATE_UPDATE ||
-	    aggregate_update.payloads.empty() ||
-	    aggregate_update.payloads.size() != aggregate_update.plan.sink_info.aggregates.size() ||
+	    aggregate_update.payloads.empty() || aggregate_update.payloads.size() != aggregates.size() ||
 	    !filter.plan.expression_tree) {
 		return true;
 	}
-	for (idx_t payload_idx = 0; payload_idx < aggregate_update.payloads.size(); payload_idx++) {
-		auto primitive_kind = aggregate_update.plan.sink_info.aggregates[payload_idx].primitive_update_kind;
-		if (!SljitFilteredAggregateKindCanGenerate(primitive_kind)) {
+	for (auto &aggregate : aggregates) {
+		if (!SljitFilteredAggregateKindCanGenerate(aggregate.primitive_update_kind)) {
 			return true;
 		}
 	}
 
-	kernel.filter.plan = filter.plan.Copy(true, false);
-	kernel.payloads.reserve(aggregate_update.payloads.size());
-	for (auto &payload : aggregate_update.payloads) {
-		SljitExecutableRegionExpression filtered_payload;
-		filtered_payload.plan = payload.plan.Copy(true, false);
-		filtered_payload.input_source_indices = payload.input_source_indices;
-		filtered_payload.input_source_not_null = payload.input_source_not_null;
-		kernel.payloads.push_back(std::move(filtered_payload));
-	}
-
+	// the filter's and the payloads' trees, read over the sources they share in one numbering
 	vector<idx_t> combined_sources;
 	vector<bool> combined_source_not_null;
+	auto predicate = filter.plan.expression_tree->Copy();
 	auto &filter_sources =
 	    filter.input_source_indices.empty() ? filter.plan.expression_tree_source_indices : filter.input_source_indices;
-	RemapSljitExpressionTreeToCombinedInputs(*kernel.filter.plan.expression_tree, filter_sources, combined_sources,
-	                                         &combined_source_not_null, &input_not_null);
-	for (idx_t payload_idx = 0; payload_idx < aggregate_update.payloads.size(); payload_idx++) {
-		auto primitive_kind = aggregate_update.plan.sink_info.aggregates[payload_idx].primitive_update_kind;
-		if (!SljitFilteredAggregateUsesPayloadExpression(primitive_kind)) {
-			continue;
+	RemapSljitExpressionTreeToCombinedInputs(*predicate, filter_sources, combined_sources, &combined_source_not_null,
+	                                         &input_not_null);
+	vector<SljitNativeRegionExpressionPlan> payloads;
+	payloads.reserve(aggregates.size());
+	for (idx_t payload_idx = 0; payload_idx < aggregates.size(); payload_idx++) {
+		auto &source = aggregate_update.payloads[payload_idx];
+		SljitExecutableRegionExpression payload;
+		payload.plan = source.plan.Copy(true, false);
+		payload.input_source_indices = source.input_source_indices;
+		payload.input_source_not_null = source.input_source_not_null;
+		if (SljitFilteredAggregateUsesPayloadExpression(aggregates[payload_idx].primitive_update_kind)) {
+			vector<idx_t> payload_sources;
+			if (!NormalizeSljitFilteredAggregatePayloadExpression(payload, payload_sources)) {
+				return true;
+			}
+			RemapSljitExpressionTreeToCombinedInputs(*payload.plan.expression_tree, payload_sources, combined_sources,
+			                                         &combined_source_not_null, &input_not_null);
 		}
-		vector<idx_t> payload_sources;
-		if (!NormalizeSljitFilteredAggregatePayloadExpression(kernel.payloads[payload_idx], payload_sources)) {
-			return true;
-		}
-		RemapSljitExpressionTreeToCombinedInputs(*kernel.payloads[payload_idx].plan.expression_tree, payload_sources,
-		                                         combined_sources, &combined_source_not_null, &input_not_null);
+		payloads.push_back(std::move(payload.plan));
 	}
-	kernel.input_source_indices = combined_sources;
-	kernel.input_source_not_null = combined_source_not_null;
-	kernel.filter.input_source_indices = combined_sources;
-	kernel.filter.input_source_not_null = combined_source_not_null;
-	kernel.filter.plan.expression_tree_source_indices = combined_sources;
-	vector<SljitNativeRegionExpressionPlan> codegen_payloads;
-	codegen_payloads.reserve(kernel.payloads.size());
-	for (auto &payload : kernel.payloads) {
-		payload.input_source_indices = combined_sources;
-		payload.input_source_not_null = combined_source_not_null;
-		payload.plan.expression_tree_source_indices = combined_sources;
-		codegen_payloads.push_back(payload.plan.Copy(true, false));
+	for (auto &payload : payloads) {
+		payload.expression_tree_source_indices = combined_sources;
 	}
 	// the aggregates by dictionary entry read the payloads' CASEs, which hoisting the shared guard takes apart
-	if (!SljitTryBuildDictionaryEntryAggregate(*kernel.filter.plan.expression_tree, codegen_payloads,
-	                                           aggregate_update.plan.sink_info.aggregates, combined_source_not_null,
-	                                           kernel.source_facts.dictionary_entry_aggregate, error)) {
+	if (!SljitTryBuildDictionaryEntryAggregate(*predicate, payloads, aggregates, combined_source_not_null,
+	                                           kernel.dictionary_entry, error)) {
 		return false;
 	}
-	// the kernel's code reads the hoisted trees; the payloads keep what the aggregates compute, which other paths run
-	auto codegen_predicate = kernel.filter.plan.expression_tree->Copy();
-	SljitHoistSharedAggregateGuard(codegen_predicate, codegen_payloads, aggregate_update.plan.sink_info.aggregates);
+	SljitHoistSharedAggregateGuard(predicate, payloads, aggregates);
 
 	{
-		vector<reference<const ExecutionExpressionIR>> expressions {*codegen_predicate};
-		for (auto &payload : codegen_payloads) {
+		vector<reference<const ExecutionExpressionIR>> expressions {*predicate};
+		for (auto &payload : payloads) {
 			if (payload.expression_tree) {
 				expressions.push_back(*payload.expression_tree);
 			}
@@ -245,29 +228,32 @@ static bool SljitTryBuildUngroupedFilteredAggregateKernel(const SljitExecutableR
 		kernel.source_facts.match_only_sources.assign(combined_sources.size(), false);
 		vector<reference<const ExecutionExpressionIR>> payload_expressions(expressions.begin() + 1, expressions.end());
 		for (auto source_index :
-		     CollectSljitTypedExpressionTreeStringMatchOnlySources(codegen_predicate.get(), payload_expressions)) {
+		     CollectSljitTypedExpressionTreeStringMatchOnlySources(predicate.get(), payload_expressions)) {
 			kernel.source_facts.match_only_sources[source_index] = true;
 		}
 		kernel.source_facts.validity_only_sources =
-		    SljitCollectValidityOnlySources(codegen_predicate.get(), codegen_payloads,
-		                                    aggregate_update.plan.sink_info.aggregates, {}, combined_sources.size());
+		    SljitCollectValidityOnlySources(predicate.get(), payloads, aggregates, {}, combined_sources.size());
 	}
 	SljitNativeAggregateUpdateFunction function = nullptr;
-	string filtered_error;
+	string kernel_error;
 	auto code = BuildSljitNativeFilteredUngroupedFusedPrimitiveAggregateUpdate(
-	    *codegen_predicate, codegen_payloads, aggregate_update.plan.sink_info.aggregates, function,
-	    kernel.source_facts.fast_null_rows, filtered_error);
+	    *predicate, payloads, aggregates, function, kernel.source_facts.fast_null_rows, kernel_error);
 	auto compiled = SljitCompiledFunction<SljitNativeAggregateUpdateFunction>::TryCreate(std::move(code), function);
-	if (compiled.IsExecutable()) {
-		kernel.compiled = std::move(compiled);
-		kernel.kind = SljitFilteredAggregateKernelKind::UNGROUPED_PAYLOAD;
-		kernel.payload_source_layout = SljitAggregatePayloadSourceLayout::FUSED_COMBINED;
+	if (!compiled.IsExecutable()) {
+		kernel = SljitUngroupedUpdateKernel();
+		if (!kernel_error.empty() && kernel_error.rfind("unsupported", 0) != 0) {
+			error = kernel_error;
+			return false;
+		}
 		return true;
 	}
-	if (!filtered_error.empty() && filtered_error.rfind("unsupported", 0) != 0) {
-		error = filtered_error;
-		return false;
+	kernel.predicate = std::move(predicate);
+	for (auto &payload : payloads) {
+		kernel.payloads.push_back(std::move(payload.expression_tree));
 	}
+	kernel.source_indices = std::move(combined_sources);
+	kernel.source_not_null = std::move(combined_source_not_null);
+	kernel.compiled = std::move(compiled);
 	return true;
 }
 
@@ -282,8 +268,8 @@ bool SljitTryBuildFilteredAggregateUpdate(SljitExecutableRegionOp &filter_op, Sl
 	D_ASSERT(filter_op.Filter());
 	auto &filter = filter_op.Filter()->expression;
 	auto &aggregate_update = aggregate_op.AggregateUpdate();
-	if (aggregate_update.filtered_update.IsExecutable() || !aggregate_update.plan.UsesPrimitivePayloads() ||
-	    aggregate_update.payloads.empty() ||
+	if (aggregate_update.filtered_update.IsExecutable() || aggregate_update.filtered_ungrouped_kernel.IsExecutable() ||
+	    !aggregate_update.plan.UsesPrimitivePayloads() || aggregate_update.payloads.empty() ||
 	    aggregate_update.payloads.size() != aggregate_update.plan.sink_info.aggregates.size()) {
 		return true;
 	}
@@ -384,7 +370,6 @@ bool SljitTryBuildFilteredAggregateUpdate(SljitExecutableRegionOp &filter_op, Sl
 			filtered_update.group_witness = group_witness;
 			filtered_update.source_facts.string_matches = std::move(string_match_facts.string_matches);
 			filtered_update.source_facts.match_only_sources = std::move(string_match_facts.match_only_sources);
-			filtered_update.kind = SljitFilteredAggregateKernelKind::PERFECT_HASH_GROUPED;
 			filtered_update.payload_source_layout = SljitAggregatePayloadSourceLayout::FUSED_COMBINED;
 			aggregate_update.filtered_update = std::move(filtered_update);
 			return true;
@@ -395,15 +380,8 @@ bool SljitTryBuildFilteredAggregateUpdate(SljitExecutableRegionOp &filter_op, Sl
 		}
 	}
 
-	SljitExecutableFilteredAggregateUpdate filtered_update;
-	if (!SljitTryBuildUngroupedFilteredAggregateKernel(filter, aggregate_update, input_not_null, filtered_update,
-	                                                   error)) {
-		return false;
-	}
-	if (filtered_update.IsExecutable()) {
-		aggregate_update.filtered_update = std::move(filtered_update);
-	}
-	return true;
+	return SljitTryBuildUngroupedUpdateKernel(filter, aggregate_update, input_not_null,
+	                                          aggregate_update.filtered_ungrouped_kernel, error);
 }
 
 bool SljitTryBuildUngroupedAggregateKernel(SljitExecutableAggregateUpdate &aggregate_update, string &error,
@@ -422,20 +400,8 @@ bool SljitTryBuildUngroupedAggregateKernel(SljitExecutableAggregateUpdate &aggre
 	constant.exception_behavior = ExecutionExpressionExceptionKind::NONE;
 	constant.constant = Value::BOOLEAN(true);
 
-	SljitExecutableFilteredAggregateUpdate kernel;
-	if (!SljitTryBuildUngroupedFilteredAggregateKernel(every_row, aggregate_update, input_not_null, kernel, error)) {
-		return false;
-	}
-	if (!kernel.IsExecutable()) {
-		return true;
-	}
-	aggregate_update.payloads = std::move(kernel.payloads);
-	aggregate_update.fused_payload_update = std::move(kernel.compiled);
-	aggregate_update.payload_source_layout = SljitAggregatePayloadSourceLayout::FUSED_COMBINED;
-	aggregate_update.combined_payload_source_indices = std::move(kernel.input_source_indices);
-	aggregate_update.combined_payload_source_not_null = std::move(kernel.input_source_not_null);
-	aggregate_update.combined_payload_source_facts = std::move(kernel.source_facts);
-	return true;
+	return SljitTryBuildUngroupedUpdateKernel(every_row, aggregate_update, input_not_null,
+	                                          aggregate_update.ungrouped_kernel, error);
 }
 
 } // namespace duckdb

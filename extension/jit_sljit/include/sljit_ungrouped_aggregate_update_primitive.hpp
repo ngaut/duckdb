@@ -45,7 +45,7 @@ static bool SljitCanBindFilteredUngroupedAggregateUpdatePrimitive(const vector<S
                                                                   idx_t filter_idx, idx_t aggregate_idx) {
 	return filter_idx < ops.size() && ops[filter_idx].Kind() == SljitNativeRegionOpKind::FILTER &&
 	       SljitCanBindUngroupedAggregateUpdatePrimitive(ops, aggregate_idx) &&
-	       ops[aggregate_idx].AggregateUpdate().filtered_update.IsExecutable();
+	       ops[aggregate_idx].AggregateUpdate().filtered_ungrouped_kernel.IsExecutable();
 }
 
 static bool SljitTryBindUngroupedAggregateUpdatePrimitive(const vector<SljitExecutableRegionOp> &ops,
@@ -131,7 +131,8 @@ static void SljitBindUngroupedPrimitiveAggregateUpdate(ExecutionOperatorRuntime 
 	if (aggregates.size() != op.AggregateUpdate().payloads.size()) {
 		throw InternalException("SLJIT ungrouped aggregate primitive payload count mismatch");
 	}
-	if (!op.AggregateUpdate().fused_payload_update.Function() &&
+	if (!op.AggregateUpdate().ungrouped_kernel.IsExecutable() &&
+	    !op.AggregateUpdate().fused_payload_update.Function() &&
 	    aggregates.size() != op.AggregateUpdate().payload_updates.size()) {
 		throw InternalException("SLJIT ungrouped aggregate primitive payload function count mismatch");
 	}
@@ -178,18 +179,18 @@ SljitExecuteBoundUngroupedPrimitiveAggregateUpdate(ExecutionRegionRuntime &runti
 	auto &payload_lanes = *bound.payload_lanes;
 	auto &payload_scratch = *bound.payload_scratch;
 	const auto trace_runtime = runtime.TraceRuntime();
-	if (op.AggregateUpdate().fused_payload_update.Function()) {
+	auto &kernel = op.AggregateUpdate().ungrouped_kernel;
+	if (kernel.IsExecutable() || op.AggregateUpdate().fused_payload_update.Function()) {
 		auto payload_stage_start =
 		    trace_runtime ? SljitRegionStageStart(runtime) : std::chrono::steady_clock::time_point();
-		if (!SljitExecuteBoundSingleFusedPrimitiveAggregatePayloadUpdate(bound.single_fused_payload_update, input,
-		                                                                 execute_sel, count, payload_scratch)) {
+		if (kernel.IsExecutable()) {
+			SljitExecuteUngroupedUpdateKernel(kernel, kernel.source_indices, op.AggregateUpdate().payload_descriptors,
+			                                  payload_lanes, input, execute_sel, count, payload_scratch);
+		} else if (!SljitExecuteBoundSingleFusedPrimitiveAggregatePayloadUpdate(
+		               bound.single_fused_payload_update, input, execute_sel, count, payload_scratch)) {
 			SljitExecuteFusedPrimitiveAggregatePayloadUpdate(
 			    op.AggregateUpdate().payloads, op.AggregateUpdate().fused_payload_update.Function(),
-			    op.AggregateUpdate().payload_descriptors, op.AggregateUpdate().payload_source_layout,
-			    op.AggregateUpdate().combined_payload_source_indices,
-			    op.AggregateUpdate().combined_payload_source_not_null,
-			    op.AggregateUpdate().combined_payload_source_facts, payload_lanes, input, execute_sel, count,
-			    payload_scratch);
+			    op.AggregateUpdate().payload_descriptors, payload_lanes, input, execute_sel, count, payload_scratch);
 		}
 		if (trace_runtime) {
 			if (payload_scratch.dictionary_entry_batch) {

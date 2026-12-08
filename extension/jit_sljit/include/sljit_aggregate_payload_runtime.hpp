@@ -119,11 +119,11 @@ static bool SljitTryExecuteSingleFusedPrimitiveAggregatePayloadUpdate(
 	                                                                   adapter_scratch);
 }
 
+//! Runs an ungrouped update's per-lane kernel (BuildSljitNativeUngroupedFusedPrimitiveAggregateUpdate), whose lanes
+//! each read their payload's own source
 static void SljitExecuteFusedPrimitiveAggregatePayloadUpdate(
     vector<SljitExecutableRegionExpression> &payloads, SljitNativeAggregateUpdateFunction function,
     const vector<SljitAggregatePayloadDescriptor> &payload_descriptors,
-    SljitAggregatePayloadSourceLayout payload_source_layout, const vector<idx_t> &combined_sources,
-    const vector<bool> &combined_source_not_null, const SljitCombinedSourceFacts &combined_source_facts,
     const vector<const ExecutionPrimitiveAggregateUpdateLane *> &lanes, DataChunk &input,
     const SelectionVector *execute_sel, idx_t count, SljitAggregatePayloadAdapterScratch &adapter_scratch) {
 	if (!function) {
@@ -131,12 +131,6 @@ static void SljitExecuteFusedPrimitiveAggregatePayloadUpdate(
 	}
 	if (payload_descriptors.size() != payloads.size()) {
 		throw InternalException("SLJIT fused aggregate primitive payload count mismatch");
-	}
-	if (payload_source_layout == SljitAggregatePayloadSourceLayout::FUSED_COMBINED) {
-		SljitExecuteUngroupedCombinedSourceAggregateUpdate(function, payloads, payload_descriptors, combined_sources,
-		                                                   combined_source_not_null, combined_source_facts, lanes,
-		                                                   input, execute_sel, count, adapter_scratch);
-		return;
 	}
 	if (SljitTryExecuteSingleFusedPrimitiveAggregatePayloadUpdate(payloads, function, payload_descriptors, lanes, input,
 	                                                              execute_sel, count, adapter_scratch)) {

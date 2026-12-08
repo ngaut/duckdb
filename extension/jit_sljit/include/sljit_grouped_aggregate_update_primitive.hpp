@@ -38,8 +38,7 @@ static bool SljitGroupedAggregateHasFusedFilteredKernel(const SljitExecutableReg
 	return aggregate.Kind() == SljitNativeRegionOpKind::AGGREGATE_UPDATE &&
 	       aggregate.AggregateUpdate().plan.sink_info.Kind() ==
 	           ExecutionRegionSinkKind::PERFECT_HASH_AGGREGATE_UPDATE &&
-	       aggregate.AggregateUpdate().filtered_update.IsExecutable() &&
-	       aggregate.AggregateUpdate().filtered_update.kind == SljitFilteredAggregateKernelKind::PERFECT_HASH_GROUPED;
+	       aggregate.AggregateUpdate().filtered_update.IsExecutable();
 }
 
 static bool SljitCanBindGroupedAggregateUpdatePrimitive(const vector<SljitExecutableRegionOp> &ops,

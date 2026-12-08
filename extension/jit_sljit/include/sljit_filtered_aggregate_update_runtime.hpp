@@ -41,9 +41,9 @@ static SinkResultType SljitExecuteNativeFilteredAggregateUpdate(ExecutionRegionR
 
 	auto aggregate_stage_start = SljitRegionStageStart(runtime);
 	auto &payload_scratch = scratch.AggregatePayloadScratch(op_idx);
-	SljitExecuteFilteredPrimitiveAggregateUpdate(op.AggregateUpdate().filtered_update,
-	                                             op.AggregateUpdate().payload_descriptors, payload_lanes, input,
-	                                             input.size(), payload_scratch);
+	auto &kernel = op.AggregateUpdate().filtered_ungrouped_kernel;
+	SljitExecuteUngroupedUpdateKernel(kernel, kernel.source_indices, op.AggregateUpdate().payload_descriptors,
+	                                  payload_lanes, input, nullptr, input.size(), payload_scratch);
 	RecordSljitRegionGeneratedWork(runtime, op.Kind(), input.size());
 	if (payload_scratch.dictionary_entry_batch) {
 		RecordSljitRegionRuntimePath(runtime, op.Kind(), "dictionary_entry_update", input.size());

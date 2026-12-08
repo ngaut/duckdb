@@ -28,8 +28,6 @@ namespace duckdb {
 
 struct SljitFullPipelineRecipePlan;
 
-struct SljitDictionaryEntryAggregate;
-
 struct SljitCombinedSourceFacts {
 	//! numbered as the compiled kernel numbers SljitNativeVectorInput::string_matches
 	vector<SljitStringMatch> string_matches;
@@ -43,9 +41,6 @@ struct SljitCombinedSourceFacts {
 	//! their NULLs leave a batch on the loops for rows without NULLs
 	//! (CollectSljitTypedExpressionTreeValidityOnlySources)
 	vector<bool> validity_only_sources;
-	//! the kernel's aggregates by dictionary entry, for batches where one of its sources is a small storage dictionary
-	//! (SljitDictionaryEntryAggregate), or none
-	shared_ptr<SljitDictionaryEntryAggregate> dictionary_entry_aggregate;
 };
 
 struct SljitExecutableRegionExpression {
@@ -139,6 +134,30 @@ struct SljitDictionaryEntryAggregate {
 	//! an entry's copies lie next to each other: a row reaches its copy at a small offset from its entry's
 	idx_t EntryStride() const {
 		return BANKS * entry_size;
+	}
+};
+
+//! An ungrouped update's generated kernel and everything it reads, built together from one normalization of the
+//! aggregates' payloads: the predicate and, per aggregate, the payload the code evaluates (a FILTER every aggregate
+//! shares joins the predicate; COUNT(*) has none), the input columns the code reads in its own numbering with their
+//! facts, the code, and the alternative a batch takes by dictionary entry. The aggregate update's payloads keep what
+//! the aggregates compute, which the native paths and descriptors read; no code binds against them
+struct SljitUngroupedUpdateKernel {
+	unique_ptr<ExecutionExpressionIR> predicate;
+	vector<unique_ptr<ExecutionExpressionIR>> payloads;
+	vector<idx_t> source_indices;
+	vector<bool> source_not_null;
+	SljitCombinedSourceFacts source_facts;
+	SljitCompiledFunction<SljitNativeAggregateUpdateFunction> compiled;
+	//! the aggregates by dictionary entry, for batches where one of the sources is a small storage dictionary
+	shared_ptr<SljitDictionaryEntryAggregate> dictionary_entry;
+
+	bool IsExecutable() const {
+		return compiled.IsExecutable();
+	}
+
+	idx_t CodeSize() const {
+		return compiled.CodeSize() + (dictionary_entry ? dictionary_entry->compiled.CodeSize() : 0);
 	}
 };
 
@@ -248,11 +267,7 @@ struct SljitExecutableOrderSink {
 //! Kernel input-array layout, not an expression index convention: every executable payload reads input slots.
 enum class SljitAggregatePayloadSourceLayout : uint8_t { DIRECT_PER_LANE, FUSED_COMBINED };
 
-enum class SljitFilteredAggregateKernelKind : uint8_t { NONE, UNGROUPED_PAYLOAD, PERFECT_HASH_GROUPED };
-
-//! What an ungrouped kernel over combined input sources knows of how it reads each source: the string matches whose
-//! results a batch computes once per dictionary entry, and the sources it reads only for their validity
-
+//! A perfect-hash grouped kernel fused with the filter before it, over combined input sources
 struct SljitExecutableFilteredAggregateUpdate {
 	SljitExecutableRegionExpression filter;
 	vector<SljitExecutableRegionExpression> payloads;
@@ -262,7 +277,6 @@ struct SljitExecutableFilteredAggregateUpdate {
 	SljitCompiledFunction<SljitNativeAggregateUpdateFunction> compiled;
 	//! A perfect-hash kernel that leaves the groups it touches unmarked
 	SljitPerfectHashGroupWitness group_witness;
-	SljitFilteredAggregateKernelKind kind = SljitFilteredAggregateKernelKind::NONE;
 	SljitAggregatePayloadSourceLayout payload_source_layout = SljitAggregatePayloadSourceLayout::DIRECT_PER_LANE;
 
 	bool IsExecutable() const {
@@ -449,6 +463,9 @@ struct SljitExecutableAggregateUpdate {
 	vector<bool> group_source_not_null;
 	vector<SljitExecutableIntegralGroupKeyRange> integral_group_key_ranges;
 	SljitExecutableFilteredAggregateUpdate filtered_update;
+	//! an ungrouped update's kernel over every row, and its kernel fused with the filter before it
+	SljitUngroupedUpdateKernel ungrouped_kernel;
+	SljitUngroupedUpdateKernel filtered_ungrouped_kernel;
 	ExecutionDenseGroupDomain dense_group_domain;
 	//! For a hash aggregate without aggregates, the number of key combinations its bounded integer group keys
 	//! span (integral_group_key_ranges), when small enough for a per-thread bitmap of the groups already handed to
@@ -470,6 +487,8 @@ struct SljitExecutableAggregateUpdate {
 			result += payload.CodeSize();
 		}
 		result += filtered_update.CodeSize();
+		result += ungrouped_kernel.CodeSize();
+		result += filtered_ungrouped_kernel.CodeSize();
 		result += primitive_run_update.CodeSize();
 		result += payload_stage.CodeSize();
 		result += fused_payload_update.CodeSize();
