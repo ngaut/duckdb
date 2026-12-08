@@ -40,12 +40,12 @@ idx_t SljitSelectStringFormula(const SljitStringMatchFormula &formula, Vector &s
 	const bool single_test =
 	    formula.nodes.size() == 1 ||
 	    (formula.nodes.size() == 2 && formula.nodes[0].kind == SljitStringMatchFormula::NodeKind::NOT);
-	if (single_test && test.kind != SljitStringMatchFormula::NodeKind::MATCH) {
+	if (single_test && !test.match.TestsConstantList()) {
 		const bool keep = formula.nodes.size() == 1;
 		for (idx_t row_idx = 0; row_idx < count; row_idx++) {
 			const auto row = rows ? rows->get_index(row_idx) : row_idx;
 			const auto entry = format.sel->get_index(row);
-			if (format.validity.RowIsValid(entry) && formula.TestPasses(test, strings[entry]) == keep) {
+			if (format.validity.RowIsValid(entry) && test.match.Matches(strings[entry]) == keep) {
 				result_data[selected++] = UnsafeNumericCast<sel_t>(row);
 			}
 		}

@@ -28,7 +28,8 @@ static bool SljitFilterHasLowCardinalityStringLike(const SljitNativeRegionExpres
 	for (auto &formula : filter.string_formulas) {
 		bool like = false;
 		for (auto &node : formula.nodes) {
-			like = like || node.kind == SljitStringMatchFormula::NodeKind::LIKE;
+			like = like || (node.kind == SljitStringMatchFormula::NodeKind::MATCH &&
+			                node.match.kind == SljitStringMatchKind::LIKE);
 		}
 		if (!like || formula.source_index >= filter.expression_tree_source_indices.size()) {
 			continue;

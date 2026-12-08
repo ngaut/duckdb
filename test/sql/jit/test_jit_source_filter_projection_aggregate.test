@@ -175,7 +175,7 @@ SELECT count(*) FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)
 
 endloop
 
-# The filtered count aggregate runs its generated filter in the region.
+# The filtered count aggregate runs its filter in its generated kernel: the NOT LIKE is a string match of its predicate.
 statement ok
 SET threads=1
 
@@ -187,6 +187,6 @@ CREATE OR REPLACE TABLE actual AS SELECT k + 1 AS kk, count(*) AS n FROM src WHE
 
 query I
 SELECT count(*) > 0 FROM duckdb_jit_events()
-WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%filter.selection%'
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%aggregate_update.filtered_perfect_hash_update=%'
 ----
 true

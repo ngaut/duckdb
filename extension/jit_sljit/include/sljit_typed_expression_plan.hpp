@@ -94,39 +94,48 @@ bool SljitTypedExpressionTreeIsNarrowSignedReference(const ExecutionExpressionIR
 bool SljitTypedExpressionTreeIsNarrowSourceWideningCast(const ExecutionExpressionIR &node);
 //! Whether some node of the tree is a string: a column or constant the tree compares
 bool SljitTypedExpressionTreeReadsStrings(const ExecutionExpressionIR &node);
-//! How a string match tests a string against its constants, byte by byte
-enum class SljitStringMatchKind : uint8_t { EQUALS, STARTS_WITH, ENDS_WITH };
+struct SljitNativeStringConstant;
+//! How a string match tests a string, byte by byte: against each of its constants (EQUALS, STARTS_WITH, ENDS_WITH), or
+//! by a search of its one pattern (CONTAINS, LIKE, COMPARE)
+enum class SljitStringMatchKind : uint8_t { EQUALS, STARTS_WITH, ENDS_WITH, CONTAINS, LIKE, COMPARE };
 //! A string column tested against constants: equal to one (=, <>, IN, NOT IN), starting with one (prefix(), and
-//! substring(s, 1, n) compared with constants of n ASCII bytes), or ending with it (suffix()). A string that matches a
-//! constant is the inverse of `negated`, one that matches none is `negated`, unless the list holds a NULL, which makes
-//! a miss NULL; a NULL string is NULL
+//! substring(s, 1, n) compared with constants of n ASCII bytes), ending with it (suffix()), holding a substring
+//! (contains()), matching a LIKE whose pattern holds no '_', or ordered against a constant (`column op constant`, the
+//! bytes unsigned and then the lengths, as DuckDB compares strings). A string that matches is the inverse of `negated`,
+//! one that does not is `negated`, unless the list holds a NULL, which makes a miss NULL; a NULL string is NULL
 struct SljitStringMatch {
 	SljitStringMatchKind kind = SljitStringMatchKind::EQUALS;
 	idx_t source_index = 0;
-	//! the constants that are no NULL; empty after a read of the match's shape alone
+	//! the constants that are no NULL (a search's pattern is its one constant); empty after a read of the match's
+	//! shape alone
 	vector<string> constants;
 	idx_t constant_count = 0;
 	bool negated = false;
 	bool list_has_null = false;
+	//! a search's pattern, read with the constants
+	shared_ptr<SljitNativeStringConstant> pattern;
+	//! COMPARE's order
+	SljitNativeIntegerCompareOp compare_op = SljitNativeIntegerCompareOp::EQUAL;
 
-	//! Whether the string matches a constant
+	//! Whether the match tests a list of constants one by one, which a single search cannot join
+	bool TestsConstantList() const {
+		return kind == SljitStringMatchKind::EQUALS || kind == SljitStringMatchKind::STARTS_WITH ||
+		       kind == SljitStringMatchKind::ENDS_WITH;
+	}
+	//! Whether the string matches a constant, or passes the search
 	bool Matches(const string_t &value) const;
 };
-struct SljitNativeStringConstant;
+//! The longest pattern a search tests: its generated row test compares the pattern's bytes as immediates
+static constexpr idx_t SLJIT_STRING_SEARCH_MAX_BYTES = 64;
 //! A boolean's value under three-valued logic
 enum class SljitStringMatchTruth : uint8_t { FALSE_VALUE, TRUE_VALUE, NULL_VALUE };
-//! An AND, OR and NOT of tests of one string column against constants, decided for a string by three-valued logic: a
-//! NULL string makes each test NULL. A test is a string match, a LIKE whose pattern holds no '_', a substring search
-//! (contains) or an ordering comparison (`column op constant`, the bytes unsigned and then the lengths, as DuckDB
-//! compares strings)
+//! An AND, OR and NOT of string matches of one column, decided for a string by three-valued logic: a NULL string makes
+//! each match NULL
 struct SljitStringMatchFormula {
-	enum class NodeKind : uint8_t { MATCH, LIKE, CONTAINS, COMPARE, AND, OR, NOT };
+	enum class NodeKind : uint8_t { MATCH, AND, OR, NOT };
 	struct Node {
 		NodeKind kind = NodeKind::MATCH;
 		SljitStringMatch match;
-		//! LIKE's pattern, CONTAINS's needle or COMPARE's constant
-		shared_ptr<SljitNativeStringConstant> constant;
-		SljitNativeIntegerCompareOp compare_op = SljitNativeIntegerCompareOp::EQUAL;
 		vector<idx_t> children;
 	};
 	//! nodes[0] is the formula
@@ -139,10 +148,8 @@ struct SljitStringMatchFormula {
 	bool Passes(const string_t &value, bool valid) const {
 		return Truth(value, valid) == SljitStringMatchTruth::TRUE_VALUE;
 	}
-	//! Whether a test is no string match: the typed trees do not evaluate the formula
-	bool HasNonMatchTest() const;
-	//! Whether a valid string passes a LIKE, CONTAINS or COMPARE node
-	static bool TestPasses(const Node &node, const string_t &value);
+	//! Whether a match is a search (contains, LIKE, an ordering comparison)
+	bool HasSearch() const;
 };
 //! The formula of the AND of root's children [begin, end), when each is one of tests of one column
 bool TryReadSljitStringMatchFormula(const ExecutionExpressionIR &root, idx_t begin, idx_t end,

@@ -219,6 +219,24 @@ bool TryBuildMatchAutomaton(const SljitStringMatch &match, ByteAutomaton &result
 	if (match.constants.empty() || match.list_has_null) {
 		return false;
 	}
+	switch (match.kind) {
+	case SljitStringMatchKind::COMPARE:
+		return TryBuildCompareAutomaton(match.pattern->value, match.compare_op, result);
+	case SljitStringMatchKind::CONTAINS: {
+		vector<PatternToken> tokens;
+		AppendGap(tokens);
+		AppendLiteral(tokens, match.pattern->value);
+		AppendGap(tokens);
+		return TryBuildPatternAutomaton(tokens, result);
+	}
+	case SljitStringMatchKind::LIKE: {
+		vector<PatternToken> tokens;
+		AppendLikeTokens(tokens, match.pattern->value);
+		return TryBuildPatternAutomaton(tokens, result);
+	}
+	default:
+		break;
+	}
 	vector<ByteAutomaton> constants;
 	for (auto &constant : match.constants) {
 		constants.emplace_back();
@@ -279,20 +297,6 @@ bool TryBuildFormulaAutomaton(const SljitStringMatchFormula &formula, idx_t node
 	}
 	case SljitStringMatchFormula::NodeKind::MATCH:
 		return TryBuildMatchAutomaton(node.match, result);
-	case SljitStringMatchFormula::NodeKind::COMPARE:
-		return TryBuildCompareAutomaton(node.constant->value, node.compare_op, result);
-	case SljitStringMatchFormula::NodeKind::CONTAINS: {
-		vector<PatternToken> tokens;
-		AppendGap(tokens);
-		AppendLiteral(tokens, node.constant->value);
-		AppendGap(tokens);
-		return TryBuildPatternAutomaton(tokens, result);
-	}
-	case SljitStringMatchFormula::NodeKind::LIKE: {
-		vector<PatternToken> tokens;
-		AppendLikeTokens(tokens, node.constant->value);
-		return TryBuildPatternAutomaton(tokens, result);
-	}
 	}
 	return false;
 }

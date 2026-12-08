@@ -52,8 +52,8 @@ bool TryLowerNativeRegionExpression(const ExecutionExpressionFragment &fragment,
                                     SljitNativeRegionExpressionPlan &expr, string &error, bool render_diagnostics);
 bool TryReadNativeRegionExpression(const ExecutionExpressionIR &root, bool require_boolean,
                                    SljitNativeRegionExpressionPlan &expr);
-//! A boolean of string tests the typed trees do not evaluate (SljitStringMatchFormula::HasNonMatchTest): one formula,
-//! or, as a filter, an AND of formulas and conjuncts the trees evaluate
+//! A boolean of string searches (SljitStringMatchFormula::HasSearch): one formula, or, as a filter, an AND of formulas
+//! and conjuncts the trees evaluate
 bool TryReadNativeRegionStringFormula(const ExecutionExpressionIR &root, bool require_boolean,
                                       SljitNativeRegionExpressionPlan &expr);
 bool TryReadNativeScalarIntrinsicRegionExpression(const ExecutionExpressionIR &root,

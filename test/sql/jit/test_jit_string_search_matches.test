@@ -1,0 +1,406 @@
+# name: test/sql/jit/test_jit_string_search_matches.test
+# description: contains, LIKE and ordering comparisons of a string column are string matches the kernels decide
+# group: [jit]
+
+# A search of one string column (contains(), a LIKE whose pattern holds no '_', `column op constant` ordering) is a
+# string match: a kernel decides it once per dictionary entry where the batch brings a dictionary, and by its generated
+# byte search otherwise, in a FILTER, a CASE or a WHERE, grouped or not. Every search must give DuckDB's results over
+# NULLs, empty strings, strings longer than string_t inlines, a pattern's first byte without the rest, and a prefix and
+# suffix that would overlap.
+
+require jit_sljit
+
+load {TEST_DIR}/jit_string_search_matches.db
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+CREATE TABLE t AS
+SELECT i::BIGINT AS id, (hash(i) % 10)::INTEGER AS g, (hash(i * 3) % 1000)::BIGINT AS b,
+       CASE WHEN i % 17 = 0 THEN NULL WHEN i % 5 = 0 THEN '' WHEN i % 11 = 1 THEN 'vAI' WHEN i % 11 = 2 THEN 'vAXAIA'
+            WHEN i % 11 = 3 THEN 'AXIAI and a decoy A that is long' WHEN i % 11 = 4 THEN 'vA'
+            ELSE 'v' || (hash(i * 7) % 1000)::VARCHAR ||
+                 CASE WHEN i % 3 = 0 THEN '_a long tail that is not inlined %' || (i % 13)::VARCHAR ELSE 'AI' END
+       END AS hs,
+       CASE hash(i * 5) % 7 WHEN 0 THEN NULL WHEN 1 THEN 'MAIL' WHEN 2 THEN 'RAIL' WHEN 3 THEN 'AIR'
+            WHEN 4 THEN 'a dictionary entry longer than twelve bytes AI' WHEN 5 THEN '' ELSE 'REG AIR' END AS s
+FROM range(200003) tbl(i)
+
+statement ok
+CHECKPOINT
+
+statement ok
+CREATE TEMP TABLE flat AS FROM t
+
+statement ok
+CREATE MACRO searches(tbl) AS TABLE
+SELECT 1 AS q, g, sum(b) FILTER (WHERE hs LIKE '%AI%')::HUGEINT AS a, count(*) FILTER (WHERE hs LIKE '%AI%')::HUGEINT AS c, sum(CASE WHEN hs LIKE '%AI%' THEN b END)::HUGEINT AS d FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 1, -1, sum(b) FILTER (WHERE hs LIKE '%AI%'), count(*) FILTER (WHERE hs LIKE '%AI%'), sum(CASE WHEN hs LIKE '%AI%' THEN b ELSE 0 END) FROM query_table(tbl)
+UNION ALL
+SELECT 1, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs LIKE '%AI%'
+UNION ALL
+SELECT 1, g, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs LIKE '%AI%' GROUP BY g
+UNION ALL
+SELECT 2 AS q, g, sum(b) FILTER (WHERE hs LIKE 'v1%')::HUGEINT AS a, count(*) FILTER (WHERE hs LIKE 'v1%')::HUGEINT AS c, sum(CASE WHEN hs LIKE 'v1%' THEN b END)::HUGEINT AS d FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 2, -1, sum(b) FILTER (WHERE hs LIKE 'v1%'), count(*) FILTER (WHERE hs LIKE 'v1%'), sum(CASE WHEN hs LIKE 'v1%' THEN b ELSE 0 END) FROM query_table(tbl)
+UNION ALL
+SELECT 2, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs LIKE 'v1%'
+UNION ALL
+SELECT 2, g, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs LIKE 'v1%' GROUP BY g
+UNION ALL
+SELECT 3 AS q, g, sum(b) FILTER (WHERE hs LIKE '%AI')::HUGEINT AS a, count(*) FILTER (WHERE hs LIKE '%AI')::HUGEINT AS c, sum(CASE WHEN hs LIKE '%AI' THEN b END)::HUGEINT AS d FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 3, -1, sum(b) FILTER (WHERE hs LIKE '%AI'), count(*) FILTER (WHERE hs LIKE '%AI'), sum(CASE WHEN hs LIKE '%AI' THEN b ELSE 0 END) FROM query_table(tbl)
+UNION ALL
+SELECT 3, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs LIKE '%AI'
+UNION ALL
+SELECT 3, g, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs LIKE '%AI' GROUP BY g
+UNION ALL
+SELECT 4 AS q, g, sum(b) FILTER (WHERE hs LIKE 'v%AI')::HUGEINT AS a, count(*) FILTER (WHERE hs LIKE 'v%AI')::HUGEINT AS c, sum(CASE WHEN hs LIKE 'v%AI' THEN b END)::HUGEINT AS d FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 4, -1, sum(b) FILTER (WHERE hs LIKE 'v%AI'), count(*) FILTER (WHERE hs LIKE 'v%AI'), sum(CASE WHEN hs LIKE 'v%AI' THEN b ELSE 0 END) FROM query_table(tbl)
+UNION ALL
+SELECT 4, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs LIKE 'v%AI'
+UNION ALL
+SELECT 4, g, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs LIKE 'v%AI' GROUP BY g
+UNION ALL
+SELECT 5 AS q, g, sum(b) FILTER (WHERE hs LIKE '%a%tail%3')::HUGEINT AS a, count(*) FILTER (WHERE hs LIKE '%a%tail%3')::HUGEINT AS c, sum(CASE WHEN hs LIKE '%a%tail%3' THEN b END)::HUGEINT AS d FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 5, -1, sum(b) FILTER (WHERE hs LIKE '%a%tail%3'), count(*) FILTER (WHERE hs LIKE '%a%tail%3'), sum(CASE WHEN hs LIKE '%a%tail%3' THEN b ELSE 0 END) FROM query_table(tbl)
+UNION ALL
+SELECT 5, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs LIKE '%a%tail%3'
+UNION ALL
+SELECT 5, g, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs LIKE '%a%tail%3' GROUP BY g
+UNION ALL
+SELECT 6 AS q, g, sum(b) FILTER (WHERE hs LIKE '')::HUGEINT AS a, count(*) FILTER (WHERE hs LIKE '')::HUGEINT AS c, sum(CASE WHEN hs LIKE '' THEN b END)::HUGEINT AS d FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 6, -1, sum(b) FILTER (WHERE hs LIKE ''), count(*) FILTER (WHERE hs LIKE ''), sum(CASE WHEN hs LIKE '' THEN b ELSE 0 END) FROM query_table(tbl)
+UNION ALL
+SELECT 6, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs LIKE ''
+UNION ALL
+SELECT 6, g, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs LIKE '' GROUP BY g
+UNION ALL
+SELECT 7 AS q, g, sum(b) FILTER (WHERE hs LIKE '%')::HUGEINT AS a, count(*) FILTER (WHERE hs LIKE '%')::HUGEINT AS c, sum(CASE WHEN hs LIKE '%' THEN b END)::HUGEINT AS d FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 7, -1, sum(b) FILTER (WHERE hs LIKE '%'), count(*) FILTER (WHERE hs LIKE '%'), sum(CASE WHEN hs LIKE '%' THEN b ELSE 0 END) FROM query_table(tbl)
+UNION ALL
+SELECT 7, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs LIKE '%'
+UNION ALL
+SELECT 7, g, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs LIKE '%' GROUP BY g
+UNION ALL
+SELECT 8 AS q, g, sum(b) FILTER (WHERE hs NOT LIKE '%AI%')::HUGEINT AS a, count(*) FILTER (WHERE hs NOT LIKE '%AI%')::HUGEINT AS c, sum(CASE WHEN hs NOT LIKE '%AI%' THEN b END)::HUGEINT AS d FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 8, -1, sum(b) FILTER (WHERE hs NOT LIKE '%AI%'), count(*) FILTER (WHERE hs NOT LIKE '%AI%'), sum(CASE WHEN hs NOT LIKE '%AI%' THEN b ELSE 0 END) FROM query_table(tbl)
+UNION ALL
+SELECT 8, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs NOT LIKE '%AI%'
+UNION ALL
+SELECT 8, g, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs NOT LIKE '%AI%' GROUP BY g
+UNION ALL
+SELECT 9 AS q, g, sum(b) FILTER (WHERE hs LIKE 'AIR')::HUGEINT AS a, count(*) FILTER (WHERE hs LIKE 'AIR')::HUGEINT AS c, sum(CASE WHEN hs LIKE 'AIR' THEN b END)::HUGEINT AS d FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 9, -1, sum(b) FILTER (WHERE hs LIKE 'AIR'), count(*) FILTER (WHERE hs LIKE 'AIR'), sum(CASE WHEN hs LIKE 'AIR' THEN b ELSE 0 END) FROM query_table(tbl)
+UNION ALL
+SELECT 9, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs LIKE 'AIR'
+UNION ALL
+SELECT 9, g, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs LIKE 'AIR' GROUP BY g
+UNION ALL
+SELECT 10 AS q, g, sum(b) FILTER (WHERE hs > 'v5')::HUGEINT AS a, count(*) FILTER (WHERE hs > 'v5')::HUGEINT AS c, sum(CASE WHEN hs > 'v5' THEN b END)::HUGEINT AS d FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 10, -1, sum(b) FILTER (WHERE hs > 'v5'), count(*) FILTER (WHERE hs > 'v5'), sum(CASE WHEN hs > 'v5' THEN b ELSE 0 END) FROM query_table(tbl)
+UNION ALL
+SELECT 10, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs > 'v5'
+UNION ALL
+SELECT 10, g, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs > 'v5' GROUP BY g
+UNION ALL
+SELECT 11 AS q, g, sum(b) FILTER (WHERE hs < 'v5')::HUGEINT AS a, count(*) FILTER (WHERE hs < 'v5')::HUGEINT AS c, sum(CASE WHEN hs < 'v5' THEN b END)::HUGEINT AS d FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 11, -1, sum(b) FILTER (WHERE hs < 'v5'), count(*) FILTER (WHERE hs < 'v5'), sum(CASE WHEN hs < 'v5' THEN b ELSE 0 END) FROM query_table(tbl)
+UNION ALL
+SELECT 11, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs < 'v5'
+UNION ALL
+SELECT 11, g, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs < 'v5' GROUP BY g
+UNION ALL
+SELECT 12 AS q, g, sum(b) FILTER (WHERE hs >= 'MAIL')::HUGEINT AS a, count(*) FILTER (WHERE hs >= 'MAIL')::HUGEINT AS c, sum(CASE WHEN hs >= 'MAIL' THEN b END)::HUGEINT AS d FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 12, -1, sum(b) FILTER (WHERE hs >= 'MAIL'), count(*) FILTER (WHERE hs >= 'MAIL'), sum(CASE WHEN hs >= 'MAIL' THEN b ELSE 0 END) FROM query_table(tbl)
+UNION ALL
+SELECT 12, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs >= 'MAIL'
+UNION ALL
+SELECT 12, g, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs >= 'MAIL' GROUP BY g
+UNION ALL
+SELECT 13 AS q, g, sum(b) FILTER (WHERE hs <= 'RAIL')::HUGEINT AS a, count(*) FILTER (WHERE hs <= 'RAIL')::HUGEINT AS c, sum(CASE WHEN hs <= 'RAIL' THEN b END)::HUGEINT AS d FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 13, -1, sum(b) FILTER (WHERE hs <= 'RAIL'), count(*) FILTER (WHERE hs <= 'RAIL'), sum(CASE WHEN hs <= 'RAIL' THEN b ELSE 0 END) FROM query_table(tbl)
+UNION ALL
+SELECT 13, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs <= 'RAIL'
+UNION ALL
+SELECT 13, g, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs <= 'RAIL' GROUP BY g
+UNION ALL
+SELECT 14 AS q, g, sum(b) FILTER (WHERE hs > '')::HUGEINT AS a, count(*) FILTER (WHERE hs > '')::HUGEINT AS c, sum(CASE WHEN hs > '' THEN b END)::HUGEINT AS d FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 14, -1, sum(b) FILTER (WHERE hs > ''), count(*) FILTER (WHERE hs > ''), sum(CASE WHEN hs > '' THEN b ELSE 0 END) FROM query_table(tbl)
+UNION ALL
+SELECT 14, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs > ''
+UNION ALL
+SELECT 14, g, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs > '' GROUP BY g
+UNION ALL
+SELECT 15 AS q, g, sum(b) FILTER (WHERE hs < 'a dictionary entry longer than twelve bytes AJ')::HUGEINT AS a, count(*) FILTER (WHERE hs < 'a dictionary entry longer than twelve bytes AJ')::HUGEINT AS c, sum(CASE WHEN hs < 'a dictionary entry longer than twelve bytes AJ' THEN b END)::HUGEINT AS d FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 15, -1, sum(b) FILTER (WHERE hs < 'a dictionary entry longer than twelve bytes AJ'), count(*) FILTER (WHERE hs < 'a dictionary entry longer than twelve bytes AJ'), sum(CASE WHEN hs < 'a dictionary entry longer than twelve bytes AJ' THEN b ELSE 0 END) FROM query_table(tbl)
+UNION ALL
+SELECT 15, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs < 'a dictionary entry longer than twelve bytes AJ'
+UNION ALL
+SELECT 15, g, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs < 'a dictionary entry longer than twelve bytes AJ' GROUP BY g
+UNION ALL
+SELECT 16 AS q, g, sum(b) FILTER (WHERE hs LIKE '%ong tail that is not inlined %1%')::HUGEINT AS a, count(*) FILTER (WHERE hs LIKE '%ong tail that is not inlined %1%')::HUGEINT AS c, sum(CASE WHEN hs LIKE '%ong tail that is not inlined %1%' THEN b END)::HUGEINT AS d FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 16, -1, sum(b) FILTER (WHERE hs LIKE '%ong tail that is not inlined %1%'), count(*) FILTER (WHERE hs LIKE '%ong tail that is not inlined %1%'), sum(CASE WHEN hs LIKE '%ong tail that is not inlined %1%' THEN b ELSE 0 END) FROM query_table(tbl)
+UNION ALL
+SELECT 16, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs LIKE '%ong tail that is not inlined %1%'
+UNION ALL
+SELECT 16, g, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs LIKE '%ong tail that is not inlined %1%' GROUP BY g
+UNION ALL
+SELECT 17 AS q, g, sum(b) FILTER (WHERE hs LIKE 'a%AI%')::HUGEINT AS a, count(*) FILTER (WHERE hs LIKE 'a%AI%')::HUGEINT AS c, sum(CASE WHEN hs LIKE 'a%AI%' THEN b END)::HUGEINT AS d FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 17, -1, sum(b) FILTER (WHERE hs LIKE 'a%AI%'), count(*) FILTER (WHERE hs LIKE 'a%AI%'), sum(CASE WHEN hs LIKE 'a%AI%' THEN b ELSE 0 END) FROM query_table(tbl)
+UNION ALL
+SELECT 17, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs LIKE 'a%AI%'
+UNION ALL
+SELECT 17, g, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs LIKE 'a%AI%' GROUP BY g
+UNION ALL
+SELECT 18 AS q, g, sum(b) FILTER (WHERE hs LIKE '%AI%' OR s = 'MAIL')::HUGEINT AS a, count(*) FILTER (WHERE hs LIKE '%AI%' OR s = 'MAIL')::HUGEINT AS c, sum(CASE WHEN hs LIKE '%AI%' OR s = 'MAIL' THEN b END)::HUGEINT AS d FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 18, -1, sum(b) FILTER (WHERE hs LIKE '%AI%' OR s = 'MAIL'), count(*) FILTER (WHERE hs LIKE '%AI%' OR s = 'MAIL'), sum(CASE WHEN hs LIKE '%AI%' OR s = 'MAIL' THEN b ELSE 0 END) FROM query_table(tbl)
+UNION ALL
+SELECT 18, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs LIKE '%AI%' OR s = 'MAIL'
+UNION ALL
+SELECT 18, g, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs LIKE '%AI%' OR s = 'MAIL' GROUP BY g
+UNION ALL
+SELECT 19 AS q, g, sum(b) FILTER (WHERE contains(hs, 'AI'))::HUGEINT AS a, count(*) FILTER (WHERE contains(hs, 'AI'))::HUGEINT AS c, sum(CASE WHEN contains(hs, 'AI') THEN b END)::HUGEINT AS d FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 19, -1, sum(b) FILTER (WHERE contains(hs, 'AI')), count(*) FILTER (WHERE contains(hs, 'AI')), sum(CASE WHEN contains(hs, 'AI') THEN b ELSE 0 END) FROM query_table(tbl)
+UNION ALL
+SELECT 19, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE contains(hs, 'AI')
+UNION ALL
+SELECT 19, g, count(*), sum(b), 0 FROM query_table(tbl) WHERE contains(hs, 'AI') GROUP BY g
+UNION ALL
+SELECT 20 AS q, g, sum(b) FILTER (WHERE s LIKE '%AI%')::HUGEINT AS a, count(*) FILTER (WHERE s LIKE '%AI%')::HUGEINT AS c, sum(CASE WHEN s LIKE '%AI%' THEN b END)::HUGEINT AS d FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 20, -1, sum(b) FILTER (WHERE s LIKE '%AI%'), count(*) FILTER (WHERE s LIKE '%AI%'), sum(CASE WHEN s LIKE '%AI%' THEN b ELSE 0 END) FROM query_table(tbl)
+UNION ALL
+SELECT 20, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE s LIKE '%AI%'
+UNION ALL
+SELECT 20, g, count(*), sum(b), 0 FROM query_table(tbl) WHERE s LIKE '%AI%' GROUP BY g
+UNION ALL
+SELECT 21 AS q, g, sum(b) FILTER (WHERE s LIKE 'v1%')::HUGEINT AS a, count(*) FILTER (WHERE s LIKE 'v1%')::HUGEINT AS c, sum(CASE WHEN s LIKE 'v1%' THEN b END)::HUGEINT AS d FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 21, -1, sum(b) FILTER (WHERE s LIKE 'v1%'), count(*) FILTER (WHERE s LIKE 'v1%'), sum(CASE WHEN s LIKE 'v1%' THEN b ELSE 0 END) FROM query_table(tbl)
+UNION ALL
+SELECT 21, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE s LIKE 'v1%'
+UNION ALL
+SELECT 21, g, count(*), sum(b), 0 FROM query_table(tbl) WHERE s LIKE 'v1%' GROUP BY g
+UNION ALL
+SELECT 22 AS q, g, sum(b) FILTER (WHERE s LIKE '%AI')::HUGEINT AS a, count(*) FILTER (WHERE s LIKE '%AI')::HUGEINT AS c, sum(CASE WHEN s LIKE '%AI' THEN b END)::HUGEINT AS d FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 22, -1, sum(b) FILTER (WHERE s LIKE '%AI'), count(*) FILTER (WHERE s LIKE '%AI'), sum(CASE WHEN s LIKE '%AI' THEN b ELSE 0 END) FROM query_table(tbl)
+UNION ALL
+SELECT 22, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE s LIKE '%AI'
+UNION ALL
+SELECT 22, g, count(*), sum(b), 0 FROM query_table(tbl) WHERE s LIKE '%AI' GROUP BY g
+UNION ALL
+SELECT 23 AS q, g, sum(b) FILTER (WHERE s LIKE 'v%AI')::HUGEINT AS a, count(*) FILTER (WHERE s LIKE 'v%AI')::HUGEINT AS c, sum(CASE WHEN s LIKE 'v%AI' THEN b END)::HUGEINT AS d FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 23, -1, sum(b) FILTER (WHERE s LIKE 'v%AI'), count(*) FILTER (WHERE s LIKE 'v%AI'), sum(CASE WHEN s LIKE 'v%AI' THEN b ELSE 0 END) FROM query_table(tbl)
+UNION ALL
+SELECT 23, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE s LIKE 'v%AI'
+UNION ALL
+SELECT 23, g, count(*), sum(b), 0 FROM query_table(tbl) WHERE s LIKE 'v%AI' GROUP BY g
+UNION ALL
+SELECT 24 AS q, g, sum(b) FILTER (WHERE s LIKE '%a%tail%3')::HUGEINT AS a, count(*) FILTER (WHERE s LIKE '%a%tail%3')::HUGEINT AS c, sum(CASE WHEN s LIKE '%a%tail%3' THEN b END)::HUGEINT AS d FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 24, -1, sum(b) FILTER (WHERE s LIKE '%a%tail%3'), count(*) FILTER (WHERE s LIKE '%a%tail%3'), sum(CASE WHEN s LIKE '%a%tail%3' THEN b ELSE 0 END) FROM query_table(tbl)
+UNION ALL
+SELECT 24, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE s LIKE '%a%tail%3'
+UNION ALL
+SELECT 24, g, count(*), sum(b), 0 FROM query_table(tbl) WHERE s LIKE '%a%tail%3' GROUP BY g
+UNION ALL
+SELECT 25 AS q, g, sum(b) FILTER (WHERE s LIKE '')::HUGEINT AS a, count(*) FILTER (WHERE s LIKE '')::HUGEINT AS c, sum(CASE WHEN s LIKE '' THEN b END)::HUGEINT AS d FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 25, -1, sum(b) FILTER (WHERE s LIKE ''), count(*) FILTER (WHERE s LIKE ''), sum(CASE WHEN s LIKE '' THEN b ELSE 0 END) FROM query_table(tbl)
+UNION ALL
+SELECT 25, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE s LIKE ''
+UNION ALL
+SELECT 25, g, count(*), sum(b), 0 FROM query_table(tbl) WHERE s LIKE '' GROUP BY g
+UNION ALL
+SELECT 26 AS q, g, sum(b) FILTER (WHERE s LIKE '%')::HUGEINT AS a, count(*) FILTER (WHERE s LIKE '%')::HUGEINT AS c, sum(CASE WHEN s LIKE '%' THEN b END)::HUGEINT AS d FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 26, -1, sum(b) FILTER (WHERE s LIKE '%'), count(*) FILTER (WHERE s LIKE '%'), sum(CASE WHEN s LIKE '%' THEN b ELSE 0 END) FROM query_table(tbl)
+UNION ALL
+SELECT 26, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE s LIKE '%'
+UNION ALL
+SELECT 26, g, count(*), sum(b), 0 FROM query_table(tbl) WHERE s LIKE '%' GROUP BY g
+UNION ALL
+SELECT 27 AS q, g, sum(b) FILTER (WHERE s NOT LIKE '%AI%')::HUGEINT AS a, count(*) FILTER (WHERE s NOT LIKE '%AI%')::HUGEINT AS c, sum(CASE WHEN s NOT LIKE '%AI%' THEN b END)::HUGEINT AS d FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 27, -1, sum(b) FILTER (WHERE s NOT LIKE '%AI%'), count(*) FILTER (WHERE s NOT LIKE '%AI%'), sum(CASE WHEN s NOT LIKE '%AI%' THEN b ELSE 0 END) FROM query_table(tbl)
+UNION ALL
+SELECT 27, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE s NOT LIKE '%AI%'
+UNION ALL
+SELECT 27, g, count(*), sum(b), 0 FROM query_table(tbl) WHERE s NOT LIKE '%AI%' GROUP BY g
+UNION ALL
+SELECT 28 AS q, g, sum(b) FILTER (WHERE s LIKE 'AIR')::HUGEINT AS a, count(*) FILTER (WHERE s LIKE 'AIR')::HUGEINT AS c, sum(CASE WHEN s LIKE 'AIR' THEN b END)::HUGEINT AS d FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 28, -1, sum(b) FILTER (WHERE s LIKE 'AIR'), count(*) FILTER (WHERE s LIKE 'AIR'), sum(CASE WHEN s LIKE 'AIR' THEN b ELSE 0 END) FROM query_table(tbl)
+UNION ALL
+SELECT 28, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE s LIKE 'AIR'
+UNION ALL
+SELECT 28, g, count(*), sum(b), 0 FROM query_table(tbl) WHERE s LIKE 'AIR' GROUP BY g
+UNION ALL
+SELECT 29 AS q, g, sum(b) FILTER (WHERE s > 'v5')::HUGEINT AS a, count(*) FILTER (WHERE s > 'v5')::HUGEINT AS c, sum(CASE WHEN s > 'v5' THEN b END)::HUGEINT AS d FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 29, -1, sum(b) FILTER (WHERE s > 'v5'), count(*) FILTER (WHERE s > 'v5'), sum(CASE WHEN s > 'v5' THEN b ELSE 0 END) FROM query_table(tbl)
+UNION ALL
+SELECT 29, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE s > 'v5'
+UNION ALL
+SELECT 29, g, count(*), sum(b), 0 FROM query_table(tbl) WHERE s > 'v5' GROUP BY g
+UNION ALL
+SELECT 30 AS q, g, sum(b) FILTER (WHERE s < 'v5')::HUGEINT AS a, count(*) FILTER (WHERE s < 'v5')::HUGEINT AS c, sum(CASE WHEN s < 'v5' THEN b END)::HUGEINT AS d FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 30, -1, sum(b) FILTER (WHERE s < 'v5'), count(*) FILTER (WHERE s < 'v5'), sum(CASE WHEN s < 'v5' THEN b ELSE 0 END) FROM query_table(tbl)
+UNION ALL
+SELECT 30, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE s < 'v5'
+UNION ALL
+SELECT 30, g, count(*), sum(b), 0 FROM query_table(tbl) WHERE s < 'v5' GROUP BY g
+UNION ALL
+SELECT 31 AS q, g, sum(b) FILTER (WHERE s >= 'MAIL')::HUGEINT AS a, count(*) FILTER (WHERE s >= 'MAIL')::HUGEINT AS c, sum(CASE WHEN s >= 'MAIL' THEN b END)::HUGEINT AS d FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 31, -1, sum(b) FILTER (WHERE s >= 'MAIL'), count(*) FILTER (WHERE s >= 'MAIL'), sum(CASE WHEN s >= 'MAIL' THEN b ELSE 0 END) FROM query_table(tbl)
+UNION ALL
+SELECT 31, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE s >= 'MAIL'
+UNION ALL
+SELECT 31, g, count(*), sum(b), 0 FROM query_table(tbl) WHERE s >= 'MAIL' GROUP BY g
+UNION ALL
+SELECT 32 AS q, g, sum(b) FILTER (WHERE s <= 'RAIL')::HUGEINT AS a, count(*) FILTER (WHERE s <= 'RAIL')::HUGEINT AS c, sum(CASE WHEN s <= 'RAIL' THEN b END)::HUGEINT AS d FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 32, -1, sum(b) FILTER (WHERE s <= 'RAIL'), count(*) FILTER (WHERE s <= 'RAIL'), sum(CASE WHEN s <= 'RAIL' THEN b ELSE 0 END) FROM query_table(tbl)
+UNION ALL
+SELECT 32, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE s <= 'RAIL'
+UNION ALL
+SELECT 32, g, count(*), sum(b), 0 FROM query_table(tbl) WHERE s <= 'RAIL' GROUP BY g
+UNION ALL
+SELECT 33 AS q, g, sum(b) FILTER (WHERE s > '')::HUGEINT AS a, count(*) FILTER (WHERE s > '')::HUGEINT AS c, sum(CASE WHEN s > '' THEN b END)::HUGEINT AS d FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 33, -1, sum(b) FILTER (WHERE s > ''), count(*) FILTER (WHERE s > ''), sum(CASE WHEN s > '' THEN b ELSE 0 END) FROM query_table(tbl)
+UNION ALL
+SELECT 33, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE s > ''
+UNION ALL
+SELECT 33, g, count(*), sum(b), 0 FROM query_table(tbl) WHERE s > '' GROUP BY g
+UNION ALL
+SELECT 34 AS q, g, sum(b) FILTER (WHERE s < 'a dictionary entry longer than twelve bytes AJ')::HUGEINT AS a, count(*) FILTER (WHERE s < 'a dictionary entry longer than twelve bytes AJ')::HUGEINT AS c, sum(CASE WHEN s < 'a dictionary entry longer than twelve bytes AJ' THEN b END)::HUGEINT AS d FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 34, -1, sum(b) FILTER (WHERE s < 'a dictionary entry longer than twelve bytes AJ'), count(*) FILTER (WHERE s < 'a dictionary entry longer than twelve bytes AJ'), sum(CASE WHEN s < 'a dictionary entry longer than twelve bytes AJ' THEN b ELSE 0 END) FROM query_table(tbl)
+UNION ALL
+SELECT 34, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE s < 'a dictionary entry longer than twelve bytes AJ'
+UNION ALL
+SELECT 34, g, count(*), sum(b), 0 FROM query_table(tbl) WHERE s < 'a dictionary entry longer than twelve bytes AJ' GROUP BY g
+UNION ALL
+SELECT 35 AS q, g, sum(b) FILTER (WHERE s LIKE '%ong tail that is not inlined %1%')::HUGEINT AS a, count(*) FILTER (WHERE s LIKE '%ong tail that is not inlined %1%')::HUGEINT AS c, sum(CASE WHEN s LIKE '%ong tail that is not inlined %1%' THEN b END)::HUGEINT AS d FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 35, -1, sum(b) FILTER (WHERE s LIKE '%ong tail that is not inlined %1%'), count(*) FILTER (WHERE s LIKE '%ong tail that is not inlined %1%'), sum(CASE WHEN s LIKE '%ong tail that is not inlined %1%' THEN b ELSE 0 END) FROM query_table(tbl)
+UNION ALL
+SELECT 35, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE s LIKE '%ong tail that is not inlined %1%'
+UNION ALL
+SELECT 35, g, count(*), sum(b), 0 FROM query_table(tbl) WHERE s LIKE '%ong tail that is not inlined %1%' GROUP BY g
+UNION ALL
+SELECT 36 AS q, g, sum(b) FILTER (WHERE s LIKE 'a%AI%')::HUGEINT AS a, count(*) FILTER (WHERE s LIKE 'a%AI%')::HUGEINT AS c, sum(CASE WHEN s LIKE 'a%AI%' THEN b END)::HUGEINT AS d FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 36, -1, sum(b) FILTER (WHERE s LIKE 'a%AI%'), count(*) FILTER (WHERE s LIKE 'a%AI%'), sum(CASE WHEN s LIKE 'a%AI%' THEN b ELSE 0 END) FROM query_table(tbl)
+UNION ALL
+SELECT 36, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE s LIKE 'a%AI%'
+UNION ALL
+SELECT 36, g, count(*), sum(b), 0 FROM query_table(tbl) WHERE s LIKE 'a%AI%' GROUP BY g
+UNION ALL
+SELECT 37 AS q, g, sum(b) FILTER (WHERE s LIKE '%AI%' OR s = 'MAIL')::HUGEINT AS a, count(*) FILTER (WHERE s LIKE '%AI%' OR s = 'MAIL')::HUGEINT AS c, sum(CASE WHEN s LIKE '%AI%' OR s = 'MAIL' THEN b END)::HUGEINT AS d FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 37, -1, sum(b) FILTER (WHERE s LIKE '%AI%' OR s = 'MAIL'), count(*) FILTER (WHERE s LIKE '%AI%' OR s = 'MAIL'), sum(CASE WHEN s LIKE '%AI%' OR s = 'MAIL' THEN b ELSE 0 END) FROM query_table(tbl)
+UNION ALL
+SELECT 37, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE s LIKE '%AI%' OR s = 'MAIL'
+UNION ALL
+SELECT 37, g, count(*), sum(b), 0 FROM query_table(tbl) WHERE s LIKE '%AI%' OR s = 'MAIL' GROUP BY g
+UNION ALL
+SELECT 38 AS q, g, sum(b) FILTER (WHERE contains(s, 'AI'))::HUGEINT AS a, count(*) FILTER (WHERE contains(s, 'AI'))::HUGEINT AS c, sum(CASE WHEN contains(s, 'AI') THEN b END)::HUGEINT AS d FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 38, -1, sum(b) FILTER (WHERE contains(s, 'AI')), count(*) FILTER (WHERE contains(s, 'AI')), sum(CASE WHEN contains(s, 'AI') THEN b ELSE 0 END) FROM query_table(tbl)
+UNION ALL
+SELECT 38, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE contains(s, 'AI')
+UNION ALL
+SELECT 38, g, count(*), sum(b), 0 FROM query_table(tbl) WHERE contains(s, 'AI') GROUP BY g
+UNION ALL
+SELECT 101, g, sum(b) FILTER (WHERE hs LIKE 'vA%AI'), count(*) FILTER (WHERE hs LIKE 'vA%AI'), sum(CASE WHEN hs LIKE 'vA%AI' THEN b END) FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 101, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs LIKE 'vA%AI'
+UNION ALL
+SELECT 102, g, sum(b) FILTER (WHERE hs LIKE '%XIA%'), count(*) FILTER (WHERE hs LIKE '%XIA%'), sum(CASE WHEN hs LIKE '%XIA%' THEN b END) FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 102, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs LIKE '%XIA%'
+UNION ALL
+SELECT 103, g, sum(b) FILTER (WHERE hs LIKE 'vA%A'), count(*) FILTER (WHERE hs LIKE 'vA%A'), sum(CASE WHEN hs LIKE 'vA%A' THEN b END) FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 103, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs LIKE 'vA%A'
+UNION ALL
+SELECT 104, g, sum(b) FILTER (WHERE hs LIKE '%AXA%'), count(*) FILTER (WHERE hs LIKE '%AXA%'), sum(CASE WHEN hs LIKE '%AXA%' THEN b END) FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 104, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs LIKE '%AXA%'
+UNION ALL
+SELECT 105, g, sum(b) FILTER (WHERE s LIKE 'vA%AI'), count(*) FILTER (WHERE s LIKE 'vA%AI'), sum(CASE WHEN s LIKE 'vA%AI' THEN b END) FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 105, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE s LIKE 'vA%AI'
+UNION ALL
+SELECT 106, g, sum(b) FILTER (WHERE s LIKE '%XIA%'), count(*) FILTER (WHERE s LIKE '%XIA%'), sum(CASE WHEN s LIKE '%XIA%' THEN b END) FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 106, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE s LIKE '%XIA%'
+UNION ALL
+SELECT 107, g, sum(b) FILTER (WHERE s LIKE 'vA%A'), count(*) FILTER (WHERE s LIKE 'vA%A'), sum(CASE WHEN s LIKE 'vA%A' THEN b END) FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 107, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE s LIKE 'vA%A'
+UNION ALL
+SELECT 108, g, sum(b) FILTER (WHERE s LIKE '%AXA%'), count(*) FILTER (WHERE s LIKE '%AXA%'), sum(CASE WHEN s LIKE '%AXA%' THEN b END) FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 108, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE s LIKE '%AXA%'
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+foreach tbl t flat
+
+statement ok
+SET jit_policy='off'
+
+statement ok
+CREATE OR REPLACE TABLE expected AS FROM searches('{tbl}')
+
+statement ok
+SET jit_policy='auto'
+
+statement ok
+CREATE OR REPLACE TABLE actual AS FROM searches('{tbl}')
+
+query I
+SELECT count(*) FROM ((FROM expected EXCEPT ALL FROM actual) UNION ALL (FROM actual EXCEPT ALL FROM expected))
+----
+0
+
+endloop
+
+endloop

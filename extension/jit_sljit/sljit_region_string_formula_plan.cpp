@@ -27,7 +27,7 @@ bool TryReadNativeRegionStringFormula(const ExecutionExpressionIR &root, bool re
 	auto &tree = *plan.expression_tree;
 	SljitStringMatchFormula formula;
 	if (TryReadSljitStringMatchFormula(tree, formula)) {
-		if (!formula.HasNonMatchTest()) {
+		if (!formula.HasSearch()) {
 			return false;
 		}
 		plan.string_formulas.push_back(std::move(formula));
@@ -42,7 +42,7 @@ bool TryReadNativeRegionStringFormula(const ExecutionExpressionIR &root, bool re
 	// formula then runs on rows the formula rejects, which it may only when it cannot raise an error
 	vector<unique_ptr<ExecutionExpressionIR>> tree_conjuncts;
 	for (auto &child : tree.children) {
-		if (TryReadSljitStringMatchFormula(*child, formula) && formula.HasNonMatchTest()) {
+		if (TryReadSljitStringMatchFormula(*child, formula) && formula.HasSearch()) {
 			plan.string_formulas.push_back(std::move(formula));
 			continue;
 		}

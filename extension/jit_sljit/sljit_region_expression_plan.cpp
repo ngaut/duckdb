@@ -37,29 +37,13 @@ static bool TryReadNativeRegionExpressionKind(const ExecutionExpressionIR &root,
 		return true;
 	}
 
-	// A boolean the trees evaluate selects through the typed generated selector, which chooses packed evaluation, a
-	// packed prefix with its residual, or a generated scalar loop from the same plan. A string formula below takes the
-	// string tests the trees do not evaluate
-	if (require_boolean && TryBuildSljitNativeTypedExpressionTreePlan(root, expr)) {
-		return true;
-	}
-
-	if (!require_boolean && root.return_type.id() == LogicalTypeId::BOOLEAN &&
-	    TryBuildSljitNativeTypedExpressionTreePlan(root, expr)) {
-		return true;
-	}
-
+	// A boolean of string searches on one column, as a filter one AND'ed with conjuncts the trees evaluate, runs as a
+	// string formula: once per dictionary entry, or through the storage's compressed matchers. Any other expression,
+	// searches inside it included, is a typed tree, whose generated selector chooses packed evaluation, a packed prefix
+	// with its residual, or a generated scalar loop from the same plan
 	if (TryReadNativeRegionStringFormula(root, require_boolean, expr)) {
 		return true;
 	}
-
-	if (require_boolean) {
-		if (TryBuildSljitNativeTypedExpressionTreePlan(root, expr)) {
-			return true;
-		}
-		return false;
-	}
-
 	return TryBuildSljitNativeTypedExpressionTreePlan(root, expr);
 }
 
