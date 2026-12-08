@@ -230,16 +230,17 @@ static void SljitAppendPendingInputVectorAggregateBatch(ExecutionRegionRuntime &
 		batch.Ensure(runtime.GetAllocator(), strategy.descriptor);
 	}
 	batch.source_key0_int64_to_int32_unchecked = source_key0_int64_to_int32_unchecked;
-	// a key that resolves its groups once per dictionary entry keeps its dictionary: the batch gathers small chunks'
-	// rows (their entries, and copies of the other columns) into a vector's worth, while a chunk of half a vector or
-	// more updates the aggregate as it is. Rows of another dictionary, or none, flush the batch first
+	// the batch gathers small chunks into a vector's worth of rows: a chunk of half a vector or more updates the
+	// aggregate as it is when nothing waits. A key that resolves its groups once per dictionary entry keeps its
+	// dictionary: the batch gathers the rows' entries and copies the other columns, and rows of another dictionary, or
+	// none, flush it first
 	const auto append_count = aggregate_input.size();
+	if (batch.Count() == 0 && append_count * 2 >= STANDARD_VECTOR_SIZE) {
+		SljitExecuteInputVectorAggregateBatch(runtime, scratch, aggregate_idx, aggregate_op, strategy, aggregate_input,
+		                                      source_key0_int64_to_int32_unchecked);
+		return;
+	}
 	if (SljitInputVectorGroupKeyResolvesPerEntry(aggregate_input, strategy.descriptor.group_sources)) {
-		if (batch.Count() == 0 && append_count * 2 >= STANDARD_VECTOR_SIZE) {
-			SljitExecuteInputVectorAggregateBatch(runtime, scratch, aggregate_idx, aggregate_op, strategy,
-			                                      aggregate_input, source_key0_int64_to_int32_unchecked);
-			return;
-		}
 		const auto key_column = strategy.descriptor.group_sources[0].input_vector_index;
 		auto &key = aggregate_input.data[key_column];
 		auto key_dictionary = key.BufferMutable().Cast<DictionaryBuffer>().GetEntryPtr();
