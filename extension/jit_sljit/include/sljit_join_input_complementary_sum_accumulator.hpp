@@ -9,7 +9,7 @@
 #pragma once
 
 #include "sljit_join_input_complementary_sum_api.hpp"
-#include "sljit_direct_join_output_aggregate_state.hpp"
+#include "sljit_direct_join_output_grouped_update.hpp"
 #include "sljit_grouped_aggregate_preaggregated_update_runtime.hpp"
 #include "sljit_typed_local_group_index.hpp"
 
@@ -285,14 +285,10 @@ bool SljitFlushJoinInputComplementarySumAccumulator(ExecutionRegionRuntime &runt
 	        preaggregate_scratch, represented_row_count)) {
 		return false;
 	}
-	if (!strategy.pending_preaggregated_groups) {
-		strategy.pending_preaggregated_groups = make_shared_ptr<SljitPendingPreaggregatedPrimitiveGroupBatch>();
-	}
-	strategy.pending_preaggregated_scratch = &scratch;
-	if (!SljitBufferPreaggregatedPrimitiveGroups(runtime, scratch, strategy.aggregate_idx, aggregate_op, compact_groups,
-	                                             preaggregate_scratch, payload_lanes,
-	                                             binding.aggregate_update.grouped_state, represented_row_count,
-	                                             *strategy.pending_preaggregated_groups, false)) {
+	if (!SljitBufferPreaggregatedPrimitiveGroups(
+	        runtime, scratch, strategy.aggregate_idx, aggregate_op, compact_groups, preaggregate_scratch, payload_lanes,
+	        binding.aggregate_update.grouped_state, represented_row_count,
+	        SljitDirectJoinOutputGroupedUpdate(strategy).Pending(scratch), false)) {
 		return false;
 	}
 	RecordSljitRegionMaterializationElision(

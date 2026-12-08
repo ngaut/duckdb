@@ -247,7 +247,7 @@ static bool SljitTryExecuteDirectJoinOutputAggregate(
 	    SljitGroupSourcesCanMaterializeFromInputVectors(aggregate_input, batch_group_sources)) {
 		SljitFlushPendingRowPointerAggregateBatch(runtime, strategy.aggregate_idx, aggregate_op, descriptor,
 		                                          strategy.pending_batch);
-		SljitAppendPendingInputVectorAggregateBatch(runtime, strategy.aggregate_idx, aggregate_op, strategy, scratch,
+		SljitConsumeDirectInputVectorAggregateBatch(runtime, strategy.aggregate_idx, aggregate_op, strategy, scratch,
 		                                            aggregate_input, output_proof.source_key0_int64_to_int32);
 		return true;
 	}

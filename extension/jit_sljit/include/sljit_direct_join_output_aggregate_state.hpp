@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "sljit_grouped_update_sources.hpp"
 #include "sljit_join_projection_aggregate_state.hpp"
 #include "sljit_string_set_complementary_sum_runtime.hpp"
 
@@ -17,7 +18,6 @@
 namespace duckdb {
 
 struct SljitRegionExecutionScratch;
-struct SljitPendingPreaggregatedPrimitiveGroupBatch;
 
 struct SljitComplementarySumRHSField {
 	ExecutionHashJoinRHSFixedColumnSource source;
@@ -116,37 +116,6 @@ struct SljitPendingRowPointerAggregateBatches {
 	SljitPendingRowPointerClassBatch classes;
 };
 
-struct SljitPendingInputVectorAggregateBatch {
-	idx_t Count() const {
-		return initialized ? input.size() : 0;
-	}
-
-	void Ensure(Allocator &allocator, const SljitJoinProjectionAggregateDescriptor &descriptor) {
-		if (!initialized) {
-			input.Initialize(allocator, descriptor.InputTypes());
-			initialized = true;
-		}
-	}
-
-	void Reset() {
-		if (!initialized) {
-			return;
-		}
-		input.Reset();
-		source_key0_int64_to_int32_unchecked = false;
-		key_dictionary.reset();
-	}
-
-	DataChunk input;
-	bool initialized = false;
-	//! A group key that arrives as a dictionary keeps it: the batch gathers its rows' entries in key_selection, and the
-	//! key column becomes the dictionary over them when the batch flushes
-	buffer_ptr<DictionaryEntry> key_dictionary;
-	SelectionVector key_selection {STANDARD_VECTOR_SIZE};
-	bool source_key0_int64_to_int32_unchecked = false;
-	optional_ptr<SljitRegionExecutionScratch> scratch;
-};
-
 struct SljitDirectJoinOutputAggregateStrategy {
 	SljitDirectJoinOutputAggregateStrategy(idx_t aggregate_idx_p, const vector<idx_t> &source_distinct_counts_p,
 	                                       const vector<Value> &source_min_values_p,
@@ -164,9 +133,11 @@ struct SljitDirectJoinOutputAggregateStrategy {
 	SljitJoinProjectionAggregateDescriptor descriptor;
 	//! The descriptor's group sources with the current batch's cast proofs applied, reused across batches
 	vector<ExecutionRowPointerGroupKeySource> batch_group_sources;
-	SljitPendingInputVectorAggregateBatch pending_input_vector_batch;
-	shared_ptr<SljitPendingPreaggregatedPrimitiveGroupBatch> pending_preaggregated_groups;
-	optional_ptr<SljitRegionExecutionScratch> pending_preaggregated_scratch;
+	//! The aggregate's update from batches whose group keys are columns of the join output, and what it reads: the
+	//! descriptor's sources
+	shared_ptr<SljitGroupedUpdate> grouped_update;
+	SljitGroupedUpdateSources grouped_update_sources;
+	ExecutionDenseGroupDomain dense_group_domain;
 	SljitPendingRowPointerAggregateBatches pending_batch;
 	SljitJoinInputRowPointerComplementarySumPlan join_input_complementary_sum_plan;
 	unique_ptr<SljitJoinInputRowPointerComplementarySumAccumulator> join_input_complementary_sum_accumulator;
