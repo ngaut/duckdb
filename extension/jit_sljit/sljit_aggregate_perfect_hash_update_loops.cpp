@@ -62,6 +62,59 @@ static void EmitSljitPerfectHashRowUpdate(const SljitPerfectHashFusedUpdateEmitC
 	EmitSljitPerfectHashPayloadUpdates(context, updates);
 }
 
+//! How often a sample's outcome differs from the one lag rows before, for lags 1 to SLJIT_OUTCOME_SAMPLE_LAGS: a
+//! branch on it predicts where one of them rarely does (runs, an outcome nearly always the same, or one repeating
+//! with a short period). Stack words from offset: the last outcomes as bits, newest lowest, then one count per lag
+static constexpr sljit_sw SLJIT_OUTCOME_SAMPLE_LAGS = 4;
+static constexpr sljit_sw SLJIT_OUTCOME_SAMPLE_WORDS = 1 + SLJIT_OUTCOME_SAMPLE_LAGS;
+
+static void EmitSljitOutcomeSampleInit(struct sljit_compiler *compiler, sljit_sw offset) {
+	for (sljit_sw word = 0; word < SLJIT_OUTCOME_SAMPLE_WORDS; word++) {
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP),
+		               offset + word * NumericCast<sljit_sw>(sizeof(sljit_sw)), SLJIT_IMM, 0);
+	}
+}
+
+//! Counts the row's outcome in R2 (0 or 1); clobbers R0 and R1
+static void EmitSljitOutcomeSampleRow(struct sljit_compiler *compiler, sljit_sw offset) {
+	const auto word = NumericCast<sljit_sw>(sizeof(sljit_sw));
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_SP), offset);
+	for (sljit_sw lag = 1; lag <= SLJIT_OUTCOME_SAMPLE_LAGS; lag++) {
+		if (lag > 1) {
+			sljit_emit_op2(compiler, SLJIT_LSHR, SLJIT_R1, 0, SLJIT_R0, 0, SLJIT_IMM, lag - 1);
+			sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_IMM, 1);
+		} else {
+			sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R1, 0, SLJIT_R0, 0, SLJIT_IMM, 1);
+		}
+		sljit_emit_op2(compiler, SLJIT_XOR, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_R2, 0);
+		sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_MEM1(SLJIT_SP), offset + lag * word, SLJIT_MEM1(SLJIT_SP),
+		               offset + lag * word, SLJIT_R1, 0);
+	}
+	sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_IMM, 1);
+	sljit_emit_op2(compiler, SLJIT_OR, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_R2, 0);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), offset, SLJIT_R0, 0);
+}
+
+//! The jump taken where a branch on the sampled outcome predicts: some lag's count is under a quarter of the sampled
+//! rows in R0; clobbers R1 and R2
+static sljit_jump *EmitSljitOutcomeSamplePredictsJump(struct sljit_compiler *compiler, sljit_sw offset) {
+	const auto word = NumericCast<sljit_sw>(sizeof(sljit_sw));
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_SP), offset + word);
+	for (sljit_sw lag = 2; lag <= SLJIT_OUTCOME_SAMPLE_LAGS; lag++) {
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_SP), offset + lag * word);
+		sljit_emit_select(compiler, SLJIT_LESS | SLJIT_COMPARE_SELECT, SLJIT_R1, SLJIT_R2, 0, SLJIT_R1);
+	}
+	sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_IMM, 2);
+	return sljit_emit_cmp(compiler, SLJIT_LESS, SLJIT_R1, 0, SLJIT_R0, 0);
+}
+
+//! SljitPerfectHashFusedUpdatePlan::guard_sample_offset: a loop whose rows run guarded, without a predicate
+static bool SljitPerfectHashLoopSamplesGuard(const SljitPerfectHashFusedUpdateEmitContext &context,
+                                             const SljitPerfectHashUpdateLoopOptions &options) {
+	return context.guard_sample_offset >= 0 && !context.predicate && !options.payload_update.branch_guards &&
+	       (options.payload_update.fast_path || options.payload_update.all_valid);
+}
+
 //! SljitPerfectHashFusedUpdatePlan::predicate_sample_offset
 static bool SljitPerfectHashLoopCompactsRows(const SljitPerfectHashFusedUpdateEmitContext &context) {
 	return context.predicate_sample_offset >= 0 && context.predicate;
@@ -95,7 +148,7 @@ static sljit_jump *EmitSljitPerfectHashUpdateLoop(const SljitPerfectHashFusedUpd
 		EmitSljitPerfectHashPredicateValue(context, options.predicate_fast_path, options.all_valid,
 		                                   options.no_source_selection, options.predicate_data_hoists);
 	};
-	auto emit_branching_rows = [&]() {
+	auto emit_rows = [&](const SljitPerfectHashPayloadUpdateOptions &payload_update) {
 		if (options.branching_prelude) {
 			options.branching_prelude();
 		}
@@ -106,11 +159,47 @@ static sljit_jump *EmitSljitPerfectHashUpdateLoop(const SljitPerfectHashFusedUpd
 		    EmitSljitPerfectHashPredicateSkipJumps(context, options.predicate_fast_path, options.all_valid,
 		                                           options.no_source_selection, options.predicate_data_hoists);
 		emit_array_bases();
-		EmitSljitPerfectHashRowUpdate(context, group_lookup, options.payload_update,
-		                              options.load_common_selected_source_index);
+		EmitSljitPerfectHashRowUpdate(context, group_lookup, payload_update, options.load_common_selected_source_index);
 		EmitSljitPerfectHashPredicateSkipLabel(compiler, predicate_skip_jumps);
 		return EmitSljitRowLoopLatchExit(compiler, loop, done);
 	};
+	auto emit_branching_rows = [&]() {
+		return emit_rows(options.payload_update);
+	};
+	if (SljitPerfectHashLoopSamplesGuard(context, options)) {
+		// the batch's first rows count how often the shared guard changes from one row to the next: rarely, and the
+		// guarded payloads branch on it
+		const auto word = NumericCast<sljit_sw>(sizeof(sljit_sw));
+		const auto count_offset = context.guard_sample_offset;
+		const auto start_offset = count_offset + word;
+		const auto outcomes_offset = count_offset + 2 * word;
+		auto &payload_update = options.payload_update;
+		EmitSljitOutcomeSampleInit(compiler, outcomes_offset);
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), count_offset, SLJIT_S2, 0);
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), start_offset, SLJIT_S1, 0);
+		sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, SLJIT_S1, 0, SLJIT_IMM, SLJIT_PREDICATE_SAMPLE_ROWS);
+		auto whole_batch = sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_R0, 0, SLJIT_S2, 0);
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S2, 0, SLJIT_R0, 0);
+		sljit_set_label(whole_batch, sljit_emit_label(compiler));
+		vector<sljit_jump *> sample_done;
+		auto sample_loop = EmitSljitRowLoopHead(compiler, sample_done);
+		emit_row_start();
+		EmitSljitPerfectHashGuardValue(context, payload_update.fast_path, payload_update.all_valid,
+		                               payload_update.no_source_selection, payload_update.payload_data_hoists);
+		EmitSljitOutcomeSampleRow(compiler, outcomes_offset);
+		sljit_set_label(EmitSljitRowLoopLatchExit(compiler, sample_loop, sample_done), sljit_emit_label(compiler));
+		sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R0, 0, SLJIT_S1, 0, SLJIT_MEM1(SLJIT_SP), start_offset);
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_MEM1(SLJIT_SP), start_offset);
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S2, 0, SLJIT_MEM1(SLJIT_SP), count_offset);
+		auto branching = EmitSljitOutcomeSamplePredictsJump(compiler, outcomes_offset);
+		vector<sljit_jump *> done {emit_rows(payload_update)};
+		sljit_set_label(branching, sljit_emit_label(compiler));
+		auto branching_update = payload_update;
+		branching_update.branch_guards = true;
+		done.push_back(emit_rows(branching_update));
+		SetSljitJumpLabels(done, sljit_emit_label(compiler));
+		return sljit_emit_jump(compiler, SLJIT_JUMP);
+	}
 	if (!SljitPerfectHashLoopCompactsRows(context)) {
 		return emit_branching_rows();
 	}
@@ -120,15 +209,13 @@ static sljit_jump *EmitSljitPerfectHashUpdateLoop(const SljitPerfectHashFusedUpd
 	const bool packed_compaction = context.compact_simd_plan.supported && options.direct_logical_index &&
 	                               options.predicate_fast_path && options.all_valid;
 	const auto word = NumericCast<sljit_sw>(sizeof(sljit_sw));
-	const auto changes_offset = context.predicate_sample_offset;
-	const auto count_offset = changes_offset + word;
-	const auto start_offset = changes_offset + 2 * word;
-	const auto end_offset = changes_offset + 3 * word;
-	const auto previous_offset = end_offset;
-	const auto tables_offset = changes_offset + 4 * word;
+	const auto count_offset = context.predicate_sample_offset;
+	const auto start_offset = count_offset + word;
+	const auto end_offset = count_offset + 2 * word;
+	const auto tables_offset = count_offset + 3 * word;
+	const auto outcomes_offset = count_offset + 4 * word;
 	const auto cursor = context.compact_cursor;
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), changes_offset, SLJIT_IMM, 0);
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), previous_offset, SLJIT_IMM, 0);
+	EmitSljitOutcomeSampleInit(compiler, outcomes_offset);
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), count_offset, SLJIT_S2, 0);
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), start_offset, SLJIT_S1, 0);
 	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, SLJIT_S1, 0, SLJIT_IMM, SLJIT_PREDICATE_SAMPLE_ROWS);
@@ -139,17 +226,12 @@ static sljit_jump *EmitSljitPerfectHashUpdateLoop(const SljitPerfectHashFusedUpd
 	auto sample_loop = EmitSljitRowLoopHead(compiler, sample_done);
 	emit_row_start();
 	emit_predicate_value();
-	sljit_emit_op2(compiler, SLJIT_XOR, SLJIT_R1, 0, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_SP), previous_offset);
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), previous_offset, SLJIT_R2, 0);
-	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_MEM1(SLJIT_SP), changes_offset, SLJIT_MEM1(SLJIT_SP), changes_offset,
-	               SLJIT_R1, 0);
+	EmitSljitOutcomeSampleRow(compiler, outcomes_offset);
 	sljit_set_label(EmitSljitRowLoopLatchExit(compiler, sample_loop, sample_done), sljit_emit_label(compiler));
 	sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R0, 0, SLJIT_S1, 0, SLJIT_MEM1(SLJIT_SP), start_offset);
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_MEM1(SLJIT_SP), start_offset);
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S2, 0, SLJIT_MEM1(SLJIT_SP), count_offset);
-	// under one change in four rows: changes * 4 < sampled
-	sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_SP), changes_offset, SLJIT_IMM, 2);
-	auto branching = sljit_emit_cmp(compiler, SLJIT_LESS, SLJIT_R1, 0, SLJIT_R0, 0);
+	auto branching = EmitSljitOutcomeSamplePredictsJump(compiler, outcomes_offset);
 
 	// else the rows it keeps are appended to the selection, their loop positions with no branch on the outcome: whole
 	// lane groups packed, then four rows an iteration (the selection's end slot holds the last position a whole

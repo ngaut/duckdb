@@ -230,7 +230,9 @@ bool SljitPerfectHashAggregatePayloadSupported(const SljitNativeRegionExpression
 	case AggregatePrimitiveUpdateKind::MAX:
 	case AggregatePrimitiveUpdateKind::AVG_HUGEINT:
 	case AggregatePrimitiveUpdateKind::AVG_DOUBLE:
-		return reference;
+		return reference || (typed_tree && descriptor.value_abi != SljitAggregatePayloadValueABI::DOUBLE &&
+		                     SljitAggregateTypedPayloadPlanSupported(
+		                         BuildSljitTypedExpressionTreePlan(*payload.expression_tree), descriptor));
 	default:
 		return SljitFusedGroupedAggregatePayloadSupported(payload, aggregate, contract);
 	}

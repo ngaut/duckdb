@@ -256,6 +256,34 @@ static void EmitSljitGroupedAggregateExtremumImmediate(struct sljit_compiler *co
 	sljit_emit_op1(compiler, narrow ? SLJIT_MOV32 : SLJIT_MOV, SLJIT_MEM1(base_reg), value_offset, SLJIT_R3, 0);
 }
 
+void EmitSljitGroupedAggregateGuardedExtremumImmediate(struct sljit_compiler *compiler,
+                                                       const SljitAggregatePayloadDescriptor &descriptor,
+                                                       sljit_s32 base_reg, idx_t state_offset, sljit_s32 value_reg,
+                                                       sljit_sw guard_offset) {
+	D_ASSERT(descriptor.input_type == PhysicalType::INT32 || descriptor.input_type == PhysicalType::INT64);
+	D_ASSERT(value_reg != SLJIT_R0 && value_reg != SLJIT_R1 && value_reg != SLJIT_R3 && value_reg != SLJIT_R4);
+	const bool narrow = descriptor.input_type == PhysicalType::INT32;
+	const bool keep_smaller = descriptor.primitive_kind == AggregatePrimitiveUpdateKind::MIN;
+	const auto value_offset = NumericCast<sljit_sw>(state_offset + descriptor.state_value_offset);
+	const auto is_set_offset = NumericCast<sljit_sw>(state_offset + descriptor.state_is_set_offset);
+	// the state's value, or the row's where the state holds none, then the kept one of it and the row's
+	sljit_emit_op1(compiler, narrow ? SLJIT_MOV_S32 : SLJIT_MOV, SLJIT_R3, 0, SLJIT_MEM1(base_reg), value_offset);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R1, 0, SLJIT_R3, 0);
+	sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R4, 0, SLJIT_MEM1(base_reg), is_set_offset);
+	sljit_emit_op2u(compiler, SLJIT_SUB | SLJIT_SET_Z, SLJIT_R4, 0, SLJIT_IMM, 0);
+	sljit_emit_select(compiler, SLJIT_ZERO, SLJIT_R3, value_reg, 0, SLJIT_R3);
+	sljit_emit_select(compiler, (keep_smaller ? SLJIT_SIG_LESS : SLJIT_SIG_GREATER) | SLJIT_COMPARE_SELECT, SLJIT_R3,
+	                  value_reg, 0, SLJIT_R3);
+	// a row the guard rejects (its mask -c is zero) keeps the state's value and set flag
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_SP), guard_offset);
+	sljit_emit_op2u(compiler, SLJIT_SUB | SLJIT_SET_Z, SLJIT_R0, 0, SLJIT_IMM, 0);
+	sljit_emit_select(compiler, SLJIT_ZERO, SLJIT_R3, SLJIT_R1, 0, SLJIT_R3);
+	sljit_emit_op1(compiler, narrow ? SLJIT_MOV32 : SLJIT_MOV, SLJIT_MEM1(base_reg), value_offset, SLJIT_R3, 0);
+	sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R0, 0, SLJIT_IMM, 0, SLJIT_R0, 0);
+	sljit_emit_op2(compiler, SLJIT_OR, SLJIT_R4, 0, SLJIT_R4, 0, SLJIT_R0, 0);
+	sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_MEM1(base_reg), is_set_offset, SLJIT_R4, 0);
+}
+
 void EmitSljitGroupedAggregateUpdateValueImmediate(struct sljit_compiler *compiler,
                                                    const SljitAggregatePayloadDescriptor &descriptor,
                                                    sljit_s32 base_reg, idx_t state_offset, sljit_s32 value_reg,

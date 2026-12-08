@@ -1,0 +1,82 @@
+# name: test/sql/jit/test_jit_grouped_extremum_filters.test
+# description: Perfect-hash kernels take MIN, MAX and AVG of typed trees (FILTER's CASE included) and sample a shared guard to run its rows guarded or branching
+# group: [jit]
+
+# A MIN, MAX or AVG reads an integer typed tree's value as it reads a column's; a FILTER lowers to CASE WHEN g THEN v
+# END. Without a predicate, the guard every guarded payload shares is sampled per batch: where it rarely differs from
+# its value one to four rows before (runs, rare or nearly constant outcomes, short periods) the payloads branch on it,
+# else a MIN or MAX keeps its value or the row's by the guard without a branch, as a sum or count adds by it. Every
+# form must give DuckDB's results, with NULL values and NULL guards, guards that differ across aggregates, and groups
+# no row of whose FILTER passes.
+
+require jit_sljit
+
+load {TEST_DIR}/jit_grouped_extremum_filters.db
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+CREATE TABLE n AS
+SELECT i::BIGINT AS id, (hash(i) % 100)::INTEGER AS d, (hash(i * 3) % 1000)::BIGINT AS b,
+       CASE WHEN i % 11 = 0 THEN NULL ELSE (hash(i * 13) % 500)::BIGINT END AS bn,
+       ((hash(i * 7) % 2000)::INTEGER - 1000) AS s32
+FROM range(300007) tbl(i)
+
+statement ok
+CHECKPOINT
+
+statement ok
+CREATE TABLE tiny AS SELECT * FROM n WHERE id < 9
+
+statement ok
+CREATE MACRO q(tbl) AS TABLE
+SELECT 1 AS q, d::BIGINT AS g, max(id) FILTER (WHERE b < 50)::HUGEINT AS a, min(id) FILTER (WHERE b < 50)::HUGEINT AS c, 0::DOUBLE AS v FROM query_table(tbl) GROUP BY ALL
+UNION ALL
+SELECT 2, d, min(id) FILTER (WHERE b < 500), count(*), avg(b) FILTER (WHERE b < 500) FROM query_table(tbl) GROUP BY ALL
+UNION ALL
+SELECT 3, d % 10, max(b) FILTER (WHERE id % 3 = 0), min(s32) FILTER (WHERE id % 3 = 0), avg(s32) FILTER (WHERE id % 3 = 0) FROM query_table(tbl) GROUP BY ALL
+UNION ALL
+SELECT 4, d, max(bn) FILTER (WHERE b < 600), min(bn) FILTER (WHERE bn > 100), 0 FROM query_table(tbl) GROUP BY ALL
+UNION ALL
+SELECT 5, d % 7, max(CASE WHEN bn > 100 THEN b END), min(b + bn), avg(id % 7) FROM query_table(tbl) GROUP BY ALL
+UNION ALL
+SELECT 6, d, min(s32) FILTER (WHERE d > 98), max(s32) FILTER (WHERE id < 0), 0 FROM query_table(tbl) GROUP BY ALL
+UNION ALL
+SELECT 7, d, max(id) FILTER (WHERE bn IS NULL), sum(b) FILTER (WHERE bn IS NULL), 0 FROM query_table(tbl) GROUP BY ALL
+UNION ALL
+SELECT 8, d % 10, sum(b) FILTER (WHERE id % 4 < 2), count(*) FILTER (WHERE id % 4 < 2), 0 FROM query_table(tbl) GROUP BY ALL
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+foreach tbl n tiny
+
+statement ok
+SET jit_policy='off'
+
+statement ok
+CREATE OR REPLACE TABLE expected AS FROM q('{tbl}')
+
+statement ok
+SET jit_policy='auto'
+
+statement ok
+CREATE OR REPLACE TABLE actual AS FROM q('{tbl}')
+
+query I
+SELECT count(*) FROM ((FROM expected EXCEPT ALL FROM actual) UNION ALL (FROM actual EXCEPT ALL FROM expected))
+----
+0
+
+endloop
+
+endloop

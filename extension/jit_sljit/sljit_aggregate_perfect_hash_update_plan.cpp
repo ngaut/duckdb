@@ -19,9 +19,9 @@
 
 namespace duckdb {
 
-//! Fast rows take no branch on the payloads that may skip them only when every such payload is a COUNT or a 64-bit sum
-//! of a guarded value: a payload that keeps its branch predicts its condition from the others' branch history, and a
-//! HUGEINT or DOUBLE sum costs more on every row than the misprediction it saves
+//! Fast rows take no branch on the payloads that may skip them only when every such payload is a COUNT, a 64-bit sum,
+//! or a MIN or MAX of an INTEGER or BIGINT, of a guarded value: a payload that keeps its branch predicts its condition
+//! from the others' branch history, and a HUGEINT or DOUBLE sum costs more on every row than the misprediction it saves
 static bool SljitPerfectHashFastRowsGuardPayloads(const vector<SljitNativeRegionExpressionPlan> &payloads,
                                                   const SljitFusedAggregateCodegenPlan &codegen_plan) {
 	bool any_payload_skips = false;
@@ -35,7 +35,12 @@ static bool SljitPerfectHashFastRowsGuardPayloads(const vector<SljitNativeRegion
 		auto &tree = payloads[payload_idx].expression_tree;
 		const bool shared_binary_lane =
 		    codegen_plan.shared_binary.Enabled() && codegen_plan.shared_binary.lanes[payload_idx].matched;
-		if ((kind != AggregatePrimitiveUpdateKind::COUNT && kind != AggregatePrimitiveUpdateKind::SUM_INT64) ||
+		const bool extremum =
+		    (kind == AggregatePrimitiveUpdateKind::MIN || kind == AggregatePrimitiveUpdateKind::MAX) &&
+		    (codegen_plan.payload_descriptors[payload_idx].input_type == PhysicalType::INT32 ||
+		     codegen_plan.payload_descriptors[payload_idx].input_type == PhysicalType::INT64);
+		if ((kind != AggregatePrimitiveUpdateKind::COUNT && kind != AggregatePrimitiveUpdateKind::SUM_INT64 &&
+		     !extremum) ||
 		    shared_binary_lane ||
 		    payloads[payload_idx].kind != SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE || !tree ||
 		    !SljitTypedExpressionTreeIsFastGuardedValue(*tree)) {
@@ -43,6 +48,25 @@ static bool SljitPerfectHashFastRowsGuardPayloads(const vector<SljitNativeRegion
 		}
 	}
 	return any_payload_skips;
+}
+
+//! SljitPerfectHashFusedUpdatePlan::shared_guard: the condition of every payload the fast rows guard, or nullptr
+static const ExecutionExpressionIR *SljitPerfectHashSharedGuard(const vector<SljitNativeRegionExpressionPlan> &payloads,
+                                                                const SljitFusedAggregateCodegenPlan &codegen_plan) {
+	const ExecutionExpressionIR *guard = nullptr;
+	for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
+		if (codegen_plan.payload_descriptors[payload_idx].primitive_kind == AggregatePrimitiveUpdateKind::COUNT_STAR ||
+		    codegen_plan.payloads[payload_idx].fast_path.fast_path_supported) {
+			continue;
+		}
+		auto &tree = payloads[payload_idx].expression_tree;
+		D_ASSERT(tree && tree->kind == ExecutionExpressionIRKind::CASE && tree->children.size() == 2);
+		if (guard && !ExecutionExpressionIREquals(*guard, *tree->children[0])) {
+			return nullptr;
+		}
+		guard = tree->children[0].get();
+	}
+	return guard && SljitTypedExpressionTreeFastPathSupported(*guard) ? guard : nullptr;
 }
 
 //! SljitPerfectHashFusedUpdatePlan::predicate_sample_offset: the rows compute the predicate's outcome as a value
@@ -217,6 +241,11 @@ bool TryBuildSljitPerfectHashFusedUpdatePlan(
 	if (SljitPerfectHashFastRowsGuardPayloads(payloads, result.codegen_plan)) {
 		result.guard_offset = result.local_size;
 		result.local_size += NumericCast<sljit_sw>(sizeof(sljit_sw));
+		result.shared_guard = predicate ? nullptr : SljitPerfectHashSharedGuard(payloads, result.codegen_plan);
+		if (result.shared_guard) {
+			result.guard_sample_offset = result.local_size;
+			result.local_size += NumericCast<sljit_sw>(7 * sizeof(sljit_sw));
+		}
 	}
 	if (predicate && result.codegen_plan.fast_path_supported) {
 		auto predicate_simd_plan = TryPlanSljitTypedExpressionTreeSimd(*predicate);
@@ -254,7 +283,7 @@ bool TryBuildSljitPerfectHashFusedUpdatePlan(
 	}
 	if (SljitPerfectHashCompactsRows(predicate, result)) {
 		result.predicate_sample_offset = result.local_size;
-		result.compact_selection_offset = AlignValue<sljit_sw, 16>(result.local_size + 5 * sizeof(sljit_sw));
+		result.compact_selection_offset = AlignValue<sljit_sw, 16>(result.local_size + 9 * sizeof(sljit_sw));
 		result.local_size =
 		    result.compact_selection_offset + NumericCast<sljit_sw>(STANDARD_VECTOR_SIZE * sizeof(sel_t));
 		// four lanes a group: a group of two 64-bit lanes compacts at about the cost of the rows' branches

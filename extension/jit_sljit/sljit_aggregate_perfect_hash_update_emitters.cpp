@@ -84,6 +84,23 @@ void EmitSljitPerfectHashPredicateValue(const SljitPerfectHashFusedUpdateEmitCon
 	sljit_set_label(valued, sljit_emit_label(context.compiler));
 }
 
+void EmitSljitPerfectHashGuardValue(const SljitPerfectHashFusedUpdateEmitContext &context, bool fast_path,
+                                    bool all_valid, bool no_source_selection,
+                                    const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists) {
+	D_ASSERT(context.shared_guard);
+	vector<sljit_jump *> guard_null;
+	EmitSljitPerfectHashExpressionTreeValue(context, *context.shared_guard, fast_path, all_valid, no_source_selection,
+	                                        data_hoists, guard_null);
+	if (guard_null.empty()) {
+		return;
+	}
+	// a NULL guard keeps no row
+	auto valued = sljit_emit_jump(context.compiler, SLJIT_JUMP);
+	SetSljitJumpLabels(guard_null, sljit_emit_label(context.compiler));
+	sljit_emit_op1(context.compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM, 0);
+	sljit_set_label(valued, sljit_emit_label(context.compiler));
+}
+
 void EmitSljitPerfectHashPredicateSkipLabel(struct sljit_compiler *compiler,
                                             const vector<sljit_jump *> &predicate_skip_jumps) {
 	if (predicate_skip_jumps.empty()) {
@@ -335,7 +352,8 @@ void EmitSljitPerfectHashPayloadUpdates(const SljitPerfectHashFusedUpdateEmitCon
 	}
 	// Fast rows update the payloads that may skip them without a branch
 	// (SljitPerfectHashFusedUpdatePlan::guard_offset), past the NULL test of a row with NULLs
-	const bool guard_rows = context.guard_offset >= 0 && (options.fast_path || options.all_valid);
+	const bool guard_rows =
+	    context.guard_offset >= 0 && !options.branch_guards && (options.fast_path || options.all_valid);
 	const auto guard_index_mode = options.fast_path
 	                                  ? SljitTypedExpressionTreeFastIndexMode::FLAT
 	                                  : (options.no_source_selection ? SljitTypedExpressionTreeFastIndexMode::LOGICAL
@@ -361,14 +379,24 @@ void EmitSljitPerfectHashPayloadUpdates(const SljitPerfectHashFusedUpdateEmitCon
 			sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_S4, 0, SLJIT_MEM1(SLJIT_SP), context.state_pointer_offset);
 		}
 	};
-	// COUNT adds c; a sum ORs c into its set flag and adds v & -c
+	// COUNT adds c; a sum ORs c into its set flag and adds v & -c; an extremum keeps v or its value by c
 	auto emit_guarded_update = [&](idx_t payload_idx) {
 		auto &descriptor = descriptors[payload_idx];
 		auto &tree = *payloads[payload_idx].expression_tree;
 		const auto state_offset = contract.grouped_state_offsets[descriptor.aggregate_index];
 		const bool is_sum = descriptor.primitive_kind == AggregatePrimitiveUpdateKind::SUM_INT64;
-		D_ASSERT(is_sum || descriptor.primitive_kind == AggregatePrimitiveUpdateKind::COUNT);
 		emit_guard_operand(tree, false);
+		if (descriptor.primitive_kind == AggregatePrimitiveUpdateKind::MIN ||
+		    descriptor.primitive_kind == AggregatePrimitiveUpdateKind::MAX) {
+			D_ASSERT(!use_reduction && !options.states_marked_on_first_touch);
+			sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_MEM1(SLJIT_SP), context.guard_offset, SLJIT_IMM, 0, SLJIT_R2, 0);
+			emit_guard_operand(tree, true);
+			emit_load_state_pointer();
+			EmitSljitGroupedAggregateGuardedExtremumImmediate(compiler, descriptor, context.state_pointer_reg,
+			                                                  state_offset, SLJIT_R2, context.guard_offset);
+			return;
+		}
+		D_ASSERT(is_sum || descriptor.primitive_kind == AggregatePrimitiveUpdateKind::COUNT);
 		if (is_sum) {
 			sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_MEM1(SLJIT_SP), context.guard_offset, SLJIT_IMM, 0, SLJIT_R2, 0);
 			emit_load_state_pointer();

@@ -199,6 +199,12 @@ void EmitSljitGroupedAggregateUpdateValueImmediate(struct sljit_compiler *compil
                                                    const SljitAggregatePayloadDescriptor &descriptor,
                                                    sljit_s32 base_reg, idx_t state_offset, sljit_s32 value_reg,
                                                    sljit_s32 set_flag = SLJIT_IMM);
+//! A MIN or MAX of an INTEGER or BIGINT updated by the guard whose mask (-c, c 0 or 1) is at the stack slot, without a
+//! branch: a row the guard rejects leaves the state's value and set flag; clobbers R0, R1, R3 and R4
+void EmitSljitGroupedAggregateGuardedExtremumImmediate(struct sljit_compiler *compiler,
+                                                       const SljitAggregatePayloadDescriptor &descriptor,
+                                                       sljit_s32 base_reg, idx_t state_offset, sljit_s32 value_reg,
+                                                       sljit_sw guard_offset);
 
 void EmitSljitLoadDoubleStateLocal(struct sljit_compiler *compiler, sljit_sw local_sum_offset);
 void EmitLoadSljitHugeintReference(struct sljit_compiler *compiler, sljit_sw source_data_offset,

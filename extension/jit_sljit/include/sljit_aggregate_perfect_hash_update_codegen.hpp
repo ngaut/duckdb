@@ -39,6 +39,9 @@ struct SljitPerfectHashFusedUpdateEmitContext {
 	SljitPerfectHashGroupMarking valid_row_group_marking;
 	//! Stack slot of a guarded sum's mask, or -1 when the fast rows branch on the payloads that may skip them
 	sljit_sw guard_offset;
+	//! SljitPerfectHashFusedUpdatePlan::shared_guard and guard_sample_offset
+	const ExecutionExpressionIR *shared_guard;
+	sljit_sw guard_sample_offset;
 	//! SljitPerfectHashFusedUpdatePlan::predicate_sample_offset, compact_selection_offset, compact_cursor and
 	//! compact_simd_plan
 	sljit_sw predicate_sample_offset;
@@ -83,6 +86,8 @@ struct SljitPerfectHashPayloadUpdateOptions {
 	bool null_rows = false;
 	//! The group lookup marks the states set on the group's first touch: the updates leave the flags alone
 	bool states_marked_on_first_touch = false;
+	//! The guarded payloads branch on their guard instead (SljitPerfectHashFusedUpdatePlan::guard_sample_offset)
+	bool branch_guards = false;
 	const vector<SljitTypedExpressionTreeLoopHoist> *payload_data_hoists = nullptr;
 };
 
@@ -115,6 +120,14 @@ struct SljitPerfectHashFusedUpdatePlan {
 	//! an error: the fast rows update them without a branch (a COUNT adds c, a sum adds v masked by -c, kept in this
 	//! stack slot, and ORs c into its set flag). -1 otherwise
 	sljit_sw guard_offset = -1;
+	//! Without a predicate, the guard every guarded payload shares (an aggregate FILTER, CASE WHEN g THEN v END): a
+	//! loop whose rows run guarded samples a batch's first SLJIT_PREDICATE_SAMPLE_ROWS rows' g, and branches on the
+	//! guard where it changes from one row to the next in under one row in four (runs, a guard nearly always the same),
+	//! which predicts; the rows still reach their groups, which a FILTER keeps. Four stack words at
+	//! guard_sample_offset: the sample's changes, the batch's count and first row, the previous outcome. -1 (and
+	//! nullptr) when the guarded rows run guarded throughout
+	const ExecutionExpressionIR *shared_guard = nullptr;
+	sljit_sw guard_sample_offset = -1;
 	//! A loop with a predicate samples a batch's first SLJIT_PREDICATE_SAMPLE_ROWS rows (a NULL outcome rejects a row):
 	//! where the outcome changes from one row to the next in under one row in four (runs, an outcome nearly always the
 	//! same) the rows branch on it, which predicts; else the rows it keeps are appended to the stack selection at
@@ -167,6 +180,11 @@ EmitSljitPerfectHashPredicateSkipJumps(const SljitPerfectHashFusedUpdateEmitCont
 void EmitSljitPerfectHashPredicateValue(const SljitPerfectHashFusedUpdateEmitContext &context, bool fast_path,
                                         bool all_valid, bool no_source_selection,
                                         const vector<SljitTypedExpressionTreeLoopHoist> *predicate_data_hoists);
+//! SljitPerfectHashFusedUpdatePlan::shared_guard's outcome, 0 or 1, into R2, read as the index flags say: a NULL
+//! outcome is 0
+void EmitSljitPerfectHashGuardValue(const SljitPerfectHashFusedUpdateEmitContext &context, bool fast_path,
+                                    bool all_valid, bool no_source_selection,
+                                    const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists);
 void EmitSljitPerfectHashPredicateSkipLabel(struct sljit_compiler *compiler,
                                             const vector<sljit_jump *> &predicate_skip_jumps);
 void EmitLoadSljitCommonSelectedSourceIndex(struct sljit_compiler *compiler);
