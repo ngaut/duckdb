@@ -5,8 +5,8 @@
 # A search of one string column (contains(), a LIKE whose pattern holds no '_', `column op constant` ordering) is a
 # string match: a kernel decides it once per dictionary entry where the batch brings a dictionary, and by its generated
 # byte search otherwise, in a FILTER, a CASE or a WHERE, grouped or not. Every search must give DuckDB's results over
-# NULLs, empty strings, strings longer than string_t inlines, a pattern's first byte without the rest, and a prefix and
-# suffix that would overlap.
+# NULLs, empty strings, strings longer than string_t inlines, a pattern's first byte without the rest, a prefix and a
+# suffix that would overlap, and comparisons decided by string_t's prefix, past it, or by a string shorter than it.
 
 require jit_sljit
 
@@ -376,6 +376,62 @@ UNION ALL
 SELECT 108, g, sum(b) FILTER (WHERE s LIKE '%AXA%'), count(*) FILTER (WHERE s LIKE '%AXA%'), sum(CASE WHEN s LIKE '%AXA%' THEN b END) FROM query_table(tbl) GROUP BY g
 UNION ALL
 SELECT 108, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE s LIKE '%AXA%'
+UNION ALL
+SELECT 201, g, sum(b) FILTER (WHERE hs > 'vAXA'), count(*) FILTER (WHERE hs > 'vAXA'), sum(CASE WHEN hs > 'vAXA' THEN b END) FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 201, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs > 'vAXA'
+UNION ALL
+SELECT 202, g, sum(b) FILTER (WHERE hs <= 'vAI'), count(*) FILTER (WHERE hs <= 'vAI'), sum(CASE WHEN hs <= 'vAI' THEN b END) FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 202, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs <= 'vAI'
+UNION ALL
+SELECT 203, g, sum(b) FILTER (WHERE hs >= 'vA'), count(*) FILTER (WHERE hs >= 'vA'), sum(CASE WHEN hs >= 'vA' THEN b END) FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 203, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs >= 'vA'
+UNION ALL
+SELECT 204, g, sum(b) FILTER (WHERE hs < 'AXIAI and'), count(*) FILTER (WHERE hs < 'AXIAI and'), sum(CASE WHEN hs < 'AXIAI and' THEN b END) FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 204, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs < 'AXIAI and'
+UNION ALL
+SELECT 205, g, sum(b) FILTER (WHERE hs > 'v'), count(*) FILTER (WHERE hs > 'v'), sum(CASE WHEN hs > 'v' THEN b END) FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 205, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs > 'v'
+UNION ALL
+SELECT 206, g, sum(b) FILTER (WHERE hs < 'MAILX'), count(*) FILTER (WHERE hs < 'MAILX'), sum(CASE WHEN hs < 'MAILX' THEN b END) FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 206, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs < 'MAILX'
+UNION ALL
+SELECT 207, g, sum(b) FILTER (WHERE hs >= 'REG AIR'), count(*) FILTER (WHERE hs >= 'REG AIR'), sum(CASE WHEN hs >= 'REG AIR' THEN b END) FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 207, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE hs >= 'REG AIR'
+UNION ALL
+SELECT 208, g, sum(b) FILTER (WHERE s > 'vAXA'), count(*) FILTER (WHERE s > 'vAXA'), sum(CASE WHEN s > 'vAXA' THEN b END) FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 208, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE s > 'vAXA'
+UNION ALL
+SELECT 209, g, sum(b) FILTER (WHERE s <= 'vAI'), count(*) FILTER (WHERE s <= 'vAI'), sum(CASE WHEN s <= 'vAI' THEN b END) FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 209, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE s <= 'vAI'
+UNION ALL
+SELECT 210, g, sum(b) FILTER (WHERE s >= 'vA'), count(*) FILTER (WHERE s >= 'vA'), sum(CASE WHEN s >= 'vA' THEN b END) FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 210, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE s >= 'vA'
+UNION ALL
+SELECT 211, g, sum(b) FILTER (WHERE s < 'AXIAI and'), count(*) FILTER (WHERE s < 'AXIAI and'), sum(CASE WHEN s < 'AXIAI and' THEN b END) FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 211, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE s < 'AXIAI and'
+UNION ALL
+SELECT 212, g, sum(b) FILTER (WHERE s > 'v'), count(*) FILTER (WHERE s > 'v'), sum(CASE WHEN s > 'v' THEN b END) FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 212, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE s > 'v'
+UNION ALL
+SELECT 213, g, sum(b) FILTER (WHERE s < 'MAILX'), count(*) FILTER (WHERE s < 'MAILX'), sum(CASE WHEN s < 'MAILX' THEN b END) FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 213, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE s < 'MAILX'
+UNION ALL
+SELECT 214, g, sum(b) FILTER (WHERE s >= 'REG AIR'), count(*) FILTER (WHERE s >= 'REG AIR'), sum(CASE WHEN s >= 'REG AIR' THEN b END) FROM query_table(tbl) GROUP BY g
+UNION ALL
+SELECT 214, -2, count(*), sum(b), 0 FROM query_table(tbl) WHERE s >= 'REG AIR'
 
 foreach threads 1 4
 
