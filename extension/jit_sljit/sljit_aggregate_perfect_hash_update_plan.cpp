@@ -50,10 +50,12 @@ static bool SljitPerfectHashFastRowsGuardPayloads(const vector<SljitNativeRegion
 	return any_payload_skips;
 }
 
-//! SljitPerfectHashFusedUpdatePlan::shared_guard: the condition of every payload the fast rows guard, or nullptr
+//! SljitPerfectHashFusedUpdatePlan::shared_guard: the condition of every payload the fast rows guard, when one of
+//! them is an extremum (a guarded COUNT or sum costs less than any branch it would replace), or nullptr
 static const ExecutionExpressionIR *SljitPerfectHashSharedGuard(const vector<SljitNativeRegionExpressionPlan> &payloads,
                                                                 const SljitFusedAggregateCodegenPlan &codegen_plan) {
 	const ExecutionExpressionIR *guard = nullptr;
+	bool guards_extremum = false;
 	for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
 		if (codegen_plan.payload_descriptors[payload_idx].primitive_kind == AggregatePrimitiveUpdateKind::COUNT_STAR ||
 		    codegen_plan.payloads[payload_idx].fast_path.fast_path_supported) {
@@ -65,8 +67,11 @@ static const ExecutionExpressionIR *SljitPerfectHashSharedGuard(const vector<Slj
 			return nullptr;
 		}
 		guard = tree->children[0].get();
+		const auto kind = codegen_plan.payload_descriptors[payload_idx].primitive_kind;
+		guards_extremum =
+		    guards_extremum || kind == AggregatePrimitiveUpdateKind::MIN || kind == AggregatePrimitiveUpdateKind::MAX;
 	}
-	return guard && SljitTypedExpressionTreeFastPathSupported(*guard) ? guard : nullptr;
+	return guard && guards_extremum && SljitTypedExpressionTreeFastPathSupported(*guard) ? guard : nullptr;
 }
 
 //! SljitPerfectHashFusedUpdatePlan::predicate_sample_offset: the rows compute the predicate's outcome as a value

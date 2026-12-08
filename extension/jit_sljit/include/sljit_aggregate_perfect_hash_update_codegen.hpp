@@ -116,26 +116,27 @@ struct SljitPerfectHashFusedUpdatePlan {
 	sljit_sw group_index_offset = -1;
 	sljit_sw binary_shared_value_offset = -1;
 	sljit_sw predicate_simd_mask_offset = -1;
-	//! Every payload that may skip a fast row is a COUNT or a 64-bit sum of CASE WHEN c THEN v END whose v cannot raise
-	//! an error: the fast rows update them without a branch (a COUNT adds c, a sum adds v masked by -c, kept in this
-	//! stack slot, and ORs c into its set flag). -1 otherwise
+	//! Every payload that may skip a fast row is a COUNT, a 64-bit sum, or a MIN or MAX of an INTEGER or BIGINT, of
+	//! CASE WHEN c THEN v END whose v cannot raise an error: the fast rows update them without a branch (a COUNT adds
+	//! c, a sum adds v masked by -c, kept in this stack slot, and ORs c into its set flag, an extremum keeps v or its
+	//! value by c). -1 otherwise
 	sljit_sw guard_offset = -1;
-	//! Without a predicate, the guard every guarded payload shares (an aggregate FILTER, CASE WHEN g THEN v END): a
-	//! loop whose rows run guarded samples a batch's first SLJIT_PREDICATE_SAMPLE_ROWS rows' g, and branches on the
-	//! guard where it changes from one row to the next in under one row in four (runs, a guard nearly always the same),
-	//! which predicts; the rows still reach their groups, which a FILTER keeps. Four stack words at
-	//! guard_sample_offset: the sample's changes, the batch's count and first row, the previous outcome. -1 (and
-	//! nullptr) when the guarded rows run guarded throughout
+	//! Without a predicate, the guard every guarded payload shares (an aggregate FILTER, CASE WHEN g THEN v END) when
+	//! one of them is a MIN or MAX: a loop whose rows run guarded samples a batch's first SLJIT_PREDICATE_SAMPLE_ROWS
+	//! rows' g, and branches on the guard where a branch predicts (it rarely differs from its value one to four rows
+	//! before, in under one row in eight); the rows still reach their groups, which a FILTER keeps. Seven stack words
+	//! at guard_sample_offset: the batch's count and first row, then the sample's outcomes and its count per lag. -1
+	//! (and nullptr) when the guarded rows run guarded throughout
 	const ExecutionExpressionIR *shared_guard = nullptr;
 	sljit_sw guard_sample_offset = -1;
 	//! A loop with a predicate samples a batch's first SLJIT_PREDICATE_SAMPLE_ROWS rows (a NULL outcome rejects a row):
-	//! where the outcome changes from one row to the next in under one row in four (runs, an outcome nearly always the
-	//! same) the rows branch on it, which predicts; else the rows it keeps are appended to the stack selection at
-	//! compact_selection_offset without a branch on it, and the row updates then walk that selection, compact_cursor
-	//! holding the walk's position; a flat loop whose predicate packs four lanes (compact_simd_plan) appends whole lane
-	//! groups first. Five stack words at predicate_sample_offset: the sample's changes, the batch's count and first
-	//! row, the previous outcome and later the selection's end, and the lane groups' compaction tables. -1 (and 0) when
-	//! the loops branch
+	//! where the outcome rarely differs from its value one to four rows before, in under one row in four (runs, an
+	//! outcome nearly always the same, short periods), the rows branch on it, which predicts; else the rows it keeps
+	//! are appended to the stack selection at compact_selection_offset without a branch on it, and the row updates then
+	//! walk that selection, compact_cursor holding the walk's position; a flat loop whose predicate packs four lanes
+	//! (compact_simd_plan) appends whole lane groups first. Nine stack words at predicate_sample_offset: the batch's
+	//! count and first row, the selection's end, the lane groups' compaction tables, then the sample's outcomes and its
+	//! count per lag. -1 (and 0) when the loops branch
 	sljit_sw predicate_sample_offset = -1;
 	sljit_sw compact_selection_offset = -1;
 	sljit_s32 compact_cursor = 0;
