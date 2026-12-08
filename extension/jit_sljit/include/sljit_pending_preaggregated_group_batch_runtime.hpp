@@ -191,11 +191,13 @@ static bool SljitPreparePendingPublishedGroups(ExecutionRegionRuntime &runtime,
 	return true;
 }
 
+//! Appending proven-unique groups skips the hash table's lookups, which pays only while the update keeps appending
+//! runs: once rows look their groups up (the key showed no runs), the skipped groups cost a final rehash of every group
 static void SljitUpdateProvenUniqueAppendContract(ExecutionRegionRuntime &runtime, SljitExecutableRegionOp &op,
                                                   SljitPendingPreaggregatedPrimitiveGroupBatch &pending,
                                                   DataChunk &groups,
                                                   ExecutionGroupedAggregateStateAddressBinding &grouped_state) {
-	if (pending.proven_unique_append_failed) {
+	if (pending.proven_unique_append_failed || pending.run_strategy != SljitPendingRunStrategy::STREAMING) {
 		return;
 	}
 	const auto append_proof = pending.GeneratedAppendProof();
