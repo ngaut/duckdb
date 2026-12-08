@@ -124,9 +124,9 @@ struct SljitPerfectHashFusedUpdatePlan {
 	//! Without a predicate, the guard every guarded payload shares (an aggregate FILTER, CASE WHEN g THEN v END) when
 	//! one of them is a MIN or MAX: a loop whose rows run guarded samples a batch's first SLJIT_PREDICATE_SAMPLE_ROWS
 	//! rows' g, and branches on the guard where a branch predicts (it rarely differs from its value one to four rows
-	//! before, in under one row in eight); the rows still reach their groups, which a FILTER keeps. Seven stack words
-	//! at guard_sample_offset: the batch's count and first row, then the sample's outcomes and its count per lag. -1
-	//! (and nullptr) when the guarded rows run guarded throughout
+	//! before, in under one row in eight); the rows still reach their groups, which a FILTER keeps. Three stack words
+	//! at guard_sample_offset: the batch's count and first row, then the sample's outcomes as bits. -1 (and nullptr)
+	//! when the guarded rows run guarded throughout
 	const ExecutionExpressionIR *shared_guard = nullptr;
 	sljit_sw guard_sample_offset = -1;
 	//! A loop with a predicate samples a batch's first SLJIT_PREDICATE_SAMPLE_ROWS rows (a NULL outcome rejects a row):
@@ -134,9 +134,9 @@ struct SljitPerfectHashFusedUpdatePlan {
 	//! outcome nearly always the same, short periods), the rows branch on it, which predicts; else the rows it keeps
 	//! are appended to the stack selection at compact_selection_offset without a branch on it, and the row updates then
 	//! walk that selection, compact_cursor holding the walk's position; a flat loop whose predicate packs four lanes
-	//! (compact_simd_plan) appends whole lane groups first. Nine stack words at predicate_sample_offset: the batch's
-	//! count and first row, the selection's end, the lane groups' compaction tables, then the sample's outcomes and its
-	//! count per lag. -1 (and 0) when the loops branch
+	//! (compact_simd_plan) appends whole lane groups first. Five stack words at predicate_sample_offset: the batch's
+	//! count and first row, the selection's end, the lane groups' compaction tables, then the sample's outcomes as
+	//! bits. -1 (and 0) when the loops branch
 	sljit_sw predicate_sample_offset = -1;
 	sljit_sw compact_selection_offset = -1;
 	sljit_s32 compact_cursor = 0;

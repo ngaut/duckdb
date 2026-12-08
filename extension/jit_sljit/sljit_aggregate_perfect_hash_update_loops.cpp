@@ -62,51 +62,61 @@ static void EmitSljitPerfectHashRowUpdate(const SljitPerfectHashFusedUpdateEmitC
 	EmitSljitPerfectHashPayloadUpdates(context, updates);
 }
 
-//! How often a sample's outcome differs from the one lag rows before, for lags 1 to SLJIT_OUTCOME_SAMPLE_LAGS: a
-//! branch on it predicts where one of them rarely does (runs, an outcome nearly always the same, or one repeating
-//! with a short period). Stack words from offset: the last outcomes as bits, newest lowest, then one count per lag
+//! A sample's outcomes as the bits of one stack word, newest lowest: a branch on the outcome predicts where it rarely
+//! differs from its value lag rows before for some lag from 1 to SLJIT_OUTCOME_SAMPLE_LAGS (runs, an outcome nearly
+//! always the same, or one repeating with a short period). The sample holds at most 32 rows
 static constexpr sljit_sw SLJIT_OUTCOME_SAMPLE_LAGS = 4;
-static constexpr sljit_sw SLJIT_OUTCOME_SAMPLE_WORDS = 1 + SLJIT_OUTCOME_SAMPLE_LAGS;
+static_assert(SLJIT_PREDICATE_SAMPLE_ROWS <= 32, "the outcome sample's bit counts cover 32 bits");
 
 static void EmitSljitOutcomeSampleInit(struct sljit_compiler *compiler, sljit_sw offset) {
-	for (sljit_sw word = 0; word < SLJIT_OUTCOME_SAMPLE_WORDS; word++) {
-		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP),
-		               offset + word * NumericCast<sljit_sw>(sizeof(sljit_sw)), SLJIT_IMM, 0);
-	}
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), offset, SLJIT_IMM, 0);
 }
 
-//! Counts the row's outcome in R2 (0 or 1); clobbers R0 and R1
+//! Appends the row's outcome in R2 (0 or 1); clobbers R0
 static void EmitSljitOutcomeSampleRow(struct sljit_compiler *compiler, sljit_sw offset) {
-	const auto word = NumericCast<sljit_sw>(sizeof(sljit_sw));
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_SP), offset);
-	for (sljit_sw lag = 1; lag <= SLJIT_OUTCOME_SAMPLE_LAGS; lag++) {
-		if (lag > 1) {
-			sljit_emit_op2(compiler, SLJIT_LSHR, SLJIT_R1, 0, SLJIT_R0, 0, SLJIT_IMM, lag - 1);
-			sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_IMM, 1);
-		} else {
-			sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R1, 0, SLJIT_R0, 0, SLJIT_IMM, 1);
-		}
-		sljit_emit_op2(compiler, SLJIT_XOR, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_R2, 0);
-		sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_MEM1(SLJIT_SP), offset + lag * word, SLJIT_MEM1(SLJIT_SP),
-		               offset + lag * word, SLJIT_R1, 0);
-	}
-	sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_IMM, 1);
+	sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_SP), offset, SLJIT_IMM, 1);
 	sljit_emit_op2(compiler, SLJIT_OR, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_R2, 0);
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), offset, SLJIT_R0, 0);
 }
 
-//! The jump taken where a branch on the sampled outcome predicts: some lag's count is under one in 2^rare_shift of the
-//! sampled rows in R0; clobbers R1 and R2
+//! R1 = the number of set bits of R1, a value below 2^32; clobbers R2
+static void EmitSljitBitCount32(struct sljit_compiler *compiler) {
+	sljit_emit_op2(compiler, SLJIT_LSHR, SLJIT_R2, 0, SLJIT_R1, 0, SLJIT_IMM, 1);
+	sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_IMM, 0x55555555);
+	sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_R2, 0);
+	sljit_emit_op2(compiler, SLJIT_LSHR, SLJIT_R2, 0, SLJIT_R1, 0, SLJIT_IMM, 2);
+	sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_IMM, 0x33333333);
+	sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_IMM, 0x33333333);
+	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_R2, 0);
+	sljit_emit_op2(compiler, SLJIT_LSHR, SLJIT_R2, 0, SLJIT_R1, 0, SLJIT_IMM, 4);
+	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_R2, 0);
+	sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_IMM, 0x0f0f0f0f);
+	sljit_emit_op2(compiler, SLJIT_MUL, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_IMM, 0x01010101);
+	sljit_emit_op2(compiler, SLJIT_LSHR, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_IMM, 24);
+	sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_IMM, 0xff);
+}
+
+//! The jump taken where a branch on the sampled outcome predicts: for some lag, the outcomes that differ from the one
+//! lag rows before are under one in 2^rare_shift of the sampled rows in R0 (pairs past the oldest outcome count as
+//! equal); clobbers R1 to R4
 static sljit_jump *EmitSljitOutcomeSamplePredictsJump(struct sljit_compiler *compiler, sljit_sw offset,
                                                       sljit_sw rare_shift) {
-	const auto word = NumericCast<sljit_sw>(sizeof(sljit_sw));
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_SP), offset + word);
-	for (sljit_sw lag = 2; lag <= SLJIT_OUTCOME_SAMPLE_LAGS; lag++) {
-		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_SP), offset + lag * word);
-		sljit_emit_select(compiler, SLJIT_LESS | SLJIT_COMPARE_SELECT, SLJIT_R1, SLJIT_R2, 0, SLJIT_R1);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R4, 0, SLJIT_IMM, SLJIT_PREDICATE_SAMPLE_ROWS);
+	for (sljit_sw lag = 1; lag <= SLJIT_OUTCOME_SAMPLE_LAGS; lag++) {
+		// the outcomes that differ from the one lag rows older: the oldest lag rows have none in the sample
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_SP), offset);
+		sljit_emit_op2(compiler, SLJIT_LSHR, SLJIT_R3, 0, SLJIT_R1, 0, SLJIT_IMM, lag);
+		sljit_emit_op2(compiler, SLJIT_XOR, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_R3, 0);
+		sljit_emit_op2(compiler, SLJIT_SUB | SLJIT_SET_SIG_LESS, SLJIT_R3, 0, SLJIT_R0, 0, SLJIT_IMM, lag);
+		sljit_emit_select(compiler, SLJIT_SIG_LESS, SLJIT_R3, SLJIT_IMM, 0, SLJIT_R3);
+		sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R3, 0, SLJIT_IMM, 1, SLJIT_R3, 0);
+		sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R3, 0, SLJIT_R3, 0, SLJIT_IMM, 1);
+		sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_R3, 0);
+		EmitSljitBitCount32(compiler);
+		sljit_emit_select(compiler, SLJIT_LESS | SLJIT_COMPARE_SELECT, SLJIT_R4, SLJIT_R1, 0, SLJIT_R4);
 	}
-	sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_IMM, rare_shift);
-	return sljit_emit_cmp(compiler, SLJIT_LESS, SLJIT_R1, 0, SLJIT_R0, 0);
+	sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R4, 0, SLJIT_R4, 0, SLJIT_IMM, rare_shift);
+	return sljit_emit_cmp(compiler, SLJIT_LESS, SLJIT_R4, 0, SLJIT_R0, 0);
 }
 
 //! SljitPerfectHashFusedUpdatePlan::guard_sample_offset: a loop whose rows run guarded, without a predicate

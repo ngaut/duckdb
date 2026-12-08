@@ -249,7 +249,7 @@ bool TryBuildSljitPerfectHashFusedUpdatePlan(
 		result.shared_guard = predicate ? nullptr : SljitPerfectHashSharedGuard(payloads, result.codegen_plan);
 		if (result.shared_guard) {
 			result.guard_sample_offset = result.local_size;
-			result.local_size += NumericCast<sljit_sw>(7 * sizeof(sljit_sw));
+			result.local_size += NumericCast<sljit_sw>(3 * sizeof(sljit_sw));
 		}
 	}
 	if (predicate && result.codegen_plan.fast_path_supported) {
@@ -288,7 +288,7 @@ bool TryBuildSljitPerfectHashFusedUpdatePlan(
 	}
 	if (SljitPerfectHashCompactsRows(predicate, result)) {
 		result.predicate_sample_offset = result.local_size;
-		result.compact_selection_offset = AlignValue<sljit_sw, 16>(result.local_size + 9 * sizeof(sljit_sw));
+		result.compact_selection_offset = AlignValue<sljit_sw, 16>(result.local_size + 5 * sizeof(sljit_sw));
 		result.local_size =
 		    result.compact_selection_offset + NumericCast<sljit_sw>(STANDARD_VECTOR_SIZE * sizeof(sel_t));
 		// four lanes a group: a group of two 64-bit lanes compacts at about the cost of the rows' branches
