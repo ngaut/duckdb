@@ -5,7 +5,6 @@
 #include "sljit_aggregate_perfect_hash_local_codegen.hpp"
 #include "sljit_codegen_internal.hpp"
 #include "sljit_codegen_util.hpp"
-#include "sljit_row_shape_loops.hpp"
 
 #include "sljitLir.h"
 
@@ -75,12 +74,14 @@ static sljit_jump *EmitSljitPerfectHashUpdateLoop(const SljitPerfectHashFusedUpd
 		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_IMM, 0);
 	}
 	auto group_lookup = options.group_lookup;
-	group_lookup.expression_fast_path = options.payload_update.fast_path;
+	// a payload of rows with NULLs reads its values once it tested its sources; a computed key tests its own
+	group_lookup.expression_fast_path = options.payload_update.fast_path && !options.payload_update.null_rows;
 	group_lookup.expression_all_valid = options.payload_update.all_valid;
 	// the payloads read their rows through the common selection the row loads after the lookup: a group expression,
 	// evaluated before that load, resolves each source's selection itself
 	group_lookup.expression_no_source_selection =
-	    options.payload_update.no_source_selection && !options.load_common_selected_source_index;
+	    (options.payload_update.no_source_selection || options.payload_update.null_rows) &&
+	    !options.load_common_selected_source_index;
 	group_lookup.expression_data_hoists = options.payload_update.payload_data_hoists;
 	auto emit_row_start = [&]() {
 		EmitLoadFusedAggregateExecuteIndex(compiler, options.direct_logical_index);
@@ -316,22 +317,18 @@ EmitSljitPerfectHashNullCheckedLoop(const SljitPerfectHashFusedUpdateEmitContext
 		sljit_emit_op1(compiler, SLJIT_MOV_P, registers.optional_invariant, 0, SLJIT_MEM1(SLJIT_S0),
 		               offsetof(SljitNativeVectorInput, source_validity_array));
 	}
-	SljitRowShapeLoops loops(compiler, context.overflows);
-	loops.predicate = context.predicate;
-	loops.hoists = data_hoists;
-	loops.emit_row = [&](SljitRowShape, const SljitTreeRowAccess &) {
-		auto lookup = SljitPerfectHashDirectGroupLookupOptions(context);
-		lookup.group_marking = SljitPerfectHashGroupMarking::PER_ROW;
-		// a computed key's sources may hold NULLs: it reads their validity, a NULL key taking the NULL group
-		lookup.expression_no_source_selection = true;
-		lookup.expression_data_hoists = data_hoists;
-		auto payload_update = SljitPerfectHashPayloadUpdateOptionsForLoop(true, false, false, data_hoists);
-		payload_update.null_rows = true;
-		EmitSljitPerfectHashRowUpdate(context, lookup, payload_update, false);
-	};
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_IMM, 0);
-	return loops.EmitShapeLoop(SljitRowShape::FLAT_NULLABLE,
-	                           [&]() { EmitLoadFusedAggregateExecuteIndex(compiler, true); });
+	// flat rows: the predicate and a computed key read their sources' validity (a NULL key takes the NULL group); a
+	// payload skips its update on a NULL source
+	SljitPerfectHashUpdateLoopOptions loop_options;
+	loop_options.reset_index = true;
+	loop_options.direct_logical_index = true;
+	loop_options.no_source_selection = true;
+	loop_options.predicate_data_hoists = data_hoists;
+	loop_options.group_lookup = SljitPerfectHashDirectGroupLookupOptions(context);
+	loop_options.group_lookup.group_marking = SljitPerfectHashGroupMarking::PER_ROW;
+	loop_options.payload_update = SljitPerfectHashPayloadUpdateOptionsForLoop(true, false, false, data_hoists);
+	loop_options.payload_update.null_rows = true;
+	return {EmitSljitPerfectHashUpdateLoop(context, loop_options)};
 }
 
 //! The dictionary loops run only when every group key caches dictionary contributions; other plans omit them
