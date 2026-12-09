@@ -79,7 +79,7 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeGroupedFusedPrimitiveAggre
 		return nullptr;
 	}
 
-	sljit_emit_enter(compiler, 0, SLJIT_ARGS1V(P), 5 | SLJIT_ENTER_FLOAT(2), 6, 0);
+	sljit_emit_enter(compiler, 0, SLJIT_ARGS1V(P), 5 | SLJIT_ENTER_FLOAT(2), 6, SLJIT_GROUPED_STREAM_LOCALS);
 	EmitInitSljitNativeVectorLoop(compiler);
 
 	vector<sljit_jump *> fast_count_done;
@@ -139,13 +139,24 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeGroupedFusedPrimitiveAggre
 				                                                    descriptor.state_value_offset,
 				                                                    descriptor.state_is_set_offset, SLJIT_R2);
 			}
-		} else {
+		} else if (descriptor.primitive_kind == AggregatePrimitiveUpdateKind::SUM_DOUBLE) {
 			EmitLoadFusedAggregateDoubleData(compiler, source_data_array, payload_idx, index_reg, SLJIT_FR0);
 			EmitSljitGroupedAggregateAccumulateDoubleImmediate(compiler, SLJIT_S4, state_offset,
 			                                                   descriptor.state_value_offset,
 			                                                   descriptor.state_is_set_offset, SLJIT_FR0);
+		} else {
+			// an extremum or an average of an integer column
+			EmitLoadFusedAggregateIntegerData(compiler, source_data_array, payload_idx, payload.integer_kind, index_reg,
+			                                  SLJIT_R2);
+			EmitSljitGroupedAggregateUpdateValueImmediate(compiler, descriptor, SLJIT_S4, state_offset, SLJIT_R2);
 		}
 	};
+	// a DOUBLE sum rounds by the order of its rows; the other updates leave no trace of it
+	bool rows_order_invisible = true;
+	for (auto &descriptor : descriptors) {
+		rows_order_invisible =
+		    rows_order_invisible && descriptor.primitive_kind != AggregatePrimitiveUpdateKind::SUM_DOUBLE;
+	}
 
 	// Rows that reach their states through a selection of addresses (one address per distinct group, as a storage
 	// dictionary's groups resolve), with flat payloads and no NULLs: the bases stay in registers and nothing is
@@ -165,52 +176,62 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeGroupedFusedPrimitiveAggre
 	use_generic_loop.push_back(sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_S3, 0, SLJIT_IMM, 0));
 	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_S5, 0, SLJIT_MEM1(SLJIT_S0),
 	               offsetof(SljitNativeVectorInput, aggregate_state_addresses));
+	auto emit_selected_address_row = [&]() {
+		sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_R1, 0, SLJIT_MEM2(SLJIT_S3, SLJIT_S1), 2);
+		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_S4, 0, SLJIT_MEM2(SLJIT_S5, SLJIT_R1), 3);
+		auto skip_selected_address_row = EmitSljitDeferRowWithUnresolvedState(compiler, SLJIT_S1);
+		for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
+			auto &descriptor = descriptors[payload_idx];
+			if (descriptor.primitive_kind == AggregatePrimitiveUpdateKind::COUNT_STAR) {
+				EmitSljitGroupedAggregateIncrementInt64Immediate(
+				    compiler, SLJIT_S4, contract.grouped_state_offsets[descriptor.aggregate_index],
+				    descriptor.state_value_offset);
+				continue;
+			}
+			emit_valid_payload_update(payload_idx, SLJIT_S1);
+		}
+		sljit_set_label(skip_selected_address_row, sljit_emit_label(compiler));
+	};
+	// rows reaching one state per run of their keys run in streams
+	if (rows_order_invisible) {
+		EmitSljitRowStreams(compiler, 0, emit_selected_address_row);
+	}
 	vector<sljit_jump *> selected_address_done;
 	auto selected_address_loop = EmitSljitRowLoopHead(compiler, selected_address_done);
-	sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_R1, 0, SLJIT_MEM2(SLJIT_S3, SLJIT_S1), 2);
-	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_S4, 0, SLJIT_MEM2(SLJIT_S5, SLJIT_R1), 3);
-	auto skip_selected_address_row = EmitSljitDeferRowWithUnresolvedState(compiler, SLJIT_S1);
-	for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
-		auto &descriptor = descriptors[payload_idx];
-		if (descriptor.primitive_kind == AggregatePrimitiveUpdateKind::COUNT_STAR) {
-			EmitSljitGroupedAggregateIncrementInt64Immediate(compiler, SLJIT_S4,
-			                                                 contract.grouped_state_offsets[descriptor.aggregate_index],
-			                                                 descriptor.state_value_offset);
-			continue;
-		}
-		emit_valid_payload_update(payload_idx, SLJIT_S1);
-	}
-	sljit_set_label(skip_selected_address_row, sljit_emit_label(compiler));
+	emit_selected_address_row();
 	EmitSljitRowLoopLatch(compiler, selected_address_loop, selected_address_done);
 	auto generic_loop_start = sljit_emit_label(compiler);
 	for (auto jump : use_generic_loop) {
 		sljit_set_label(jump, generic_loop_start);
 	}
 
-	vector<sljit_jump *> done;
-
-	auto loop = EmitSljitRowLoopHead(compiler, done);
-	EmitLoadFusedAggregateExecuteIndex(compiler);
-	EmitLoadGroupedAggregateStateAddress(compiler, SLJIT_S4, SLJIT_S3);
-	auto skip_row = EmitSljitDeferRowWithUnresolvedState(compiler, SLJIT_S3);
-
-	for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
-		auto &descriptor = descriptors[payload_idx];
-		const auto state_offset = contract.grouped_state_offsets[descriptor.aggregate_index];
-		if (descriptor.primitive_kind == AggregatePrimitiveUpdateKind::COUNT_STAR) {
-			EmitSljitGroupedAggregateIncrementInt64Immediate(compiler, SLJIT_S4, state_offset,
-			                                                 descriptor.state_value_offset);
-			continue;
+	auto emit_row = [&]() {
+		EmitLoadFusedAggregateExecuteIndex(compiler);
+		EmitLoadGroupedAggregateStateAddress(compiler, SLJIT_S4, SLJIT_S3);
+		auto skip_row = EmitSljitDeferRowWithUnresolvedState(compiler, SLJIT_S3);
+		for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
+			auto &descriptor = descriptors[payload_idx];
+			const auto state_offset = contract.grouped_state_offsets[descriptor.aggregate_index];
+			if (descriptor.primitive_kind == AggregatePrimitiveUpdateKind::COUNT_STAR) {
+				EmitSljitGroupedAggregateIncrementInt64Immediate(compiler, SLJIT_S4, state_offset,
+				                                                 descriptor.state_value_offset);
+				continue;
+			}
+			EmitLoadFusedAggregateSourceIndex(compiler, offsetof(SljitNativeVectorInput, source_sel_array), payload_idx,
+			                                  SLJIT_R1, true);
+			auto source_is_null = EmitFusedAggregateJumpIfValidityNull(
+			    compiler, offsetof(SljitNativeVectorInput, source_validity_array), payload_idx, SLJIT_R1);
+			emit_valid_payload_update(payload_idx, SLJIT_R1);
+			sljit_set_label(source_is_null, sljit_emit_label(compiler));
 		}
-		EmitLoadFusedAggregateSourceIndex(compiler, offsetof(SljitNativeVectorInput, source_sel_array), payload_idx,
-		                                  SLJIT_R1, true);
-		auto source_is_null = EmitFusedAggregateJumpIfValidityNull(
-		    compiler, offsetof(SljitNativeVectorInput, source_validity_array), payload_idx, SLJIT_R1);
-		emit_valid_payload_update(payload_idx, SLJIT_R1);
-		sljit_set_label(source_is_null, sljit_emit_label(compiler));
+		sljit_set_label(skip_row, sljit_emit_label(compiler));
+	};
+	if (rows_order_invisible) {
+		EmitSljitRowStreams(compiler, 0, emit_row);
 	}
-	sljit_set_label(skip_row, sljit_emit_label(compiler));
-
+	vector<sljit_jump *> done;
+	auto loop = EmitSljitRowLoopHead(compiler, done);
+	emit_row();
 	EmitSljitRowLoopLatch(compiler, loop, done);
 
 	auto done_label = sljit_emit_label(compiler);

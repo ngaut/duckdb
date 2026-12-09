@@ -111,35 +111,99 @@ static inline sljit_jump *EmitSljitAggregateTwoSourceLoop(struct sljit_compiler 
 	return EmitSljitRowLoopLatchExit(compiler, loop, done);
 }
 
+//! Where the batch's keys repeat (SljitNativeVectorInput::keys_repeat), the rows from S1 to the count run
+//! SLJIT_ROW_STREAMS streams a share of them apart, one row of each stream
+//! an iteration, emit_row running for each row; the rows past the last whole share are left to the loop that follows,
+//! S1 at the first of them. Batches of few rows, or without runs (where the streams cost more than in-order rows), run
+//! in order. offset is two stack words of scratch
+static constexpr sljit_sw SLJIT_ROW_STREAMS = 4;
+static constexpr sljit_sw SLJIT_MIN_STREAM_ROWS = 16;
+static constexpr sljit_sw SLJIT_STREAM_SKEW = 7;
 template <class EMIT_ROW>
-static inline sljit_jump *EmitSljitGroupedAggregateLoop(struct sljit_compiler *compiler, EMIT_ROW &&emit_row) {
+static inline void EmitSljitRowStreams(struct sljit_compiler *compiler, sljit_sw offset, EMIT_ROW &&emit_row) {
+	static_assert(SLJIT_ROW_STREAMS == 4, "a stream's share is a quarter of the rows");
+	const auto stride_offset = offset;
+	const auto end_offset = offset + NumericCast<sljit_sw>(sizeof(sljit_sw));
+	sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
+	               offsetof(SljitNativeVectorInput, keys_repeat));
+	auto in_order = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
+	sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R0, 0, SLJIT_S2, 0, SLJIT_S1, 0);
+	sljit_emit_op2(compiler, SLJIT_LSHR, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_IMM, 2);
+	auto few_rows = sljit_emit_cmp(compiler, SLJIT_LESS, SLJIT_R0, 0, SLJIT_IMM, SLJIT_MIN_STREAM_ROWS);
+	// a share less a few rows, so the streams' rows do not lie whole pages apart
+	sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_IMM, SLJIT_STREAM_SKEW);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), stride_offset, SLJIT_R0, 0);
+	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_S1, 0);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), end_offset, SLJIT_R0, 0);
+	auto loop = EmitSljitLoopHeadLabel(compiler);
+	for (sljit_sw stream = 0; stream < SLJIT_ROW_STREAMS; stream++) {
+		if (stream != 0) {
+			sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_S1, 0, SLJIT_S1, 0, SLJIT_MEM1(SLJIT_SP), stride_offset);
+		}
+		emit_row();
+	}
+	// back to the first stream's next row
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_SP), stride_offset);
+	sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R1, 0, SLJIT_R0, 0, SLJIT_IMM, 1);
+	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_R1, 0);
+	sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_S1, 0, SLJIT_S1, 0, SLJIT_R0, 0);
+	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_S1, 0, SLJIT_S1, 0, SLJIT_IMM, 1);
+	sljit_set_label(sljit_emit_cmp(compiler, SLJIT_LESS, SLJIT_S1, 0, SLJIT_MEM1(SLJIT_SP), end_offset), loop);
+	// past the last stream's share
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_SP), stride_offset);
+	sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R1, 0, SLJIT_R0, 0, SLJIT_IMM, 1);
+	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_R1, 0);
+	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_S1, 0, SLJIT_S1, 0, SLJIT_R0, 0);
+	SetSljitJumpLabels({in_order, few_rows}, sljit_emit_label(compiler));
+}
+
+//! The stack a grouped update whose rows run in streams reserves, at offset 0, for EmitSljitRowStreams. Integer
+//! accumulations, extremums and integer averages leave no trace of the order their rows arrive in; a DOUBLE sum rounds
+//! by it, and runs its rows in order
+static constexpr sljit_s32 SLJIT_GROUPED_STREAM_LOCALS = 2 * sizeof(sljit_sw);
+
+//! The rows' loop with their states in S4; stream_offset as EmitSljitGroupedAggregateSelectedSourceLoop's
+template <class EMIT_ROW>
+static inline sljit_jump *EmitSljitGroupedAggregateLoop(struct sljit_compiler *compiler, EMIT_ROW &&emit_row,
+                                                        sljit_sw stream_offset = -1) {
+	auto emit_state_row = [&]() {
+		EmitLoadLogicalIndex(compiler, SLJIT_R1);
+		EmitSljitGroupedAggregateStatePointer(compiler, SLJIT_R1, SLJIT_S4);
+		emit_row();
+	};
+	if (stream_offset >= 0) {
+		EmitSljitRowStreams(compiler, stream_offset, emit_state_row);
+	}
 	vector<sljit_jump *> done;
 	auto loop = EmitSljitRowLoopHead(compiler, done);
-
-	EmitLoadLogicalIndex(compiler, SLJIT_R1);
-	EmitSljitGroupedAggregateStatePointer(compiler, SLJIT_R1, SLJIT_S4);
-	emit_row();
+	emit_state_row();
 	return EmitSljitRowLoopLatchExit(compiler, loop, done);
 }
 
+//! The row at S1: its state in S4 and source row in S3, emit_row running where the source value is valid
 template <class EMIT_ROW>
-static inline sljit_jump *EmitSljitGroupedAggregateSelectedSourceLoop(struct sljit_compiler *compiler,
-                                                                      EMIT_ROW &&emit_row) {
-	vector<sljit_jump *> done;
-	auto loop = EmitSljitRowLoopHead(compiler, done);
-
+static inline void EmitSljitGroupedAggregateSelectedSourceRow(struct sljit_compiler *compiler, EMIT_ROW &&emit_row) {
 	EmitLoadLogicalIndex(compiler, SLJIT_R1);
 	EmitSljitGroupedAggregateStatePointer(compiler, SLJIT_R1, SLJIT_S4);
 	EmitLoadSourceIndex(compiler, offsetof(SljitNativeVectorInput, source_sel), SLJIT_R1, SLJIT_S3);
 	auto source_is_null = EmitJumpIfValidityNull(compiler, offsetof(SljitNativeVectorInput, source_validity), SLJIT_S3);
 	emit_row();
-	auto next = sljit_emit_jump(compiler, SLJIT_JUMP);
+	sljit_set_label(source_is_null, sljit_emit_label(compiler));
+}
 
-	auto invalid_label = sljit_emit_label(compiler);
-	sljit_set_label(source_is_null, invalid_label);
-
-	auto next_label = sljit_emit_label(compiler);
-	sljit_set_label(next, next_label);
+//! stream_offset, when not negative, is the stack scratch of EmitSljitRowStreams: the rows of a batch whose keys repeat
+//! run in streams, which only an update whose row order is invisible may
+template <class EMIT_ROW>
+static inline sljit_jump *EmitSljitGroupedAggregateSelectedSourceLoop(struct sljit_compiler *compiler,
+                                                                      EMIT_ROW &&emit_row,
+                                                                      sljit_sw stream_offset = -1) {
+	if (stream_offset >= 0) {
+		EmitSljitRowStreams(compiler, stream_offset,
+		                    [&]() { EmitSljitGroupedAggregateSelectedSourceRow(compiler, emit_row); });
+	}
+	vector<sljit_jump *> done;
+	auto loop = EmitSljitRowLoopHead(compiler, done);
+	EmitSljitGroupedAggregateSelectedSourceRow(compiler, emit_row);
 	return EmitSljitRowLoopLatchExit(compiler, loop, done);
 }
 
@@ -199,6 +263,11 @@ void EmitSljitGroupedAggregateUpdateValueImmediate(struct sljit_compiler *compil
                                                    const SljitAggregatePayloadDescriptor &descriptor,
                                                    sljit_s32 base_reg, idx_t state_offset, sljit_s32 value_reg,
                                                    sljit_s32 set_flag = SLJIT_IMM);
+//! A grouped MIN, MAX or AVG of an INTEGER or BIGINT column: each valid row updates its group's state in place
+unique_ptr<ExecutionRegionCodeHandle>
+BuildSljitNativeGroupedPrimitiveReference(const SljitAggregatePayloadDescriptor &descriptor,
+                                          SljitNativeIntegerKind kind, SljitNativeAggregateUpdateFunction &function,
+                                          string &error);
 //! A MIN or MAX of an INTEGER or BIGINT updated by the guard whose mask (-c, c 0 or 1) is at the stack slot, without a
 //! branch: a row the guard rejects leaves the state's value and set flag; clobbers R0, R1, R3 and R4
 void EmitSljitGroupedAggregateGuardedExtremumImmediate(struct sljit_compiler *compiler,

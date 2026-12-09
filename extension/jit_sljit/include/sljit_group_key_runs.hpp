@@ -45,6 +45,15 @@ struct SljitGroupKeyRuns {
 	vector<SljitNativePrimitiveRunLaneInput> lane_inputs;
 	//! the generated update's run keys: the ordinals
 	DataChunk run_keys;
+	//! each row's run, as a selection over the runs
+	SelectionVector row_runs {STANDARD_VECTOR_SIZE};
+	//! the table states of the runs, which the rows reach through row_runs
+	Vector run_state_addresses {LogicalType::POINTER};
+	//! whether the thread's keys repeat in runs, decided on its first batch: unset until then
+	optional_idx keys_repeat;
+	//! whether the thread's runs separate rows a quarter batch apart (SljitKeysSeparateInStreams), decided with
+	//! keys_repeat
+	bool keys_separate_in_streams = false;
 };
 
 template <class T, class EQUAL>
@@ -107,42 +116,54 @@ static bool SljitMarkGroupKeyRunBoundaries(Vector &key, idx_t count, uint8_t *bo
 	}
 }
 
-//! Marks the first count rows' run boundaries over the key tuple the sources read from the input
-static bool SljitMarkGroupKeyTupleRunBoundaries(DataChunk &input,
-                                                const vector<ExecutionRowPointerGroupKeySource> &sources, idx_t count,
+//! Marks the first count rows' run boundaries over the key tuple of the vectors
+static bool SljitMarkGroupKeyTupleRunBoundaries(const vector<reference<Vector>> &keys, idx_t count,
                                                 uint8_t *boundaries) {
 	memset(boundaries, 0, count);
-	for (auto &source : sources) {
-		if (!source.ready || source.source_kind != ExecutionRowPointerGroupKeySourceKind::INPUT_VECTOR ||
-		    source.input_vector_index >= input.ColumnCount() ||
-		    !SljitMarkGroupKeyRunBoundaries(input.data[source.input_vector_index], count, boundaries)) {
+	for (auto &key : keys) {
+		if (!SljitMarkGroupKeyRunBoundaries(key.get(), count, boundaries)) {
 			return false;
 		}
 	}
 	return true;
 }
 
-//! The runs of the key tuple the sources read from the input
-static bool SljitComputeGroupKeyRuns(DataChunk &input, const vector<ExecutionRowPointerGroupKeySource> &sources,
-                                     SljitGroupKeyRuns &runs) {
-	const auto count = input.size();
-	if (count == 0 || !SljitMarkGroupKeyTupleRunBoundaries(input, sources, count, runs.boundaries)) {
+//! The runs of the key tuple of the vectors, count rows each: the rows' runs go to row_runs as T (ordinals or
+//! row_runs' selection)
+template <class T>
+static bool SljitComputeGroupKeyRuns(const vector<reference<Vector>> &keys, idx_t count, SljitGroupKeyRuns &runs,
+                                     T *row_runs) {
+	if (count == 0 || keys.empty() || !SljitMarkGroupKeyTupleRunBoundaries(keys, count, runs.boundaries)) {
 		return false;
 	}
-	runs.ordinals.SetVectorType(VectorType::FLAT_VECTOR);
-	auto ordinals = FlatVector::GetDataMutable<int64_t>(runs.ordinals);
-	int64_t run = 0;
-	ordinals[0] = 0;
-	runs.starts.set_index(0, 0);
+	auto starts = runs.starts.data();
+	T run = 0;
+	starts[0] = 0;
+	row_runs[0] = 0;
 	for (idx_t row_idx = 1; row_idx < count; row_idx++) {
 		if (runs.boundaries[row_idx]) {
 			run++;
-			runs.starts.set_index(NumericCast<idx_t>(run), row_idx);
+			starts[run] = UnsafeNumericCast<sel_t>(row_idx);
 		}
-		ordinals[row_idx] = run;
+		row_runs[row_idx] = run;
 	}
-	runs.count = NumericCast<idx_t>(run) + 1;
+	runs.count = UnsafeNumericCast<idx_t>(run) + 1;
 	return true;
+}
+
+//! The runs of the key tuple the sources read from the input
+static bool SljitComputeGroupKeyRuns(DataChunk &input, const vector<ExecutionRowPointerGroupKeySource> &sources,
+                                     SljitGroupKeyRuns &runs) {
+	vector<reference<Vector>> keys;
+	for (auto &source : sources) {
+		if (!source.ready || source.source_kind != ExecutionRowPointerGroupKeySourceKind::INPUT_VECTOR ||
+		    source.input_vector_index >= input.ColumnCount()) {
+			return false;
+		}
+		keys.push_back(input.data[source.input_vector_index]);
+	}
+	runs.ordinals.SetVectorType(VectorType::FLAT_VECTOR);
+	return SljitComputeGroupKeyRuns(keys, input.size(), runs, FlatVector::GetDataMutable<int64_t>(runs.ordinals));
 }
 
 //! Whether the first rows of the vectors repeat in runs as a tuple; vectors without byte equality show none

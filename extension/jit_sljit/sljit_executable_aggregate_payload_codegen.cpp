@@ -9,6 +9,7 @@
 #include "sljit_executable_aggregate_codegen.hpp"
 
 #include "sljit_aggregate_payload_descriptor.hpp"
+#include "sljit_aggregate_primitive_codegen.hpp"
 #include "sljit_native_codegen.hpp"
 
 namespace duckdb {
@@ -58,6 +59,11 @@ bool SljitBuildExecutableAggregateUpdateFallbackPayloadCode(const SljitNativeAgg
 					code = BuildSljitNativeGroupedSumDoubleReference(function, error);
 				} else if (primitive_kind == AggregatePrimitiveUpdateKind::COUNT) {
 					code = BuildSljitNativeGroupedCountReference(function, error);
+				} else if (descriptor.value_abi != SljitAggregatePayloadValueABI::DOUBLE &&
+				           (primitive_kind == AggregatePrimitiveUpdateKind::MIN ||
+				            primitive_kind == AggregatePrimitiveUpdateKind::MAX ||
+				            primitive_kind == AggregatePrimitiveUpdateKind::AVG_HUGEINT)) {
+					code = BuildSljitNativeGroupedPrimitiveReference(descriptor, payload.integer_kind, function, error);
 				} else {
 					error = "SLJIT grouped aggregate reference reducer has no primitive state kind";
 					return false;

@@ -1,6 +1,7 @@
 #include "sljit_aggregate_perfect_hash_update_codegen.hpp"
 
 #include "sljit_aggregate_fused_codegen.hpp"
+#include "sljit_aggregate_primitive_codegen.hpp"
 #include "sljit_aggregate_perfect_hash_codegen.hpp"
 #include "sljit_aggregate_perfect_hash_local_codegen.hpp"
 #include "sljit_codegen_internal.hpp"
@@ -60,52 +61,6 @@ static void EmitSljitPerfectHashRowUpdate(const SljitPerfectHashFusedUpdateEmitC
 	auto updates = payload_update;
 	updates.states_marked_on_first_touch = group_lookup.group_marking == SljitPerfectHashGroupMarking::FIRST_TOUCH;
 	EmitSljitPerfectHashPayloadUpdates(context, updates);
-}
-
-//! SljitPerfectHashFusedUpdatePlan::interleave_offset: where the batch's keys repeat (perfect_hash_keys_repeat), the
-//! rows from S1 to the count run SLJIT_PERFECT_HASH_ROW_STREAMS streams a share of them apart, one row of each stream
-//! an iteration, emit_row running for each row; the rows past the last whole share are left to the loop that follows,
-//! S1 at the first of them. Batches of few rows, or without runs (where the streams cost more than in-order rows), run
-//! in order
-static constexpr sljit_sw SLJIT_PERFECT_HASH_ROW_STREAMS = 4;
-static constexpr sljit_sw SLJIT_PERFECT_HASH_MIN_STREAM_ROWS = 16;
-static constexpr sljit_sw SLJIT_PERFECT_HASH_STREAM_SKEW = 7;
-template <class EMIT_ROW>
-static void EmitSljitPerfectHashRowStreams(struct sljit_compiler *compiler, sljit_sw offset, EMIT_ROW &&emit_row) {
-	static_assert(SLJIT_PERFECT_HASH_ROW_STREAMS == 4, "a stream's share is a quarter of the rows");
-	const auto stride_offset = offset;
-	const auto end_offset = offset + NumericCast<sljit_sw>(sizeof(sljit_sw));
-	sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
-	               offsetof(SljitNativeVectorInput, perfect_hash_keys_repeat));
-	auto in_order = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
-	sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R0, 0, SLJIT_S2, 0, SLJIT_S1, 0);
-	sljit_emit_op2(compiler, SLJIT_LSHR, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_IMM, 2);
-	auto few_rows = sljit_emit_cmp(compiler, SLJIT_LESS, SLJIT_R0, 0, SLJIT_IMM, SLJIT_PERFECT_HASH_MIN_STREAM_ROWS);
-	// a share less a few rows, so the streams' rows do not lie whole pages apart
-	sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_IMM, SLJIT_PERFECT_HASH_STREAM_SKEW);
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), stride_offset, SLJIT_R0, 0);
-	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_S1, 0);
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), end_offset, SLJIT_R0, 0);
-	auto loop = EmitSljitLoopHeadLabel(compiler);
-	for (sljit_sw stream = 0; stream < SLJIT_PERFECT_HASH_ROW_STREAMS; stream++) {
-		if (stream != 0) {
-			sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_S1, 0, SLJIT_S1, 0, SLJIT_MEM1(SLJIT_SP), stride_offset);
-		}
-		emit_row();
-	}
-	// back to the first stream's next row
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_SP), stride_offset);
-	sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R1, 0, SLJIT_R0, 0, SLJIT_IMM, 1);
-	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_R1, 0);
-	sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_S1, 0, SLJIT_S1, 0, SLJIT_R0, 0);
-	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_S1, 0, SLJIT_S1, 0, SLJIT_IMM, 1);
-	sljit_set_label(sljit_emit_cmp(compiler, SLJIT_LESS, SLJIT_S1, 0, SLJIT_MEM1(SLJIT_SP), end_offset), loop);
-	// past the last stream's share
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_SP), stride_offset);
-	sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R1, 0, SLJIT_R0, 0, SLJIT_IMM, 1);
-	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_R1, 0);
-	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_S1, 0, SLJIT_S1, 0, SLJIT_R0, 0);
-	SetSljitJumpLabels({in_order, few_rows}, sljit_emit_label(compiler));
 }
 
 //! A sample's outcomes as the bits of one stack word, newest lowest: a branch on the outcome predicts where it rarely
@@ -220,7 +175,7 @@ static sljit_jump *EmitSljitPerfectHashUpdateLoop(const SljitPerfectHashFusedUpd
 			EmitSljitPerfectHashPredicateSkipLabel(compiler, predicate_skip_jumps);
 		};
 		if (context.interleave_offset >= 0) {
-			EmitSljitPerfectHashRowStreams(compiler, context.interleave_offset, emit_row);
+			EmitSljitRowStreams(compiler, context.interleave_offset, emit_row);
 		}
 		vector<sljit_jump *> done;
 		auto loop = EmitSljitRowLoopHead(compiler, done);

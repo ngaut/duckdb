@@ -964,6 +964,10 @@ static bool TryPreaggregateInputVectorPrimitiveGroupsIntoPending(
     const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
     ExecutionGroupedAggregateStateAddressBinding &grouped_state,
     SljitPendingPreaggregatedPrimitiveGroupBatch &pending) {
+	// pending groups hold deltas of the accumulations alone: other updates resolve their run states in the table
+	if (!SljitPrimitiveAggregateLanesReplayable(payload_lanes)) {
+		return false;
+	}
 	if (SljitGroupKeyTupleRunsSupported(op, group_sources)) {
 		return TryPreaggregateInputVectorGroupKeyTupleRuns(runtime, scratch, op_idx, op, input, group_sources,
 		                                                   payload_source_indices, payload_lanes, grouped_state,

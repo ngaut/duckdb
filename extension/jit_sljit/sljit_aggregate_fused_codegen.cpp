@@ -167,14 +167,20 @@ bool SljitFusedGroupedPrimitiveAggregatePayloadSupported(const SljitNativeRegion
 	if (descriptor.value_abi == SljitAggregatePayloadValueABI::VALIDITY_ONLY) {
 		return payload.kind == SljitNativeRegionExpressionKind::REFERENCE;
 	}
-	if (descriptor.primitive_kind == AggregatePrimitiveUpdateKind::SUM_DOUBLE) {
+	switch (descriptor.primitive_kind) {
+	case AggregatePrimitiveUpdateKind::SUM_DOUBLE:
+	case AggregatePrimitiveUpdateKind::SUM_INT64:
+	case AggregatePrimitiveUpdateKind::SUM_HUGEINT:
 		return payload.kind == SljitNativeRegionExpressionKind::REFERENCE;
-	}
-	if (descriptor.primitive_kind != AggregatePrimitiveUpdateKind::SUM_INT64 &&
-	    descriptor.primitive_kind != AggregatePrimitiveUpdateKind::SUM_HUGEINT) {
+	case AggregatePrimitiveUpdateKind::MIN:
+	case AggregatePrimitiveUpdateKind::MAX:
+	case AggregatePrimitiveUpdateKind::AVG_HUGEINT:
+		// an extremum or an average of an integer column
+		return payload.kind == SljitNativeRegionExpressionKind::REFERENCE &&
+		       descriptor.value_abi != SljitAggregatePayloadValueABI::DOUBLE;
+	default:
 		return false;
 	}
-	return payload.kind == SljitNativeRegionExpressionKind::REFERENCE;
 }
 
 bool SljitFusedGroupedAggregatePayloadSupported(const SljitNativeRegionExpressionPlan &payload,

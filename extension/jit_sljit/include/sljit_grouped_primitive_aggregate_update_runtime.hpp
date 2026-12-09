@@ -104,6 +104,44 @@ static void SljitBindRecordedGroupedPrimitiveAggregateUpdate(ExecutionRegionRunt
 	}
 }
 
+//! Resolves the table states of a batch whose keys repeat in runs with one lookup per run: the addresses become the
+//! run states, which each row reaches through its run. Keys the thread's first batch shows unrepeated resolve per row
+static bool SljitResolveRunStateAddresses(ExecutionRegionRuntime &runtime, SljitRegionExecutionScratch &scratch,
+                                          SljitBoundGroupedPrimitiveAggregateUpdate &bound, DataChunk &input,
+                                          Vector &addresses) {
+	auto &op = *bound.op;
+	const auto count = input.size();
+	vector<reference<Vector>> keys;
+	for (auto &group : op.AggregateUpdate().plan.sink_info.groups) {
+		if (group.input_index >= input.ColumnCount()) {
+			return false;
+		}
+		keys.push_back(input.data[group.input_index]);
+	}
+	auto &runs = scratch.AggregateGroupKeyRuns(bound.op_idx);
+	if (!runs.keys_repeat.IsValid()) {
+		runs.keys_repeat = SljitVectorsRepeatInRuns(keys, count) ? 1 : 0;
+		runs.keys_separate_in_streams = SljitKeysSeparateInStreams(keys, count);
+	}
+	if (runs.keys_repeat.GetIndex() == 0 || !SljitComputeGroupKeyRuns(keys, count, runs, runs.row_runs.data())) {
+		return false;
+	}
+	runs.start_rows.Destroy();
+	runs.start_rows.InitializeEmpty(input.GetTypes());
+	runs.start_rows.Slice(input, runs.starts, runs.count);
+	runs.start_rows.Flatten();
+	auto resolve_stage_start = SljitRegionStageStart(runtime);
+	ExecuteSljitRegionRecordedOperation(
+	    runtime, bound.op_idx, op.Kind(), "resolve_run_state_addresses", resolve_stage_start,
+	    [&](optional_ptr<ExecutionOperatorStageRecorder> recorder) {
+		    bound.grouped_state->state->ResolveStateAddresses(runs.start_rows, runs.run_state_addresses, recorder);
+	    });
+	runs.run_state_addresses.Flatten(runs.count);
+	addresses.Slice(runs.run_state_addresses, runs.row_runs, count);
+	RecordSljitRegionRuntimePath(runtime, op.Kind(), "resolve_run_state_addresses", count);
+	return true;
+}
+
 static SinkResultType
 SljitExecuteBoundGroupedPrimitiveAggregateUpdate(ExecutionRegionRuntime &runtime, SljitRegionExecutionScratch &scratch,
                                                  SljitBoundGroupedPrimitiveAggregateUpdate &bound, DataChunk &input,
@@ -117,31 +155,39 @@ SljitExecuteBoundGroupedPrimitiveAggregateUpdate(ExecutionRegionRuntime &runtime
 	auto &reduction_lanes = *bound.reduction_lanes;
 	auto &payload_scratch = *bound.payload_scratch;
 	optional_ptr<Vector> grouped_state_addresses;
+	bool run_state_addresses = false;
+	auto &runs = scratch.AggregateGroupKeyRuns(bound.op_idx);
 	const bool owns_grouped_state_addresses = bound.strategy != SljitBoundGroupedAggregateStrategy::PERFECT_HASH_FUSED;
 	if (owns_grouped_state_addresses) {
 		auto &grouped_state = *bound.grouped_state;
-		if (TryExecuteDirectGroupedAggregateUpdate(runtime, scratch, bound.op_idx, op, input, payload_lanes,
-		                                           reduction_lanes, execute_sel, count, grouped_state,
-		                                           payload_scratch)) {
-			return SinkResultType::NEED_MORE_INPUT;
-		}
-		if (execute_sel) {
-			// Resolving group addresses finds or creates a group for every row of the chunk it reads: the selected
-			// rows go on as a chunk of their own, or every rejected row would leave an empty group behind
-			DataChunk selected_input;
-			selected_input.Initialize(runtime.GetAllocator(), input.GetTypes(), count);
-			input.Copy(selected_input, *execute_sel, count);
-			return SljitExecuteBoundGroupedPrimitiveAggregateUpdate(runtime, scratch, bound, selected_input, nullptr,
-			                                                        count);
-		}
 		grouped_state_addresses = &scratch.AggregateStateAddresses(bound.op_idx);
-		auto resolve_stage_start = SljitRegionStageStart(runtime);
-		ExecuteSljitRegionRecordedOperation(
-		    runtime, bound.op_idx, op.Kind(), "resolve_grouped_state_addresses", resolve_stage_start,
-		    [&](optional_ptr<ExecutionOperatorStageRecorder> recorder) {
-			    grouped_state.state->ResolveStateAddresses(input, *grouped_state_addresses, recorder);
-		    });
-		RecordSljitRegionRuntimePath(runtime, op.Kind(), "resolve_grouped_state_addresses");
+		// keys repeating in runs take one lookup per run; other batches look their rows up
+		run_state_addresses =
+		    !execute_sel && SljitResolveRunStateAddresses(runtime, scratch, bound, input, *grouped_state_addresses);
+		if (!run_state_addresses) {
+			if (TryExecuteDirectGroupedAggregateUpdate(runtime, scratch, bound.op_idx, op, input, payload_lanes,
+			                                           reduction_lanes, execute_sel, count, grouped_state,
+			                                           payload_scratch)) {
+				return SinkResultType::NEED_MORE_INPUT;
+			}
+			if (execute_sel) {
+				// Resolving group addresses finds or creates a group for every row of the chunk it reads: the
+				// selected rows go on as a chunk of their own, or every rejected row would leave an empty group
+				// behind
+				DataChunk selected_input;
+				selected_input.Initialize(runtime.GetAllocator(), input.GetTypes(), count);
+				input.Copy(selected_input, *execute_sel, count);
+				return SljitExecuteBoundGroupedPrimitiveAggregateUpdate(runtime, scratch, bound, selected_input,
+				                                                        nullptr, count);
+			}
+			auto resolve_stage_start = SljitRegionStageStart(runtime);
+			ExecuteSljitRegionRecordedOperation(
+			    runtime, bound.op_idx, op.Kind(), "resolve_grouped_state_addresses", resolve_stage_start,
+			    [&](optional_ptr<ExecutionOperatorStageRecorder> recorder) {
+				    grouped_state.state->ResolveStateAddresses(input, *grouped_state_addresses, recorder);
+			    });
+			RecordSljitRegionRuntimePath(runtime, op.Kind(), "resolve_grouped_state_addresses");
+		}
 	}
 
 	switch (bound.strategy) {
@@ -176,7 +222,8 @@ SljitExecuteBoundGroupedPrimitiveAggregateUpdate(ExecutionRegionRuntime &runtime
 		    op.AggregateUpdate().plan.sink_info.contract, op.AggregateUpdate().payload_descriptors,
 		    op.AggregateUpdate().payload_source_layout, op.AggregateUpdate().combined_payload_source_indices,
 		    op.AggregateUpdate().combined_payload_source_not_null, reduction_lanes, input, grouped_state_address_data,
-		    grouped_state_address_format.sel->data(), execute_sel, false, count, payload_scratch);
+		    grouped_state_address_format.sel->data(), execute_sel, false, count, payload_scratch, nullptr, nullptr,
+		    nullptr, nullptr, run_state_addresses && runs.keys_separate_in_streams);
 		RecordSljitRegionMaterializationElision(runtime, op.Kind(),
 		                                        "fused_payload_update_with_grouped_state_addresses");
 		RecordSljitRegionStageRuntime(runtime, bound.op_idx, op.Kind(), "primitive_payload_update_fused",
@@ -193,7 +240,7 @@ SljitExecuteBoundGroupedPrimitiveAggregateUpdate(ExecutionRegionRuntime &runtime
 			    op.AggregateUpdate().payloads[payload_idx],
 			    op.AggregateUpdate().payload_updates[payload_idx].Function(), lane, payload_descriptors[payload_idx],
 			    input, execute_sel, count, scratch.ExpressionAdapterScratch(bound.op_idx, payload_idx),
-			    grouped_state_addresses);
+			    grouped_state_addresses, run_state_addresses && runs.keys_separate_in_streams);
 			RecordSljitRegionStageRuntime(runtime, bound.op_idx, op.Kind(), "primitive_payload_update",
 			                              payload_stage_start);
 		}

@@ -276,7 +276,7 @@ static void SljitExecuteFusedPerfectHashGroupedPrimitiveAggregatePayloadUpdate(
 	if (decide_row_streams) {
 		adapter_scratch.perfect_hash_row_streams = SljitKeysSeparateInStreams(key_columns, input.size()) ? 1 : 0;
 	}
-	native_input.perfect_hash_keys_repeat = adapter_scratch.perfect_hash_row_streams.GetIndex() != 0;
+	native_input.keys_repeat = adapter_scratch.perfect_hash_row_streams.GetIndex() != 0;
 	if (group_witness.deferred) {
 		auto &marks = *layout.deferred_group_marks;
 		marks.pending = true;

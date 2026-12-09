@@ -141,7 +141,7 @@ struct SljitPerfectHashFusedUpdatePlan {
 	//! bits. -1 (and 0) when the loops branch
 	sljit_sw predicate_sample_offset = -1;
 	//! Where the order the rows update their states in is invisible -- integer states, and no expression raises an
-	//! error naming its row's operands -- the rows run in SLJIT_PERFECT_HASH_ROW_STREAMS streams a batch's share
+	//! error naming its row's operands -- the rows run in SLJIT_ROW_STREAMS streams a batch's share
 	//! apart: consecutive rows of a key run update one state, which chains their updates through memory, while rows
 	//! a share apart update different states. Two stack words: a stream's row count and the first stream's end. -1
 	//! when the rows run in order

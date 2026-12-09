@@ -166,7 +166,7 @@ struct SljitAggregatePayloadAdapterScratch {
 	vector<SljitPerfectHashDictionaryGroupCache> perfect_hash_dictionary_group_caches;
 	vector<SljitPerfectHashDictionaryGroupRuntime> perfect_hash_dictionary_groups;
 	//! Whether the perfect-hash update's rows run in interleaved streams (SljitNativeVectorInput::
-	//! perfect_hash_keys_repeat), decided on the thread's first batch: unset until then
+	//! keys_repeat), decided on the thread's first batch: unset until then
 	optional_idx perfect_hash_row_streams;
 	unique_ptr<DataChunk> input_vector_groups;
 	vector<LogicalType> input_vector_group_types;

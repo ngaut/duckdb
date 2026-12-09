@@ -14,13 +14,11 @@
 
 namespace duckdb {
 
-static void SljitExecutePrimitiveAggregatePayloadUpdate(SljitExecutableRegionExpression &payload,
-                                                        SljitNativeAggregateUpdateFunction function,
-                                                        const ExecutionPrimitiveAggregateUpdateLane &lane,
-                                                        const SljitAggregatePayloadDescriptor &descriptor,
-                                                        DataChunk &input, const SelectionVector *execute_sel,
-                                                        idx_t count, SljitExpressionAdapterScratch &adapter_scratch,
-                                                        optional_ptr<Vector> grouped_state_addresses = nullptr) {
+static void SljitExecutePrimitiveAggregatePayloadUpdate(
+    SljitExecutableRegionExpression &payload, SljitNativeAggregateUpdateFunction function,
+    const ExecutionPrimitiveAggregateUpdateLane &lane, const SljitAggregatePayloadDescriptor &descriptor,
+    DataChunk &input, const SelectionVector *execute_sel, idx_t count, SljitExpressionAdapterScratch &adapter_scratch,
+    optional_ptr<Vector> grouped_state_addresses = nullptr, bool keys_repeat = false) {
 	if (!function) {
 		throw InternalException("SLJIT aggregate primitive payload update is missing generated code");
 	}
@@ -37,6 +35,7 @@ static void SljitExecutePrimitiveAggregatePayloadUpdate(SljitExecutableRegionExp
 		native_input.count = count;
 		native_input.aggregate_int64_value = lane.sum_int64_value;
 		native_input.aggregate_row_count = lane.row_count;
+		native_input.keys_repeat = keys_repeat;
 		if (grouped_state_addresses) {
 			grouped_state_addresses->Flatten();
 			native_input.aggregate_state_addresses = FlatVector::GetData<uintptr_t>(*grouped_state_addresses);
@@ -64,6 +63,7 @@ static void SljitExecutePrimitiveAggregatePayloadUpdate(SljitExecutableRegionExp
 	native_input.aggregate_double_value = lane.sum_double_value;
 	native_input.aggregate_state_is_set = lane.state_is_set;
 	native_input.aggregate_row_count = lane.row_count;
+	native_input.keys_repeat = keys_repeat;
 	if (grouped_state_addresses) {
 		grouped_state_addresses->Flatten();
 		native_input.aggregate_state_addresses = FlatVector::GetData<uintptr_t>(*grouped_state_addresses);

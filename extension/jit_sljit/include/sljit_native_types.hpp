@@ -382,9 +382,9 @@ struct SljitNativeVectorInput {
 	//! appends the rows' indexes here, for the caller to replay once it resolved them
 	sel_t *aggregate_state_deferred_rows = nullptr;
 	idx_t aggregate_state_deferred_row_count = 0;
-	//! The batch's group keys repeat in runs: the perfect-hash update runs its rows in interleaved streams
-	//! (SljitPerfectHashFusedUpdatePlan::interleave_offset)
-	bool perfect_hash_keys_repeat = false;
+	//! The batch's group keys repeat in runs, which rows a quarter batch apart leave: an update whose row order is
+	//! invisible runs its rows in interleaved streams (EmitSljitRowStreams)
+	bool keys_repeat = false;
 };
 
 struct SljitNativePrimitiveRunLaneInput {
