@@ -179,6 +179,79 @@ static void PlanSljitPerfectHashLoopRegisters(const vector<SljitNativeRegionExpr
 	plan.saved_register_count = frame.SavedCount();
 }
 
+//! Whether the expression raises an error that names the operands of the row it fails on: an arithmetic overflow or
+//! a cast the statistics did not rule out, or an error call
+static bool SljitExpressionRaisesRowError(const ExecutionExpressionIR &node) {
+	switch (node.exception_behavior) {
+	case ExecutionExpressionExceptionKind::ARITHMETIC:
+		if (node.arithmetic_overflow_check) {
+			return true;
+		}
+		break;
+	case ExecutionExpressionExceptionKind::CAST: {
+		SljitTypedExpressionTreeCastCheck check;
+		if (!TryGetSljitTypedExpressionTreeCastCheck(node, check) || check.Checks()) {
+			return true;
+		}
+		break;
+	}
+	case ExecutionExpressionExceptionKind::ERROR:
+		return true;
+	default:
+		break;
+	}
+	for (auto child : {node.left.get(), node.right.get(), node.else_node.get()}) {
+		if (child && SljitExpressionRaisesRowError(*child)) {
+			return true;
+		}
+	}
+	for (auto &child : node.children) {
+		if (child && SljitExpressionRaisesRowError(*child)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//! SljitPerfectHashFusedUpdatePlan::interleave_offset: whether the order the rows update their states in is invisible
+static bool SljitPerfectHashRowOrderInvisible(const ExecutionExpressionIR *predicate,
+                                              const vector<SljitNativeRegionExpressionPlan> &payloads,
+                                              const SljitPerfectHashFusedUpdatePlan &plan) {
+	for (auto &descriptor : plan.codegen_plan.payload_descriptors) {
+		switch (descriptor.primitive_kind) {
+		case AggregatePrimitiveUpdateKind::COUNT_STAR:
+		case AggregatePrimitiveUpdateKind::COUNT:
+		case AggregatePrimitiveUpdateKind::SUM_INT64:
+		case AggregatePrimitiveUpdateKind::SUM_HUGEINT:
+		case AggregatePrimitiveUpdateKind::AVG_HUGEINT:
+			break;
+		case AggregatePrimitiveUpdateKind::MIN:
+		case AggregatePrimitiveUpdateKind::MAX:
+			// a floating-point extremum keeps the first of -0.0 and 0.0
+			if (descriptor.input_type == PhysicalType::FLOAT || descriptor.input_type == PhysicalType::DOUBLE) {
+				return false;
+			}
+			break;
+		default:
+			return false;
+		}
+	}
+	if (predicate && SljitExpressionRaisesRowError(*predicate)) {
+		return false;
+	}
+	for (auto &payload : payloads) {
+		if (payload.expression_tree && SljitExpressionRaisesRowError(*payload.expression_tree)) {
+			return false;
+		}
+	}
+	for (auto &group_plan : plan.group_plans) {
+		if (group_plan.expression_tree && SljitExpressionRaisesRowError(*group_plan.expression_tree)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 bool TryBuildSljitPerfectHashFusedUpdatePlan(
     const ExecutionExpressionIR *predicate, const vector<SljitNativeRegionExpressionPlan> &payloads,
     const vector<ExecutionRegionAggregateInput> &aggregates, const vector<ExecutionRegionGroupInput> &groups,
@@ -285,6 +358,10 @@ bool TryBuildSljitPerfectHashFusedUpdatePlan(
 		result.group_witness = SljitPerfectHashValidRowGroupWitness(result.codegen_plan, contract);
 		result.valid_row_group_marking = result.group_witness.deferred ? SljitPerfectHashGroupMarking::DEFERRED
 		                                                               : SljitPerfectHashGroupMarking::FIRST_TOUCH;
+	}
+	if (SljitPerfectHashRowOrderInvisible(predicate, payloads, result)) {
+		result.interleave_offset = result.local_size;
+		result.local_size += NumericCast<sljit_sw>(2 * sizeof(sljit_sw));
 	}
 	if (SljitPerfectHashCompactsRows(predicate, result)) {
 		result.predicate_sample_offset = result.local_size;

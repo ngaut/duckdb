@@ -124,7 +124,7 @@ public:
 		    aggregate_op.AggregateUpdate().plan.sink_info.groups.size() != 1) {
 			return SljitSourceGroupRuns::UNKNOWN;
 		}
-		return SljitVectorHasProfitableRuns(source_chunk.data[group_key_source_column], source_chunk.size())
+		return SljitVectorsRepeatInRuns({source_chunk.data[group_key_source_column]}, source_chunk.size())
 		           ? SljitSourceGroupRuns::PRESENT
 		           : SljitSourceGroupRuns::ABSENT;
 	}

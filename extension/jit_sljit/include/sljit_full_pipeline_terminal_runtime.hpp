@@ -169,7 +169,7 @@ public:
 		// a join's output preaggregates runs of a single key, which the probe's source column carries
 		const auto column = continuation.group_key_source_column;
 		return aggregate_update.plan.sink_info.groups.size() == 1 && column < source_chunk.ColumnCount() &&
-		               !SljitVectorHasProfitableRuns(source_chunk.data[column], source_chunk.size())
+		               !SljitVectorsRepeatInRuns({source_chunk.data[column]}, source_chunk.size())
 		           ? SljitNativeHandover::NATIVE
 		           : SljitNativeHandover::GENERATED;
 	}

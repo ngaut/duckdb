@@ -54,6 +54,8 @@ struct SljitPerfectHashFusedUpdateEmitContext {
 	const vector<SljitPerfectHashGroupKeyRegisters> &group_key_registers;
 	//! SljitPerfectHashFusedUpdatePlan::slot_hoists
 	const vector<SljitTypedExpressionTreeLoopHoist> &slot_hoists;
+	//! SljitPerfectHashFusedUpdatePlan::interleave_offset
+	sljit_sw interleave_offset;
 };
 
 struct SljitPerfectHashGroupLookupOptions {
@@ -138,6 +140,12 @@ struct SljitPerfectHashFusedUpdatePlan {
 	//! count and first row, the selection's end, the lane groups' compaction tables, then the sample's outcomes as
 	//! bits. -1 (and 0) when the loops branch
 	sljit_sw predicate_sample_offset = -1;
+	//! Where the order the rows update their states in is invisible -- integer states, and no expression raises an
+	//! error naming its row's operands -- the rows run in SLJIT_PERFECT_HASH_ROW_STREAMS streams a batch's share
+	//! apart: consecutive rows of a key run update one state, which chains their updates through memory, while rows
+	//! a share apart update different states. Two stack words: a stream's row count and the first stream's end. -1
+	//! when the rows run in order
+	sljit_sw interleave_offset = -1;
 	sljit_sw compact_selection_offset = -1;
 	sljit_s32 compact_cursor = 0;
 	SljitTypedExpressionTreeSimdPlan compact_simd_plan;

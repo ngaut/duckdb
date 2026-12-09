@@ -1,0 +1,304 @@
+#!/usr/bin/env python3
+"""Coverage of the execution-region JIT over a matrix of query shapes.
+
+Every shape varies one axis of what the JIT specializes on -- group key type, key count, key order (clustered runs or
+random), aggregate, filter, join -- against a fixed base. For each shape the report gives where the JIT left it and
+why, and its speed against DuckDB's operators:
+
+    generated     the generated pipeline ran (most rows did not go to DuckDB's operators)
+    delegated     the pipeline ran, but handed most rows to DuckDB's operators: the reason is the runtime miss or
+                  delegation that took the most rows
+    declined      the cost model kept DuckDB's operators before any generated code: the reason is its selection reason
+
+    python3 benchmark/jit/jit_coverage.py
+    python3 benchmark/jit/jit_coverage.py --family types --threads 4 --report coverage.json
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import statistics
+import sys
+from collections import Counter
+from pathlib import Path
+
+from duckdb_shell import DuckDBShell, create_database, duckdb_shell_quote, repo_root
+
+ROWS = 4_000_000
+RUN_LENGTH = 64
+
+# group keys: name -> expression over the key ordinal k (clustered or random)
+KEYS = {
+    "int": "k::INTEGER",
+    "bigint_sparse": "k * 1000003",
+    "ubigint_sparse": "k::UBIGINT * 1000003",
+    "smallint_dense": "(k % 100)::SMALLINT",
+    "varchar": "'key_' || k",
+    "date": "DATE '2000-01-01' + (k % 20000)::INTEGER",
+    "timestamp": "TIMESTAMP '2000-01-01' + to_seconds(k)",
+    "double": "k::DOUBLE / 7",
+    "decimal": "(k / 100)::DECIMAL(18, 2)",
+    "hugeint": "k::HUGEINT * 100000000000000000000",
+    "interval": "to_days((k % 5000)::INTEGER)",
+    "bool": "k % 2 = 0",
+    "nullable_int": "CASE WHEN k % 10 = 0 THEN NULL ELSE k::INTEGER END",
+}
+
+AGGREGATES = {
+    "count_star": "count(*)",
+    "sum_int": "sum(v)",
+    "sum_decimal": "sum(d)",
+    "sum_double": "sum(f)",
+    "count_nullable": "count(nv)",
+    "sum_nullable": "sum(nv)",
+    "min_int": "min(v)",
+    "max_decimal": "max(d)",
+    "avg_int": "avg(v)",
+    "sum_filter": "sum(v) FILTER (WHERE v < 50)",
+    "sum_case": "sum(CASE WHEN v < 50 THEN v ELSE 0 END)",
+    "sum_expression": "sum(v * 3 + 1)",
+    "count_distinct": "count(DISTINCT v)",
+    "min_varchar": "min(s)",
+}
+
+FILTERS = {
+    "int_compare": "v < 50",
+    "int_selective": "v = 7",
+    "decimal_compare": "d < 100",
+    "double_compare": "f < 500",
+    "varchar_equal": "s = 'key_77'",
+    "varchar_like": "s LIKE '%7%'",
+    "nullable_is_null": "nv IS NULL",
+    "and_or": "(v < 50 AND d > 10) OR f = 3",
+}
+
+
+def table_sql(name: str, key_ordinal: str) -> str:
+    keys = ",\n  ".join(f"{expression} AS key_{key}" for key, expression in KEYS.items())
+    return f"""CREATE TABLE {name} AS SELECT
+  {keys},
+  (k % 7)::INTEGER AS key_second,
+  'key_' || k AS s,
+  (i % 100)::INTEGER AS v,
+  (i % 1000)::DECIMAL(15, 2) AS d,
+  (i % 1000)::DOUBLE AS f,
+  CASE WHEN i % 7 = 0 THEN NULL ELSE (i % 100)::INTEGER END AS nv,
+  k * 1000003 AS fk,
+  k::UBIGINT * 1000003 AS ufk
+FROM (SELECT i, {key_ordinal} AS k FROM range({ROWS}) t(i));"""
+
+
+def database_sql() -> str:
+    groups = ROWS // RUN_LENGTH
+    return "\n".join(
+        [
+            table_sql("clustered", f"i // {RUN_LENGTH}"),
+            table_sql("random", f"(hash(i) % {groups})::BIGINT"),
+            f"CREATE TABLE dim AS SELECT k * 1000003 AS fk, k::UBIGINT * 1000003 AS ufk, 'name_' || (k % 997) AS name, "
+            f"(k % 13)::INTEGER AS cat "
+            f"FROM range({groups}) t(k);",
+            "CHECKPOINT;",
+        ]
+    )
+
+
+def shapes(family: str | None) -> list[tuple[str, str, str]]:
+    """(family, shape, sql) triples"""
+    result = []
+
+    def add(shape_family: str, shape: str, sql: str):
+        if family is None or family == shape_family:
+            result.append((shape_family, shape, sql))
+
+    for order in ("clustered", "random"):
+        for key in KEYS:
+            add("types", f"{order}/{key}", f"SELECT key_{key}, sum(v), count(*) FROM {order} GROUP BY ALL")
+            add(
+                "types",
+                f"{order}/{key}+int",
+                f"SELECT key_{key}, key_second, sum(v), count(*) FROM {order} GROUP BY ALL",
+            )
+        for aggregate, expression in AGGREGATES.items():
+            add("aggregates", f"{order}/{aggregate}", f"SELECT key_bigint_sparse, {expression} FROM {order} GROUP BY ALL")
+            add(
+                "aggregates",
+                f"{order}/{aggregate}/2keys",
+                f"SELECT key_bigint_sparse, key_second, {expression} FROM {order} GROUP BY ALL",
+            )
+            add(
+                "aggregates",
+                f"{order}/{aggregate}/dense",
+                f"SELECT key_smallint_dense, {expression} FROM {order} GROUP BY ALL",
+            )
+        for filter_name, predicate in FILTERS.items():
+            add(
+                "filters",
+                f"{order}/{filter_name}",
+                f"SELECT key_bigint_sparse, sum(v), count(*) FROM {order} WHERE {predicate} GROUP BY ALL",
+            )
+    for aggregate, expression in AGGREGATES.items():
+        add("ungrouped", aggregate, f"SELECT {expression} FROM random")
+    for filter_name, predicate in FILTERS.items():
+        add("ungrouped", f"filter/{filter_name}", f"SELECT sum(v), count(*) FROM random WHERE {predicate}")
+    joins = {
+        "group_by_build_column": "SELECT name, sum(v) FROM random JOIN dim USING (fk) GROUP BY name",
+        "group_by_probe_key": "SELECT fk, sum(v) FROM random JOIN dim USING (fk) GROUP BY fk",
+        "group_by_two_build_columns": "SELECT name, cat, sum(v) FROM random JOIN dim USING (fk) GROUP BY ALL",
+        "filtered_build": "SELECT sum(v) FROM random JOIN dim USING (fk) WHERE cat = 3",
+        "semi": "SELECT sum(v) FROM random WHERE fk IN (SELECT fk FROM dim WHERE cat = 3)",
+        "anti": "SELECT count(*) FROM random WHERE fk NOT IN (SELECT fk FROM dim WHERE cat = 3)",
+        "projection_out": "SELECT v, name FROM random JOIN dim USING (fk) WHERE cat = 3 AND v = 7",
+        "ubigint_key": "SELECT name, sum(v) FROM random JOIN dim USING (ufk) GROUP BY name",
+        "varchar_key": "SELECT cat, sum(v) FROM random JOIN dim ON random.s = 'key_' || (dim.fk // 1000003) GROUP BY cat",
+    }
+    for join, sql in joins.items():
+        add("joins", join, sql)
+    return result
+
+
+def settings(policy: str, threads: int, trace: bool) -> str:
+    return (
+        f"SET threads={threads}; SET enable_jit={str(policy != 'off').lower()}; SET jit_backend='sljit'; "
+        f"SET jit_policy='{policy}'; SET jit_trace_runtime={str(trace).lower()}; "
+        f"SET jit_trace_decisions={str(trace).lower()}; SET jit_event_log_size={100000 if trace else 0}; "
+        f"SET jit_measure_native_legs=false;"
+    )
+
+
+def counts(text: str | None) -> Counter:
+    result = Counter()
+    for item in (text or "").split(";"):
+        name, _, value = item.rpartition("=")
+        if name and value.isdigit():
+            result[name] += int(value)
+    return result
+
+
+def number(value) -> int:
+    return int(value) if value is not None else 0
+
+
+def classify(events: list[dict]) -> tuple[str, str]:
+    """(outcome, reason) of the pipeline that read the most rows"""
+    runtime = [event for event in events if event["phase"] == "runtime"]
+    if runtime:
+        rows = sum(number(event["input_rows"]) for event in runtime)
+        paths = sum((counts(event["jit_runtime_path_counts"]) for event in runtime), Counter())
+        delegations = sum((counts(event["jit_runtime_delegation_counts"]) for event in runtime), Counter())
+        delegations["source.native_continuation"] += paths["source.native_continuation"]
+        delegated = sum(delegations.values())
+        if rows and delegated * 2 >= rows:
+            misses = Counter(
+                {path: count for path, count in paths.items() if "_miss." in path or "unsupported." in path}
+            )
+            reason = (misses or delegations).most_common(1)[0][0]
+            return "delegated", reason
+        paths = Counter(
+            {
+                path: count
+                for path, count in paths.items()
+                if not path.startswith(("chunk_step.", "source.")) and "reserve" not in path
+            }
+        )
+        return "generated", paths.most_common(1)[0][0] if paths else "no runtime path"
+    decisions = [event for event in events if event["phase"] == "decision"]
+    if not decisions:
+        return "declined", "no decision"
+    main = max(decisions, key=lambda event: number(event["candidate_estimated_cardinality"]))
+    blocker = re.search(r"region-lowering-blocked:([^;]+)", main["reason"] or "")
+    if blocker:
+        return "declined", f"lowering: {blocker.group(1)}"
+    reason = re.search(r"cbo_selection_reason=([a-z_:|]+)", main["reason"] or "")
+    work = main["runner_cost_generated_work_class"] or "none"
+    return "declined", f"cost model: {reason.group(1) if reason else main['status']} (work {work})"
+
+
+def measure(duckdb: Path, database: Path, sql: str, policy: str, threads: int, repeats: int) -> tuple[float, float]:
+    with DuckDBShell(duckdb) as shell:
+        shell.run(f".open --readonly {duckdb_shell_quote(database)}\n{settings(policy, threads, False)}")
+        statement = f"CREATE OR REPLACE TEMP TABLE coverage_result AS {sql};"
+        shell.run(statement)
+        usages = [shell.measure(statement) for _ in range(repeats)]
+    return statistics.median(u.cycles for u in usages), statistics.median(u.instructions for u in usages)
+
+
+def trace(duckdb: Path, database: Path, sql: str, threads: int) -> tuple[list[dict], bool]:
+    with DuckDBShell(duckdb) as shell:
+        shell.run(f".open --readonly {duckdb_shell_quote(database)}\n{settings('off', threads, False)}")
+        expected = shell.query(f"SELECT count(*) AS n, sum(hash(columns(*))) AS h FROM ({sql});")
+        shell.run(f"{settings('auto', threads, True)}\nSELECT * FROM duckdb_jit_clear_events();")
+        actual = shell.query(f"SELECT count(*) AS n, sum(hash(columns(*))) AS h FROM ({sql});")
+        shell.run("SELECT * FROM duckdb_jit_clear_events();")
+        shell.run(f"CREATE OR REPLACE TEMP TABLE coverage_result AS {sql};")
+        events = shell.query(
+            "SELECT phase, status, input_rows, reason, jit_runtime_path_counts, "
+            "jit_runtime_delegation_counts, runner_cost_generated_work_class, candidate_estimated_cardinality "
+            "FROM duckdb_jit_events();"
+        )
+    return events, expected == actual
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--duckdb", type=Path, default=repo_root() / "build" / "reldebug" / "duckdb")
+    parser.add_argument("--database", type=Path, default=Path.home() / ".cache" / "duckdb_jit_coverage.duckdb")
+    parser.add_argument("--rebuild", action="store_true", help="recreate the database")
+    parser.add_argument("--family", choices=["types", "aggregates", "filters", "ungrouped", "joins"])
+    parser.add_argument("--shape", help="only shapes whose name contains this text")
+    parser.add_argument("--threads", type=int, default=1)
+    parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--report", type=Path)
+    args = parser.parse_args()
+
+    if args.rebuild or not args.database.exists():
+        args.database.parent.mkdir(parents=True, exist_ok=True)
+        create_database(args.duckdb, args.database, database_sql())
+
+    results = []
+    for family, shape, sql in shapes(args.family):
+        if args.shape and args.shape not in shape:
+            continue
+        events, matches = trace(args.duckdb, args.database, sql, args.threads)
+        outcome, reason = classify(events)
+        native_cycles, native_instructions = measure(args.duckdb, args.database, sql, "off", args.threads, args.repeats)
+        jit_cycles, jit_instructions = measure(args.duckdb, args.database, sql, "auto", args.threads, args.repeats)
+        result = {
+            "family": family,
+            "shape": shape,
+            "outcome": outcome if matches else "WRONG_RESULT",
+            "reason": reason,
+            "speedup": native_cycles / jit_cycles,
+            "native_cycles": native_cycles,
+            "jit_cycles": jit_cycles,
+            "instruction_ratio": native_instructions / jit_instructions,
+            "sql": sql,
+        }
+        results.append(result)
+        print(
+            f"{family:10s} {shape:40s} {result['outcome']:12s} {result['speedup']:5.2f}x "
+            f"{native_cycles / 1e6:7.1f}M  {reason}",
+            flush=True,
+        )
+
+    print("\noutcomes:")
+    for (family, outcome), shape_count in sorted(Counter((r["family"], r["outcome"]) for r in results).items()):
+        print(f"  {family:10s} {outcome:12s} {shape_count}")
+    print("\nreasons outside generated code:")
+    for reason, shape_count in Counter(r["reason"] for r in results if r["outcome"] != "generated").most_common():
+        print(f"  {shape_count:3d}  {reason}")
+    losses = [r for r in results if r["speedup"] < 0.95]
+    print(f"\nlosses (< 0.95x): {len(losses)}")
+    for r in sorted(losses, key=lambda r: r["speedup"]):
+        print(
+            f"  {r['speedup']:5.2f}x {r['native_cycles'] / 1e6:7.1f}M -> {r['jit_cycles'] / 1e6:7.1f}M  "
+            f"{r['family']} {r['shape']}  [{r['outcome']}: {r['reason']}]"
+        )
+    if args.report:
+        args.report.write_text(json.dumps(results, indent=1))
+    return 1 if any(r["outcome"] == "WRONG_RESULT" for r in results) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

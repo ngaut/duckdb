@@ -19,6 +19,15 @@
 
 namespace duckdb {
 
+static constexpr idx_t SLJIT_PRIMITIVE_RUN_MIN_COMPRESSION = 3;
+static constexpr idx_t SLJIT_PRIMITIVE_RUN_SAMPLE_SIZE = 64;
+
+//! Transitions measure the distance between run starts without charging the sample's partial leading and trailing
+//! runs as complete groups
+static bool SljitPrimitiveRunsProfitable(idx_t transition_count, idx_t sample_count) {
+	return transition_count == 0 || transition_count * SLJIT_PRIMITIVE_RUN_MIN_COMPRESSION <= sample_count - 1;
+}
+
 //! The key a row of a group key tuple takes in the generated run update: its run ordinal, the number of runs of equal
 //! tuples that started before it
 static constexpr PhysicalType SLJIT_GROUP_KEY_RUN_ORDINAL_TYPE = PhysicalType::INT64;
@@ -99,8 +108,9 @@ static bool SljitMarkGroupKeyRunBoundaries(Vector &key, idx_t count, uint8_t *bo
 }
 
 //! Marks the first count rows' run boundaries over the key tuple the sources read from the input
-static bool SljitMarkGroupKeyTupleRunBoundaries(DataChunk &input, const vector<ExecutionRowPointerGroupKeySource> &sources,
-                                                idx_t count, uint8_t *boundaries) {
+static bool SljitMarkGroupKeyTupleRunBoundaries(DataChunk &input,
+                                                const vector<ExecutionRowPointerGroupKeySource> &sources, idx_t count,
+                                                uint8_t *boundaries) {
 	memset(boundaries, 0, count);
 	for (auto &source : sources) {
 		if (!source.ready || source.source_kind != ExecutionRowPointerGroupKeySourceKind::INPUT_VECTOR ||
@@ -135,17 +145,49 @@ static bool SljitComputeGroupKeyRuns(DataChunk &input, const vector<ExecutionRow
 	return true;
 }
 
-//! The boundaries among the first rows of the key tuple, for a sample of whether it repeats in runs
-static bool SljitSampleGroupKeyTupleTransitions(DataChunk &input, const vector<ExecutionRowPointerGroupKeySource> &sources,
-                                                idx_t sample_count, idx_t &transition_count) {
-	uint8_t boundaries[STANDARD_VECTOR_SIZE];
-	if (sample_count > STANDARD_VECTOR_SIZE ||
-	    !SljitMarkGroupKeyTupleRunBoundaries(input, sources, sample_count, boundaries)) {
+//! Whether the first rows of the vectors repeat in runs as a tuple; vectors without byte equality show none
+static bool SljitVectorsRepeatInRuns(const vector<reference<Vector>> &vectors, idx_t count) {
+	const auto sample_count = MinValue<idx_t>(count, SLJIT_PRIMITIVE_RUN_SAMPLE_SIZE);
+	if (sample_count < 2 || vectors.empty()) {
 		return false;
 	}
-	transition_count = 0;
+	uint8_t boundaries[SLJIT_PRIMITIVE_RUN_SAMPLE_SIZE] = {};
+	for (auto &vector : vectors) {
+		if (!SljitMarkGroupKeyRunBoundaries(vector.get(), sample_count, boundaries)) {
+			return false;
+		}
+	}
+	idx_t transition_count = 0;
 	for (idx_t row_idx = 1; row_idx < sample_count; row_idx++) {
 		transition_count += boundaries[row_idx];
+	}
+	return SljitPrimitiveRunsProfitable(transition_count, sample_count);
+}
+
+//! Whether interleaved row streams pay over the vectors' keys: the first rows repeat in runs, and the rows that start
+//! the streams, a quarter of the batch apart, hold different keys (a key with few values puts every stream on the same
+//! states)
+static bool SljitKeysSeparateInStreams(const vector<reference<Vector>> &vectors, idx_t count) {
+	static constexpr idx_t STREAMS = 4;
+	const auto share = count / STREAMS;
+	if (share < SLJIT_PRIMITIVE_RUN_SAMPLE_SIZE || !SljitVectorsRepeatInRuns(vectors, count)) {
+		return false;
+	}
+	SelectionVector stream_starts(STREAMS);
+	for (idx_t stream = 0; stream < STREAMS; stream++) {
+		stream_starts.set_index(stream, stream * share);
+	}
+	uint8_t boundaries[STREAMS] = {};
+	for (auto &vector : vectors) {
+		Vector starts(vector.get(), stream_starts, STREAMS);
+		if (!SljitMarkGroupKeyRunBoundaries(starts, STREAMS, boundaries)) {
+			return false;
+		}
+	}
+	for (idx_t stream = 1; stream < STREAMS; stream++) {
+		if (!boundaries[stream]) {
+			return false;
+		}
 	}
 	return true;
 }

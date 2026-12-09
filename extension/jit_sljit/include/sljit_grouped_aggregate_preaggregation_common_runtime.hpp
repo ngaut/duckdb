@@ -15,33 +15,6 @@
 
 namespace duckdb {
 
-static constexpr idx_t SLJIT_PRIMITIVE_RUN_MIN_COMPRESSION = 3;
-static constexpr idx_t SLJIT_PRIMITIVE_RUN_SAMPLE_SIZE = 64;
-
-//! Transitions measure the distance between run starts without charging the sample's partial leading and trailing
-//! runs as complete groups
-static bool SljitPrimitiveRunsProfitable(idx_t transition_count, idx_t sample_count) {
-	return transition_count == 0 || transition_count * SLJIT_PRIMITIVE_RUN_MIN_COMPRESSION <= sample_count - 1;
-}
-
-//! Whether the first rows of a column repeat in runs the generated update preaggregates
-static bool SljitVectorHasProfitableRuns(Vector &vector, idx_t count) {
-	const auto sample_count = MinValue<idx_t>(count, SLJIT_PRIMITIVE_RUN_SAMPLE_SIZE);
-	if (sample_count < 2) {
-		return false;
-	}
-	auto previous = vector.GetValue(0);
-	idx_t transition_count = 0;
-	for (idx_t row_idx = 1; row_idx < sample_count; row_idx++) {
-		auto value = vector.GetValue(row_idx);
-		if (!Value::NotDistinctFrom(value, previous)) {
-			transition_count++;
-		}
-		previous = std::move(value);
-	}
-	return SljitPrimitiveRunsProfitable(transition_count, sample_count);
-}
-
 template <class TARGET_TYPE, class LOAD_KEY>
 static bool SljitTryInputVectorHasProfitablePrimitiveRuns(idx_t count, LOAD_KEY &&load_key, bool &profitable) {
 	profitable = false;
@@ -465,11 +438,17 @@ static bool SljitInputVectorGroupKeysHaveProfitableRuns(const SljitExecutableReg
 		return SljitPendingPrimitiveRunsSupported(op, sources) &&
 		       SljitInputVectorGroupKeyHasProfitableRuns(input, sources[0]);
 	}
-	const auto sample_count = MinValue<idx_t>(input.size(), SLJIT_PRIMITIVE_RUN_SAMPLE_SIZE);
-	idx_t transition_count;
-	return SljitGroupKeyTupleRunsSupported(op, sources) && sample_count >= 2 &&
-	       SljitSampleGroupKeyTupleTransitions(input, sources, sample_count, transition_count) &&
-	       SljitPrimitiveRunsProfitable(transition_count, sample_count);
+	if (!SljitGroupKeyTupleRunsSupported(op, sources)) {
+		return false;
+	}
+	vector<reference<Vector>> keys;
+	for (auto &source : sources) {
+		if (source.input_vector_index >= input.ColumnCount()) {
+			return false;
+		}
+		keys.push_back(input.data[source.input_vector_index]);
+	}
+	return SljitVectorsRepeatInRuns(keys, input.size());
 }
 
 static bool SljitPrepareReplayablePreaggregatedInputVectorGroupKeySource(

@@ -111,6 +111,9 @@ static void SljitExecuteFusedPerfectHashGroupedPrimitiveAggregatePayloadUpdate(
 		adapter_scratch.PreparePerfectHash(payloads.size(), groups.size());
 	}
 	auto &group_sources = adapter_scratch.group_sources;
+	// the columns the keys read, until the thread decided whether its rows run in streams
+	const bool decide_row_streams = !adapter_scratch.perfect_hash_row_streams.IsValid();
+	vector<reference<Vector>> key_columns;
 	for (idx_t group_idx = 0; group_idx < groups.size(); group_idx++) {
 		auto &group = groups[group_idx];
 		if (!group.supported_reference) {
@@ -133,10 +136,25 @@ static void SljitExecuteFusedPerfectHashGroupedPrimitiveAggregatePayloadUpdate(
 			if (!uses_combined_payload_sources || !group_expression.expression_tree) {
 				throw InternalException("SLJIT fused perfect-hash typed aggregate group expression is unsupported");
 			}
+			if (decide_row_streams) {
+				vector<idx_t> references;
+				CollectSljitTypedExpressionTreeReferences(*group_expression.expression_tree, references);
+				for (auto reference : references) {
+					if (reference >= combined_payload_sources.size() ||
+					    combined_payload_sources[reference] >= input.ColumnCount()) {
+						throw InternalException(
+						    "SLJIT fused perfect-hash typed aggregate group source is out of range");
+					}
+					key_columns.push_back(input.data[combined_payload_sources[reference]]);
+				}
+			}
 			continue;
 		}
 		if (source_index >= input.ColumnCount()) {
 			throw InternalException("SLJIT fused perfect-hash aggregate group expression is unsupported");
+		}
+		if (decide_row_streams) {
+			key_columns.push_back(input.data[source_index]);
 		}
 		auto &group_format = group_sources.PrepareFormat(
 		    input, source_index, group_idx, "SLJIT fused perfect-hash aggregate group expression is unsupported");
@@ -255,6 +273,10 @@ static void SljitExecuteFusedPerfectHashGroupedPrimitiveAggregatePayloadUpdate(
 	native_input.count = count;
 	native_input.has_error = false;
 	native_input.string_matches = string_matches;
+	if (decide_row_streams) {
+		adapter_scratch.perfect_hash_row_streams = SljitKeysSeparateInStreams(key_columns, input.size()) ? 1 : 0;
+	}
+	native_input.perfect_hash_keys_repeat = adapter_scratch.perfect_hash_row_streams.GetIndex() != 0;
 	if (group_witness.deferred) {
 		auto &marks = *layout.deferred_group_marks;
 		marks.pending = true;
