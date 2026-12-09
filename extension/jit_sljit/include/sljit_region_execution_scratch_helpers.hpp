@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "sljit_group_key_runs.hpp"
 #include "sljit_hash_join_runtime.hpp"
 #include "sljit_grouped_reduction_lane.hpp"
 #include "sljit_region_adapter_scratch.hpp"
@@ -177,6 +178,7 @@ struct SljitAggregateOperatorScratch {
 	unique_ptr<Vector> preaggregated_row_pointers;
 	SljitPreaggregatedPrimitiveAggregateScratch preaggregate_scratch;
 	SljitPreaggregatedPrimitiveAggregateScratch preaggregate_scratch_slice;
+	SljitGroupKeyRuns group_key_runs;
 	SljitAggregatePayloadAdapterScratch payload_scratch;
 	//! the payload stage's chunks: the slots its computed lanes read, and the staged lanes (the input columns, then the
 	//! computed lanes); each computed lane's scratch; the staged column of each aggregate's lane
@@ -266,6 +268,10 @@ struct SljitAggregateUpdateScratchState {
 
 	SljitPreaggregatedPrimitiveAggregateScratch &PreaggregateScratchSlice(idx_t op_idx) {
 		return Operator(op_idx).preaggregate_scratch_slice;
+	}
+
+	SljitGroupKeyRuns &GroupKeyRuns(idx_t op_idx) {
+		return Operator(op_idx).group_key_runs;
 	}
 
 	const vector<const ExecutionPrimitiveAggregateUpdateLane *> &

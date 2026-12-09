@@ -85,8 +85,8 @@ public:
 	}
 
 	//! What the first source chunk says about group runs the generated update would preaggregate. A projected input
-	//! read straight from the chunk samples the key the update reads; any other samples the source column the key
-	//! keeps distinct, when there is one
+	//! read straight from the chunk samples the keys the update reads; any other samples the source column a single
+	//! key keeps distinct, when there is one, and leaves a key tuple to the update's own batches
 	SljitSourceGroupRuns SampleSourceGroupRuns(vector<SljitExecutableRegionOp> &ops,
 	                                           const SljitGroupedAggregateUpdatePrimitive &primitive,
 	                                           DataChunk &source_chunk, idx_t group_key_source_column) {
@@ -107,20 +107,21 @@ public:
 				return SljitSourceGroupRuns::ABSENT;
 			}
 			if (ProjectedDirectSourceInputMatches(source_chunk)) {
-				auto &group_sources = SampledGroupSources(source_chunk);
-				return SljitPendingPrimitiveRunsSupported(aggregate_op, group_sources) &&
-				               SljitInputVectorGroupKeyHasProfitableRuns(source_chunk, group_sources[0])
+				return SljitInputVectorGroupKeysHaveProfitableRuns(aggregate_op, source_chunk,
+				                                                   SampledGroupSources(source_chunk))
 				           ? SljitSourceGroupRuns::PRESENT
 				           : SljitSourceGroupRuns::ABSENT;
 			}
-			if (!SljitPendingPrimitiveRunKeyShapeSupported(aggregate_op, projected_direct_update->group_sources)) {
+			if (!SljitPendingRunShapeSupported(aggregate_op, projected_direct_update->group_sources)) {
 				return SljitSourceGroupRuns::ABSENT;
 			}
 		} else if (!materialized_direct_descriptor_ready ||
-		           !SljitPendingPrimitiveRunKeyShapeSupported(aggregate_op, materialized_direct_group_sources)) {
+		           !SljitPendingRunShapeSupported(aggregate_op, materialized_direct_group_sources)) {
 			return SljitSourceGroupRuns::ABSENT;
 		}
-		if (group_key_source_column >= source_chunk.ColumnCount()) {
+		// a key tuple is not one source column
+		if (group_key_source_column >= source_chunk.ColumnCount() ||
+		    aggregate_op.AggregateUpdate().plan.sink_info.groups.size() != 1) {
 			return SljitSourceGroupRuns::UNKNOWN;
 		}
 		return SljitVectorHasProfitableRuns(source_chunk.data[group_key_source_column], source_chunk.size())

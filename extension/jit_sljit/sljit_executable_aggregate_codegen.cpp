@@ -12,6 +12,7 @@
 #include "sljit_codegen_util.hpp"
 #include "sljit_executable_aggregate_payload_sources.hpp"
 #include "sljit_executable_expression_codegen.hpp"
+#include "sljit_group_key_runs.hpp"
 #include "sljit_native_codegen.hpp"
 
 #include "duckdb/common/exception.hpp"
@@ -540,12 +541,13 @@ void SljitPlanExecutablePrimitiveRunUpdate(const SljitNativeAggregateUpdatePlan 
 	SljitPlanExecutableFusedAffineRunUpdate(executable);
 	auto &sink = op.sink_info;
 	if (sink.Kind() != ExecutionRegionSinkKind::HASH_AGGREGATE_UPDATE || !op.UsesPrimitivePayloads() ||
-	    !op.use_grouped_state_addresses || op.use_perfect_hash_group_lookup || sink.groups.size() != 1 ||
+	    !op.use_grouped_state_addresses || op.use_perfect_hash_group_lookup || sink.groups.empty() ||
 	    sink.aggregates.empty() || sink.aggregates.size() != executable.payload_descriptors.size() ||
 	    !SljitPrimitiveRunCodegenSupported()) {
 		return;
 	}
-	auto group_type = sink.groups[0].type.InternalType();
+	// a key tuple's runs are keyed by their ordinals
+	auto group_type = sink.groups.size() == 1 ? sink.groups[0].type.InternalType() : SLJIT_GROUP_KEY_RUN_ORDINAL_TYPE;
 	vector<PhysicalType> payload_types;
 	vector<AggregatePrimitiveUpdateKind> primitive_kinds;
 	vector<idx_t> state_offsets;

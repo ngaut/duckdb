@@ -855,6 +855,106 @@ static bool TryPreaggregateInputVectorFusedAffinePrimitiveGroupsIntoPending(
 	                                                            dispatch);
 }
 
+//! A key tuple preaggregates the runs of each batch: the rows' run ordinals key the generated run update, and each run
+//! reaches the table once, under the tuple of the row it starts at. A false result is an admission miss: no row of the
+//! batch reached the table
+static bool
+TryPreaggregateInputVectorGroupKeyTupleRuns(ExecutionRegionRuntime &runtime, SljitRegionExecutionScratch &scratch,
+                                            idx_t op_idx, SljitExecutableRegionOp &op, DataChunk &input,
+                                            const vector<ExecutionRowPointerGroupKeySource> &group_sources,
+                                            const vector<idx_t> &payload_source_indices,
+                                            const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
+                                            ExecutionGroupedAggregateStateAddressBinding &grouped_state,
+                                            SljitPendingPreaggregatedPrimitiveGroupBatch &pending) {
+	const auto count = input.size();
+	auto reject = [&](const char *blocker) {
+		RecordSljitRegionRuntimePath(runtime, op.Kind(), "group_key_tuple_runs_miss.", blocker, count);
+		return false;
+	};
+	if (!SljitGroupKeyTupleRunsSupported(op, group_sources)) {
+		return reject("shape");
+	}
+	if (pending.run_strategy == SljitPendingRunStrategy::BUFFERED) {
+		return reject("buffered_strategy");
+	}
+	auto &runs = scratch.AggregateGroupKeyRuns(op_idx);
+	if (!SljitComputeGroupKeyRuns(input, group_sources, runs)) {
+		return reject("group_source");
+	}
+	if (pending.run_strategy == SljitPendingRunStrategy::UNDECIDED) {
+		const auto sample_count = MinValue<idx_t>(count, SLJIT_PRIMITIVE_RUN_SAMPLE_SIZE);
+		const auto profitable =
+		    sample_count >= 2 &&
+		    SljitPrimitiveRunsProfitable(
+		        NumericCast<idx_t>(FlatVector::GetData<int64_t>(runs.ordinals)[sample_count - 1]), sample_count);
+		pending.run_strategy = profitable ? SljitPendingRunStrategy::STREAMING : SljitPendingRunStrategy::BUFFERED;
+		if (!profitable) {
+			return reject("economics");
+		}
+	}
+	auto &payload_sources = pending.payload_sources;
+	if (!payload_sources.Prepare(input, payload_source_indices, payload_lanes)) {
+		return reject("payload_prepare");
+	}
+	if (!SljitPrimitiveAggregateLanesReplayable(payload_lanes)) {
+		return reject("payload_replay");
+	}
+	ExecutionRowPointerGroupKeySource ordinal_source;
+	SljitInitializeInputVectorGroupKeySource(0, LogicalType::BIGINT, LogicalType::BIGINT, ordinal_source);
+	ordinal_source.ready = true;
+	SljitPreaggregatedInputVectorGroupKeySource group_source;
+	group_source.source = &ordinal_source;
+	runs.ordinals.ToUnifiedFormat(count, group_source.format);
+	group_source.count = count;
+	group_source.rows_all_valid = true;
+	runs.lane_inputs.resize(payload_lanes.size());
+	SljitNativePrimitiveRunInput native_input;
+	SljitNativePrimitiveRunFunction function = nullptr;
+	bool shared_payload_validity = false;
+	const char *blocker = nullptr;
+	if (!SljitTryBindGeneratedPrimitiveRunSource(runtime, op.AggregateUpdate().primitive_run_update, group_source,
+	                                             payload_sources, payload_lanes, count, runs.lane_inputs, native_input,
+	                                             function, shared_payload_validity, blocker)) {
+		return reject(blocker ? blocker : "binding");
+	}
+	auto &preaggregate_scratch = scratch.AggregatePreaggregateScratch(op_idx);
+	if ((!preaggregate_scratch.HasFixedCapacity(payload_lanes, STANDARD_VECTOR_SIZE) &&
+	     !preaggregate_scratch.PrepareFixed(payload_lanes, STANDARD_VECTOR_SIZE)) ||
+	    !SljitPreaggregatedGroupedPrimitiveUpdateContractApplies(op, group_sources.size(), preaggregate_scratch,
+	                                                             payload_lanes, grouped_state)) {
+		return reject("scratch");
+	}
+	if (runs.run_keys.ColumnCount() == 0) {
+		runs.run_keys.Initialize(runtime.GetAllocator(), vector<LogicalType> {LogicalType::BIGINT});
+	}
+	if (!SljitBindGeneratedPrimitiveRunOutput<int64_t>(runs.run_keys, preaggregate_scratch, payload_lanes,
+	                                                   runs.lane_inputs, 0, STANDARD_VECTOR_SIZE, native_input)) {
+		return reject("output");
+	}
+	runs.start_rows.Destroy();
+	runs.start_rows.InitializeEmpty(input.GetTypes());
+	runs.start_rows.Slice(input, runs.starts, runs.count);
+	DataChunk *groups = nullptr;
+	if (!SljitTryBuildInputVectorGroups(runtime, scratch.AggregatePayloadScratch(op_idx), runs.start_rows,
+	                                    group_sources, groups, false) ||
+	    !groups || groups->size() != runs.count) {
+		return reject("group_build");
+	}
+	auto generated_start = SljitRegionStageStart(runtime);
+	function(&native_input);
+	if (native_input.input_offset != count || native_input.output_count != runs.count) {
+		throw InternalException("SLJIT generated key tuple run update did not preaggregate one group per run");
+	}
+	RecordSljitRegionStageRuntime(runtime, op_idx, op.Kind(), "generated_group_key_tuple_runs", generated_start);
+	if (!TryExecutePreaggregatedGroupedPrimitiveAggregateUpdateBatches(
+	        runtime, scratch, op_idx, op, *groups, preaggregate_scratch, payload_lanes, grouped_state, count, true)) {
+		return reject("publish");
+	}
+	RecordSljitRegionRuntimePath(runtime, op.Kind(), "generated_group_key_tuple_runs", count);
+	RecordSljitRegionGeneratedWork(runtime, op.Kind(), count);
+	return true;
+}
+
 // A false result is an admission miss: no row from this input batch has been
 // published into pending storage. Validated failures after publication throw.
 static bool TryPreaggregateInputVectorPrimitiveGroupsIntoPending(
@@ -865,7 +965,9 @@ static bool TryPreaggregateInputVectorPrimitiveGroupsIntoPending(
     ExecutionGroupedAggregateStateAddressBinding &grouped_state,
     SljitPendingPreaggregatedPrimitiveGroupBatch &pending) {
 	if (group_sources.size() != 1) {
-		return false;
+		return TryPreaggregateInputVectorGroupKeyTupleRuns(runtime, scratch, op_idx, op, input, group_sources,
+		                                                   payload_source_indices, payload_lanes, grouped_state,
+		                                                   pending);
 	}
 	SljitPendingPreaggregationTargetDispatch dispatch {
 	    runtime,       scratch,       op_idx, op, input, group_sources, payload_source_indices,

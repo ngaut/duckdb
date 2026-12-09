@@ -135,6 +135,10 @@ struct SljitRegionExecutionScratch {
 		return aggregate_scratch.PreaggregateScratch(op_idx);
 	}
 
+	SljitGroupKeyRuns &AggregateGroupKeyRuns(idx_t op_idx) {
+		return aggregate_scratch.GroupKeyRuns(op_idx);
+	}
+
 	SljitPreaggregatedPrimitiveAggregateScratch &AggregatePreaggregateScratchSlice(idx_t op_idx) {
 		return aggregate_scratch.PreaggregateScratchSlice(op_idx);
 	}

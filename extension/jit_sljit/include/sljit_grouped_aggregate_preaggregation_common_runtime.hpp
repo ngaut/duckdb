@@ -10,6 +10,7 @@
 
 #include "sljit_aggregate_preaggregation.hpp"
 #include "sljit_executable_aggregate_codegen.hpp"
+#include "sljit_group_key_runs.hpp"
 #include "sljit_grouped_aggregate_group_key_source.hpp"
 
 namespace duckdb {
@@ -404,6 +405,30 @@ static bool SljitPendingPrimitiveRunsSupported(const SljitExecutableRegionOp &op
 	       SljitPreaggregatedInputVectorGroupKeyCastReplayable(group_sources[0]);
 }
 
+//! Whether the generated update preaggregates runs of a key tuple: its runs keyed by their ordinals
+static bool SljitGroupKeyTupleRunsSupported(const SljitExecutableRegionOp &op,
+                                            const vector<ExecutionRowPointerGroupKeySource> &group_sources) {
+	auto &aggregate_update = op.AggregateUpdate();
+	if (group_sources.size() < 2 || group_sources.size() != aggregate_update.plan.sink_info.groups.size() ||
+	    !aggregate_update.primitive_run_update.HasDeferredCodegen() ||
+	    aggregate_update.primitive_run_update.group_type != SLJIT_GROUP_KEY_RUN_ORDINAL_TYPE) {
+		return false;
+	}
+	for (auto &source : group_sources) {
+		if (!source.ready || source.source_kind != ExecutionRowPointerGroupKeySourceKind::INPUT_VECTOR) {
+			return false;
+		}
+	}
+	return true;
+}
+
+//! Whether the generated update preaggregates runs of keys of this shape: a single key, or a key tuple
+static bool SljitPendingRunShapeSupported(const SljitExecutableRegionOp &op,
+                                          const vector<ExecutionRowPointerGroupKeySource> &group_sources) {
+	return SljitPendingPrimitiveRunKeyShapeSupported(op, group_sources) ||
+	       SljitGroupKeyTupleRunsSupported(op, group_sources);
+}
+
 struct SljitInputVectorGroupKeyRunSample {
 	DataChunk &input;
 	const ExecutionRowPointerGroupKeySource &source;
@@ -430,6 +455,21 @@ static bool SljitInputVectorGroupKeyHasProfitableRuns(DataChunk &input,
 	SljitInputVectorGroupKeyRunSample sample {input, source};
 	return SljitDispatchPreaggregatedInputVectorGroupTargetType(SljitGroupKeyEquivalencePhysicalType(source), sample) &&
 	       sample.profitable;
+}
+
+//! Whether the keys the generated update reads from the input repeat in runs it preaggregates: a single key's runs,
+//! or a key tuple's
+static bool SljitInputVectorGroupKeysHaveProfitableRuns(const SljitExecutableRegionOp &op, DataChunk &input,
+                                                        const vector<ExecutionRowPointerGroupKeySource> &sources) {
+	if (sources.size() == 1) {
+		return SljitPendingPrimitiveRunsSupported(op, sources) &&
+		       SljitInputVectorGroupKeyHasProfitableRuns(input, sources[0]);
+	}
+	const auto sample_count = MinValue<idx_t>(input.size(), SLJIT_PRIMITIVE_RUN_SAMPLE_SIZE);
+	idx_t transition_count;
+	return SljitGroupKeyTupleRunsSupported(op, sources) && sample_count >= 2 &&
+	       SljitSampleGroupKeyTupleTransitions(input, sources, sample_count, transition_count) &&
+	       SljitPrimitiveRunsProfitable(transition_count, sample_count);
 }
 
 static bool SljitPrepareReplayablePreaggregatedInputVectorGroupKeySource(
