@@ -34,13 +34,11 @@ struct SljitFullPipelineTerminalRuntimeState {
 class SljitFullPipelineTerminalRuntime {
 public:
 	SljitFullPipelineTerminalRuntime(
-	    const vector<idx_t> &source_distinct_counts_p, const vector<Value> &source_min_values_p,
-	    const vector<Value> &source_max_values_p,
+	    const vector<idx_t> &source_distinct_counts_p,
 	    vector<SljitSharedPerfectHashPredicateClassificationCache> &shared_predicate_classifications_p,
 	    SljitFullPipelineTerminalRuntimeState &state_p)
-	    : source_distinct_counts(source_distinct_counts_p), source_min_values(source_min_values_p),
-	      source_max_values(source_max_values_p), shared_predicate_classifications(shared_predicate_classifications_p),
-	      state(state_p) {
+	    : source_distinct_counts(source_distinct_counts_p),
+	      shared_predicate_classifications(shared_predicate_classifications_p), state(state_p) {
 	}
 
 	bool Prepare(ExecutionRegionRuntime &runtime, vector<SljitExecutableRegionOp> &ops,
@@ -61,8 +59,8 @@ public:
 			prepared = state.grouped_aggregate_update.Prepare(ops, terminal_step.grouped_aggregate_update);
 			break;
 		case SljitFullPipelinePrimitiveKind::POST_JOIN_PROJECTION_AGGREGATE_UPDATE:
-			state.post_join_projection_aggregate.Prepare(ops, terminal_step.post_join_projection_aggregate,
-			                                             source_distinct_counts, source_min_values, source_max_values);
+			state.post_join_projection_aggregate.Prepare(terminal_step.post_join_projection_aggregate,
+			                                             source_distinct_counts);
 			prepared = true;
 			break;
 		case SljitFullPipelinePrimitiveKind::HASH_JOIN_BUILD_SINK:
@@ -304,8 +302,6 @@ private:
 	}
 
 	const vector<idx_t> &source_distinct_counts;
-	const vector<Value> &source_min_values;
-	const vector<Value> &source_max_values;
 	vector<SljitSharedPerfectHashPredicateClassificationCache> &shared_predicate_classifications;
 	SljitFullPipelineTerminalRuntimeState &state;
 	SljitNativeTailDelegationRuntimeState native_tail_delegation;

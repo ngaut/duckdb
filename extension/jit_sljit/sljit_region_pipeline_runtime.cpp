@@ -187,8 +187,8 @@ unique_ptr<ExecutionRegionChunkStep> SljitNativeRegionKernel::CreateChunkStep(Ex
 	auto native_continuation = optional_ptr<SljitExecutableNativeContinuation>(artifact->native_continuation.get());
 	return make_uniq<SljitPrimitiveRecipeChunkStep<SljitNativeRegionKernel>>(
 	    *this, runtime, artifact->ops, recipe_plan.Recipe(), bindings.source_distinct_counts,
-	    bindings.source_min_values, bindings.source_max_values, shared_predicate_classifications, local_state.scratch,
-	    local_state.terminal, native_continuation, native_leg_pools);
+	    shared_predicate_classifications, local_state.scratch, local_state.terminal, native_continuation,
+	    native_leg_pools);
 }
 
 //! A step ending in a generated ungrouped aggregate costs about as much as copying a few hundred rows: the source
@@ -231,9 +231,8 @@ bool SljitNativeRegionKernel::TryExecuteFullPipeline(ExecutionRegionRuntime &run
 	auto &local_state = runtime.LocalState().Cast<SljitNativeRegionLocalState>();
 	SljitCastErrorScope cast_errors(local_state.cast_errors);
 	auto executed = SljitTryExecuteAggregateStateSourceRecipe(
-	    *this, runtime, result, artifact->ops, bindings.source_distinct_counts, bindings.source_min_values,
-	    bindings.source_max_values, artifact->full_pipeline_recipe_plan, shared_predicate_classifications,
-	    local_state.scratch, local_state.terminal);
+	    *this, runtime, result, artifact->ops, bindings.source_distinct_counts, artifact->full_pipeline_recipe_plan,
+	    shared_predicate_classifications, local_state.scratch, local_state.terminal);
 	RecordExecutedFilterRows(runtime);
 	return executed;
 }

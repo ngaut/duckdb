@@ -38,15 +38,14 @@ public:
 	SljitPrimitiveRecipeChunkStep(
 	    KERNEL &kernel_p, ExecutionRegionRuntime &runtime_p, vector<SljitExecutableRegionOp> &ops,
 	    const SljitFullPipelineRecipe &recipe, const vector<idx_t> &source_distinct_counts,
-	    const vector<Value> &source_min_values, const vector<Value> &source_max_values,
 	    vector<SljitSharedPerfectHashPredicateClassificationCache> &shared_predicate_classifications,
 	    SljitRegionExecutionScratch &scratch, SljitFullPipelineTerminalRuntimeState &terminal_state,
 	    optional_ptr<SljitExecutableNativeContinuation> native_continuation_plan,
 	    std::array<SljitNativeLegPool, 2> &native_leg_pools)
 	    : kernel(kernel_p), runtime(runtime_p),
 	      hash_join_probe(SljitMakeRecordedHashJoinProbeCallback(kernel_p, runtime_p, runtime_p.ExecutionOperators())),
-	      executor(runtime_p, result, ops, recipe, hash_join_probe, source_distinct_counts, source_min_values,
-	               source_max_values, shared_predicate_classifications, scratch, terminal_state),
+	      executor(runtime_p, result, ops, recipe, hash_join_probe, source_distinct_counts,
+	               shared_predicate_classifications, scratch, terminal_state),
 	      native_continuation(runtime_p, native_continuation_plan, native_leg_pools) {
 		executor.PrepareChunks();
 	}

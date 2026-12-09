@@ -57,13 +57,12 @@ static void SljitProjectPostJoinProjectionChain(ExecutionRegionRuntime &runtime,
 }
 
 struct SljitPostJoinProjectionAggregateRuntimeState {
-	void Prepare(vector<SljitExecutableRegionOp> &ops, const SljitPostJoinProjectionAggregatePrimitive &primitive,
-	             const vector<idx_t> &source_distinct_counts, const vector<Value> &source_min_values,
-	             const vector<Value> &source_max_values) {
+	void Prepare(const SljitPostJoinProjectionAggregatePrimitive &primitive,
+	             const vector<idx_t> &source_distinct_counts) {
 		post_join_projection = primitive.post_join_projection.MakeStrategy();
 		post_join_projection.aggregate_projection = primitive.projection.get();
-		direct_join_output_aggregate_strategy = make_uniq<SljitDirectJoinOutputAggregateStrategy>(
-		    primitive.aggregate_idx, source_distinct_counts, source_min_values, source_max_values);
+		direct_join_output_aggregate_strategy =
+		    make_uniq<SljitDirectJoinOutputAggregateStrategy>(primitive.aggregate_idx, source_distinct_counts);
 		prepared = true;
 	}
 

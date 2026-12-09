@@ -20,7 +20,6 @@ template <class KERNEL>
 static bool SljitTryExecuteAggregateStateSourceRecipe(
     KERNEL &kernel, ExecutionRegionRuntime &runtime, ExecutionRegionResult &result,
     vector<SljitExecutableRegionOp> &ops, const vector<idx_t> &source_distinct_counts,
-    const vector<Value> &source_min_values, const vector<Value> &source_max_values,
     const SljitFullPipelineRecipePlan &recipe_plan,
     vector<SljitSharedPerfectHashPredicateClassificationCache> &shared_predicate_classifications,
     SljitRegionExecutionScratch &scratch, SljitFullPipelineTerminalRuntimeState &terminal_state) {
@@ -30,8 +29,8 @@ static bool SljitTryExecuteAggregateStateSourceRecipe(
 	auto execute_hash_join_probe =
 	    SljitMakeRecordedHashJoinProbeCallback(kernel, runtime, runtime.ExecutionOperators());
 	SljitFullPipelinePrimitiveSequenceBatchExecutor<decltype(execute_hash_join_probe)> executor(
-	    runtime, result, ops, recipe_plan.Recipe(), execute_hash_join_probe, source_distinct_counts, source_min_values,
-	    source_max_values, shared_predicate_classifications, scratch, terminal_state);
+	    runtime, result, ops, recipe_plan.Recipe(), execute_hash_join_probe, source_distinct_counts,
+	    shared_predicate_classifications, scratch, terminal_state);
 	return executor.ExecuteAggregateStateSource();
 }
 

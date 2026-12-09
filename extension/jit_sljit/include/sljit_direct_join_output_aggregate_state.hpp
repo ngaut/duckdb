@@ -117,18 +117,13 @@ struct SljitPendingRowPointerAggregateBatches {
 };
 
 struct SljitDirectJoinOutputAggregateStrategy {
-	SljitDirectJoinOutputAggregateStrategy(idx_t aggregate_idx_p, const vector<idx_t> &source_distinct_counts_p,
-	                                       const vector<Value> &source_min_values_p,
-	                                       const vector<Value> &source_max_values_p)
-	    : aggregate_idx(aggregate_idx_p), source_distinct_counts(&source_distinct_counts_p),
-	      source_min_values(&source_min_values_p), source_max_values(&source_max_values_p) {
+	SljitDirectJoinOutputAggregateStrategy(idx_t aggregate_idx_p, const vector<idx_t> &source_distinct_counts_p)
+	    : aggregate_idx(aggregate_idx_p), source_distinct_counts(&source_distinct_counts_p) {
 	}
 
 	idx_t aggregate_idx;
 	bool disabled = false;
 	optional_ptr<const vector<idx_t>> source_distinct_counts;
-	optional_ptr<const vector<Value>> source_min_values;
-	optional_ptr<const vector<Value>> source_max_values;
 	string last_failure;
 	SljitJoinProjectionAggregateDescriptor descriptor;
 	//! The descriptor's group sources with the current batch's cast proofs applied, reused across batches
@@ -137,7 +132,6 @@ struct SljitDirectJoinOutputAggregateStrategy {
 	//! descriptor's sources
 	shared_ptr<SljitGroupedUpdate> grouped_update;
 	SljitGroupedUpdateSources grouped_update_sources;
-	ExecutionDenseGroupDomain dense_group_domain;
 	SljitPendingRowPointerAggregateBatches pending_batch;
 	SljitJoinInputRowPointerComplementarySumPlan join_input_complementary_sum_plan;
 	unique_ptr<SljitJoinInputRowPointerComplementarySumAccumulator> join_input_complementary_sum_accumulator;

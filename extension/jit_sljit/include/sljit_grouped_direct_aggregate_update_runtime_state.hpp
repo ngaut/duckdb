@@ -55,8 +55,6 @@ public:
 			grouped_update_sources.payload_source_indices = &projected_direct_update->payload_source_indices;
 			grouped_update_sources.payload_source_layout = projected_direct_update->payload_source_layout;
 			grouped_update_sources.payload_source_not_null = &projected_direct_update->payload_source_not_null;
-			grouped_update_sources.dense_domain =
-			    aggregate_update.dense_group_domain.ready ? &aggregate_update.dense_group_domain : nullptr;
 			grouped_update_sources.elision_path = "projected_source_input_grouped_update";
 			return true;
 		}

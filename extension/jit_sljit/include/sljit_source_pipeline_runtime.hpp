@@ -28,14 +28,12 @@ public:
 	SljitFullPipelinePrimitiveSequenceBatchExecutor(
 	    ExecutionRegionRuntime &runtime_p, ExecutionRegionResult &result_p, vector<SljitExecutableRegionOp> &ops_p,
 	    const SljitFullPipelineRecipe &recipe_p, EXECUTE_HASH_JOIN_PROBE &execute_hash_join_probe_p,
-	    const vector<idx_t> &source_distinct_counts_p, const vector<Value> &source_min_values_p,
-	    const vector<Value> &source_max_values_p,
+	    const vector<idx_t> &source_distinct_counts_p,
 	    vector<SljitSharedPerfectHashPredicateClassificationCache> &shared_predicate_classifications_p,
 	    SljitRegionExecutionScratch &scratch_p, SljitFullPipelineTerminalRuntimeState &terminal_state_p)
 	    : runtime(runtime_p), result(result_p), ops(ops_p), recipe(recipe_p), sequence(&recipe_p.primitive_sequence),
 	      execute_hash_join_probe(execute_hash_join_probe_p),
-	      terminal_runtime(source_distinct_counts_p, source_min_values_p, source_max_values_p,
-	                       shared_predicate_classifications_p, terminal_state_p),
+	      terminal_runtime(source_distinct_counts_p, shared_predicate_classifications_p, terminal_state_p),
 	      scratch(scratch_p), selected_hash_join_inputs(runtime, ops, scratch), generated_filter(runtime, ops, scratch),
 	      hash_join_materialize(runtime, ops, scratch, selected_hash_join_inputs),
 	      hash_join_selection(runtime, ops, scratch, selected_hash_join_inputs),

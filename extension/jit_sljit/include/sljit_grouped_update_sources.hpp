@@ -24,7 +24,6 @@ struct SljitGroupedUpdateSources {
 	optional_ptr<const vector<idx_t>> payload_source_indices;
 	SljitAggregatePayloadSourceLayout payload_source_layout = SljitAggregatePayloadSourceLayout::DIRECT_PER_LANE;
 	optional_ptr<const vector<bool>> payload_source_not_null;
-	optional_ptr<const ExecutionDenseGroupDomain> dense_domain;
 	//! the materialization elision a batch's update records
 	const char *elision_path = "grouped_update";
 };
