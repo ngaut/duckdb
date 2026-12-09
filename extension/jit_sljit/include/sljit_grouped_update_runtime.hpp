@@ -180,9 +180,8 @@ private:
 		SljitApplyInputVectorGroupBatchCastProofs(input, batch_group_sources, input.size());
 		if (!SljitTryExecuteNativeInputVectorGroupedAggregateUpdate(
 		        runtime, runtime.ExecutionOperators(), scratch, op_idx, op, input, batch_group_sources,
-		        *sources.payload_source_indices, sources.payload_source_layout, true,
-		        source_key0_int64_to_int32_unchecked, optional_ptr<string>(&failure),
-		        optional_ptr<SljitPendingPreaggregatedPrimitiveGroupBatch>(&pending),
+		        *sources.payload_source_indices, sources.payload_source_layout, source_key0_int64_to_int32_unchecked,
+		        optional_ptr<string>(&failure), optional_ptr<SljitPendingPreaggregatedPrimitiveGroupBatch>(&pending),
 		        sources.payload_source_not_null)) {
 			if (failure.empty()) {
 				failure = "unknown";

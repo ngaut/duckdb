@@ -144,8 +144,7 @@ static bool SljitTryReserveGroupedAggregateGroups(ExecutionRegionRuntime &runtim
 static bool TryExecuteDirectGroupedStateAddressPayloadUpdate(
     ExecutionRegionRuntime &runtime, SljitRegionExecutionScratch &scratch, idx_t op_idx, SljitExecutableRegionOp &op,
     DataChunk &input, const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
-    ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitAggregatePayloadAdapterScratch &payload_scratch,
-    bool finish = true) {
+    ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitAggregatePayloadAdapterScratch &payload_scratch) {
 	// Pushed sources can lack a cardinality estimate. Direct checked updates need
 	// the same observed-batch reservation as preaggregated updates.
 	SljitTryReserveGroupedAggregateGroups(runtime, scratch, op_idx, op, grouped_state, input.size());
@@ -176,7 +175,7 @@ static bool TryExecuteDirectProjectedGroupedStateAddressPayloadUpdate(
     DataChunk &groups, DataChunk &payload_input, const vector<idx_t> &payload_source_indices,
     const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
     ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitAggregatePayloadAdapterScratch &payload_scratch,
-    bool finish = true, optional_ptr<Vector> precomputed_hashes = nullptr) {
+    optional_ptr<Vector> precomputed_hashes = nullptr) {
 	if (groups.size() != payload_input.size()) {
 		return false;
 	}

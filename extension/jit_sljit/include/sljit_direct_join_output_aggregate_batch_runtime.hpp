@@ -30,7 +30,7 @@ static bool SljitExecutePendingRowPointerBatchUpdate(ExecutionRegionRuntime &run
                                                      const vector<ExecutionRowPointerGroupKeySource> &group_sources) {
 	return SljitTryExecuteNativeRowPointerGroupedAggregateUpdate(
 	    runtime, runtime.ExecutionOperators(), *batch.scratch, aggregate_idx, aggregate_op, batch.columns,
-	    batch.row_pointers, group_sources, descriptor.payload_source_indices, descriptor.payload_source_layout, true,
+	    batch.row_pointers, group_sources, descriptor.payload_source_indices, descriptor.payload_source_layout,
 	    batch.source_key0_int64_to_int32_unchecked);
 }
 
@@ -41,7 +41,7 @@ static bool SljitExecutePendingRowPointerBatchUpdate(ExecutionRegionRuntime &run
                                                      const vector<ExecutionRowPointerGroupKeySource> &group_sources) {
 	return SljitTryExecuteNativeRowPointerStringSetClassUpdate(
 	    runtime, runtime.ExecutionOperators(), *batch.scratch, aggregate_idx, aggregate_op, batch.columns,
-	    batch.row_pointers, group_sources, descriptor.payload_source_indices, true);
+	    batch.row_pointers, group_sources, descriptor.payload_source_indices);
 }
 
 template <class LAYOUT>

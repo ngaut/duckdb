@@ -104,12 +104,10 @@ static void SljitBindRecordedGroupedPrimitiveAggregateUpdate(ExecutionRegionRunt
 	}
 }
 
-static SinkResultType SljitExecuteBoundGroupedPrimitiveAggregateUpdate(ExecutionRegionRuntime &runtime,
-                                                                       SljitRegionExecutionScratch &scratch,
-                                                                       SljitBoundGroupedPrimitiveAggregateUpdate &bound,
-                                                                       DataChunk &input,
-                                                                       const SelectionVector *execute_sel, idx_t count,
-                                                                       bool defer_grouped_finish = false) {
+static SinkResultType
+SljitExecuteBoundGroupedPrimitiveAggregateUpdate(ExecutionRegionRuntime &runtime, SljitRegionExecutionScratch &scratch,
+                                                 SljitBoundGroupedPrimitiveAggregateUpdate &bound, DataChunk &input,
+                                                 const SelectionVector *execute_sel, idx_t count) {
 	if (!bound.IsBound()) {
 		throw InternalException("SLJIT grouped primitive aggregate update executed before binding");
 	}
@@ -123,8 +121,8 @@ static SinkResultType SljitExecuteBoundGroupedPrimitiveAggregateUpdate(Execution
 	if (owns_grouped_state_addresses) {
 		auto &grouped_state = *bound.grouped_state;
 		if (TryExecuteDirectGroupedAggregateUpdate(runtime, scratch, bound.op_idx, op, input, payload_lanes,
-		                                           reduction_lanes, execute_sel, count, grouped_state, payload_scratch,
-		                                           defer_grouped_finish)) {
+		                                           reduction_lanes, execute_sel, count, grouped_state,
+		                                           payload_scratch)) {
 			return SinkResultType::NEED_MORE_INPUT;
 		}
 		if (execute_sel) {
@@ -134,7 +132,7 @@ static SinkResultType SljitExecuteBoundGroupedPrimitiveAggregateUpdate(Execution
 			selected_input.Initialize(runtime.GetAllocator(), input.GetTypes(), count);
 			input.Copy(selected_input, *execute_sel, count);
 			return SljitExecuteBoundGroupedPrimitiveAggregateUpdate(runtime, scratch, bound, selected_input, nullptr,
-			                                                        count, defer_grouped_finish);
+			                                                        count);
 		}
 		grouped_state_addresses = &scratch.AggregateStateAddresses(bound.op_idx);
 		auto resolve_stage_start = SljitRegionStageStart(runtime);

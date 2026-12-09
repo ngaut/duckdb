@@ -108,7 +108,7 @@ static bool SljitExecuteBoundGeneratedPrimitiveRunsIntoPending(
     SljitPreaggregatedInputVectorGroupKeySource &group_source,
     const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
     ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitPendingPreaggregatedPrimitiveGroupBatch &pending,
-    idx_t count, bool finish, SljitNativePrimitiveRunInput &native_input, SljitNativePrimitiveRunFunction function,
+    idx_t count, SljitNativePrimitiveRunInput &native_input, SljitNativePrimitiveRunFunction function,
     const char *path_name, bool shared_affine_output, bool shared_payload_validity) {
 	TARGET_TYPE first_key {};
 	if (!pending.Empty()) {
@@ -217,21 +217,18 @@ static bool SljitExecuteBoundGeneratedPrimitiveRunsIntoPending(
 		RecordSljitRegionRuntimePath(runtime, op.Kind(), "generated_primitive_group_cast.integral_compress", count);
 	}
 	RecordSljitRegionGeneratedWork(runtime, op.Kind(), count);
-	if (finish &&
-	    !SljitFlushPendingPreaggregatedPrimitiveGroups(runtime, scratch, op_idx, op, pending, grouped_state)) {
-		throw InternalException("SLJIT generated primitive run update final flush failed");
-	}
 	return true;
 }
 
 template <class TARGET_TYPE>
-static bool TryExecuteGeneratedPrimitiveRunsIntoPending(
-    ExecutionRegionRuntime &runtime, SljitRegionExecutionScratch &scratch, idx_t op_idx, SljitExecutableRegionOp &op,
-    SljitPreaggregatedInputVectorGroupKeySource &group_source,
-    SljitPreaggregatedPrimitivePayloadSources &payload_sources,
-    const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
-    ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitPendingPreaggregatedPrimitiveGroupBatch &pending,
-    idx_t count, bool finish) {
+static bool
+TryExecuteGeneratedPrimitiveRunsIntoPending(ExecutionRegionRuntime &runtime, SljitRegionExecutionScratch &scratch,
+                                            idx_t op_idx, SljitExecutableRegionOp &op,
+                                            SljitPreaggregatedInputVectorGroupKeySource &group_source,
+                                            SljitPreaggregatedPrimitivePayloadSources &payload_sources,
+                                            const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
+                                            ExecutionGroupedAggregateStateAddressBinding &grouped_state,
+                                            SljitPendingPreaggregatedPrimitiveGroupBatch &pending, idx_t count) {
 	auto reject = [&](const char *blocker) {
 		RecordSljitRegionRuntimePath(runtime, op.Kind(), "generated_pending_primitive_group_runs_miss.", blocker,
 		                             count);
@@ -247,8 +244,8 @@ static bool TryExecuteGeneratedPrimitiveRunsIntoPending(
 		return reject(blocker ? blocker : "binding");
 	}
 	if (!SljitExecuteBoundGeneratedPrimitiveRunsIntoPending<TARGET_TYPE>(
-	        runtime, scratch, op_idx, op, group_source, payload_lanes, grouped_state, pending, count, finish,
-	        native_input, function, "generated_pending_primitive_group_runs", false, shared_payload_validity)) {
+	        runtime, scratch, op_idx, op, group_source, payload_lanes, grouped_state, pending, count, native_input,
+	        function, "generated_pending_primitive_group_runs", false, shared_payload_validity)) {
 		return reject("output");
 	}
 	return true;
@@ -261,7 +258,7 @@ static bool TryExecuteGeneratedFusedAffinePrimitiveRunsIntoPending(
     const vector<idx_t> &payload_source_indices,
     const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
     ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitPendingPreaggregatedPrimitiveGroupBatch &pending,
-    idx_t count, bool finish) {
+    idx_t count) {
 	auto reject = [&](const char *blocker) {
 		RecordSljitRegionRuntimePath(runtime, op.Kind(), "generated_pending_fused_affine_primitive_group_runs_miss.",
 		                             blocker, count);
@@ -292,8 +289,8 @@ static bool TryExecuteGeneratedFusedAffinePrimitiveRunsIntoPending(
 		}
 	}
 	if (!SljitExecuteBoundGeneratedPrimitiveRunsIntoPending<TARGET_TYPE>(
-	        runtime, scratch, op_idx, op, group_source, payload_lanes, grouped_state, pending, count, finish,
-	        native_input, function, "generated_pending_fused_affine_primitive_group_runs", true, false)) {
+	        runtime, scratch, op_idx, op, group_source, payload_lanes, grouped_state, pending, count, native_input,
+	        function, "generated_pending_fused_affine_primitive_group_runs", true, false)) {
 		return reject("output");
 	}
 	return true;
@@ -463,7 +460,7 @@ static bool TryPreaggregateInputVectorPrimitiveGroupsIntoPendingWithAccumulator(
     DataChunk &input, UnifiedVectorFormat &group_format,
     const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
     ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitPendingPreaggregatedPrimitiveGroupBatch &pending,
-    bool finish, ACCUMULATOR accumulator) {
+    ACCUMULATOR accumulator) {
 	const auto count = input.size();
 	if (payload_lanes.size() != 1 || !payload_lanes[0] || !accumulator.BindOutput(pending, *payload_lanes[0])) {
 		return false;
@@ -522,11 +519,6 @@ static bool TryPreaggregateInputVectorPrimitiveGroupsIntoPendingWithAccumulator(
 	}
 	flush_active_group();
 	pending.represented_row_count += count;
-	if (finish) {
-		if (!SljitFlushPendingPreaggregatedPrimitiveGroups(runtime, scratch, op_idx, op, pending, grouped_state)) {
-			throw InternalException("SLJIT proven pending preaggregated group flush failed");
-		}
-	}
 	return true;
 }
 
@@ -535,16 +527,15 @@ static bool TryPreaggregateInputVectorPrimitiveGroupsIntoPendingWithTypedSingleL
     ExecutionRegionRuntime &runtime, SljitRegionExecutionScratch &scratch, idx_t op_idx, SljitExecutableRegionOp &op,
     DataChunk &input, UnifiedVectorFormat &group_format, SljitPreaggregatedPrimitivePayloadSources &payload_sources,
     const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
-    ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitPendingPreaggregatedPrimitiveGroupBatch &pending,
-    bool finish) {
+    ExecutionGroupedAggregateStateAddressBinding &grouped_state,
+    SljitPendingPreaggregatedPrimitiveGroupBatch &pending) {
 	return SljitSelectPreaggregatedSingleLaneAccumulator<SljitPendingSingleLaneInt64SumAccumulator,
 	                                                     SljitPendingSingleLaneHugeintSumAccumulator,
 	                                                     SljitPendingSingleLaneCountAccumulator>(
 	    payload_sources, payload_lanes, [&](auto &accumulator) {
 		    return TryPreaggregateInputVectorPrimitiveGroupsIntoPendingWithAccumulator<TARGET_TYPE, SOURCE_TYPE,
 		                                                                               CAST_KEY, GROUP_HAS_SELECTION>(
-		        runtime, scratch, op_idx, op, input, group_format, payload_lanes, grouped_state, pending, finish,
-		        accumulator);
+		        runtime, scratch, op_idx, op, input, group_format, payload_lanes, grouped_state, pending, accumulator);
 	    });
 }
 
@@ -553,16 +544,16 @@ static bool TryPreaggregateInputVectorPrimitiveGroupsIntoPendingWithTypedSingleL
     ExecutionRegionRuntime &runtime, SljitRegionExecutionScratch &scratch, idx_t op_idx, SljitExecutableRegionOp &op,
     DataChunk &input, UnifiedVectorFormat &group_format, SljitPreaggregatedPrimitivePayloadSources &payload_sources,
     const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
-    ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitPendingPreaggregatedPrimitiveGroupBatch &pending,
-    bool finish) {
+    ExecutionGroupedAggregateStateAddressBinding &grouped_state,
+    SljitPendingPreaggregatedPrimitiveGroupBatch &pending) {
 	if (group_format.sel->IsSet()) {
 		return TryPreaggregateInputVectorPrimitiveGroupsIntoPendingWithTypedSingleLanePayloadSelection<
 		    TARGET_TYPE, SOURCE_TYPE, CAST_KEY, true>(runtime, scratch, op_idx, op, input, group_format,
-		                                              payload_sources, payload_lanes, grouped_state, pending, finish);
+		                                              payload_sources, payload_lanes, grouped_state, pending);
 	}
 	return TryPreaggregateInputVectorPrimitiveGroupsIntoPendingWithTypedSingleLanePayloadSelection<
 	    TARGET_TYPE, SOURCE_TYPE, CAST_KEY, false>(runtime, scratch, op_idx, op, input, group_format, payload_sources,
-	                                               payload_lanes, grouped_state, pending, finish);
+	                                               payload_lanes, grouped_state, pending);
 }
 
 template <class TARGET_TYPE, class LOAD_KEY>
@@ -571,7 +562,7 @@ static bool SljitReplayInputVectorPrimitiveGroupsIntoPending(
     idx_t count, SljitPreaggregatedPrimitivePayloadSources &payload_sources,
     const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
     ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitPendingPreaggregatedPrimitiveGroupBatch &pending,
-    bool finish, LOAD_KEY &&load_key) {
+    LOAD_KEY &&load_key) {
 	const bool use_single_lane = payload_lanes.size() == 1 && payload_lanes[0];
 	TARGET_TYPE active_key {};
 	bool has_active_key = false;
@@ -616,11 +607,6 @@ static bool SljitReplayInputVectorPrimitiveGroupsIntoPending(
 		}
 		pending.represented_row_count++;
 	}
-	if (finish) {
-		if (!SljitFlushPendingPreaggregatedPrimitiveGroups(runtime, scratch, op_idx, op, pending, grouped_state)) {
-			throw InternalException("SLJIT proven pending preaggregated group flush failed");
-		}
-	}
 	return true;
 }
 
@@ -629,8 +615,8 @@ static bool TryPreaggregateInputVectorPrimitiveGroupsIntoPendingWithKeyData(
     ExecutionRegionRuntime &runtime, SljitRegionExecutionScratch &scratch, idx_t op_idx, SljitExecutableRegionOp &op,
     DataChunk &input, UnifiedVectorFormat &group_format, SljitPreaggregatedPrimitivePayloadSources &payload_sources,
     const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
-    ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitPendingPreaggregatedPrimitiveGroupBatch &pending,
-    bool finish) {
+    ExecutionGroupedAggregateStateAddressBinding &grouped_state,
+    SljitPendingPreaggregatedPrimitiveGroupBatch &pending) {
 	const auto count = input.size();
 	auto group_data = UnifiedVectorFormat::GetData<SOURCE_TYPE>(group_format);
 	auto group_sel = group_format.sel;
@@ -646,17 +632,16 @@ static bool TryPreaggregateInputVectorPrimitiveGroupsIntoPendingWithKeyData(
 	if (use_single_lane &&
 	    TryPreaggregateInputVectorPrimitiveGroupsIntoPendingWithTypedSingleLanePayload<TARGET_TYPE, SOURCE_TYPE,
 	                                                                                   CAST_KEY>(
-	        runtime, scratch, op_idx, op, input, group_format, payload_sources, payload_lanes, grouped_state, pending,
-	        finish)) {
+	        runtime, scratch, op_idx, op, input, group_format, payload_sources, payload_lanes, grouped_state,
+	        pending)) {
 		return true;
 	}
 	auto replay_key = [&](idx_t row_idx, TARGET_TYPE &key) {
 		key = load_key(row_idx);
 		return true;
 	};
-	return SljitReplayInputVectorPrimitiveGroupsIntoPending<TARGET_TYPE>(runtime, scratch, op_idx, op, count,
-	                                                                     payload_sources, payload_lanes, grouped_state,
-	                                                                     pending, finish, replay_key);
+	return SljitReplayInputVectorPrimitiveGroupsIntoPending<TARGET_TYPE>(
+	    runtime, scratch, op_idx, op, count, payload_sources, payload_lanes, grouped_state, pending, replay_key);
 }
 
 struct SljitPendingPreaggregationKeyDispatch {
@@ -669,13 +654,11 @@ struct SljitPendingPreaggregationKeyDispatch {
 	const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes;
 	ExecutionGroupedAggregateStateAddressBinding &grouped_state;
 	SljitPendingPreaggregatedPrimitiveGroupBatch &pending;
-	bool finish;
 
 	template <class TARGET_TYPE, class SOURCE_TYPE, bool CAST_KEY>
 	bool Execute(UnifiedVectorFormat &group_format) {
 		return TryPreaggregateInputVectorPrimitiveGroupsIntoPendingWithKeyData<TARGET_TYPE, SOURCE_TYPE, CAST_KEY>(
-		    runtime, scratch, op_idx, op, input, group_format, payload_sources, payload_lanes, grouped_state, pending,
-		    finish);
+		    runtime, scratch, op_idx, op, input, group_format, payload_sources, payload_lanes, grouped_state, pending);
 	}
 };
 
@@ -748,8 +731,8 @@ static bool TryPreaggregateInputVectorFusedAffinePrimitiveGroupsIntoPendingTempl
     DataChunk &input, const vector<ExecutionRowPointerGroupKeySource> &group_sources,
     const vector<idx_t> &payload_source_indices,
     const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
-    ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitPendingPreaggregatedPrimitiveGroupBatch &pending,
-    bool finish) {
+    ExecutionGroupedAggregateStateAddressBinding &grouped_state,
+    SljitPendingPreaggregatedPrimitiveGroupBatch &pending) {
 	auto reject = [&](const char *blocker) {
 		RecordSljitRegionRuntimePath(runtime, op.Kind(), "pending_fused_affine_primitive_group_runs_miss.", blocker,
 		                             input.size());
@@ -764,7 +747,7 @@ static bool TryPreaggregateInputVectorFusedAffinePrimitiveGroupsIntoPendingTempl
 	}
 	if (!TryExecuteGeneratedFusedAffinePrimitiveRunsIntoPending<TARGET_TYPE>(
 	        runtime, scratch, op_idx, op, input, group_source, payload_source_indices, payload_lanes, grouped_state,
-	        pending, input.size(), finish)) {
+	        pending, input.size())) {
 		pending.InvalidateGeneratedAppendProof();
 		return reject("generated");
 	}
@@ -777,8 +760,8 @@ static bool TryPreaggregateInputVectorPrimitiveGroupsIntoPendingTemplated(
     DataChunk &input, const vector<ExecutionRowPointerGroupKeySource> &group_sources,
     const vector<idx_t> &payload_source_indices,
     const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
-    ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitPendingPreaggregatedPrimitiveGroupBatch &pending,
-    bool finish) {
+    ExecutionGroupedAggregateStateAddressBinding &grouped_state,
+    SljitPendingPreaggregatedPrimitiveGroupBatch &pending) {
 	const auto count = input.size();
 	auto reject = [&](const char *blocker) {
 		RecordSljitRegionRuntimePath(runtime, op.Kind(), "pending_primitive_group_runs_miss.", blocker, count);
@@ -800,21 +783,20 @@ static bool TryPreaggregateInputVectorPrimitiveGroupsIntoPendingTemplated(
 	}
 	if (TryExecuteGeneratedPrimitiveRunsIntoPending<TARGET_TYPE>(runtime, scratch, op_idx, op, group_source,
 	                                                             payload_sources, payload_lanes, grouped_state, pending,
-	                                                             count, finish)) {
+	                                                             count)) {
 		return true;
 	}
 	pending.InvalidateGeneratedAppendProof();
-	SljitPendingPreaggregationKeyDispatch dispatch {runtime,         scratch,       op_idx,        op,      input,
-	                                                payload_sources, payload_lanes, grouped_state, pending, finish};
+	SljitPendingPreaggregationKeyDispatch dispatch {runtime,         scratch,       op_idx,        op,     input,
+	                                                payload_sources, payload_lanes, grouped_state, pending};
 	if (SljitDispatchPreaggregatedInputVectorGroupKeyCast<TARGET_TYPE>(group_source, dispatch)) {
 		return true;
 	}
 	auto load_replay_key = [&](idx_t row_idx, TARGET_TYPE &key) {
 		return SljitLoadPreaggregatedInputVectorGroupKey(group_source, row_idx, key);
 	};
-	return SljitReplayInputVectorPrimitiveGroupsIntoPending<TARGET_TYPE>(runtime, scratch, op_idx, op, count,
-	                                                                     payload_sources, payload_lanes, grouped_state,
-	                                                                     pending, finish, load_replay_key);
+	return SljitReplayInputVectorPrimitiveGroupsIntoPending<TARGET_TYPE>(
+	    runtime, scratch, op_idx, op, count, payload_sources, payload_lanes, grouped_state, pending, load_replay_key);
 }
 
 struct SljitPendingPreaggregationTargetDispatch {
@@ -828,13 +810,12 @@ struct SljitPendingPreaggregationTargetDispatch {
 	const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes;
 	ExecutionGroupedAggregateStateAddressBinding &grouped_state;
 	SljitPendingPreaggregatedPrimitiveGroupBatch &pending;
-	bool finish;
 
 	template <class TARGET_TYPE>
 	bool Execute() {
 		return TryPreaggregateInputVectorPrimitiveGroupsIntoPendingTemplated<TARGET_TYPE>(
 		    runtime, scratch, op_idx, op, input, group_sources, payload_source_indices, payload_lanes, grouped_state,
-		    pending, finish);
+		    pending);
 	}
 };
 
@@ -849,13 +830,12 @@ struct SljitPendingFusedAffinePreaggregationTargetDispatch {
 	const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes;
 	ExecutionGroupedAggregateStateAddressBinding &grouped_state;
 	SljitPendingPreaggregatedPrimitiveGroupBatch &pending;
-	bool finish;
 
 	template <class TARGET_TYPE>
 	bool Execute() {
 		return TryPreaggregateInputVectorFusedAffinePrimitiveGroupsIntoPendingTemplated<TARGET_TYPE>(
 		    runtime, scratch, op_idx, op, input, group_sources, payload_source_indices, payload_lanes, grouped_state,
-		    pending, finish);
+		    pending);
 	}
 };
 
@@ -864,14 +844,14 @@ static bool TryPreaggregateInputVectorFusedAffinePrimitiveGroupsIntoPending(
     DataChunk &input, const vector<ExecutionRowPointerGroupKeySource> &group_sources,
     const vector<idx_t> &payload_source_indices,
     const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
-    ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitPendingPreaggregatedPrimitiveGroupBatch &pending,
-    bool finish) {
+    ExecutionGroupedAggregateStateAddressBinding &grouped_state,
+    SljitPendingPreaggregatedPrimitiveGroupBatch &pending) {
 	if (group_sources.size() != 1 || !op.AggregateUpdate().fused_affine_run_update.Ready()) {
 		return false;
 	}
 	SljitPendingFusedAffinePreaggregationTargetDispatch dispatch {
-	    runtime,       scratch,       op_idx,  op,    input, group_sources, payload_source_indices,
-	    payload_lanes, grouped_state, pending, finish};
+	    runtime,       scratch,       op_idx, op, input, group_sources, payload_source_indices,
+	    payload_lanes, grouped_state, pending};
 	return SljitDispatchPreaggregatedInputVectorGroupTargetType(SljitGroupKeyEquivalencePhysicalType(group_sources[0]),
 	                                                            dispatch);
 }
@@ -883,14 +863,14 @@ static bool TryPreaggregateInputVectorPrimitiveGroupsIntoPending(
     DataChunk &input, const vector<ExecutionRowPointerGroupKeySource> &group_sources,
     const vector<idx_t> &payload_source_indices,
     const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
-    ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitPendingPreaggregatedPrimitiveGroupBatch &pending,
-    bool finish) {
+    ExecutionGroupedAggregateStateAddressBinding &grouped_state,
+    SljitPendingPreaggregatedPrimitiveGroupBatch &pending) {
 	if (group_sources.size() != 1) {
 		return false;
 	}
 	SljitPendingPreaggregationTargetDispatch dispatch {
-	    runtime,       scratch,       op_idx,  op,    input, group_sources, payload_source_indices,
-	    payload_lanes, grouped_state, pending, finish};
+	    runtime,       scratch,       op_idx, op, input, group_sources, payload_source_indices,
+	    payload_lanes, grouped_state, pending};
 	return SljitDispatchPreaggregatedInputVectorGroupTargetType(SljitGroupKeyEquivalencePhysicalType(group_sources[0]),
 	                                                            dispatch);
 }

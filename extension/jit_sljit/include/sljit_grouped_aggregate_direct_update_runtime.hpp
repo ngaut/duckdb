@@ -19,7 +19,7 @@ namespace duckdb {
 static bool TryExecuteDirectAppendNewGroupedPrimitiveAggregateUpdate(
     ExecutionRegionRuntime &runtime, SljitRegionExecutionScratch &scratch, idx_t op_idx, SljitExecutableRegionOp &op,
     DataChunk &input, const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
-    ExecutionGroupedAggregateStateAddressBinding &grouped_state, bool finish = true,
+    ExecutionGroupedAggregateStateAddressBinding &grouped_state,
     optional_ptr<const ExecutionDenseGroupDomain> dense_domain = nullptr) {
 	auto stage_start = SljitRegionStageStart(runtime);
 	auto updated = ExecuteSljitRegionRecordedOperation(
@@ -43,7 +43,7 @@ static bool TryExecuteDirectAppendNewGroupedPrimitiveAggregateUpdate(
 static bool TryExecuteDirectNewGroupedPrimitiveAggregateUpdate(
     ExecutionRegionRuntime &runtime, SljitRegionExecutionScratch &scratch, idx_t op_idx, SljitExecutableRegionOp &op,
     DataChunk &input, const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
-    ExecutionGroupedAggregateStateAddressBinding &grouped_state, bool finish = true) {
+    ExecutionGroupedAggregateStateAddressBinding &grouped_state) {
 	auto stage_start = SljitRegionStageStart(runtime);
 	auto updated = ExecuteSljitRegionRecordedOperation(
 	    runtime, op_idx, op.Kind(), "direct_new_grouped_primitive_update", stage_start,
@@ -66,11 +66,11 @@ static bool TryExecuteDirectNewGroupedAggregateUpdate(
     ExecutionRegionRuntime &runtime, SljitRegionExecutionScratch &scratch, idx_t op_idx, SljitExecutableRegionOp &op,
     DataChunk &input, const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
     const vector<SljitGroupedReductionLaneBinding> &reduction_lanes, const SelectionVector *execute_sel, idx_t count,
-    ExecutionGroupedAggregateStateAddressBinding &grouped_state, bool defer_grouped_finish) {
+    ExecutionGroupedAggregateStateAddressBinding &grouped_state) {
 	if (SljitCanExecuteDirectNewGroupedPrimitiveAggregateUpdate(scratch, op_idx, op, input, reduction_lanes,
 	                                                            execute_sel, count) &&
 	    TryExecuteDirectNewGroupedPrimitiveAggregateUpdate(runtime, scratch, op_idx, op, input, payload_lanes,
-	                                                       grouped_state, !defer_grouped_finish)) {
+	                                                       grouped_state)) {
 		return true;
 	}
 	return false;
@@ -80,12 +80,11 @@ static bool TryExecuteDirectGroupedStateAddressPayloadUpdatePath(
     ExecutionRegionRuntime &runtime, SljitRegionExecutionScratch &scratch, idx_t op_idx, SljitExecutableRegionOp &op,
     DataChunk &input, const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
     const vector<SljitGroupedReductionLaneBinding> &reduction_lanes, const SelectionVector *execute_sel, idx_t count,
-    ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitAggregatePayloadAdapterScratch &payload_scratch,
-    bool defer_grouped_finish) {
+    ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitAggregatePayloadAdapterScratch &payload_scratch) {
 	if (SljitCanExecuteDirectGroupedStateAddressPayloadUpdate(scratch, op_idx, op, input, reduction_lanes, execute_sel,
 	                                                          count) &&
 	    TryExecuteDirectGroupedStateAddressPayloadUpdate(runtime, scratch, op_idx, op, input, payload_lanes,
-	                                                     grouped_state, payload_scratch, !defer_grouped_finish)) {
+	                                                     grouped_state, payload_scratch)) {
 		return true;
 	}
 	return false;
@@ -95,8 +94,7 @@ static bool TryExecuteAdaptiveDirectGroupedAggregateUpdate(
     ExecutionRegionRuntime &runtime, SljitRegionExecutionScratch &scratch, idx_t op_idx, SljitExecutableRegionOp &op,
     DataChunk &input, const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
     const vector<SljitGroupedReductionLaneBinding> &reduction_lanes, const SelectionVector *execute_sel, idx_t count,
-    ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitAggregatePayloadAdapterScratch &payload_scratch,
-    bool defer_grouped_finish) {
+    ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitAggregatePayloadAdapterScratch &payload_scratch) {
 	if (SljitCanExecuteDirectAppendNewGroupedPrimitiveAggregateUpdate(scratch, op_idx, op, input, reduction_lanes,
 	                                                                  execute_sel, count)) {
 		optional_ptr<const ExecutionDenseGroupDomain> dense_domain;
@@ -104,19 +102,18 @@ static bool TryExecuteAdaptiveDirectGroupedAggregateUpdate(
 			dense_domain = &op.AggregateUpdate().dense_group_domain;
 		}
 		if (TryExecuteDirectAppendNewGroupedPrimitiveAggregateUpdate(runtime, scratch, op_idx, op, input, payload_lanes,
-		                                                             grouped_state, !defer_grouped_finish,
-		                                                             dense_domain)) {
+		                                                             grouped_state, dense_domain)) {
 			return true;
 		}
 	}
 	if (TryExecuteDirectNewGroupedAggregateUpdate(runtime, scratch, op_idx, op, input, payload_lanes, reduction_lanes,
-	                                              execute_sel, count, grouped_state, defer_grouped_finish)) {
+	                                              execute_sel, count, grouped_state)) {
 		return true;
 	}
 	if (op.AggregateUpdate().fused_payload_update.Function() &&
 	    TryExecuteDirectGroupedStateAddressPayloadUpdatePath(runtime, scratch, op_idx, op, input, payload_lanes,
 	                                                         reduction_lanes, execute_sel, count, grouped_state,
-	                                                         payload_scratch, defer_grouped_finish)) {
+	                                                         payload_scratch)) {
 		return true;
 	}
 	return false;
@@ -126,8 +123,7 @@ static bool TryExecuteDirectGroupedAggregateUpdate(
     ExecutionRegionRuntime &runtime, SljitRegionExecutionScratch &scratch, idx_t op_idx, SljitExecutableRegionOp &op,
     DataChunk &input, const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
     const vector<SljitGroupedReductionLaneBinding> &reduction_lanes, const SelectionVector *execute_sel, idx_t count,
-    ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitAggregatePayloadAdapterScratch &payload_scratch,
-    bool defer_grouped_finish) {
+    ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitAggregatePayloadAdapterScratch &payload_scratch) {
 	const auto direct_update_kind = op.AggregateUpdate().grouped_direct_update.kind;
 	if (direct_update_kind != SljitGroupedAggregateDirectUpdatePlanKind::NONE &&
 	    TryExecutePreaggregatedDirectGroupedAggregateUpdate(runtime, scratch, op_idx, op, input, payload_lanes,
@@ -141,11 +137,11 @@ static bool TryExecuteDirectGroupedAggregateUpdate(
 	case SljitGroupedAggregateDirectUpdatePlanKind::ADAPTIVE_GROUPED_STATE_ADDRESS:
 		return TryExecuteAdaptiveDirectGroupedAggregateUpdate(runtime, scratch, op_idx, op, input, payload_lanes,
 		                                                      reduction_lanes, execute_sel, count, grouped_state,
-		                                                      payload_scratch, defer_grouped_finish);
+		                                                      payload_scratch);
 	case SljitGroupedAggregateDirectUpdatePlanKind::DIRECT_STATE_ADDRESS_PAYLOAD_ONLY:
 		return TryExecuteDirectGroupedStateAddressPayloadUpdatePath(runtime, scratch, op_idx, op, input, payload_lanes,
 		                                                            reduction_lanes, execute_sel, count, grouped_state,
-		                                                            payload_scratch, defer_grouped_finish);
+		                                                            payload_scratch);
 	default:
 		throw InternalException("Unknown SLJIT direct grouped aggregate update plan");
 	}

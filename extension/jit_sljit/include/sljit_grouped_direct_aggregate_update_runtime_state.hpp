@@ -202,8 +202,8 @@ private:
 			sink_result = SinkResultType::NEED_MORE_INPUT;
 		} else {
 			HandOverHeldRows(runtime, ops, primitive);
-			sink_result = SljitExecuteBoundGroupedPrimitiveAggregateUpdate(
-			    runtime, scratch, bound_direct_update, input_chunk, input.selection, input.count, true);
+			sink_result = SljitExecuteBoundGroupedPrimitiveAggregateUpdate(runtime, scratch, bound_direct_update,
+			                                                               input_chunk, input.selection, input.count);
 		}
 		sink_result = native_runtime.RecordSinkResult(input.count, sink_result);
 		if (SljitNativeSinkResultStopsExecution(runtime, sink_result, result)) {
@@ -270,7 +270,7 @@ private:
 		if (SljitTryPreaggregateInputVectorPrimitiveGroupsIntoPending(
 		        runtime, scratch, op_idx, op, input, materialized_direct_group_sources,
 		        materialized_direct_payload_source_indices, *bound.payload_lanes, *bound.grouped_state,
-		        grouped_update.Pending(scratch), false)) {
+		        grouped_update.Pending(scratch))) {
 			RecordSljitRegionMaterializationElision(runtime, op.Kind(),
 			                                        "direct_materialized_pending_preaggregated_grouped_update", count);
 			return true;
@@ -332,7 +332,7 @@ private:
 		SljitBindGroupedPrimitiveAggregateUpdate(native_runtime, scratch, primitive.aggregate_idx, aggregate_op,
 		                                         input_chunk, bound_direct_update);
 		auto sink_result = SljitExecuteBoundGroupedPrimitiveAggregateUpdate(
-		    runtime, scratch, bound_direct_update, input_chunk, &filter_selection, selected_count, true);
+		    runtime, scratch, bound_direct_update, input_chunk, &filter_selection, selected_count);
 		sink_result = native_runtime.RecordSinkResult(input_chunk.size(), sink_result);
 		if (SljitNativeSinkResultStopsExecution(runtime, sink_result, result)) {
 			return true;

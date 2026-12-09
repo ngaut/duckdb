@@ -29,11 +29,11 @@ bool SljitTryPreaggregateInputVectorFusedAffinePrimitiveGroupsIntoPending(
     DataChunk &input, const vector<ExecutionRowPointerGroupKeySource> &group_sources,
     const vector<idx_t> &payload_source_indices,
     const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
-    ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitPendingPreaggregatedPrimitiveGroupBatch &pending,
-    bool finish) {
-	return TryPreaggregateInputVectorFusedAffinePrimitiveGroupsIntoPending(
-	    runtime, scratch, op_idx, op, input, group_sources, payload_source_indices, payload_lanes, grouped_state,
-	    pending, finish);
+    ExecutionGroupedAggregateStateAddressBinding &grouped_state,
+    SljitPendingPreaggregatedPrimitiveGroupBatch &pending) {
+	return TryPreaggregateInputVectorFusedAffinePrimitiveGroupsIntoPending(runtime, scratch, op_idx, op, input,
+	                                                                       group_sources, payload_source_indices,
+	                                                                       payload_lanes, grouped_state, pending);
 }
 
 bool SljitTryPreaggregateInputVectorPrimitiveGroupsIntoPending(
@@ -41,11 +41,11 @@ bool SljitTryPreaggregateInputVectorPrimitiveGroupsIntoPending(
     DataChunk &input, const vector<ExecutionRowPointerGroupKeySource> &group_sources,
     const vector<idx_t> &payload_source_indices,
     const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
-    ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitPendingPreaggregatedPrimitiveGroupBatch &pending,
-    bool finish) {
+    ExecutionGroupedAggregateStateAddressBinding &grouped_state,
+    SljitPendingPreaggregatedPrimitiveGroupBatch &pending) {
 	return TryPreaggregateInputVectorPrimitiveGroupsIntoPending(runtime, scratch, op_idx, op, input, group_sources,
 	                                                            payload_source_indices, payload_lanes, grouped_state,
-	                                                            pending, finish);
+	                                                            pending);
 }
 
 } // namespace duckdb

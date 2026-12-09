@@ -345,7 +345,7 @@ static bool SljitBufferPreaggregatedPrimitiveGroups(
     DataChunk &groups, SljitPreaggregatedPrimitiveAggregateScratch &source_scratch,
     const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
     ExecutionGroupedAggregateStateAddressBinding &grouped_state, idx_t preaggregated_row_count,
-    SljitPendingPreaggregatedPrimitiveGroupBatch &pending, bool finish) {
+    SljitPendingPreaggregatedPrimitiveGroupBatch &pending) {
 	if (groups.size() == 0 || groups.ColumnCount() != 1 ||
 	    !TypeIsConstantSize(groups.data[0].GetType().InternalType()) ||
 	    !CanSlicePreaggregatedPrimitiveScratch(source_scratch, payload_lanes, 0, groups.size())) {
@@ -391,11 +391,6 @@ static bool SljitBufferPreaggregatedPrimitiveGroups(
 		if (!PreaggregatedPrimitiveRepresentedRowCount(source_scratch, offset, append_count, append_row_count) ||
 		    !SljitAppendPreaggregatedPrimitiveGroupRange(runtime, scratch, op_idx, op, pending, groups, source_scratch,
 		                                                 payload_lanes, offset, append_count, append_row_count)) {
-			return false;
-		}
-	}
-	if (finish) {
-		if (!SljitFlushPendingPreaggregatedPrimitiveGroups(runtime, scratch, op_idx, op, pending, grouped_state)) {
 			return false;
 		}
 	}

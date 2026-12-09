@@ -15,11 +15,12 @@
 
 namespace duckdb {
 
-static SinkResultType
-SljitExecutePrimitiveAggregateUpdate(ExecutionRegionRuntime &runtime, ExecutionOperatorRuntime &native_runtime,
-                                     SljitRegionExecutionScratch &scratch, idx_t op_idx, SljitExecutableRegionOp &op,
-                                     DataChunk &input, const SelectionVector *execute_sel = nullptr,
-                                     idx_t count = DConstants::INVALID_INDEX, bool defer_grouped_finish = false) {
+static SinkResultType SljitExecutePrimitiveAggregateUpdate(ExecutionRegionRuntime &runtime,
+                                                           ExecutionOperatorRuntime &native_runtime,
+                                                           SljitRegionExecutionScratch &scratch, idx_t op_idx,
+                                                           SljitExecutableRegionOp &op, DataChunk &input,
+                                                           const SelectionVector *execute_sel = nullptr,
+                                                           idx_t count = DConstants::INVALID_INDEX) {
 	if (count == DConstants::INVALID_INDEX) {
 		count = input.size();
 	}
@@ -27,8 +28,7 @@ SljitExecutePrimitiveAggregateUpdate(ExecutionRegionRuntime &runtime, ExecutionO
 	if (SljitGroupedPrimitiveAggregateSinkKind(sink_info.Kind())) {
 		auto &bound = scratch.AggregateBoundGroupedUpdate(op_idx);
 		SljitBindRecordedGroupedPrimitiveAggregateUpdate(runtime, native_runtime, scratch, op_idx, op, input, bound);
-		return SljitExecuteBoundGroupedPrimitiveAggregateUpdate(runtime, scratch, bound, input, execute_sel, count,
-		                                                        defer_grouped_finish);
+		return SljitExecuteBoundGroupedPrimitiveAggregateUpdate(runtime, scratch, bound, input, execute_sel, count);
 	}
 	SljitBoundUngroupedPrimitiveAggregateUpdate bound;
 	SljitBindRecordedUngroupedPrimitiveAggregateUpdate(runtime, native_runtime, scratch, op_idx, op, input, bound);

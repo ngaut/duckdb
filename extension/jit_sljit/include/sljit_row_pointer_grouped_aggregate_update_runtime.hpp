@@ -31,8 +31,7 @@ static bool TryExecuteDirectRowPointerGroupedTargetPayloadUpdate(
     DataChunk &payload_input, Vector &row_pointers, idx_t count,
     const vector<ExecutionRowPointerGroupKeySource> &group_sources, const vector<idx_t> &payload_source_indices,
     const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
-    ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitAggregatePayloadAdapterScratch &payload_scratch,
-    bool finish = true) {
+    ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitAggregatePayloadAdapterScratch &payload_scratch) {
 	auto stage_start = SljitRegionStageStart(runtime);
 	const char *stage_name = "row_pointer_grouped_lookup_update";
 	const char *miss_stage_name = "row_pointer_grouped_lookup_update_miss";
@@ -69,7 +68,7 @@ static bool TryExecuteDirectRowPointerPreaggregatedPrimitiveUpdate(
     const vector<ExecutionRowPointerGroupKeySource> &group_sources, const vector<idx_t> &payload_source_indices,
     const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
     ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitAggregatePayloadAdapterScratch &payload_scratch,
-    bool uses_generated_payload_preaggregation, bool finish = true) {
+    bool uses_generated_payload_preaggregation) {
 	auto &compact_row_pointers = scratch.AggregatePreaggregatedRowPointers(op_idx);
 	auto &preaggregate_scratch = scratch.AggregatePreaggregateScratch(op_idx);
 	idx_t compact_count = 0;
@@ -146,7 +145,7 @@ static bool SljitTryExecuteRowPointerCountOneGroupedAggregateUpdate(
     DataChunk &payload_input, Vector &row_pointers, idx_t count,
     const vector<ExecutionRowPointerGroupKeySource> &group_sources, const vector<idx_t> &payload_source_indices,
     const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
-    ExecutionGroupedAggregateStateAddressBinding &grouped_state, bool finish = true) {
+    ExecutionGroupedAggregateStateAddressBinding &grouped_state) {
 	auto &sink_info = op.AggregateUpdate().plan.sink_info;
 	SljitPrimitiveCountOneUpdateState count_one_update {scratch.AggregateCountOneLane(op_idx).get()};
 	if (!count_one_update.lane || !SljitInputVectorCountPayloadIsCountOne(payload_input, payload_source_indices)) {
@@ -218,7 +217,7 @@ static bool SljitTryExecuteRowPointerGroupedSplitPayloadUpdate(
     DataChunk &payload_input, Vector &row_pointers, idx_t count,
     const vector<ExecutionRowPointerGroupKeySource> &group_sources, const vector<idx_t> &payload_source_indices,
     const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
-    ExecutionGroupedAggregateStateAddressBinding &grouped_state, bool finish) {
+    ExecutionGroupedAggregateStateAddressBinding &grouped_state) {
 	auto stage_start = SljitRegionStageStart(runtime);
 	auto updated = ExecuteSljitRegionRecordedOperation(
 	    runtime, op_idx, op.Kind(), "row_pointer_grouped_lookup_update", stage_start,
@@ -312,8 +311,7 @@ static bool SljitTryExecuteNativeRowPointerGroupedAggregateUpdate(
     ExecutionRegionRuntime &runtime, ExecutionOperatorRuntime &native_runtime, SljitRegionExecutionScratch &scratch,
     idx_t op_idx, SljitExecutableRegionOp &op, DataChunk &payload_input, Vector &row_pointers,
     const vector<ExecutionRowPointerGroupKeySource> &group_sources, const vector<idx_t> &payload_source_indices,
-    SljitAggregatePayloadSourceLayout payload_source_layout, bool defer_grouped_finish,
-    bool source_key0_int64_to_int32_unchecked = false) {
+    SljitAggregatePayloadSourceLayout payload_source_layout, bool source_key0_int64_to_int32_unchecked = false) {
 	auto record_unsupported = [&](const char *reason) {
 		RecordSljitRegionRuntimePath(runtime, op.Kind(), "row_pointer_grouped_lookup_update_unsupported.", reason, 1);
 	};
@@ -329,7 +327,6 @@ static bool SljitTryExecuteNativeRowPointerGroupedAggregateUpdate(
 	auto &payload_lanes = *context.payload_lanes;
 	auto &payload_scratch = *context.payload_scratch;
 	auto &reduction_lanes = *context.reduction_lanes;
-	const bool finish = !defer_grouped_finish;
 	auto decision = SljitPlanRowPointerGroupedAggregateUpdate(scratch, op_idx, op, payload_input, row_pointers, count,
 	                                                          proven_group_sources, payload_source_indices,
 	                                                          payload_source_layout, reduction_lanes);
@@ -341,26 +338,25 @@ static bool SljitTryExecuteNativeRowPointerGroupedAggregateUpdate(
 	    TryExecuteDirectRowPointerPreaggregatedPrimitiveUpdate(
 	        runtime, scratch, op_idx, op, payload_input, row_pointers, count, proven_group_sources,
 	        payload_source_indices, payload_lanes, grouped_state, payload_scratch,
-	        decision.uses_generated_payload_preaggregation, finish)) {
+	        decision.uses_generated_payload_preaggregation)) {
 		return true;
 	}
 	if (decision.try_count_one_targets &&
-	    SljitTryExecuteRowPointerCountOneGroupedAggregateUpdate(
-	        runtime, scratch, op_idx, op, payload_input, row_pointers, count, proven_group_sources,
-	        payload_source_indices, payload_lanes, grouped_state, finish)) {
+	    SljitTryExecuteRowPointerCountOneGroupedAggregateUpdate(runtime, scratch, op_idx, op, payload_input,
+	                                                            row_pointers, count, proven_group_sources,
+	                                                            payload_source_indices, payload_lanes, grouped_state)) {
 		return true;
 	}
-	if (decision.try_input_vector_groups &&
-	    SljitTryExecuteInputVectorGroupedAggregateUpdate(
-	        runtime, scratch, op_idx, op, payload_input, proven_group_sources, payload_source_indices, nullptr,
-	        payload_source_layout, payload_lanes, grouped_state, payload_scratch, finish,
-	        source_key0_int64_to_int32_unchecked)) {
+	if (decision.try_input_vector_groups && SljitTryExecuteInputVectorGroupedAggregateUpdate(
+	                                            runtime, scratch, op_idx, op, payload_input, proven_group_sources,
+	                                            payload_source_indices, nullptr, payload_source_layout, payload_lanes,
+	                                            grouped_state, payload_scratch, source_key0_int64_to_int32_unchecked)) {
 		return true;
 	}
 	if (decision.use_target_payload_update) {
 		if (TryExecuteDirectRowPointerGroupedTargetPayloadUpdate(
 		        runtime, scratch, op_idx, op, payload_input, row_pointers, count, proven_group_sources,
-		        payload_source_indices, payload_lanes, grouped_state, payload_scratch, finish)) {
+		        payload_source_indices, payload_lanes, grouped_state, payload_scratch)) {
 			return true;
 		}
 		record_unsupported("grouped_lookup_update");
@@ -369,7 +365,7 @@ static bool SljitTryExecuteNativeRowPointerGroupedAggregateUpdate(
 	if (payload_source_layout == SljitAggregatePayloadSourceLayout::DIRECT_PER_LANE &&
 	    SljitTryExecuteRowPointerGroupedSplitPayloadUpdate(runtime, scratch, op_idx, op, payload_input, row_pointers,
 	                                                       count, proven_group_sources, payload_source_indices,
-	                                                       payload_lanes, grouped_state, finish)) {
+	                                                       payload_lanes, grouped_state)) {
 		return true;
 	}
 	record_unsupported("row_pointer_payload_update");
@@ -380,8 +376,7 @@ static bool SljitTryExecuteNativeRowPointerGroupedAggregateUpdate(
 static bool SljitTryExecuteNativeRowPointerStringSetClassUpdate(
     ExecutionRegionRuntime &runtime, ExecutionOperatorRuntime &native_runtime, SljitRegionExecutionScratch &scratch,
     idx_t op_idx, SljitExecutableRegionOp &op, DataChunk &classes, Vector &row_pointers,
-    const vector<ExecutionRowPointerGroupKeySource> &group_sources, const vector<idx_t> &payload_source_indices,
-    bool defer_grouped_finish) {
+    const vector<ExecutionRowPointerGroupKeySource> &group_sources, const vector<idx_t> &payload_source_indices) {
 	SljitRowPointerGroupedUpdateContext context;
 	if (!SljitTryPrepareRowPointerGroupedAggregateUpdate(runtime, native_runtime, scratch, op_idx, op, classes,
 	                                                     row_pointers, group_sources, payload_source_indices,
@@ -390,7 +385,7 @@ static bool SljitTryExecuteNativeRowPointerStringSetClassUpdate(
 	}
 	return TryExecuteDirectRowPointerPreclassifiedStringSetComplementarySumUpdate(
 	    runtime, scratch, op_idx, op, classes, row_pointers, classes.size(), context.proven_group_sources,
-	    payload_source_indices, *context.payload_lanes, *context.grouped_state, !defer_grouped_finish);
+	    payload_source_indices, *context.payload_lanes, *context.grouped_state);
 }
 
 } // namespace duckdb

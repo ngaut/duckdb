@@ -308,7 +308,7 @@ static bool TryExecutePreaggregatedRowPointerPreclassifiedStringSetComplementary
     const vector<ExecutionRowPointerGroupKeySource> &group_sources,
     const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
     const SljitStringSetComplementarySumDescriptor &descriptor,
-    ExecutionGroupedAggregateStateAddressBinding &grouped_state, bool finish) {
+    ExecutionGroupedAggregateStateAddressBinding &grouped_state) {
 	if (scratch.RowPointerPreaggregateDisabled(op_idx)) {
 		return false;
 	}
@@ -368,7 +368,7 @@ static bool TryExecuteDirectRowPointerPreclassifiedStringSetComplementarySumUpda
     DataChunk &payload_input, Vector &row_pointers, idx_t count,
     const vector<ExecutionRowPointerGroupKeySource> &group_sources, const vector<idx_t> &payload_source_indices,
     const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
-    ExecutionGroupedAggregateStateAddressBinding &grouped_state, bool finish = true) {
+    ExecutionGroupedAggregateStateAddressBinding &grouped_state) {
 	SljitStringSetComplementarySumDescriptor descriptor;
 	SljitStringSetComplementarySumUpdateState state;
 	if (payload_input.ColumnCount() != 1 || payload_input.data[0].GetType().id() != LogicalTypeId::UTINYINT) {
@@ -383,7 +383,7 @@ static bool TryExecuteDirectRowPointerPreclassifiedStringSetComplementarySumUpda
 	state.predicate_source_idx = 0;
 	if (TryExecutePreaggregatedRowPointerPreclassifiedStringSetComplementarySumUpdate(
 	        runtime, scratch, op_idx, op, payload_input, row_pointers, count, group_sources, payload_lanes, descriptor,
-	        grouped_state, finish)) {
+	        grouped_state)) {
 		return true;
 	}
 	ExecutionGroupedAggregateStateTargetBatch targets;

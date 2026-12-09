@@ -30,7 +30,7 @@ static bool TryExecuteDirectInputVectorGroupedTargetPayloadUpdate(
     const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
     const vector<SljitGroupedReductionLaneBinding> &reduction_lanes,
     ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitAggregatePayloadAdapterScratch &payload_scratch,
-    bool finish, bool reserve_from_input_count = true) {
+    bool reserve_from_input_count = true) {
 	if (reserve_from_input_count) {
 		SljitTryReserveGroupedAggregateGroups(runtime, scratch, op_idx, op, grouped_state, payload_input.size());
 	}
@@ -244,7 +244,7 @@ static bool SljitTryExecuteInputVectorGroupedAggregateUpdate(
     SljitAggregatePayloadSourceLayout payload_source_layout,
     const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
     ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitAggregatePayloadAdapterScratch &payload_scratch,
-    bool finish, bool source_key0_int64_to_int32_unchecked, optional_ptr<string> failure_reason = nullptr,
+    bool source_key0_int64_to_int32_unchecked, optional_ptr<string> failure_reason = nullptr,
     optional_ptr<SljitPendingPreaggregatedPrimitiveGroupBatch> pending_preaggregated_groups = nullptr) {
 	auto record_unsupported = [&](const char *reason) {
 		if (failure_reason) {
@@ -292,7 +292,7 @@ static bool SljitTryExecuteInputVectorGroupedAggregateUpdate(
 		auto pending_preaggregate_start = SljitRegionStageStart(runtime);
 		if (SljitTryPreaggregateInputVectorFusedAffinePrimitiveGroupsIntoPending(
 		        runtime, scratch, op_idx, op, payload_input, group_sources, payload_source_indices, payload_lanes,
-		        grouped_state, *pending_preaggregated_groups, finish)) {
+		        grouped_state, *pending_preaggregated_groups)) {
 			RecordSljitRegionStageRuntime(runtime, op_idx, op.Kind(),
 			                              "local_preaggregate_input_vector_pending_fused_affine_primitive_group_runs",
 			                              pending_preaggregate_start);
@@ -306,7 +306,7 @@ static bool SljitTryExecuteInputVectorGroupedAggregateUpdate(
 		auto pending_preaggregate_start = SljitRegionStageStart(runtime);
 		if (SljitTryPreaggregateInputVectorPrimitiveGroupsIntoPending(
 		        runtime, scratch, op_idx, op, payload_input, group_sources, payload_source_indices, payload_lanes,
-		        grouped_state, *pending_preaggregated_groups, finish)) {
+		        grouped_state, *pending_preaggregated_groups)) {
 			RecordSljitRegionStageRuntime(runtime, op_idx, op.Kind(),
 			                              "local_preaggregate_input_vector_pending_primitive_group_runs",
 			                              pending_preaggregate_start);
@@ -325,9 +325,9 @@ static bool SljitTryExecuteInputVectorGroupedAggregateUpdate(
 		                                                 payload_source_indices, lane_columns);
 		RecordSljitRegionStageRuntime(runtime, op_idx, op.Kind(), "aggregate_payload_stage", stage_start);
 		auto pending_preaggregate_start = SljitRegionStageStart(runtime);
-		if (SljitTryPreaggregateInputVectorPrimitiveGroupsIntoPending(
-		        runtime, scratch, op_idx, op, staged, group_sources, *lane_columns, payload_lanes, grouped_state,
-		        *pending_preaggregated_groups, finish)) {
+		if (SljitTryPreaggregateInputVectorPrimitiveGroupsIntoPending(runtime, scratch, op_idx, op, staged,
+		                                                              group_sources, *lane_columns, payload_lanes,
+		                                                              grouped_state, *pending_preaggregated_groups)) {
 			RecordSljitRegionStageRuntime(runtime, op_idx, op.Kind(),
 			                              "local_preaggregate_payload_stage_pending_primitive_group_runs",
 			                              pending_preaggregate_start);
@@ -353,7 +353,7 @@ static bool SljitTryExecuteInputVectorGroupedAggregateUpdate(
 			                              preaggregate_stage_start);
 			if (SljitBufferPreaggregatedPrimitiveGroups(runtime, scratch, op_idx, op, preaggregated_groups,
 			                                            preaggregate_scratch, payload_lanes, grouped_state,
-			                                            payload_input.size(), *pending_preaggregated_groups, finish)) {
+			                                            payload_input.size(), *pending_preaggregated_groups)) {
 				RecordSljitRegionMaterializationElision(
 				    runtime, op.Kind(), "direct_input_vector_preaggregated_grouped_update", payload_input.size());
 				return true;
@@ -418,7 +418,7 @@ static bool SljitTryExecuteInputVectorGroupedAggregateUpdate(
 		}
 		updated = TryExecuteDirectInputVectorGroupedTargetPayloadUpdate(
 		    runtime, scratch, op_idx, op, payload_input, group_sources, payload_source_indices, payload_source_not_null,
-		    payload_lanes, reduction_lanes, grouped_state, payload_scratch, finish, !pending_preaggregated_groups);
+		    payload_lanes, reduction_lanes, grouped_state, payload_scratch, !pending_preaggregated_groups);
 		if (updated) {
 			return true;
 		}
@@ -442,7 +442,7 @@ static bool SljitTryExecuteInputVectorGroupedAggregateUpdate(
 	                                                          nullptr, payload_input.size())) {
 		updated = TryExecuteDirectProjectedGroupedStateAddressPayloadUpdate(
 		    runtime, scratch, op_idx, op, *groups, payload_input, payload_source_indices, payload_lanes, grouped_state,
-		    payload_scratch, finish);
+		    payload_scratch);
 		if (updated) {
 			return true;
 		}
@@ -481,8 +481,8 @@ static bool SljitTryExecuteNativeInputVectorGroupedAggregateUpdate(
     ExecutionRegionRuntime &runtime, ExecutionOperatorRuntime &native_runtime, SljitRegionExecutionScratch &scratch,
     idx_t op_idx, SljitExecutableRegionOp &op, DataChunk &payload_input,
     const vector<ExecutionRowPointerGroupKeySource> &group_sources, const vector<idx_t> &payload_source_indices,
-    SljitAggregatePayloadSourceLayout payload_source_layout, bool defer_grouped_finish,
-    bool source_key0_int64_to_int32_unchecked = false, optional_ptr<string> failure_reason = nullptr,
+    SljitAggregatePayloadSourceLayout payload_source_layout, bool source_key0_int64_to_int32_unchecked = false,
+    optional_ptr<string> failure_reason = nullptr,
     optional_ptr<SljitPendingPreaggregatedPrimitiveGroupBatch> pending_preaggregated_groups = nullptr,
     optional_ptr<const vector<bool>> payload_source_not_null = nullptr) {
 	auto &binding = SljitBindRecordedNativeSink(
@@ -513,8 +513,7 @@ static bool SljitTryExecuteNativeInputVectorGroupedAggregateUpdate(
 	if (!SljitTryExecuteInputVectorGroupedAggregateUpdate(
 	        runtime, scratch, op_idx, op, payload_input, group_sources, payload_source_indices, payload_source_not_null,
 	        payload_source_layout, payload_lanes, binding.aggregate_update.grouped_state, payload_scratch,
-	        !defer_grouped_finish, source_key0_int64_to_int32_unchecked, failure_reason,
-	        pending_preaggregated_groups)) {
+	        source_key0_int64_to_int32_unchecked, failure_reason, pending_preaggregated_groups)) {
 		return false;
 	}
 	return true;
