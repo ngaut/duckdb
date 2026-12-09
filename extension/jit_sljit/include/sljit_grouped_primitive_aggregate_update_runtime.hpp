@@ -154,8 +154,7 @@ SljitExecuteBoundGroupedPrimitiveAggregateUpdate(ExecutionRegionRuntime &runtime
 		    op.AggregateUpdate().plan.sink_info.contract, op.AggregateUpdate().payload_descriptors,
 		    op.AggregateUpdate().payload_source_layout, op.AggregateUpdate().combined_payload_source_indices,
 		    op.AggregateUpdate().combined_payload_source_not_null, op.AggregateUpdate().combined_payload_source_facts,
-		    payload_lanes, reduction_lanes, bound.grouped_state->perfect_hash_layout, input, execute_sel, count,
-		    payload_scratch);
+		    reduction_lanes, bound.grouped_state->perfect_hash_layout, input, execute_sel, count, payload_scratch);
 		RecordSljitRegionMaterializationElision(runtime, op.Kind(),
 		                                        "fused_payload_update_owns_perfect_hash_group_lookup");
 		RecordSljitRegionStageRuntime(runtime, bound.op_idx, op.Kind(), "primitive_payload_update_fused",
@@ -176,9 +175,8 @@ SljitExecuteBoundGroupedPrimitiveAggregateUpdate(ExecutionRegionRuntime &runtime
 		    op.AggregateUpdate().payloads, op.AggregateUpdate().fused_payload_update.Function(),
 		    op.AggregateUpdate().plan.sink_info.contract, op.AggregateUpdate().payload_descriptors,
 		    op.AggregateUpdate().payload_source_layout, op.AggregateUpdate().combined_payload_source_indices,
-		    op.AggregateUpdate().combined_payload_source_not_null, payload_lanes, reduction_lanes, input,
-		    grouped_state_address_data, grouped_state_address_format.sel->data(), execute_sel, false, count,
-		    payload_scratch);
+		    op.AggregateUpdate().combined_payload_source_not_null, reduction_lanes, input, grouped_state_address_data,
+		    grouped_state_address_format.sel->data(), execute_sel, false, count, payload_scratch);
 		RecordSljitRegionMaterializationElision(runtime, op.Kind(),
 		                                        "fused_payload_update_with_grouped_state_addresses");
 		RecordSljitRegionStageRuntime(runtime, bound.op_idx, op.Kind(), "primitive_payload_update_fused",

@@ -41,7 +41,7 @@ static bool SljitExecuteProjectedAggregateBatch(ExecutionRegionRuntime &runtime,
 		                                                   aggregate_op, input, nullptr);
 	}
 	if (SljitSinkResultStopsPipeline(sink_result)) {
-		return SljitNativeSinkResultStopsExecution(runtime, sink_result, result);
+		return SljitNativeSinkResultStopsExecution(sink_result, result);
 	}
 	return false;
 }

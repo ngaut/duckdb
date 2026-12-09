@@ -20,9 +20,9 @@
 namespace duckdb {
 
 static idx_t SljitApplyNativeHashJoinResidualPredicate(
-    ExecutionRegionRuntime &runtime, SljitExecutableRegionOp &op, const ExecutionHashJoinProbeBinding &probe,
-    DataChunk &input, Vector &row_pointers, SelectionVector &match_selection, idx_t count, DataChunk *residual_chunk,
-    SelectionVector *residual_selection, SelectionVector *compact_match_selection, Vector *compact_row_pointers,
+    SljitExecutableRegionOp &op, const ExecutionHashJoinProbeBinding &probe, DataChunk &input, Vector &row_pointers,
+    SelectionVector &match_selection, idx_t count, DataChunk *residual_chunk, SelectionVector *residual_selection,
+    SelectionVector *compact_match_selection, Vector *compact_row_pointers,
     SljitExpressionAdapterScratch *adapter_scratch, optional_ptr<ExecutionOperatorStageRecorder> recorder) {
 	if (!op.HashJoinProbe().plan.residual_predicate) {
 		return count;

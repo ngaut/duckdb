@@ -144,7 +144,6 @@ static bool SljitTryExecuteRowPointerCountOneGroupedAggregateUpdate(
     ExecutionRegionRuntime &runtime, SljitRegionExecutionScratch &scratch, idx_t op_idx, SljitExecutableRegionOp &op,
     DataChunk &payload_input, Vector &row_pointers, idx_t count,
     const vector<ExecutionRowPointerGroupKeySource> &group_sources, const vector<idx_t> &payload_source_indices,
-    const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
     ExecutionGroupedAggregateStateAddressBinding &grouped_state) {
 	auto &sink_info = op.AggregateUpdate().plan.sink_info;
 	SljitPrimitiveCountOneUpdateState count_one_update {scratch.AggregateCountOneLane(op_idx).get()};
@@ -341,10 +340,9 @@ static bool SljitTryExecuteNativeRowPointerGroupedAggregateUpdate(
 	        decision.uses_generated_payload_preaggregation)) {
 		return true;
 	}
-	if (decision.try_count_one_targets &&
-	    SljitTryExecuteRowPointerCountOneGroupedAggregateUpdate(runtime, scratch, op_idx, op, payload_input,
-	                                                            row_pointers, count, proven_group_sources,
-	                                                            payload_source_indices, payload_lanes, grouped_state)) {
+	if (decision.try_count_one_targets && SljitTryExecuteRowPointerCountOneGroupedAggregateUpdate(
+	                                          runtime, scratch, op_idx, op, payload_input, row_pointers, count,
+	                                          proven_group_sources, payload_source_indices, grouped_state)) {
 		return true;
 	}
 	if (decision.try_input_vector_groups && SljitTryExecuteInputVectorGroupedAggregateUpdate(

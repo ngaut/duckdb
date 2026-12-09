@@ -65,7 +65,6 @@ private:
 
 template <bool SELECTED, class GROUP_TYPE, class LOAD_GROUP, class FLUSH_ACCUMULATOR>
 static bool SljitTryExecuteComplementarySumProbeConsumerWithGroupLoader(
-    ExecutionRegionRuntime &runtime, idx_t hash_join_idx, SljitNativeRegionOpKind hash_join_kind,
     const SljitNativeHashJoinProbePlan &plan, SljitNativeRegularHashJoinProbeInput &input,
     SljitDirectJoinOutputAggregateStrategy &strategy, LOAD_GROUP &load_group,
     const SljitComplementarySumRHSField &predicate_field,
@@ -119,15 +118,15 @@ struct SljitComplementarySumProbeConsumerGroupDispatch {
 					return true;
 				};
 				return SljitTryExecuteComplementarySumProbeConsumerWithGroupLoader<SELECTED, GROUP_TYPE>(
-				    runtime, hash_join_idx, hash_join_kind, plan, input, strategy, prepared_load_group, predicate_field,
-				    classification, flush_accumulator, matched_count, used_unchecked_narrowing);
+				    plan, input, strategy, prepared_load_group, predicate_field, classification, flush_accumulator,
+				    matched_count, used_unchecked_narrowing);
 			}
 			if (!preflight(input.count)) {
 				return false;
 			}
 			return SljitTryExecuteComplementarySumProbeConsumerWithGroupLoader<SELECTED, GROUP_TYPE>(
-			    runtime, hash_join_idx, hash_join_kind, plan, input, strategy, preflighted_load_group, predicate_field,
-			    classification, flush_accumulator, matched_count, used_unchecked_narrowing);
+			    plan, input, strategy, preflighted_load_group, predicate_field, classification, flush_accumulator,
+			    matched_count, used_unchecked_narrowing);
 		};
 		return SljitDispatchSelectedInputVectorGroupKey<GROUP_TYPE>(
 		    group_input, *FlatVector::IncrementalSelectionVector(), group_source, input.source_key0_int64_to_int32,

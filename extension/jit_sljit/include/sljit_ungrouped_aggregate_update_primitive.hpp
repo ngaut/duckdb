@@ -235,7 +235,7 @@ struct SljitUngroupedAggregateUpdateRuntimeState {
 		auto sink_result = SljitExecuteBoundUngroupedPrimitiveAggregateUpdate(
 		    runtime, scratch, bound_update, input_chunk, input.selection, input.count);
 		sink_result = runtime.ExecutionOperators().RecordSinkResult(input.count, sink_result);
-		if (SljitNativeSinkResultStopsExecution(runtime, sink_result, result)) {
+		if (SljitNativeSinkResultStopsExecution(sink_result, result)) {
 			return true;
 		}
 		return false;
@@ -261,7 +261,7 @@ private:
 		auto sink_result = SljitExecuteNativeFilteredAggregateUpdate(
 		    runtime, runtime.ExecutionOperators(), scratch, primitive.aggregate_idx, aggregate_op, input_chunk);
 		sink_result = runtime.ExecutionOperators().RecordSinkResult(input_chunk.size(), sink_result);
-		if (SljitNativeSinkResultStopsExecution(runtime, sink_result, result)) {
+		if (SljitNativeSinkResultStopsExecution(sink_result, result)) {
 			return true;
 		}
 		return false;

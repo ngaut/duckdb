@@ -340,12 +340,13 @@ static bool SljitFlushPendingPreaggregatedPrimitiveGroups(ExecutionRegionRuntime
 	return true;
 }
 
-static bool SljitBufferPreaggregatedPrimitiveGroups(
-    ExecutionRegionRuntime &runtime, SljitRegionExecutionScratch &scratch, idx_t op_idx, SljitExecutableRegionOp &op,
-    DataChunk &groups, SljitPreaggregatedPrimitiveAggregateScratch &source_scratch,
-    const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
-    ExecutionGroupedAggregateStateAddressBinding &grouped_state, idx_t preaggregated_row_count,
-    SljitPendingPreaggregatedPrimitiveGroupBatch &pending) {
+static bool
+SljitBufferPreaggregatedPrimitiveGroups(ExecutionRegionRuntime &runtime, SljitRegionExecutionScratch &scratch,
+                                        idx_t op_idx, SljitExecutableRegionOp &op, DataChunk &groups,
+                                        SljitPreaggregatedPrimitiveAggregateScratch &source_scratch,
+                                        const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
+                                        ExecutionGroupedAggregateStateAddressBinding &grouped_state,
+                                        SljitPendingPreaggregatedPrimitiveGroupBatch &pending) {
 	if (groups.size() == 0 || groups.ColumnCount() != 1 ||
 	    !TypeIsConstantSize(groups.data[0].GetType().InternalType()) ||
 	    !CanSlicePreaggregatedPrimitiveScratch(source_scratch, payload_lanes, 0, groups.size())) {

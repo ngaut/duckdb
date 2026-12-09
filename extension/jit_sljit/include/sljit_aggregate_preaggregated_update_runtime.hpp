@@ -182,8 +182,7 @@ SljitMakePreaggregatedPrimitiveUpdateState(const vector<const ExecutionPrimitive
 	return state;
 }
 
-static bool SljitPrepareGeneratedPreaggregatedPrimitiveSelection(const uintptr_t *addresses, const sel_t *address_sel,
-                                                                 const sel_t *execute_sel, idx_t count,
+static bool SljitPrepareGeneratedPreaggregatedPrimitiveSelection(const sel_t *execute_sel, idx_t count,
                                                                  SljitPreaggregatedPrimitiveUpdateState &state) {
 	if (!execute_sel) {
 		if (count > state.native_input_capacity) {
@@ -206,7 +205,7 @@ static bool ExecuteSljitGeneratedPreaggregatedPrimitiveUpdate(const uintptr_t *a
                                                               SljitPreaggregatedPrimitiveUpdateState &state) {
 	if ((count != 0 && !addresses) || !state.lanes || !state.runtime || !state.primitive_run_update ||
 	    state.native_lane_inputs.size() != state.lanes->size() ||
-	    !SljitPrepareGeneratedPreaggregatedPrimitiveSelection(addresses, address_sel, execute_sel, count, state)) {
+	    !SljitPrepareGeneratedPreaggregatedPrimitiveSelection(execute_sel, count, state)) {
 		return false;
 	}
 	auto function = SljitEnsureExecutablePreaggregatedPrimitiveUpdate(*state.runtime, *state.primitive_run_update,
@@ -243,8 +242,7 @@ static bool ExecuteSljitSingleLaneCanonicalSumInitialization(const uintptr_t *ad
                                                              const sel_t *execute_sel, idx_t count,
                                                              const ExecutionPrimitiveAggregateUpdateLane &lane,
                                                              const vector<VALUE_TYPE> &values,
-                                                             const vector<uint8_t> &value_is_set,
-                                                             SljitPreaggregatedPrimitiveUpdateState &state) {
+                                                             const vector<uint8_t> &value_is_set) {
 	if (lane.state_value_offset != 0 || lane.state_is_set_offset != sizeof(VALUE_TYPE) ||
 	    lane.state_size != sizeof(VALUE_TYPE) + sizeof(uint64_t)) {
 		return false;
@@ -292,13 +290,13 @@ static bool ExecuteSljitSingleLanePreaggregatedPrimitiveUpdate(const uintptr_t *
 		switch (lane->kind) {
 		case AggregatePrimitiveUpdateKind::SUM_INT64:
 			if (ExecuteSljitSingleLaneCanonicalSumInitialization(addresses, address_sel, execute_sel, count, *lane,
-			                                                     payload.int64_values, payload.value_is_set, state)) {
+			                                                     payload.int64_values, payload.value_is_set)) {
 				return true;
 			}
 			break;
 		case AggregatePrimitiveUpdateKind::SUM_HUGEINT:
 			if (ExecuteSljitSingleLaneCanonicalSumInitialization(addresses, address_sel, execute_sel, count, *lane,
-			                                                     payload.hugeint_values, payload.value_is_set, state)) {
+			                                                     payload.hugeint_values, payload.value_is_set)) {
 				return true;
 			}
 			break;

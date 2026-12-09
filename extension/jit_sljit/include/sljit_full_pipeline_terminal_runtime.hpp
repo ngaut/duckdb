@@ -133,7 +133,6 @@ public:
 	//! Counting rows into a dense key domain keeps the pipeline; otherwise the chunk's sample of the group key decides,
 	//! and a key it cannot sample leaves the decision pending on the update's own batches
 	SljitNativeHandover HandsOverToNative(ExecutionRegionRuntime &runtime, vector<SljitExecutableRegionOp> &ops,
-	                                      SljitRegionExecutionScratch &scratch,
 	                                      const SljitFullPipelinePrimitiveStep &terminal_step, DataChunk &source_chunk,
 	                                      const SljitExecutableNativeContinuation &continuation) {
 		idx_t aggregate_idx;
@@ -156,12 +155,12 @@ public:
 			    ops, terminal_step.grouped_aggregate_update, source_chunk, continuation.group_key_source_column)) {
 			case SljitSourceGroupRuns::ABSENT:
 				return state.grouped_aggregate_update.DelegateToNativePipeline(terminal_step.grouped_aggregate_update)
-				           ? HandsOverDelegatedPipeline(runtime, ops, scratch, terminal_step)
+				           ? HandsOverDelegatedPipeline(runtime, ops, terminal_step)
 				           : SljitNativeHandover::NATIVE;
 			case SljitSourceGroupRuns::PRESENT:
 				return SljitNativeHandover::GENERATED;
 			case SljitSourceGroupRuns::UNKNOWN:
-				return PendingHandover(runtime, ops, scratch, terminal_step);
+				return PendingHandover(runtime, ops, terminal_step);
 			}
 		}
 		if (GroupKeyResolvesPerBuildRow(runtime, ops, aggregate_update, continuation)) {
@@ -194,13 +193,12 @@ public:
 	//! A grouped update whose batches found no group runs hands the pipeline to DuckDB's operators at the next source
 	//! chunk, as its own batches already do at the aggregate; until its batches decide, the decision stays pending
 	SljitNativeHandover PendingHandover(ExecutionRegionRuntime &runtime, vector<SljitExecutableRegionOp> &ops,
-	                                    SljitRegionExecutionScratch &scratch,
 	                                    const SljitFullPipelinePrimitiveStep &terminal_step) {
 		if (terminal_step.kind != SljitFullPipelinePrimitiveKind::GROUPED_AGGREGATE_UPDATE) {
 			return SljitNativeHandover::GENERATED;
 		}
 		if (DelegatesToNativePipeline(terminal_step)) {
-			return HandsOverDelegatedPipeline(runtime, ops, scratch, terminal_step);
+			return HandsOverDelegatedPipeline(runtime, ops, terminal_step);
 		}
 		return state.grouped_aggregate_update.MayDelegateToNativePipeline(terminal_step.grouped_aggregate_update)
 		           ? SljitNativeHandover::PENDING
@@ -211,12 +209,11 @@ public:
 	//! operator the batches start at, else the pipeline continues on DuckDB's operators from the source
 	SljitNativeHandover HandsOverDelegatedPipeline(ExecutionRegionRuntime &runtime,
 	                                               vector<SljitExecutableRegionOp> &ops,
-	                                               SljitRegionExecutionScratch &scratch,
 	                                               const SljitFullPipelinePrimitiveStep &terminal_step) {
 		if (state.grouped_aggregate_update.NativePipelineFollowsComputingOps()) {
 			return SljitNativeHandover::GENERATED;
 		}
-		BeginNativePipeline(runtime, ops, scratch, terminal_step);
+		BeginNativePipeline(runtime, ops, terminal_step);
 		return SljitNativeHandover::NATIVE;
 	}
 
@@ -228,7 +225,7 @@ public:
 		// The declared handoff: every delegation that follows serves the rows recorded here
 		RecordSljitRegionRuntimePath(runtime, ops[terminal_step.grouped_aggregate_update.aggregate_idx].Kind(),
 		                             "no_group_runs_native_pipeline", input.count);
-		BeginNativePipeline(runtime, ops, scratch, terminal_step);
+		BeginNativePipeline(runtime, ops, terminal_step);
 		return native_tail_delegation.Execute(runtime, result, ops, scratch, start_idx, input);
 	}
 
@@ -239,7 +236,7 @@ public:
 			return state.ungrouped_aggregate_update.Flush(runtime, ops, scratch,
 			                                              terminal_step.ungrouped_aggregate_update);
 		case SljitFullPipelinePrimitiveKind::GROUPED_AGGREGATE_UPDATE:
-			return state.grouped_aggregate_update.Flush(runtime, ops, scratch, terminal_step.grouped_aggregate_update);
+			return state.grouped_aggregate_update.Flush(runtime, ops, terminal_step.grouped_aggregate_update);
 		case SljitFullPipelinePrimitiveKind::POST_JOIN_PROJECTION_AGGREGATE_UPDATE:
 			return state.post_join_projection_aggregate.Flush(runtime, result, ops, scratch);
 		case SljitFullPipelinePrimitiveKind::HASH_JOIN_BUILD_SINK:
@@ -253,7 +250,6 @@ public:
 
 private:
 	void BeginNativePipeline(ExecutionRegionRuntime &runtime, vector<SljitExecutableRegionOp> &ops,
-	                         SljitRegionExecutionScratch &scratch,
 	                         const SljitFullPipelinePrimitiveStep &terminal_step) {
 		if (!state.grouped_aggregate_native_pipeline) {
 			state.grouped_aggregate_update.HandOverHeldRows(runtime, ops, terminal_step.grouped_aggregate_update);
@@ -290,7 +286,7 @@ private:
 		auto sink_result = SljitExecutePrimitiveAggregateUpdate(
 		    runtime, native_runtime, scratch, aggregate_idx, ops[aggregate_idx], chunk, input.selection, input.count);
 		sink_result = native_runtime.RecordSinkResult(input.count, sink_result);
-		return SljitNativeSinkResultStopsExecution(runtime, sink_result, result);
+		return SljitNativeSinkResultStopsExecution(sink_result, result);
 	}
 
 	bool ExecuteHashJoinBuildSink(ExecutionRegionRuntime &runtime, ExecutionRegionResult &result,

@@ -226,8 +226,7 @@ static void EmitSljitPrimitiveRunLoadExistingState(struct sljit_compiler *compil
                                                    const SljitPrimitiveRunSingleLaneValues &values,
                                                    PhysicalType group_type,
                                                    ExecutionRowPointerGroupKeyCastKind group_cast_kind,
-                                                   AggregatePrimitiveUpdateKind primitive_kind, bool use_batch_delta,
-                                                   bool payload_nullable) {
+                                                   AggregatePrimitiveUpdateKind primitive_kind, bool use_batch_delta) {
 	sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R5, 0, SLJIT_S3, 0, SLJIT_IMM, 1);
 	const auto output_group_data = SljitKernelFrameRegister(compiler, values.output_group_data, SLJIT_R6);
 	sljit_emit_op1(compiler, SljitPrimitiveRunPhysicalTypeLoadOp(group_type), SLJIT_R0, 0,
@@ -271,9 +270,7 @@ static void EmitSljitPrimitiveRunLoadExistingState(struct sljit_compiler *compil
 
 static void EmitSljitPrimitiveRunStartGroup(struct sljit_compiler *compiler,
                                             const SljitPrimitiveRunSingleLaneValues &values, PhysicalType group_type,
-                                            ExecutionRowPointerGroupKeyCastKind group_cast_kind,
-                                            AggregatePrimitiveUpdateKind primitive_kind, bool use_batch_delta,
-                                            bool payload_nullable) {
+                                            ExecutionRowPointerGroupKeyCastKind group_cast_kind, bool use_batch_delta) {
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_R4, 0);
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R1, 0, SLJIT_IMM, 0);
 	if (use_batch_delta) {
@@ -558,7 +555,7 @@ BuildSljitNativePrimitiveRunUpdate(PhysicalType group_source_type, PhysicalType 
 	EmitSljitPrimitiveRunLoadKey(compiler, group_source_type, SLJIT_R4);
 	auto no_existing_group = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_S3, 0, SLJIT_IMM, 0);
 	EmitSljitPrimitiveRunLoadExistingState(compiler, values, group_type, group_cast_kind, primitive_kind,
-	                                       use_batch_delta, payload_nullable);
+	                                       use_batch_delta);
 	auto initial_group_matches = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R4, 0, SLJIT_R0, 0);
 	EmitSljitPrimitiveRunRecordIncreasingTransition(compiler, group_source_type);
 
@@ -567,8 +564,7 @@ BuildSljitNativePrimitiveRunUpdate(PhysicalType group_source_type, PhysicalType 
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R5, 0, SLJIT_MEM1(SLJIT_S0),
 	               offsetof(SljitNativePrimitiveRunInput, output_capacity));
 	auto output_full = sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_S3, 0, SLJIT_R5, 0);
-	EmitSljitPrimitiveRunStartGroup(compiler, values, group_type, group_cast_kind, primitive_kind, use_batch_delta,
-	                                payload_nullable);
+	EmitSljitPrimitiveRunStartGroup(compiler, values, group_type, group_cast_kind, use_batch_delta);
 
 	auto accumulate_group = sljit_emit_label(compiler);
 	sljit_set_label(initial_group_matches, accumulate_group);
@@ -1015,8 +1011,7 @@ static void EmitSljitPrimitiveRunMultiTransferState(struct sljit_compiler *compi
 //! A row's update of one lane. bit_reg, when set, holds the row's validity bit: a count adds it, a sum adds its value
 //! masked by it and ORs it into its set flag. Without it the row is valid. R0 holds the group's key; R1, R2 and R5 are
 //! scratch
-static void EmitSljitPrimitiveRunMultiAccumulateLane(struct sljit_compiler *compiler, idx_t lane_idx,
-                                                     PhysicalType payload_type,
+static void EmitSljitPrimitiveRunMultiAccumulateLane(struct sljit_compiler *compiler, PhysicalType payload_type,
                                                      AggregatePrimitiveUpdateKind primitive_kind,
                                                      const SljitPrimitiveRunMultiAccumulators::Lane &lane,
                                                      sljit_s32 bit_reg) {
@@ -1086,8 +1081,8 @@ static void EmitSljitPrimitiveRunMultiAccumulateRow(struct sljit_compiler *compi
 	idx_t representative_lane = DConstants::INVALID_INDEX;
 	for (idx_t lane_idx = 0; lane_idx < primitive_kinds.size(); lane_idx++) {
 		if (primitive_kinds[lane_idx] == AggregatePrimitiveUpdateKind::COUNT_STAR) {
-			EmitSljitPrimitiveRunMultiAccumulateLane(compiler, lane_idx, payload_types[lane_idx],
-			                                         primitive_kinds[lane_idx], accumulators.lanes[lane_idx], 0);
+			EmitSljitPrimitiveRunMultiAccumulateLane(compiler, payload_types[lane_idx], primitive_kinds[lane_idx],
+			                                         accumulators.lanes[lane_idx], 0);
 			continue;
 		}
 		if (shared_payload_validity) {
@@ -1095,8 +1090,8 @@ static void EmitSljitPrimitiveRunMultiAccumulateRow(struct sljit_compiler *compi
 			continue;
 		}
 		EmitSljitPrimitiveRunMultiByValidity(compiler, accumulators.lanes[lane_idx], [&](sljit_s32 bit_reg) {
-			EmitSljitPrimitiveRunMultiAccumulateLane(compiler, lane_idx, payload_types[lane_idx],
-			                                         primitive_kinds[lane_idx], accumulators.lanes[lane_idx], bit_reg);
+			EmitSljitPrimitiveRunMultiAccumulateLane(compiler, payload_types[lane_idx], primitive_kinds[lane_idx],
+			                                         accumulators.lanes[lane_idx], bit_reg);
 		});
 	}
 	if (representative_lane == DConstants::INVALID_INDEX) {
@@ -1105,9 +1100,8 @@ static void EmitSljitPrimitiveRunMultiAccumulateRow(struct sljit_compiler *compi
 	EmitSljitPrimitiveRunMultiByValidity(compiler, accumulators.lanes[representative_lane], [&](sljit_s32 bit_reg) {
 		for (idx_t lane_idx = 0; lane_idx < primitive_kinds.size(); lane_idx++) {
 			if (primitive_kinds[lane_idx] != AggregatePrimitiveUpdateKind::COUNT_STAR) {
-				EmitSljitPrimitiveRunMultiAccumulateLane(compiler, lane_idx, payload_types[lane_idx],
-				                                         primitive_kinds[lane_idx], accumulators.lanes[lane_idx],
-				                                         bit_reg);
+				EmitSljitPrimitiveRunMultiAccumulateLane(compiler, payload_types[lane_idx], primitive_kinds[lane_idx],
+				                                         accumulators.lanes[lane_idx], bit_reg);
 			}
 		}
 	});

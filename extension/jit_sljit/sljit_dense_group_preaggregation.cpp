@@ -218,8 +218,8 @@ bool TryPreaggregateDenseFusedPrimitiveGroups(
 	    aggregate_update.payloads, aggregate_update.fused_payload_update.Function(), sink_info.contract,
 	    aggregate_update.payload_descriptors, aggregate_update.payload_source_layout,
 	    aggregate_update.combined_payload_source_indices, aggregate_update.combined_payload_source_not_null,
-	    payload_lanes, reduction_lanes, input, scratch.fused_row_state_addresses.data(), nullptr, nullptr, false,
-	    input.size(), payload_scratch, optional_ptr<const vector<idx_t>>(&payload_source_indices));
+	    reduction_lanes, input, scratch.fused_row_state_addresses.data(), nullptr, nullptr, false, input.size(),
+	    payload_scratch, optional_ptr<const vector<idx_t>>(&payload_source_indices));
 	if (!SljitExtractFusedPreaggregatedPrimitiveDeltas(scratch, payload_lanes, group_count)) {
 		throw InternalException("SLJIT dense fused preaggregated primitive delta extraction failed");
 	}

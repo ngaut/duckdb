@@ -479,7 +479,7 @@ static bool TryPreaggregateInputVectorFusedPrimitiveGroupRunsWithSelection(
 	    op.AggregateUpdate().payloads, op.AggregateUpdate().fused_payload_update.Function(),
 	    op.AggregateUpdate().plan.sink_info.contract, op.AggregateUpdate().payload_descriptors,
 	    op.AggregateUpdate().payload_source_layout, op.AggregateUpdate().combined_payload_source_indices,
-	    op.AggregateUpdate().combined_payload_source_not_null, payload_lanes, reduction_lanes, input,
+	    op.AggregateUpdate().combined_payload_source_not_null, reduction_lanes, input,
 	    scratch.fused_row_state_addresses.data(), nullptr, nullptr, false, count, payload_scratch,
 	    optional_ptr<const vector<idx_t>>(&payload_source_indices));
 	if (!SljitExtractFusedPreaggregatedPrimitiveDeltas(scratch, payload_lanes, group_count)) {

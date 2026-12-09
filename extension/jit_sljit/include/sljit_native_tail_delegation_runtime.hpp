@@ -63,7 +63,7 @@ struct SljitNativeTailDelegationRuntimeState {
 		}
 		auto sink_result =
 		    runtime.ExecutionOperators().PushOperators(SljitNativeTailOperatorIndex(ops, tail_start_idx), pushed.get());
-		return SljitNativeSinkResultStopsExecution(runtime, sink_result, result);
+		return SljitNativeSinkResultStopsExecution(sink_result, result);
 	}
 
 private:

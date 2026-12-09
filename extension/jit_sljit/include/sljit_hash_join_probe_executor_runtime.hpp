@@ -294,8 +294,8 @@ static void SljitExecuteRegularHashJoinProbe(
 		SljitRegionStageRecorder residual_recorder(runtime, op_idx, op.Kind(), "residual_predicate");
 		auto &residual_scratch = scratch.ExpressionAdapterScratch(op_idx, 0);
 		selected_count = SljitApplyNativeHashJoinResidualPredicate(
-		    runtime, op, probe, input, row_pointers, match_selection, selected_count, residual_chunk,
-		    residual_selection, compact_match_selection, compact_row_pointers, &residual_scratch, &residual_recorder);
+		    op, probe, input, row_pointers, match_selection, selected_count, residual_chunk, residual_selection,
+		    compact_match_selection, compact_row_pointers, &residual_scratch, &residual_recorder);
 		RecordSljitRegionStageRuntime(runtime, op_idx, op.Kind(), "residual_predicate", residual_stage_start);
 	}
 	if (left_probe_output && selected_count != 0) {

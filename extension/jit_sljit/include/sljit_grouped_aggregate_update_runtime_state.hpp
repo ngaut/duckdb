@@ -37,8 +37,8 @@ struct SljitGroupedAggregateUpdateRuntimeState {
 	}
 
 	bool Flush(ExecutionRegionRuntime &runtime, vector<SljitExecutableRegionOp> &ops,
-	           SljitRegionExecutionScratch &scratch, const SljitGroupedAggregateUpdatePrimitive &primitive) {
-		return direct_payload_update.Flush(runtime, ops, scratch, primitive);
+	           const SljitGroupedAggregateUpdatePrimitive &primitive) {
+		return direct_payload_update.Flush(runtime, ops, primitive);
 	}
 
 	SljitSourceGroupRuns SampleSourceGroupRuns(vector<SljitExecutableRegionOp> &ops,

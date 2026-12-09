@@ -79,7 +79,7 @@ public:
 	}
 
 	bool Flush(ExecutionRegionRuntime &runtime, vector<SljitExecutableRegionOp> &ops,
-	           SljitRegionExecutionScratch &scratch, const SljitGroupedAggregateUpdatePrimitive &primitive) {
+	           const SljitGroupedAggregateUpdatePrimitive &primitive) {
 		FlushGroupedUpdate(runtime, ops, primitive);
 		return false;
 	}
@@ -206,7 +206,7 @@ private:
 			                                                               input_chunk, input.selection, input.count);
 		}
 		sink_result = native_runtime.RecordSinkResult(input.count, sink_result);
-		if (SljitNativeSinkResultStopsExecution(runtime, sink_result, result)) {
+		if (SljitNativeSinkResultStopsExecution(sink_result, result)) {
 			return true;
 		}
 		return false;
@@ -307,9 +307,9 @@ private:
 			    aggregate_op.AggregateUpdate().filtered_update.payload_source_layout,
 			    aggregate_op.AggregateUpdate().filtered_update.input_source_indices,
 			    aggregate_op.AggregateUpdate().filtered_update.input_source_not_null,
-			    aggregate_op.AggregateUpdate().filtered_update.source_facts, *bound.payload_lanes,
-			    *bound.reduction_lanes, bound.grouped_state->perfect_hash_layout, input_chunk, nullptr,
-			    input_chunk.size(), *bound.payload_scratch);
+			    aggregate_op.AggregateUpdate().filtered_update.source_facts, *bound.reduction_lanes,
+			    bound.grouped_state->perfect_hash_layout, input_chunk, nullptr, input_chunk.size(),
+			    *bound.payload_scratch);
 			RecordSljitRegionStageRuntime(runtime, primitive.aggregate_idx, aggregate_op.Kind(),
 			                              "filtered_perfect_hash_update", stage_start);
 			RecordSljitRegionMaterializationElision(runtime, aggregate_op.Kind(), "filtered_perfect_hash_update",
@@ -334,7 +334,7 @@ private:
 		auto sink_result = SljitExecuteBoundGroupedPrimitiveAggregateUpdate(
 		    runtime, scratch, bound_direct_update, input_chunk, &filter_selection, selected_count);
 		sink_result = native_runtime.RecordSinkResult(input_chunk.size(), sink_result);
-		if (SljitNativeSinkResultStopsExecution(runtime, sink_result, result)) {
+		if (SljitNativeSinkResultStopsExecution(sink_result, result)) {
 			return true;
 		}
 		return false;

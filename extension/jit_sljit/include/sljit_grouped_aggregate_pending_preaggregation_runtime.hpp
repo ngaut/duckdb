@@ -106,7 +106,6 @@ template <class TARGET_TYPE>
 static bool SljitExecuteBoundGeneratedPrimitiveRunsIntoPending(
     ExecutionRegionRuntime &runtime, SljitRegionExecutionScratch &scratch, idx_t op_idx, SljitExecutableRegionOp &op,
     SljitPreaggregatedInputVectorGroupKeySource &group_source,
-    const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
     ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitPendingPreaggregatedPrimitiveGroupBatch &pending,
     idx_t count, SljitNativePrimitiveRunInput &native_input, SljitNativePrimitiveRunFunction function,
     const char *path_name, bool shared_affine_output, bool shared_payload_validity) {
@@ -244,8 +243,8 @@ TryExecuteGeneratedPrimitiveRunsIntoPending(ExecutionRegionRuntime &runtime, Slj
 		return reject(blocker ? blocker : "binding");
 	}
 	if (!SljitExecuteBoundGeneratedPrimitiveRunsIntoPending<TARGET_TYPE>(
-	        runtime, scratch, op_idx, op, group_source, payload_lanes, grouped_state, pending, count, native_input,
-	        function, "generated_pending_primitive_group_runs", false, shared_payload_validity)) {
+	        runtime, scratch, op_idx, op, group_source, grouped_state, pending, count, native_input, function,
+	        "generated_pending_primitive_group_runs", false, shared_payload_validity)) {
 		return reject("output");
 	}
 	return true;
@@ -289,8 +288,8 @@ static bool TryExecuteGeneratedFusedAffinePrimitiveRunsIntoPending(
 		}
 	}
 	if (!SljitExecuteBoundGeneratedPrimitiveRunsIntoPending<TARGET_TYPE>(
-	        runtime, scratch, op_idx, op, group_source, payload_lanes, grouped_state, pending, count, native_input,
-	        function, "generated_pending_fused_affine_primitive_group_runs", true, false)) {
+	        runtime, scratch, op_idx, op, group_source, grouped_state, pending, count, native_input, function,
+	        "generated_pending_fused_affine_primitive_group_runs", true, false)) {
 		return reject("output");
 	}
 	return true;

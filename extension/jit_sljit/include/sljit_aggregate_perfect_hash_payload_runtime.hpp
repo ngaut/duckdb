@@ -69,7 +69,6 @@ static void SljitExecuteFusedPerfectHashGroupedPrimitiveAggregatePayloadUpdate(
     const vector<SljitAggregatePayloadDescriptor> &payload_descriptors,
     SljitAggregatePayloadSourceLayout payload_source_layout, const vector<idx_t> &combined_payload_sources,
     const vector<bool> &combined_payload_source_not_null, const SljitCombinedSourceFacts &combined_payload_source_facts,
-    const vector<const ExecutionPrimitiveAggregateUpdateLane *> &lanes,
     const vector<SljitGroupedReductionLaneBinding> &reduction_lanes,
     const ExecutionPerfectAggregateStateAddressLayout &layout, DataChunk &input, const SelectionVector *execute_sel,
     idx_t count, SljitAggregatePayloadAdapterScratch &adapter_scratch) {

@@ -353,7 +353,7 @@ static bool SljitTryExecuteInputVectorGroupedAggregateUpdate(
 			                              preaggregate_stage_start);
 			if (SljitBufferPreaggregatedPrimitiveGroups(runtime, scratch, op_idx, op, preaggregated_groups,
 			                                            preaggregate_scratch, payload_lanes, grouped_state,
-			                                            payload_input.size(), *pending_preaggregated_groups)) {
+			                                            *pending_preaggregated_groups)) {
 				RecordSljitRegionMaterializationElision(
 				    runtime, op.Kind(), "direct_input_vector_preaggregated_grouped_update", payload_input.size());
 				return true;

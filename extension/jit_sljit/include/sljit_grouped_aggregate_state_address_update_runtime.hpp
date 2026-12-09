@@ -70,10 +70,10 @@ static void SljitExecuteGroupedSelectedStateAddressUpdate(const uintptr_t *addre
 	const bool state_addresses_by_loop_index = execute_sel && !address_sel;
 	SljitExecuteFusedGroupedPrimitiveAggregatePayloadUpdate(
 	    *state.payloads, state.function, *state.contract, *state.payload_descriptors, state.payload_source_layout,
-	    *state.combined_payload_source_indices, *state.combined_payload_source_not_null, *state.lanes,
-	    *state.reduction_lanes, *state.input, addresses, address_sel, execute_sel ? &execute_selection : nullptr,
-	    state_addresses_by_loop_index, count, *state.adapter_scratch, state.input_source_indices_override,
-	    state.input_source_not_null_override, state.deferred_rows, &state.deferred_row_count);
+	    *state.combined_payload_source_indices, *state.combined_payload_source_not_null, *state.reduction_lanes,
+	    *state.input, addresses, address_sel, execute_sel ? &execute_selection : nullptr, state_addresses_by_loop_index,
+	    count, *state.adapter_scratch, state.input_source_indices_override, state.input_source_not_null_override,
+	    state.deferred_rows, &state.deferred_row_count);
 }
 
 static void SljitExecuteGroupedStateTargetSpan(const ExecutionGroupedAggregateStateTargetSpan &span,

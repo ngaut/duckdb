@@ -20,8 +20,7 @@ static bool SljitSinkResultStopsPipeline(SinkResultType sink_result) {
 	return sink_result == SinkResultType::BLOCKED || sink_result == SinkResultType::FINISHED;
 }
 
-static bool SljitNativeSinkResultStopsExecution(ExecutionRegionRuntime &runtime, SinkResultType sink_result,
-                                                ExecutionRegionResult &result) {
+static bool SljitNativeSinkResultStopsExecution(SinkResultType sink_result, ExecutionRegionResult &result) {
 	if (!SljitSinkResultStopsPipeline(sink_result)) {
 		return false;
 	}

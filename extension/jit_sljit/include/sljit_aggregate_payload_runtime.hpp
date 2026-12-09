@@ -23,7 +23,6 @@ static void SljitExecuteFusedGroupedPrimitiveAggregatePayloadUpdate(
     const vector<SljitAggregatePayloadDescriptor> &payload_descriptors,
     SljitAggregatePayloadSourceLayout payload_source_layout, const vector<idx_t> &combined_payload_sources,
     const vector<bool> &combined_payload_source_not_null,
-    const vector<const ExecutionPrimitiveAggregateUpdateLane *> &lanes,
     const vector<SljitGroupedReductionLaneBinding> &reduction_lanes, DataChunk &input,
     const uintptr_t *grouped_state_addresses, const sel_t *grouped_state_address_sel,
     const SelectionVector *execute_sel, bool state_addresses_by_loop_index, idx_t count,

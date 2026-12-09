@@ -285,10 +285,9 @@ bool SljitFlushJoinInputComplementarySumAccumulator(ExecutionRegionRuntime &runt
 	        preaggregate_scratch, represented_row_count)) {
 		return false;
 	}
-	if (!SljitBufferPreaggregatedPrimitiveGroups(runtime, scratch, strategy.aggregate_idx, aggregate_op, compact_groups,
-	                                             preaggregate_scratch, payload_lanes,
-	                                             binding.aggregate_update.grouped_state, represented_row_count,
-	                                             SljitDirectJoinOutputGroupedUpdate(strategy).Pending(scratch))) {
+	if (!SljitBufferPreaggregatedPrimitiveGroups(
+	        runtime, scratch, strategy.aggregate_idx, aggregate_op, compact_groups, preaggregate_scratch, payload_lanes,
+	        binding.aggregate_update.grouped_state, SljitDirectJoinOutputGroupedUpdate(strategy).Pending(scratch))) {
 		return false;
 	}
 	RecordSljitRegionMaterializationElision(

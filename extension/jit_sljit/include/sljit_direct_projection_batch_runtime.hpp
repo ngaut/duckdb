@@ -109,7 +109,7 @@ static bool SljitPrepareDirectProjectionBatchTargets(
 
 static void SljitRecordDirectProjectionBatchMaterialization(ExecutionRegionRuntime &runtime, idx_t projection_idx,
                                                             SljitExecutableRegionOp &projection_op,
-                                                            bool remapped_projection, idx_t count,
+                                                            bool remapped_projection,
                                                             std::chrono::steady_clock::time_point stage_start) {
 	RecordSljitRegionStageRuntime(
 	    runtime, projection_idx, projection_op.Kind(),
@@ -129,13 +129,13 @@ static void SljitHashDirectProjectionBatch(ExecutionRegionRuntime &runtime, idx_
 static void SljitFinishDirectProjectionBatchMaterialization(ExecutionRegionRuntime &runtime, idx_t projection_idx,
                                                             SljitExecutableRegionOp &projection_op,
                                                             bool remapped_projection, DataChunk &batch,
-                                                            optional_ptr<Vector> projected_hashes, idx_t count,
+                                                            optional_ptr<Vector> projected_hashes,
                                                             std::chrono::steady_clock::time_point stage_start) {
 	if (projected_hashes) {
 		SljitHashDirectProjectionBatch(runtime, projection_idx, projection_op, remapped_projection, batch,
 		                               *projected_hashes);
 	}
-	SljitRecordDirectProjectionBatchMaterialization(runtime, projection_idx, projection_op, remapped_projection, count,
+	SljitRecordDirectProjectionBatchMaterialization(runtime, projection_idx, projection_op, remapped_projection,
 	                                                stage_start);
 }
 

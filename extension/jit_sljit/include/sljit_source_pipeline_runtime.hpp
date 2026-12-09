@@ -45,12 +45,12 @@ public:
 	//! Chunk step: whether the terminal leaves the pipeline to DuckDB's operators, decided on the first source chunk
 	SljitNativeHandover HandsOverToNative(DataChunk &source_chunk,
 	                                      const SljitExecutableNativeContinuation &continuation) {
-		return terminal_runtime.HandsOverToNative(runtime, ops, scratch, TerminalStep(), source_chunk, continuation);
+		return terminal_runtime.HandsOverToNative(runtime, ops, TerminalStep(), source_chunk, continuation);
 	}
 
 	//! Chunk step: the terminal's own decision, after the first source chunk left it pending
 	SljitNativeHandover PendingHandover() {
-		return terminal_runtime.PendingHandover(runtime, ops, scratch, TerminalStep());
+		return terminal_runtime.PendingHandover(runtime, ops, TerminalStep());
 	}
 
 	//! Chunk step: binds the terminal once, before the executor hands over the first chunk
@@ -149,7 +149,7 @@ public:
 				runtime.RecordJitRuntimeProof(ExecutionRegionJitRuntimeProof::FULL_PIPELINE_OWNERSHIP, batch->Count());
 				auto sink_result =
 				    runtime.ExecutionOperators().RecordSinkResult(batch->Count(), SinkResultType::NEED_MORE_INPUT);
-				if (SljitNativeSinkResultStopsExecution(runtime, sink_result, result)) {
+				if (SljitNativeSinkResultStopsExecution(sink_result, result)) {
 					return true;
 				}
 			}

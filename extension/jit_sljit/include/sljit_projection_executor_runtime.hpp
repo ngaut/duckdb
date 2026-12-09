@@ -171,7 +171,7 @@ static bool SljitTryDirectMaterializeFixedProjectionToBatch(
 		SljitExecuteProjectionExpressionsToBatch(runtime, scratch, projection_idx, projection_op, input, batch,
 		                                         skip_projection, projection_to_output);
 		SljitFinishDirectProjectionBatchMaterialization(runtime, projection_idx, projection_op, remapped_projection,
-		                                                batch, projected_hashes, input.size(), stage_start);
+		                                                batch, projected_hashes, stage_start);
 	};
 	auto can_materialize_direct_fixed_projection = [&](optional_ptr<vector<uint8_t>> skip_projection_ptr) {
 		return SljitTryDirectMaterializeFixedProjection(projection_op, input, nullptr, source_cache_ptr,
@@ -214,7 +214,7 @@ static bool SljitTryDirectMaterializeFixedProjectionToBatch(
 
 	SljitFinishDirectProjectionBatchTargets(batch, current_size + input.size());
 	SljitFinishDirectProjectionBatchMaterialization(runtime, projection_idx, projection_op, remapped_projection, batch,
-	                                                projected_hashes, input.size(), stage_start);
+	                                                projected_hashes, stage_start);
 	return true;
 }
 

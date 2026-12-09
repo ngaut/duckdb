@@ -47,7 +47,7 @@ struct SljitHashJoinBuildSinkRuntimeState {
 		// the region's build protocol ingests the rows: backend-owned work whichever steps produced them
 		RecordSljitRegionBackendWork(runtime, sink_input->size());
 		auto sink_result = native_runtime.RecordSinkResult(sink_input->size(), build_result);
-		if (SljitNativeSinkResultStopsExecution(runtime, sink_result, result)) {
+		if (SljitNativeSinkResultStopsExecution(sink_result, result)) {
 			return true;
 		}
 		return false;
