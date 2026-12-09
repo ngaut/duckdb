@@ -609,7 +609,6 @@ struct ExecutionRegionCandidateTraits {
 	//! The aggregate FILTERs those generated updates evaluate, counted in filter_count
 	idx_t generated_aggregate_filter_count = 0;
 	idx_t grouped_aggregate_estimated_cardinality = 0;
-	idx_t grouped_aggregate_key_count = 0;
 	idx_t arithmetic_projection_count = 0;
 	idx_t high_cost_projection_count = 0;
 	idx_t reference_projection_count = 0;

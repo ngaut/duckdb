@@ -121,7 +121,6 @@ struct ExecutionPerfectHashJoinMembershipLayout {
 	bool is_build_dense = false;
 	idx_t build_range = 0;
 	idx_t build_capacity = 0;
-	idx_t build_unique_count = 0;
 	uint64_t build_min = 0;
 	uint64_t build_max = 0;
 	//! build_min and build_max carry keys up to 64 bits; wider integral keys carry their bounds here.
@@ -130,9 +129,6 @@ struct ExecutionPerfectHashJoinMembershipLayout {
 	uhugeint_t build_min_u128;
 	uhugeint_t build_max_u128;
 	const validity_t *build_validity = nullptr;
-	//! One bit per build_validity word; set when that word contains at least one build key.
-	const validity_t *build_validity_non_empty_words = nullptr;
-	idx_t build_validity_word_count = 0;
 };
 
 struct ExecutionPerfectHashJoinTableLayout : public ExecutionPerfectHashJoinMembershipLayout {

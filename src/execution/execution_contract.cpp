@@ -321,14 +321,12 @@ ExecutionSourceContractCapability GetExecutionSourceContractCapability(const Phy
 			return result;
 		}
 		result.uses_storage_scan = true;
-		result.supports_source_contract_input_layout = true;
 	} else {
 		// The generic callback path can expose the source-contract layout only when the function does not
 		// independently project its output columns.
 		if (scan.function.projection_pushdown) {
 			return result;
 		}
-		result.supports_source_contract_input_layout = true;
 	}
 	result.execution = ExecutionRegionSourceExecutionKind::SOURCE_CONTRACT;
 	return result;

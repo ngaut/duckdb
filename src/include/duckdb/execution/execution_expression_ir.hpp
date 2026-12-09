@@ -58,7 +58,6 @@ enum class ExecutionExpressionIRMode : uint8_t { COMPACT, TRACE };
 struct ExecutionExpressionTraits {
 	bool root_is_reference = false;
 	bool has_arithmetic_binary = false;
-	bool has_conjunction = false;
 	idx_t predicate_expression_count = 0;
 	idx_t control_expression_count = 0;
 	idx_t expression_cost = 0;

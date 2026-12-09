@@ -406,9 +406,7 @@ bool PerfectHashJoinExecutor::PublishExecutionPerfectHashJoinMembershipLayout() 
 	layout.is_build_dense = perfect_join_statistics.is_build_dense;
 	layout.build_range = perfect_join_statistics.build_range;
 	layout.build_capacity = perfect_join_statistics.build_range + 1;
-	layout.build_unique_count = unique_keys;
 	layout.build_validity = bitmap_build_idx.GetData();
-	layout.build_validity_word_count = ValidityMask::EntryCount(layout.build_capacity);
 	layout.ready = true;
 	return true;
 }

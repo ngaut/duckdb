@@ -22,7 +22,6 @@ enum class ExecutionRegionOperatorSlot : uint8_t { SOURCE, OPERATOR, SINK };
 struct ExecutionSourceContractCapability {
 	ExecutionRegionSourceKind kind = ExecutionRegionSourceKind::NONE;
 	ExecutionRegionSourceExecutionKind execution = ExecutionRegionSourceExecutionKind::NONE;
-	bool supports_source_contract_input_layout = false;
 	bool uses_storage_scan = false;
 
 	bool IsReady() const {

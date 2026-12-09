@@ -784,7 +784,6 @@ static ExecutionExpressionExceptionKind GetExecutionExpressionExceptionBehavior(
 static void MergeChildExecutionExpressionTraits(ExecutionExpressionTraits &target,
                                                 const ExecutionExpressionTraits &source) {
 	target.has_arithmetic_binary = target.has_arithmetic_binary || source.has_arithmetic_binary;
-	target.has_conjunction = target.has_conjunction || source.has_conjunction;
 	target.predicate_expression_count += source.predicate_expression_count;
 	target.control_expression_count += source.control_expression_count;
 }
@@ -830,7 +829,6 @@ static ExecutionExpressionTraits AnnotateExecutionExpressionIR(ExecutionExpressi
 		}
 	}
 	if (node.kind == ExecutionExpressionIRKind::CONJUNCTION) {
-		traits.has_conjunction = true;
 		traits.predicate_expression_count++;
 		traits.control_expression_count++;
 	}
