@@ -30,9 +30,10 @@ bool SljitPrimitiveRunCodegenSupported() {
 	return GetSljitTargetCapabilities().SupportsPrimitiveRunRegisterABI();
 }
 
+//! The keys the run update keys directly, the types the preaggregation runtime loads keys as; any other key is keyed by
+//! its runs' ordinals
 static bool SljitPrimitiveRunGroupTypeSupported(PhysicalType type) {
 	switch (type) {
-	case PhysicalType::BOOL:
 	case PhysicalType::INT8:
 	case PhysicalType::INT16:
 	case PhysicalType::INT32:
@@ -135,7 +136,6 @@ static bool SljitPrimitiveRunPhysicalTypeIsSigned(PhysicalType type) {
 
 static sljit_sw SljitPrimitiveRunPhysicalTypeScale(PhysicalType type) {
 	switch (type) {
-	case PhysicalType::BOOL:
 	case PhysicalType::INT8:
 	case PhysicalType::UINT8:
 		return 0;
@@ -164,7 +164,6 @@ static sljit_s32 SljitPrimitiveRunPhysicalTypeLoadOp(PhysicalType type) {
 	case PhysicalType::INT64:
 	case PhysicalType::UINT64:
 		return SLJIT_MOV;
-	case PhysicalType::BOOL:
 	case PhysicalType::UINT8:
 		return SLJIT_MOV_U8;
 	case PhysicalType::UINT16:
@@ -178,7 +177,6 @@ static sljit_s32 SljitPrimitiveRunPhysicalTypeLoadOp(PhysicalType type) {
 
 static sljit_s32 SljitPrimitiveRunPhysicalTypeStoreOp(PhysicalType type) {
 	switch (type) {
-	case PhysicalType::BOOL:
 	case PhysicalType::INT8:
 	case PhysicalType::UINT8:
 		return SLJIT_MOV_U8;

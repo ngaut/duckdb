@@ -3070,7 +3070,7 @@ TEST_CASE("JIT CBO charges selected hash-join generated filter materialization",
 	REQUIRE(profile.SelectedAcceleratedRunner());
 }
 
-TEST_CASE("JIT CBO admits a proven generated grouped lookup replacement", "[api][jit]") {
+TEST_CASE("JIT CBO charges native grouped lookups only where the generated update cannot own them", "[api][jit]") {
 	PhysicalRunnerCostInput input;
 	input.estimated_cardinality = 6001215;
 	input.source_contract_input_cardinality = 6001215;
@@ -3093,10 +3093,11 @@ TEST_CASE("JIT CBO admits a proven generated grouped lookup replacement", "[api]
 	REQUIRE(profile.native_grouped_state_address_lookup_count == 1);
 	REQUIRE(profile.generated_backend_stage_work == 4096);
 	REQUIRE(profile.generated_stage_work > profile.generated_backend_stage_work);
-	REQUIRE(profile.stateful_protocol_penalty > profile.generated_backend_stage_work);
-	REQUIRE(profile.saved_work_per_batch < 0);
-	REQUIRE(profile.selection_reason == "rejected_saved_work_non_positive");
-	REQUIRE_FALSE(profile.SelectedAcceleratedRunner());
+	// over a scan the update preaggregates its key runs or hands the pipeline to DuckDB's sink: it looks no group up
+	// row by row
+	REQUIRE(profile.stateful_protocol_penalty == 0);
+	REQUIRE(profile.saved_work_per_batch > 0);
+	REQUIRE(profile.SelectedAcceleratedRunner());
 
 	input.materialization_elision_count = 1;
 	profile = DuckDBCostModel::SelectPhysicalRunner(input, parameters);
@@ -3111,6 +3112,14 @@ TEST_CASE("JIT CBO admits a proven generated grouped lookup replacement", "[api]
 	REQUIRE(profile.generated_backend_stage_work == 4096);
 	REQUIRE(profile.saved_work_per_batch > 0);
 	REQUIRE(profile.SelectedAcceleratedRunner());
+
+	// behind a join, without a proof that the update replaces the lookups, they are charged
+	input.native_grouped_state_address_lookup_count = 1;
+	input.native_join_stage_count = 1;
+	profile = DuckDBCostModel::SelectPhysicalRunner(input, parameters);
+	REQUIRE(profile.stateful_protocol_penalty > profile.generated_backend_stage_work);
+	REQUIRE(profile.saved_work_per_batch < 0);
+	REQUIRE_FALSE(profile.SelectedAcceleratedRunner());
 }
 
 TEST_CASE("JIT CBO admits a large low-work generated grouped update", "[api][jit]") {
@@ -3211,11 +3220,12 @@ TEST_CASE("JIT CBO amortizes native grouped state-address lookup through deep se
 	REQUIRE(profile.saved_work_per_batch > 0);
 	REQUIRE(profile.SelectedAcceleratedRunner());
 
+	// a scan's update owns its lookups whatever the estimate
 	input.estimated_cardinality = input.source_contract_input_cardinality / 2;
 	profile = DuckDBCostModel::SelectPhysicalRunner(input, parameters);
-	REQUIRE(profile.stateful_protocol_penalty > 0);
-	REQUIRE(profile.saved_work_per_batch < 0);
-	REQUIRE_FALSE(profile.SelectedAcceleratedRunner());
+	REQUIRE(profile.stateful_protocol_penalty == 0);
+	REQUIRE(profile.saved_work_per_batch > 0);
+	REQUIRE(profile.SelectedAcceleratedRunner());
 
 	input.native_join_stage_count = 1;
 	profile = DuckDBCostModel::SelectPhysicalRunner(input, parameters);

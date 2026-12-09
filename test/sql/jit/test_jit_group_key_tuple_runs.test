@@ -1,5 +1,5 @@
 # name: test/sql/jit/test_jit_group_key_tuple_runs.test
-# description: A GROUP BY over several keys, or one string key, preaggregates runs of equal key tuples
+# description: A GROUP BY whose keys repeat in runs preaggregates the runs
 # group: [jit]
 
 # Rows clustered on their key tuple take the generated run update keyed by each row's run ordinal; every run reaches the
@@ -67,6 +67,17 @@ UNION ALL
 SELECT 11, hash(sname), sum(v), sum(vn), count(*) FROM s GROUP BY sname
 UNION ALL
 SELECT 12, hash(sn), sum(v), NULL, count(*) FROM s GROUP BY sn
+UNION ALL
+SELECT 13, hash(a), sum(v), sum(vn), count(*) FROM s GROUP BY a
+UNION ALL
+SELECT 14, hash(dz), sum(v), NULL, count(*) FROM s GROUP BY dz
+UNION ALL
+SELECT 15, hash(a::DOUBLE / 7), sum(v), NULL, count(*) FROM s GROUP BY a::DOUBLE / 7
+UNION ALL
+SELECT 16, hash(a % 2 = 0), sum(v), NULL, count(*) FROM s GROUP BY a % 2 = 0
+UNION ALL
+SELECT 17, hash(TIMESTAMP '2000-01-01' + to_seconds(a)), sum(v), NULL, count(*) FROM s
+GROUP BY TIMESTAMP '2000-01-01' + to_seconds(a)
 
 foreach threads 1 4
 

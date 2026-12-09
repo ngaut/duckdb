@@ -92,6 +92,12 @@ static bool PhysicalRunnerCanAmortizeNativeGroupedStateAddressLookup(const Physi
 	if (PhysicalRunnerHasEstimatedGroupedReduction(input)) {
 		return true;
 	}
+	// a generated grouped update over a scan preaggregates its key runs, and hands the pipeline to DuckDB's sink at its
+	// first batch when the key shows none: its lookups never run row by row
+	if (input.native_join_stage_count == 0 && input.native_hash_join_build_sink_count == 0 &&
+	    input.generated_grouped_aggregate_stage_count >= input.native_grouped_state_address_lookup_count) {
+		return true;
+	}
 	if (input.source_contract_output_cardinality_unknown) {
 		if (input.native_hash_join_build_sink_count > 0) {
 			return false;
