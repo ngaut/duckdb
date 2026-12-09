@@ -616,7 +616,7 @@ ENCODINGS_QUERIES = {
     ),
     "semi_join": (
         "SELECT count(*) FROM __jit_encodings_facts WHERE k IN (SELECT k FROM __jit_encodings_dim WHERE cat = 2)",
-        {1: False, 4: False},
+        {1: True, 4: True},
     ),
     "anti_join": (
         "SELECT count(*) FROM __jit_encodings_facts WHERE k NOT IN (SELECT k FROM __jit_encodings_dim WHERE cat = 2)",
@@ -763,9 +763,9 @@ ENCODINGS_THRESHOLDS = {
     "narrow_integers": ({1: 2.89, 4: 2.54}, {1: 98_900_000, 4: 101_500_000}),
     "double_filter": ({1: 1.13}, {1: 286_100_000}),
     "double_range": ({1: 0.92, 4: 0.93}, {1: 207_000_000, 4: 209_400_000}),
-    "dimension_join": ({1: 0.90, 4: 0.89}, {1: 336_500_000, 4: 340_500_000}),
+    "dimension_join": ({1: 0.90, 4: 0.91}, {1: 336_500_000, 4: 340_500_000}),
     "dimension_string_groups": ({1: 1.10, 4: 1.05}, {1: 394_100_000, 4: 401_900_000}),
-    "semi_join": ({1: 0.89, 4: 0.89}, {1: 365_500_000, 4: 368_200_000}),
+    "semi_join": ({1: 1.47, 4: 1.45}, {1: 233_500_000, 4: 237_100_000}),
     "anti_join": ({1: 1.51, 4: 1.52}, {1: 232_200_000, 4: 236_200_000}),
     "integer_in_list": ({1: 1.29, 4: 1.27}, {1: 236_100_000, 4: 241_600_000}),
     "dictionary_or_nullable": ({1: 0.96, 4: 0.99}, {1: 304_200_000, 4: 309_400_000}),
@@ -821,7 +821,7 @@ TPCH_THRESHOLDS = {
     "q08": ({1: 1.15, 8: 1.12}, {1: 2_885_000_000, 8: 2_832_200_000}),
     "q09": ({1: 0.95, 8: 0.98}, {1: 7_645_400_000, 8: 7_805_600_000}),
     "q10": ({1: 0.98, 8: 0.95}, {1: 4_732_100_000, 8: 5_056_500_000}),
-    "q11": ({1: 0.98, 8: 0.88}, {1: 645_200_000, 8: 804_800_000}),
+    "q11": ({1: 1.26, 8: 1.12}, {1: 491_900_000, 8: 648_500_000}),
     "q12": ({1: 1.02, 8: 1.02}, {1: 3_322_800_000, 8: 3_374_200_000}),
     "q13": ({1: 3.65, 8: 2.97}, {1: 4_809_600_000, 8: 9_133_000_000}),
     "q14": ({1: 0.98, 8: 0.95}, {1: 2_121_100_000, 8: 2_186_800_000}),
@@ -835,7 +835,7 @@ TPCH_THRESHOLDS = {
     "q22": ({1: 1.09, 8: 1.07}, {1: 2_319_800_000, 8: 2_433_200_000}),
 }
 # Queries the cost model leaves to DuckDB's operators on a thread count: held to native instructions instead of a floor
-TPCH_DECLINED = {("q11", 8)}
+TPCH_DECLINED: set[tuple[str, int]] = set()
 TPCH_QUERY_DIRECTORY = Path(__file__).resolve().parents[2] / "extension" / "tpch" / "dbgen" / "queries"
 
 TPCH_WORKLOADS = tuple(

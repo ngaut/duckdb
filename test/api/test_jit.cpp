@@ -2651,22 +2651,16 @@ TEST_CASE("JIT CBO trusts padded finalized dynamic-filter estimates", "[api][jit
 	REQUIRE(profile.native_operator_work == 2 * int64_t(parameters.compiled_vectorized.native_operator_stage_benefit));
 	REQUIRE(profile.SelectedAcceleratedRunner());
 
+	// a single generated probe stage over the rows the join filters keep earns its benefit
 	input.estimated_cardinality = 90000;
 	input.generated_stage_count = 1;
 	input.generated_backend_stage_count = 1;
 	input.native_join_stage_count = 1;
 	profile = DuckDBCostModel::SelectPhysicalRunner(input, parameters);
-	REQUIRE(profile.generated_backend_stage_work == 0);
-	REQUIRE(profile.native_operator_work == 0);
-	REQUIRE_FALSE(profile.SelectedAcceleratedRunner());
-
-	parameters.compiled_vectorized.startup_base_cost = 0;
-	profile = DuckDBCostModel::SelectPhysicalRunner(input, parameters);
-	REQUIRE(profile.generated_backend_stage_work == 0);
-	REQUIRE(profile.native_operator_work == int64_t(parameters.compiled_vectorized.native_operator_stage_benefit));
+	REQUIRE(profile.generated_backend_stage_work == 4096);
 	REQUIRE(profile.SelectedAcceleratedRunner());
-	parameters.compiled_vectorized.startup_base_cost = 10000;
 
+	// except a tail of a few batches, which cannot repay the startup
 	input.estimated_cardinality = DuckDBCostModel::COSTED_BATCH_ROWS * 4;
 	profile = DuckDBCostModel::SelectPhysicalRunner(input, parameters);
 	REQUIRE(profile.generated_backend_stage_work == 0);
@@ -2675,8 +2669,7 @@ TEST_CASE("JIT CBO trusts padded finalized dynamic-filter estimates", "[api][jit
 
 	parameters.compiled_vectorized.startup_base_cost = 0;
 	profile = DuckDBCostModel::SelectPhysicalRunner(input, parameters);
-	REQUIRE(profile.generated_backend_stage_work == 0);
-	REQUIRE(profile.native_operator_work == int64_t(parameters.compiled_vectorized.native_operator_stage_benefit));
+	REQUIRE(profile.generated_backend_stage_work == 4096);
 	REQUIRE(profile.SelectedAcceleratedRunner());
 }
 

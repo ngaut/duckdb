@@ -182,6 +182,9 @@ struct PhysicalRunnerShapeFacts {
 	bool no_native_sort = false;
 };
 
+//! Whether generated stages behind a probe whose source the join filters thin to an unknown row count still earn their
+//! stage benefit: the rows the filters keep run the generated stages, and a probe without a build sink in its pipeline
+//! has no build protocol to repay, unless the stages look groups up row by row in a table they cannot amortize
 static bool PhysicalRunnerCanPriceUnknownSourceOutputGeneratedJoinFusion(const PhysicalRunnerCostInput &input) {
 	if (input.source_contract_input_cardinality == 0 || !input.source_contract_output_cardinality_unknown ||
 	    input.generated_backend_stage_count == 0 || input.native_join_stage_count == 0) {
@@ -197,18 +200,6 @@ static bool PhysicalRunnerCanPriceUnknownSourceOutputGeneratedJoinFusion(const P
 		return true;
 	}
 	return PhysicalRunnerCanAmortizeNativeGroupedStateAddressLookup(input);
-}
-
-static bool PhysicalRunnerCanCreditUnknownSourceOutputGeneratedJoinBackendStage(const PhysicalRunnerCostInput &input) {
-	if (!PhysicalRunnerCanPriceUnknownSourceOutputGeneratedJoinFusion(input) ||
-	    input.native_hash_join_build_sink_count > 0) {
-		return false;
-	}
-	if (input.native_join_stage_count >= 2) {
-		return true;
-	}
-	return PhysicalRunnerHasGeneratedGroupedLookupReplacementProof(input) ||
-	       PhysicalRunnerHasGeneratedJoinGroupedFusionProof(input);
 }
 
 static PhysicalRunnerShapeFacts PhysicalRunnerBuildShapeFacts(const PhysicalRunnerCostInput &input) {
@@ -285,7 +276,7 @@ static bool PhysicalRunnerGeneratedBackendStageBenefitCanPay(const PhysicalRunne
 		return false;
 	}
 	if (input.source_contract_output_cardinality_unknown &&
-	    !PhysicalRunnerCanCreditUnknownSourceOutputGeneratedJoinBackendStage(input)) {
+	    !PhysicalRunnerCanPriceUnknownSourceOutputGeneratedJoinFusion(input)) {
 		return false;
 	}
 	if (input.native_hash_join_build_sink_count > 0 && input.native_join_stage_count == 0 &&
