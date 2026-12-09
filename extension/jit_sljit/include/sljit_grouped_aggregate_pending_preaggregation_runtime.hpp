@@ -964,10 +964,13 @@ static bool TryPreaggregateInputVectorPrimitiveGroupsIntoPending(
     const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
     ExecutionGroupedAggregateStateAddressBinding &grouped_state,
     SljitPendingPreaggregatedPrimitiveGroupBatch &pending) {
-	if (group_sources.size() != 1) {
+	if (SljitGroupKeyTupleRunsSupported(op, group_sources)) {
 		return TryPreaggregateInputVectorGroupKeyTupleRuns(runtime, scratch, op_idx, op, input, group_sources,
 		                                                   payload_source_indices, payload_lanes, grouped_state,
 		                                                   pending);
+	}
+	if (group_sources.size() != 1) {
+		return false;
 	}
 	SljitPendingPreaggregationTargetDispatch dispatch {
 	    runtime,       scratch,       op_idx, op, input, group_sources, payload_source_indices,

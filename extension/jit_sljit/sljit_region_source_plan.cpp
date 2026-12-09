@@ -183,6 +183,28 @@ static bool SljitExpressionHasStringSearch(const ExecutionExpressionIR &expressi
 	return false;
 }
 
+//! Whether the filter keeps a column's NULL rows: IS NULL of a column, or a conjunction of such tests. A column's NULLs
+//! are usually its fewer rows, which storage then keeps from the validity mask alone
+static bool SljitExpressionKeepsNullRows(const ExecutionExpressionIR &expression) {
+	switch (expression.kind) {
+	case ExecutionExpressionIRKind::UNARY:
+		return expression.unary_op == ExecutionExpressionUnaryOp::IS_NULL && expression.left &&
+		       expression.left->kind == ExecutionExpressionIRKind::REFERENCE;
+	case ExecutionExpressionIRKind::CONJUNCTION:
+		if (expression.conjunction_op != ExecutionExpressionConjunctionOp::AND || expression.children.empty()) {
+			return false;
+		}
+		for (auto &child : expression.children) {
+			if (!child || !SljitExpressionKeepsNullRows(*child)) {
+				return false;
+			}
+		}
+		return true;
+	default:
+		return false;
+	}
+}
+
 //! Source-local cost heuristic, not a dictionary-encoding capability or a whole-pipeline admission rule. Compressed
 //! storage evaluates a filter on a low-cardinality string column once per dictionary entry and scans the other
 //! filtered columns only for the rows it keeps. A generated filter reads that column row by row through the
@@ -205,6 +227,11 @@ static bool SljitPreferStorageFilters(const ExecutionRegionNode &node, const Exe
 	for (auto &filter : node.source->filters) {
 		if (SljitSourceFilterIsConstantTrue(filter)) {
 			continue;
+		}
+		// storage keeps a column's NULL rows from its validity without its values, and decodes the other columns only
+		// for the rows it keeps; a generated filter reads every row of them
+		if (filter.expression && filter.expression->root && SljitExpressionKeepsNullRows(*filter.expression->root)) {
+			return true;
 		}
 		const bool string_column =
 		    filter.scan_column_index < contract.source_contract_input_types.size() &&

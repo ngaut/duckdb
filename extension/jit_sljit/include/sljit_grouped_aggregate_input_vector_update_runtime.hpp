@@ -274,13 +274,26 @@ static bool SljitTryExecuteInputVectorGroupedAggregateUpdate(
 		RecordSljitRegionRuntimePath(runtime, op.Kind(), "group_output_transform.materialized_fallback",
 		                             payload_input.size());
 	}
-	if (SljitTryExecuteDictionaryGroupedAggregateUpdate(
+	const bool direct_payload_sources = payload_source_layout == SljitAggregatePayloadSourceLayout::DIRECT_PER_LANE;
+	// a key whose runs are keyed by their ordinals preaggregates its runs, when its first batch shows them, instead of
+	// resolving its groups per dictionary entry
+	bool ordinal_runs = false;
+	if (pending_preaggregated_groups && direct_payload_sources && SljitGroupKeyTupleRunsSupported(op, group_sources)) {
+		auto &strategy = pending_preaggregated_groups->run_strategy;
+		if (strategy == SljitPendingRunStrategy::UNDECIDED) {
+			strategy = SljitInputVectorGroupKeysHaveProfitableRuns(op, payload_input, group_sources)
+			               ? SljitPendingRunStrategy::STREAMING
+			               : SljitPendingRunStrategy::BUFFERED;
+		}
+		ordinal_runs = strategy == SljitPendingRunStrategy::STREAMING;
+	}
+	if (!ordinal_runs &&
+	    SljitTryExecuteDictionaryGroupedAggregateUpdate(
 	        runtime, scratch, op_idx, op, payload_input, group_sources, payload_source_indices, payload_source_not_null,
 	        payload_lanes, reduction_lanes, grouped_state, payload_scratch, pending_preaggregated_groups)) {
 		return true;
 	}
 
-	const bool direct_payload_sources = payload_source_layout == SljitAggregatePayloadSourceLayout::DIRECT_PER_LANE;
 	const bool count_one_payload =
 	    direct_payload_sources && SljitInputVectorCountPayloadIsCountOne(payload_input, payload_source_indices);
 	const bool descriptor_count_one_payload = direct_payload_sources && payload_source_indices.size() == 1 &&

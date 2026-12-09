@@ -378,11 +378,12 @@ static bool SljitPendingPrimitiveRunsSupported(const SljitExecutableRegionOp &op
 	       SljitPreaggregatedInputVectorGroupKeyCastReplayable(group_sources[0]);
 }
 
-//! Whether the generated update preaggregates runs of a key tuple: its runs keyed by their ordinals
+//! Whether the generated update preaggregates runs of a key tuple, or of a single key it does not key directly: its
+//! runs keyed by their ordinals
 static bool SljitGroupKeyTupleRunsSupported(const SljitExecutableRegionOp &op,
                                             const vector<ExecutionRowPointerGroupKeySource> &group_sources) {
 	auto &aggregate_update = op.AggregateUpdate();
-	if (group_sources.size() < 2 || group_sources.size() != aggregate_update.plan.sink_info.groups.size() ||
+	if (group_sources.empty() || group_sources.size() != aggregate_update.plan.sink_info.groups.size() ||
 	    !aggregate_update.primitive_run_update.HasDeferredCodegen() ||
 	    aggregate_update.primitive_run_update.group_type != SLJIT_GROUP_KEY_RUN_ORDINAL_TYPE) {
 		return false;
@@ -430,16 +431,13 @@ static bool SljitInputVectorGroupKeyHasProfitableRuns(DataChunk &input,
 	       sample.profitable;
 }
 
-//! Whether the keys the generated update reads from the input repeat in runs it preaggregates: a single key's runs,
-//! or a key tuple's
+//! Whether the keys the generated update reads from the input repeat in runs it preaggregates: a key tuple's (or a
+//! single key's it keys by run ordinals), or a single key's
 static bool SljitInputVectorGroupKeysHaveProfitableRuns(const SljitExecutableRegionOp &op, DataChunk &input,
                                                         const vector<ExecutionRowPointerGroupKeySource> &sources) {
-	if (sources.size() == 1) {
+	if (!SljitGroupKeyTupleRunsSupported(op, sources)) {
 		return SljitPendingPrimitiveRunsSupported(op, sources) &&
 		       SljitInputVectorGroupKeyHasProfitableRuns(input, sources[0]);
-	}
-	if (!SljitGroupKeyTupleRunsSupported(op, sources)) {
-		return false;
 	}
 	vector<reference<Vector>> keys;
 	for (auto &source : sources) {

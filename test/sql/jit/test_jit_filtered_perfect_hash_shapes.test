@@ -4,7 +4,8 @@
 
 # The checkpointed table compresses its low-cardinality string group columns, which puts the GROUP BY on a perfect hash
 # table. String, disjunction, IN, NULL-test, CASE and arithmetic filters, filters that keep nearly every row, and
-# filters whose arithmetic overflows must give DuckDB's groups and errors.
+# filters whose arithmetic overflows must give DuckDB's groups and errors. A filter that keeps a column's NULL rows
+# stays in the storage scan, which keeps them from the validity mask and decodes the other columns only for them.
 
 load {TEST_DIR}/jit_filtered_perfect_hash_shapes.db
 
@@ -593,7 +594,7 @@ query I
 SELECT count(*) FROM duckdb_jit_events()
 WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%aggregate_update.filtered_perfect_hash_update=%'
 ----
-1
+0
 
 statement ok
 SELECT * FROM duckdb_jit_clear_events()

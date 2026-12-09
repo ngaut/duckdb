@@ -546,8 +546,14 @@ void SljitPlanExecutablePrimitiveRunUpdate(const SljitNativeAggregateUpdatePlan 
 	    !SljitPrimitiveRunCodegenSupported()) {
 		return;
 	}
-	// a key tuple's runs are keyed by their ordinals
-	auto group_type = sink.groups.size() == 1 ? sink.groups[0].type.InternalType() : SLJIT_GROUP_KEY_RUN_ORDINAL_TYPE;
+	// a single key the run update keys directly keys its runs; any other key (a tuple, a string) its runs' ordinals
+	auto group_type = SLJIT_GROUP_KEY_RUN_ORDINAL_TYPE;
+	if (sink.groups.size() == 1) {
+		const auto key_type = sink.groups[0].type.InternalType();
+		if (SljitPrimitiveRunGroupCastSupported(key_type, key_type, ExecutionRowPointerGroupKeyCastKind::NONE)) {
+			group_type = key_type;
+		}
+	}
 	vector<PhysicalType> payload_types;
 	vector<AggregatePrimitiveUpdateKind> primitive_kinds;
 	vector<idx_t> state_offsets;
