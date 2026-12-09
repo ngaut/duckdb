@@ -35,12 +35,10 @@ struct SljitJoinInputRowPointerComplementarySumPlan {
 	    SljitComplementarySumPredicateStorage::REGULAR_ROW_POINTER;
 	SljitComplementarySumRHSField predicate_field;
 	idx_t perfect_hash_rhs_output_idx = DConstants::INVALID_INDEX;
-	idx_t group_input_vector_idx = DConstants::INVALID_INDEX;
 	idx_t join_input_group_column_idx = DConstants::INVALID_INDEX;
 	LogicalType join_input_group_type;
 	bool pipeline_accumulator_checked = false;
 	bool pipeline_accumulator_enabled = false;
-	bool blocker_recorded = false;
 };
 
 struct SljitJoinInputRowPointerComplementarySumAccumulator {

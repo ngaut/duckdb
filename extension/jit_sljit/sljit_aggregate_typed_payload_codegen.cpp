@@ -126,7 +126,6 @@ static bool TryBuildSljitConditionalSharedAggregatePlan(const vector<SljitNative
 		codegen_plan.conditional_shared_payload = true;
 		codegen_plan.conditional_lane = conditional_lane;
 		codegen_plan.shared_lane = shared_lane;
-		codegen_plan.conditional_predicate = conditional.children[0].get();
 		codegen_plan.shared_value = &shared;
 		codegen_plan.tree_node_count = predicate_plan.node_count + value_plan.node_count;
 		codegen_plan.fast_path_supported =

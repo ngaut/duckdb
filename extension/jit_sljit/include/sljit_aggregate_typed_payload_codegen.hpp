@@ -45,7 +45,6 @@ struct SljitFusedAggregateCodegenPlan {
 	bool conditional_shared_payload = false;
 	idx_t conditional_lane = 0;
 	idx_t shared_lane = 0;
-	const ExecutionExpressionIR *conditional_predicate = nullptr;
 	const ExecutionExpressionIR *shared_value = nullptr;
 	SljitSharedBinaryPayloadPlan shared_binary;
 };

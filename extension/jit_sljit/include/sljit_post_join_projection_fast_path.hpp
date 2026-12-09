@@ -19,7 +19,6 @@ struct SljitStringSetCaseGroupedPayloadProjection {
 	static constexpr idx_t CONSTANT_COUNT = 2;
 
 	idx_t predicate_source_idx = DConstants::INVALID_INDEX;
-	idx_t compressed_group_source_idx = DConstants::INVALID_INDEX;
 	std::array<string, CONSTANT_COUNT> constants;
 };
 

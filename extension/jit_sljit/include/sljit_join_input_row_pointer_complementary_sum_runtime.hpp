@@ -227,7 +227,6 @@ static bool SljitTryBuildJoinInputRowPointerComplementarySumPlan(const Execution
 	if (group_input_source.kind != SljitJoinProjectionAggregateInputKind::HASH_JOIN_LHS_INPUT) {
 		return block("group_input_source");
 	}
-	plan.group_input_vector_idx = group_source.input_vector_index;
 	plan.join_input_group_column_idx = group_input_source.input_idx;
 	plan.join_input_group_type = group_input_source.type;
 	plan.build_state.MarkReady();
