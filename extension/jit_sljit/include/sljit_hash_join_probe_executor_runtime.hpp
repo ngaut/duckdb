@@ -262,11 +262,26 @@ static void SljitExecuteRegularHashJoinProbe(
 	const auto mark_selection_mode = SljitHashJoinMarkSelectionModeForOutputContract(output_contract);
 
 	auto generated_stage_start = SljitRegionStageStart(runtime);
+	const auto probe_start_offset = native_input.input_offset;
 	const auto executed_probe_stage =
 	    SljitExecuteRegularHashJoinProbePath(owner, runtime, prepared_input.input_kind, op.HashJoinProbe(), plan,
 	                                         layout.needs_chain_matcher, native_input, mark_selection_mode);
 	if (native_input.error) {
 		std::rethrow_exception(native_input.error);
+	}
+	if (SljitHashJoinProbeCountsMisses(probe)) {
+		const auto probed_rows = native_input.input_offset - probe_start_offset;
+		idx_t matched_rows;
+		if (mark_selection_mode == SljitHashJoinMarkSelectionMode::NON_MATCHES) {
+			matched_rows = probed_rows - MinValue(native_input.selected_count, probed_rows);
+		} else if (layout.chains_longer_than_one) {
+			// a row matching several build rows is listed once per match
+			matched_rows = SljitCountDistinctSelectedRows(match_selection, native_input.selected_count);
+		} else {
+			matched_rows = native_input.selected_count;
+		}
+		source_scratch.BloomFilterVerdict().RecordUnfiltered(probed_rows,
+		                                                     probed_rows - MinValue(matched_rows, probed_rows));
 	}
 	RecordSljitRegionStageRuntimePath(runtime, op_idx, op.Kind(), executed_probe_stage, generated_stage_start);
 	state.input_offset = native_input.input_offset;

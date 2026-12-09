@@ -1,10 +1,11 @@
 # name: test/sql/jit/test_jit_probe_bloom_verdict.test
-# description: A probe tests its bloom filter only while the filter rejects at least one row in eight
+# description: A probe builds its bloom filter once one row in eight misses, and tests it only while it rejects as many
 # group: [jit]
 
-# Every chunk that tests the bloom filter records the share of its rows the filter rejected. A key join's probe keys
-# all match, so the filter rejects none: the probe stops testing it, but for one chunk in sixteen. Sparse probe keys
-# keep it. Keys that start matching and then stop must give DuckDB's results either way.
+# A probe without the filter counts its rows that found no build row. A key join's probe keys all match, so the probe
+# never builds the filter. Sparse probe keys build it at once and keep testing it. Keys that start matching and then
+# stop build it when they stop. Every chunk that tests the filter records the share of its rows the filter rejected:
+# below one in eight the probe tests one chunk in sixteen. Results must match DuckDB's either way.
 
 statement ok
 LOAD jit_sljit
@@ -79,7 +80,7 @@ endloop
 query II
 SELECT built > 0, untested > 0 FROM paths_hit
 ----
-true	true
+false	false
 
 query II
 SELECT built > 0, untested > 0 FROM paths_miss
@@ -89,4 +90,4 @@ true	false
 query II
 SELECT built > 0, untested > 0 FROM paths_drift
 ----
-true	true
+true	false

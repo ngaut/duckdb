@@ -46,14 +46,6 @@ SljitBindNativeOperator(ExecutionOperatorRuntime &native_runtime, SljitRegionExe
 		auto blocker = binding.blocker.empty() ? string("unknown") : binding.blocker;
 		throw InternalException("%s operator binding failed: %s", error_prefix, blocker);
 	}
-	if (op.Kind() == SljitNativeRegionOpKind::HASH_JOIN_PROBE && binding.hash_join_probe.bloom_filter_requested) {
-		// Keys that passed this build side's exact membership filter in the source all match, unless the scan dropped
-		// the filter for keeping most rows: a bloom filter would reject nothing worth building it for
-		auto &probe_key_filter = scratch.ExactSourceFilterIdentity(op.HashJoinProbe().plan.exact_source_filter_binding);
-		if (!probe_key_filter || probe_key_filter != binding.hash_join_probe.table_layout.runtime_filter_identity) {
-			ExecutionUseHashJoinProbeBloomFilter(binding.hash_join_probe);
-		}
-	}
 	if (op.Kind() == SljitNativeRegionOpKind::HASH_JOIN_PROBE) {
 		auto &plan = probe_plan ? *probe_plan : op.HashJoinProbe().plan;
 		auto &probe = binding.hash_join_probe;
@@ -127,11 +119,25 @@ static ExecutionOperatorBinding &SljitBindRecordedNativeOperator(
 	                                        bound, probe_plan);
 	if (bound) {
 		RecordSljitRegionStageRuntime(runtime, op_idx, op.Kind(), "bind_operator_contract", bind_stage_start);
-		if (binding.hash_join_probe.bloom_filter_requested) {
-			runtime.RecordJitRuntimePath(binding.hash_join_probe.use_bloom_filter
-			                                 ? "hash_join_probe.bloom_filter.built"
-			                                 : "hash_join_probe.bloom_filter.skipped_exact_source_filter");
+	}
+	if (op.Kind() != SljitNativeRegionOpKind::HASH_JOIN_PROBE) {
+		return binding;
+	}
+	auto &probe = binding.hash_join_probe;
+	if (bound) {
+		// Keys that passed this build side's exact membership filter in the source all match, unless the scan dropped
+		// the filter for keeping most rows: a bloom filter would reject nothing worth building it for
+		auto &probe_key_filter = scratch.ExactSourceFilterIdentity(op.HashJoinProbe().plan.exact_source_filter_binding);
+		if (probe.bloom_filter_requested && probe_key_filter &&
+		    probe_key_filter == probe.table_layout.runtime_filter_identity) {
+			probe.bloom_filter_requested = false;
+			runtime.RecordJitRuntimePath("hash_join_probe.bloom_filter.skipped_exact_source_filter");
 		}
+	}
+	if (probe.bloom_filter_requested && !probe.use_bloom_filter &&
+	    scratch.HashJoinSources(op_idx).BloomFilterVerdict().WantsFilter()) {
+		ExecutionUseHashJoinProbeBloomFilter(probe);
+		runtime.RecordJitRuntimePath("hash_join_probe.bloom_filter.built");
 	}
 	return binding;
 }

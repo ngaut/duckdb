@@ -132,6 +132,34 @@ static const char *SljitExecuteRegularHashJoinProbePath(
 	return SljitGeneratedRegularHashJoinProbeStage(uses_bloom_filter, mark_selection_mode);
 }
 
+//! A probe that may ask for a bloom filter and has none counts its rows that found no build row: the binding builds
+//! the filter once enough miss
+static bool SljitHashJoinProbeCountsMisses(const ExecutionHashJoinProbeBinding &probe) {
+	return probe.bloom_filter_requested && !probe.use_bloom_filter;
+}
+
+//! Records a probe that lists each probe row at most once: the fused consumers over single-row chains
+static void SljitRecordUnfilteredHashJoinProbe(const ExecutionHashJoinProbeBinding &probe,
+                                               SljitHashJoinProbeSourceScratch &source_scratch, idx_t probed_rows,
+                                               idx_t matched_rows) {
+	if (SljitHashJoinProbeCountsMisses(probe)) {
+		source_scratch.BloomFilterVerdict().RecordUnfiltered(probed_rows,
+		                                                     probed_rows - MinValue(matched_rows, probed_rows));
+	}
+}
+
+static idx_t SljitCountDistinctSelectedRows(const SelectionVector &selection, idx_t count) {
+	uint64_t seen[STANDARD_VECTOR_SIZE / 64] = {};
+	idx_t distinct = 0;
+	for (idx_t i = 0; i < count; i++) {
+		const auto row = selection.get_index(i);
+		const auto bit = uint64_t(1) << (row % 64);
+		distinct += (seen[row / 64] & bit) == 0;
+		seen[row / 64] |= bit;
+	}
+	return distinct;
+}
+
 static SljitPreparedRegularHashJoinProbeInput SljitPrepareRegularHashJoinProbeInput(
     ExecutionRegionRuntime &runtime, idx_t op_idx, SljitNativeRegionOpKind op_kind,
     const SljitNativeHashJoinProbePlan &plan, const ExecutionHashJoinTableLayout &layout, DataChunk &input,

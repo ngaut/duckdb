@@ -885,6 +885,8 @@ SljitHashJoinAggregateConsumerResult SljitTryExecuteHashJoinAggregateConsumer(
 		        runtime, native_runtime, scratch, hash_join_idx, hash_join_op, plan, direct_input.native_input,
 		        direct_input.input_kind == SljitHashJoinProbeInputKind::SELECTED_ALL_VALID, strategy, aggregate_op,
 		        probe_input, result.matched_count)) {
+			SljitRecordUnfilteredHashJoinProbe(probe, scratch.HashJoinSources(hash_join_idx),
+			                                   direct_input.native_input.count, result.matched_count);
 			runtime.RecordHashJoinProbeLayout(SljitHashJoinProbeLayoutName(probe.layout_kind));
 			result.status = SljitHashJoinAggregateConsumerStatus::EXECUTED;
 			return result;
@@ -1024,6 +1026,8 @@ SljitHashJoinAggregateConsumerResult SljitTryExecuteHashJoinAggregateConsumer(
 	RecordSljitRegionMaterializationElision(runtime, aggregate_op.Kind(),
 	                                        "join_input_row_pointer_preaggregated_complementary_sum_update",
 	                                        result.matched_count);
+	SljitRecordUnfilteredHashJoinProbe(probe, scratch.HashJoinSources(hash_join_idx), native_input.count,
+	                                   result.matched_count);
 	result.status = SljitHashJoinAggregateConsumerStatus::EXECUTED;
 	return result;
 }

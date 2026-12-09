@@ -444,9 +444,11 @@ struct SljitHashJoinChainWalk {
 	idx_t kept = 0;
 };
 
-//! Whether a probe's bloom filter rejects enough rows to pay for testing them, from the share of its rows the last
-//! chunk that tested it rejected. Below one row in eight, testing a row costs more than the probes the rejected rows
-//! save; the probe then tests one chunk in sixteen, which keeps the verdict current
+//! Whether a probe's bloom filter rejects enough rows to pay for testing them. The filter costs a pass over the build
+//! side, so the probe first counts the rows that found no build row: a filter rejects no more rows than that, and the
+//! table builds it once one row in eight misses. From then on the share of its rows the last chunk that tested the
+//! filter rejected decides: below one row in eight, testing a row costs more than the probes the rejected rows save,
+//! and the probe tests one chunk in sixteen, which keeps the verdict current
 struct SljitHashJoinBloomFilterVerdict {
 	static constexpr idx_t REJECTED_SHARE_DIVISOR = 8;
 	static constexpr idx_t RETEST_PERIOD = 16;
@@ -460,8 +462,18 @@ struct SljitHashJoinBloomFilterVerdict {
 		pays = rejected_rows * REJECTED_SHARE_DIVISOR >= tested_rows;
 	}
 
+	//! a probe without the filter: how many of its rows found no build row
+	void RecordUnfiltered(idx_t probed_rows, idx_t missed_rows) {
+		wants_filter = wants_filter || (probed_rows != 0 && missed_rows * REJECTED_SHARE_DIVISOR >= probed_rows);
+	}
+
+	bool WantsFilter() const {
+		return wants_filter;
+	}
+
 	bool pays = true;
 	idx_t untested_chunks = 0;
+	bool wants_filter = false;
 };
 
 struct SljitNativeRegularHashJoinProbeInput {
