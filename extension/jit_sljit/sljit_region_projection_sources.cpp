@@ -66,21 +66,6 @@ static unique_ptr<ExecutionExpressionIR> MakeSljitTreeConstant(const Value &cons
 	return result;
 }
 
-static bool SljitNativeIntegerBinaryTreeOp(SljitNativeIntegerBinaryOp op, ExecutionExpressionBinaryOp &result) {
-	switch (op) {
-	case SljitNativeIntegerBinaryOp::ADD:
-		result = ExecutionExpressionBinaryOp::ADD;
-		return true;
-	case SljitNativeIntegerBinaryOp::SUBTRACT:
-		result = ExecutionExpressionBinaryOp::SUBTRACT;
-		return true;
-	case SljitNativeIntegerBinaryOp::MULTIPLY:
-		result = ExecutionExpressionBinaryOp::MULTIPLY;
-		return true;
-	}
-	return false;
-}
-
 static unique_ptr<ExecutionExpressionIR> MakeSljitTreeIntrinsic(ExecutionExpressionIntrinsicKind intrinsic,
                                                                 const LogicalType &return_type) {
 	auto result = make_uniq<ExecutionExpressionIR>();

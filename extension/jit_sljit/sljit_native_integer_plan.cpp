@@ -84,32 +84,4 @@ SljitIntegerCastChain ReadNativeIntegerCastChain(const ExecutionExpressionIR &ro
 	return chain;
 }
 
-static bool TryGetNativeSignedIntegerConstant(const ExecutionExpressionIR &node, SljitNativeSignedIntegerWidth width,
-                                              int64_t &constant_value, bool &constant_is_null) {
-	if (node.kind != ExecutionExpressionIRKind::CONSTANT) {
-		return false;
-	}
-	constant_is_null = node.constant.IsNull();
-	if (constant_is_null) {
-		constant_value = 0;
-		return true;
-	}
-	switch (width) {
-	case SljitNativeSignedIntegerWidth::INT8:
-		constant_value = node.constant.GetValue<int8_t>();
-		return true;
-	case SljitNativeSignedIntegerWidth::INT16:
-		constant_value = node.constant.GetValue<int16_t>();
-		return true;
-	case SljitNativeSignedIntegerWidth::INT32:
-		constant_value = node.constant.GetValue<int32_t>();
-		return true;
-	case SljitNativeSignedIntegerWidth::INT64:
-		constant_value = node.constant.GetValue<int64_t>();
-		return true;
-	default:
-		throw InternalException("Unknown SLJIT native signed integer width");
-	}
-}
-
 } // namespace duckdb

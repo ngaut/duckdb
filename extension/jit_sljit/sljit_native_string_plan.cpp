@@ -122,26 +122,4 @@ bool TryReadNativeStringSubstringReference(const ExecutionExpressionIR &substrin
 	return true;
 }
 
-static bool TryReadNativeSubstringConstant(const ExecutionExpressionIR &substring,
-                                           const ExecutionExpressionIR &constant, idx_t &source_index,
-                                           idx_t &substring_length, string &value) {
-	if (!TryReadNativeStringSubstringReference(substring, source_index, substring_length) ||
-	    constant.kind != ExecutionExpressionIRKind::CONSTANT || constant.return_type.id() != LogicalTypeId::VARCHAR ||
-	    constant.constant.IsNull()) {
-		return false;
-	}
-	value = StringValue::Get(constant.constant);
-	return value.size() == substring_length && IsNativeAsciiString(value);
-}
-
-static bool TryReadNativeSubstringEqualConstant(const ExecutionExpressionIR &root, idx_t &source_index,
-                                                idx_t &substring_length, string &constant) {
-	if (root.kind != ExecutionExpressionIRKind::BINARY ||
-	    root.binary_op != ExecutionExpressionBinaryOp::COMPARE_EQUAL || !root.left || !root.right) {
-		return false;
-	}
-	return TryReadNativeSubstringConstant(*root.left, *root.right, source_index, substring_length, constant) ||
-	       TryReadNativeSubstringConstant(*root.right, *root.left, source_index, substring_length, constant);
-}
-
 } // namespace duckdb

@@ -14,33 +14,6 @@
 
 namespace duckdb {
 
-template <class T>
-static bool SljitIntegerStatsValueInRange(const Value &value) {
-	if (value.IsNull()) {
-		return false;
-	}
-	switch (value.type().InternalType()) {
-	case PhysicalType::INT8: {
-		const auto input = value.GetValueUnsafe<int8_t>();
-		return input >= NumericLimits<T>::Minimum() && input <= NumericLimits<T>::Maximum();
-	}
-	case PhysicalType::INT16: {
-		const auto input = value.GetValueUnsafe<int16_t>();
-		return input >= NumericLimits<T>::Minimum() && input <= NumericLimits<T>::Maximum();
-	}
-	case PhysicalType::INT32: {
-		const auto input = value.GetValueUnsafe<int32_t>();
-		return input >= NumericLimits<T>::Minimum() && input <= NumericLimits<T>::Maximum();
-	}
-	case PhysicalType::INT64: {
-		const auto input = value.GetValueUnsafe<int64_t>();
-		return input >= NumericLimits<T>::Minimum() && input <= NumericLimits<T>::Maximum();
-	}
-	default:
-		return false;
-	}
-}
-
 static idx_t SljitExpressionDistinctCount(const SljitNativeRegionExpressionPlan &expr,
                                           const vector<idx_t> &input_distinct_counts,
                                           const vector<Value> &input_min_values,

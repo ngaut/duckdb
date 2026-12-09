@@ -54,13 +54,6 @@ static bool TryGetNativeComparableIntegerKind(const ExecutionExpressionIR &node,
 	return false;
 }
 
-static bool IsNativeInt128ComparableNode(const ExecutionExpressionIR &node) {
-	if (node.physical_type != PhysicalType::INT128) {
-		return false;
-	}
-	return node.return_type.id() == LogicalTypeId::DECIMAL || node.return_type.id() == LogicalTypeId::HUGEINT;
-}
-
 static bool TryGetNativeSignedIntegerWidth(LogicalTypeId logical_type, PhysicalType physical_type,
                                            SljitNativeSignedIntegerWidth &width) {
 	switch (logical_type) {
@@ -90,29 +83,6 @@ static bool TryGetNativeSignedIntegerWidth(LogicalTypeId logical_type, PhysicalT
 		return true;
 	default:
 		return false;
-	}
-}
-
-static string NativeIntegerTypeName(SljitNativeIntegerKind kind) {
-	switch (kind) {
-	case SljitNativeIntegerKind::UINT8:
-		return "utinyint";
-	case SljitNativeIntegerKind::UINT16:
-		return "usmallint";
-	case SljitNativeIntegerKind::UINT32:
-		return "uinteger";
-	case SljitNativeIntegerKind::UINT64:
-		return "ubigint";
-	case SljitNativeIntegerKind::INT32:
-		return "integer";
-	case SljitNativeIntegerKind::INT64:
-		return "bigint";
-	case SljitNativeIntegerKind::DECIMAL64:
-		return "decimal64";
-	case SljitNativeIntegerKind::DATE:
-		return "date";
-	default:
-		throw InternalException("Unknown SLJIT native integer kind");
 	}
 }
 
@@ -181,20 +151,6 @@ static bool TryReadNativeComparableReferenceConstant(const ExecutionExpressionIR
 	}
 	bool constant_is_null;
 	if (!TryReadNativeIntegerConstant(constant, kind, constant_value, constant_is_null) || constant_is_null) {
-		return false;
-	}
-	source_index = candidate.ref_index;
-	return true;
-}
-
-static bool TryReadNativeComparableReferenceMaybeNullConstant(const ExecutionExpressionIR &candidate,
-                                                              const ExecutionExpressionIR &constant,
-                                                              SljitNativeIntegerKind &kind, idx_t &source_index,
-                                                              int64_t &constant_value, bool &constant_is_null) {
-	if (candidate.kind != ExecutionExpressionIRKind::REFERENCE || !TryGetNativeComparableIntegerKind(candidate, kind)) {
-		return false;
-	}
-	if (!TryReadNativeIntegerConstant(constant, kind, constant_value, constant_is_null)) {
 		return false;
 	}
 	source_index = candidate.ref_index;
