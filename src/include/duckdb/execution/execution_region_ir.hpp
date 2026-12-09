@@ -743,6 +743,5 @@ DUCKDB_API string DescribeExecutionRegionSourceInfo(
 //! across queries keys them on these, so an artifact never runs against a contract it was not compiled for.
 DUCKDB_API string DescribeExecutionRegionOperatorContract(const ExecutionRegionOperatorInfo &operator_info);
 DUCKDB_API string DescribeExecutionRegionSinkContract(const ExecutionRegionSinkInfo &sink);
-DUCKDB_API string DescribeExecutionRegionStateScanContract(const ExecutionRegionNativeStateScanContract &contract);
 
 } // namespace duckdb

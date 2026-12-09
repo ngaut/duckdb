@@ -75,13 +75,6 @@ struct ExecutionSourceContract {
 struct ExecutionTransformContract {
 	optional_ptr<const Expression> filter_expression;
 	vector<optional_ptr<const Expression>> projection_expressions;
-
-	bool HasFilterExpression() const {
-		return filter_expression;
-	}
-	bool HasProjectionExpressions() const {
-		return !projection_expressions.empty();
-	}
 };
 
 struct ExecutionContract {

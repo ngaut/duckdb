@@ -980,12 +980,6 @@ void GroupedAggregateHashTable::EnableHLL(bool enable) {
 	adaptivity.EnableHLL(enable);
 }
 
-void GroupedAggregateHashTable::ObserveNewGroupHashes(idx_t new_group_count) {
-	D_ASSERT(adaptivity.HLLEnabled());
-	// Lookup hits were observed when their groups were inserted: only the new groups add to the sketch
-	adaptivity.ObserveHashes(state.hashes.Values<hash_t>(), state.new_groups, new_group_count);
-}
-
 void GroupedAggregateHashTable::Resize(idx_t size) {
 	D_ASSERT(IsPowerOfTwo(size));
 	if (Count() != 0 && size < capacity) {

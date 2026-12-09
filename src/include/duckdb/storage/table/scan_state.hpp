@@ -249,7 +249,6 @@ public:
 
 	//! Whether or not there is any filter we need to execute
 	bool HasFilters() const;
-	bool ExecutesResidualFilters() const;
 
 	//! Whether or not there is a filter we need to execute for this column currently
 	bool ColumnHasFilters(idx_t col_idx);

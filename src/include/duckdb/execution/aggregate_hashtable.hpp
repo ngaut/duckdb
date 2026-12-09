@@ -436,8 +436,6 @@ private:
 	AggregateHTAppendTarget PrepareAppendTarget(DataChunk &groups, idx_t group_count, bool defer_partitioning = false);
 	//! Apply bitmask to get the entry in the HT
 	inline idx_t ApplyBitMask(hash_t hash) const;
-	//! Feed the hashes (in state.hashes) of the first new_group_count groups in state.new_groups to the HLL
-	void ObserveNewGroupHashes(idx_t new_group_count);
 	//! Reinserts tuples (triggered by Resize)
 	void ReinsertTuples(PartitionedTupleData &data);
 

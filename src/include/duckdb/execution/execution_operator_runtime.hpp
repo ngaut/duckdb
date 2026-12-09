@@ -501,7 +501,5 @@ DUCKDB_API void ExecutionHashJoinBuildHash(const ExecutionHashJoinBuildBinding &
                                            idx_t build_count);
 DUCKDB_API void ExecutionHashJoinBuildAppend(const ExecutionHashJoinBuildBinding &binding, DataChunk &source_chunk,
                                              const SelectionVector &build_selection, idx_t build_count);
-DUCKDB_API SinkResultType ExecutionSinkHashJoinBuild(const ExecutionHashJoinBuildBinding &binding, DataChunk &input,
-                                                     optional_ptr<ExecutionOperatorStageRecorder> recorder = nullptr);
 
 } // namespace duckdb

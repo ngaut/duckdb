@@ -284,10 +284,6 @@ bool ScanFilterInfo::AllFiltersAlwaysTrue() const {
 	return true;
 }
 
-bool ScanFilterInfo::ExecutesResidualFilters() const {
-	return execute_residual_filters;
-}
-
 void ScanFilterInfo::CheckAllFilters() {
 	always_true_filters = 0;
 	// reset the "column_has_filter" bitmask to the original

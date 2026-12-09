@@ -808,10 +808,6 @@ string DescribeExecutionRegionSinkContract(const ExecutionRegionSinkInfo &sink) 
 	return DescribeExecutionRegionSinkInfo(sink, false);
 }
 
-string DescribeExecutionRegionStateScanContract(const ExecutionRegionNativeStateScanContract &contract) {
-	return DescribeExecutionRegionNativeStateScanContract(contract);
-}
-
 static bool ExecutionRegionShouldRenderDiagnostics(ExecutionRegionIRMode mode) {
 	return mode == ExecutionRegionIRMode::TRACE;
 }

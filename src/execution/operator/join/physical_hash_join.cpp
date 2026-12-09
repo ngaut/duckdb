@@ -1387,21 +1387,6 @@ bool ExecutionBindHashJoinBuild(ExecutionContext &context, OperatorSinkInput &in
 	return true;
 }
 
-static std::chrono::steady_clock::time_point
-HashJoinBuildTraceStart(optional_ptr<ExecutionOperatorStageRecorder> recorder) {
-	return recorder ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
-}
-
-static void RecordHashJoinBuildTraceStage(optional_ptr<ExecutionOperatorStageRecorder> recorder, const string &stage,
-                                          std::chrono::steady_clock::time_point start) {
-	if (!recorder) {
-		return;
-	}
-	auto end = std::chrono::steady_clock::now();
-	auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(end - start).count();
-	recorder->RecordStageRuntime(stage, elapsed);
-}
-
 static void AssertExecutionHashJoinBuildReady(const ExecutionHashJoinBuildBinding &binding) {
 	if (!binding.ready || !binding.hash_table || !binding.append_state || !binding.join_keys ||
 	    !binding.payload_chunk || !binding.global_state || !binding.local_state) {
@@ -1460,44 +1445,6 @@ void ExecutionHashJoinBuildAppend(const ExecutionHashJoinBuildBinding &binding, 
                                   const SelectionVector &build_selection, idx_t build_count) {
 	AssertExecutionHashJoinBuildReady(binding);
 	binding.hash_table->AppendBuildChunk(*binding.append_state, source_chunk, build_selection, build_count);
-}
-
-SinkResultType ExecutionSinkHashJoinBuild(const ExecutionHashJoinBuildBinding &binding, DataChunk &input,
-                                          optional_ptr<ExecutionOperatorStageRecorder> recorder) {
-	AssertExecutionHashJoinBuildReady(binding);
-
-	auto stage_start = HashJoinBuildTraceStart(recorder);
-	ExecutionHashJoinBuildReferenceKeys(binding, input);
-	RecordHashJoinBuildTraceStage(recorder, "reference_keys", stage_start);
-
-	stage_start = HashJoinBuildTraceStart(recorder);
-	ExecutionHashJoinBuildRecordKeys(binding);
-	RecordHashJoinBuildTraceStage(recorder, "filter_pushdown", stage_start);
-
-	stage_start = HashJoinBuildTraceStart(recorder);
-	ExecutionHashJoinBuildReferencePayload(binding, input);
-	RecordHashJoinBuildTraceStage(recorder, "reference_payload", stage_start);
-
-	DataChunk source_chunk;
-	Vector hash_values(LogicalType::HASH);
-	SelectionVector build_sel(STANDARD_VECTOR_SIZE);
-	optional_ptr<const SelectionVector> build_selection;
-
-	stage_start = HashJoinBuildTraceStart(recorder);
-	auto build_count = ExecutionHashJoinBuildPrepare(binding, source_chunk, hash_values, build_sel, build_selection);
-	RecordHashJoinBuildTraceStage(recorder, "hash_table_prepare", stage_start);
-	if (build_count == 0) {
-		return SinkResultType::NEED_MORE_INPUT;
-	}
-
-	stage_start = HashJoinBuildTraceStart(recorder);
-	ExecutionHashJoinBuildHash(binding, source_chunk, hash_values, *build_selection, build_count);
-	RecordHashJoinBuildTraceStage(recorder, "hash_table_hash", stage_start);
-
-	stage_start = HashJoinBuildTraceStart(recorder);
-	ExecutionHashJoinBuildAppend(binding, source_chunk, *build_selection, build_count);
-	RecordHashJoinBuildTraceStage(recorder, "hash_table_append", stage_start);
-	return SinkResultType::NEED_MORE_INPUT;
 }
 
 void JoinFilterPushdownInfo::Combine(JoinFilterGlobalState &gstate, JoinFilterLocalState &lstate) const {
