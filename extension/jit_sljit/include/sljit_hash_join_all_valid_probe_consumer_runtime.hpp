@@ -108,6 +108,16 @@ struct SljitHashJoinMarkSelectionConsumer {
 		}
 	}
 
+	//! Emits a row the probe matched or not, without a branch on which
+	inline void EmitOutcome(const idx_t row_idx, const bool matched) {
+		match_sel[selected_count] = UnsafeNumericCast<sel_t>(row_idx);
+		selected_count += MODE == SljitHashJoinMarkSelectionMode::MATCHES ? matched : !matched;
+	}
+
+	inline void MarkBuildMatch(const data_ptr_t row_location) {
+		build_match_marker.Mark(row_location);
+	}
+
 	void Finish() {
 		input.selected_count = selected_count;
 		input.input_offset = input.count;

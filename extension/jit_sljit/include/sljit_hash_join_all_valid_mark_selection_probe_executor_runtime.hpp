@@ -11,6 +11,8 @@
 #include "sljit_hash_join_all_valid_probe_base_runtime.hpp"
 #include "sljit_hash_join_all_valid_probe_consumer_runtime.hpp"
 
+#include <chrono>
+
 namespace duckdb {
 
 template <bool SELECTED, bool USE_SALT, bool HAS_BLOOM, class MATCHER, class CONSUMER>
@@ -48,18 +50,91 @@ static void ExecuteAllValidHashJoinChainMarkSelectionExistenceProbeForInput(Slji
 	}
 }
 
+//! The probe of a table whose keys are unique (no chains) over a range of rows decides them in rounds over the rows
+//! still undecided, with no branch on any row's outcome: a row whose slot is empty has no match; one whose slot holds
+//! its salt compares its key with the slot's row; any other row, or one whose key differs, steps to the next slot for
+//! the next round. The rows' outcomes then emit them without a branch either
 template <bool SELECTED, bool USE_SALT, bool HAS_BLOOM, class MATCHER, class CONSUMER>
-static void ExecuteAllValidHashJoinNoChainMarkSelectionProbe(SljitNativeRegularHashJoinProbeInput &input,
-                                                             MATCHER matcher, CONSUMER &consumer) {
+static void SljitHashJoinNoChainMarkProbeRounds(SljitNativeRegularHashJoinProbeInput &input, MATCHER &matcher,
+                                                CONSUMER &consumer, idx_t begin, idx_t end) {
+	const uint64_t *__restrict entries = input.entries;
+	const sel_t *__restrict key_sel = SELECTED ? input.source_sel[0] : nullptr;
+	const auto bitmask = input.bitmask;
+	const auto bucket_shift = input.bucket_shift;
+	const SljitHashJoinEntryDecoder entry_decoder(input);
+	const auto count = end - begin;
+	auto load_row = [&](idx_t list_idx) {
+		const auto row_idx = begin + list_idx;
+		return matcher.Load(SELECTED ? key_sel[row_idx] : UnsafeNumericCast<sel_t>(row_idx));
+	};
+
+	sel_t undecided_rows[2][STANDARD_VECTOR_SIZE];
+	// the rows the next round visits: visit_slot appends them
+	sel_t *undecided = undecided_rows[0];
+	bool matched[STANDARD_VECTOR_SIZE];
+	memset(matched, 0, count * sizeof(bool));
+	sel_t *__restrict candidates = input.probe_rows;
+	data_ptr_t *__restrict candidate_rows = input.probe_pointers;
+	// a row's slot holds its candidate build row, or sends it to the next slot (the next round), or proves no match
+	idx_t candidate_count = 0;
+	idx_t undecided_count = 0;
+	auto visit_slot = [&](idx_t list_idx, hash_t hash, uint64_t entry) {
+		const bool occupied = entry != 0;
+		const bool salt_matches = !USE_SALT || entry_decoder.SaltMatches(entry, entry_decoder.Salt(hash));
+		candidates[candidate_count] = UnsafeNumericCast<sel_t>(list_idx);
+		candidate_rows[candidate_count] = entry_decoder.Pointer(entry);
+		candidate_count += occupied & salt_matches;
+		undecided[undecided_count] = UnsafeNumericCast<sel_t>(list_idx);
+		undecided_count += occupied & !salt_matches;
+	};
+	for (idx_t list_idx = 0; list_idx < count; list_idx++) {
+		const auto hash = matcher.BuildHash(load_row(list_idx));
+		const auto slot = UnsafeNumericCast<idx_t>((hash >> bucket_shift) & bitmask);
+		// a row the bloom filter rejects sees an empty slot
+		const uint64_t entry = SljitBloomFilterMayContainTemplated<HAS_BLOOM>(input, hash) ? entries[slot] : 0;
+		visit_slot(list_idx, hash, entry);
+	}
+	// every row a round leaves undecided steps one slot on: a row of round r looks r slots past its hash's
+	for (idx_t round = 1; candidate_count != 0 || undecided_count != 0; round++) {
+		auto *rows = undecided;
+		undecided = rows == undecided_rows[0] ? undecided_rows[1] : undecided_rows[0];
+		auto pending_count = undecided_count;
+		undecided_count = 0;
+		// a candidate whose key differs steps on, behind the rows its round already sent on
+		for (idx_t idx = 0; idx < candidate_count; idx++) {
+			const auto list_idx = candidates[idx];
+			const bool key_matches = matcher.Matches(load_row(list_idx), candidate_rows[idx]);
+			matched[list_idx] = key_matches;
+			if (key_matches) {
+				consumer.MarkBuildMatch(candidate_rows[idx]);
+			}
+			rows[pending_count] = list_idx;
+			pending_count += !key_matches;
+		}
+		candidate_count = 0;
+		for (idx_t idx = 0; idx < pending_count; idx++) {
+			const auto list_idx = rows[idx];
+			const auto hash = matcher.BuildHash(load_row(list_idx));
+			const auto slot = UnsafeNumericCast<idx_t>(((hash >> bucket_shift) + round) & bitmask);
+			visit_slot(list_idx, hash, entries[slot]);
+		}
+	}
+	for (idx_t list_idx = 0; list_idx < count; list_idx++) {
+		consumer.EmitOutcome(begin + list_idx, matched[list_idx]);
+	}
+}
+
+//! The probe of a table whose keys are unique over a range of rows, a row at a time: each row branches on its slot
+template <bool SELECTED, bool USE_SALT, bool HAS_BLOOM, class MATCHER, class CONSUMER>
+static void SljitHashJoinNoChainMarkProbeRows(SljitNativeRegularHashJoinProbeInput &input, MATCHER &matcher,
+                                              CONSUMER &consumer, idx_t begin, idx_t end) {
 	using Row = typename MATCHER::Row;
 	const uint64_t *__restrict entries = input.entries;
 	const sel_t *__restrict key_sel = SELECTED ? input.source_sel[0] : nullptr;
 	const auto bitmask = input.bitmask;
 	const auto bucket_shift = input.bucket_shift;
-	const auto count = input.count;
 	const SljitHashJoinEntryDecoder entry_decoder(input);
-
-	for (idx_t row_idx = input.input_offset; row_idx < count; row_idx++) {
+	for (idx_t row_idx = begin; row_idx < end; row_idx++) {
 		const auto source_idx = SELECTED ? key_sel[row_idx] : UnsafeNumericCast<sel_t>(row_idx);
 		const Row key_row = matcher.Load(source_idx);
 		const auto hash = matcher.BuildHash(key_row);
@@ -94,7 +169,33 @@ static void ExecuteAllValidHashJoinNoChainMarkSelectionProbe(SljitNativeRegularH
 			consumer.EmitNoMatch(row_idx);
 		}
 	}
+}
 
+//! The probe of a table without chains runs its rows one at a time, which pays where the rows' outcomes predict, or in
+//! rounds without a branch on any outcome: the thread times both (SljitNativeRegularHashJoinProbeInput::
+//! mark_probe_choice)
+template <bool SELECTED, bool USE_SALT, bool HAS_BLOOM, class MATCHER, class CONSUMER>
+static void ExecuteAllValidHashJoinNoChainMarkSelectionProbe(SljitNativeRegularHashJoinProbeInput &input,
+                                                             MATCHER matcher, CONSUMER &consumer) {
+	const auto count = input.count - input.input_offset;
+	if (!input.probe_rows || !input.probe_pointers || !input.mark_probe_choice || count > STANDARD_VECTOR_SIZE) {
+		throw InternalException("SLJIT hash join probe input exceeds its probe lists");
+	}
+	auto &choice = *input.mark_probe_choice;
+	const bool decided = choice.Decided();
+	const auto start = decided ? std::chrono::steady_clock::time_point() : std::chrono::steady_clock::now();
+	if (choice.RunsSecond()) {
+		SljitHashJoinNoChainMarkProbeRounds<SELECTED, USE_SALT, HAS_BLOOM>(input, matcher, consumer, input.input_offset,
+		                                                                   input.count);
+	} else {
+		SljitHashJoinNoChainMarkProbeRows<SELECTED, USE_SALT, HAS_BLOOM>(input, matcher, consumer, input.input_offset,
+		                                                                 input.count);
+	}
+	if (!decided) {
+		const auto nanos =
+		    std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start);
+		choice.Record(nanos.count(), count);
+	}
 	consumer.Finish();
 }
 

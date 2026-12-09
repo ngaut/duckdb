@@ -110,6 +110,10 @@ struct SljitHashJoinProbeSourceScratch {
 		return bloom_filter_verdict;
 	}
 
+	SljitTimedChoice &MarkProbeChoice() {
+		return mark_probe_choice;
+	}
+
 	//! A probe's lists of rows and their build rows: allocated on first use, STANDARD_VECTOR_SIZE entries each
 	void PrepareProbeLists(SljitNativeRegularHashJoinProbeInput &input) {
 		if (!probe_rows) {
@@ -125,6 +129,7 @@ private:
 	unsafe_unique_array<sel_t> probe_rows;
 	unsafe_unique_array<data_ptr_t> probe_pointers;
 	SljitHashJoinBloomFilterVerdict bloom_filter_verdict;
+	SljitTimedChoice mark_probe_choice;
 };
 
 struct SljitDirectAggregateUpdateTracker {

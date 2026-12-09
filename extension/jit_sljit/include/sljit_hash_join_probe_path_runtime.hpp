@@ -205,6 +205,7 @@ static SljitPreparedRegularHashJoinProbeInput SljitPrepareRegularHashJoinProbeIn
 	native_input.bloom_filter_bits = tests_bloom_filter ? layout.bloom_filter.words : nullptr;
 	native_input.bloom_filter_bitmask = tests_bloom_filter ? layout.bloom_filter.bitmask : 0;
 	native_input.bloom_filter_verdict = &bloom_filter_verdict;
+	native_input.mark_probe_choice = &source_scratch.MarkProbeChoice();
 	native_input.match_sel = match_selection.data();
 	native_input.row_pointers = row_pointer_data;
 	native_input.output_capacity = STANDARD_VECTOR_SIZE;
