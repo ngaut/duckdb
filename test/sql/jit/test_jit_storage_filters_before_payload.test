@@ -4,8 +4,9 @@
 
 # Behind a selective join filter, a generated static filter would see rows whose payload the scan already decoded.
 # Storage keeps the static filters there, numeric and string alike, so it decodes the payload only for the rows every
-# filter keeps. A filter whose join filter keeps every key, or whose scan reads no payload, stays generated. Every
-# placement returns DuckDB's rows.
+# filter keeps. A filter whose join filter keeps every key, or whose scan reads no payload, stays generated, unless its
+# column statistics show it keeps at most one row in 64 behind a selective join filter: storage then runs it first and
+# decodes the join filter's column only for its rows. Every placement returns DuckDB's rows.
 
 statement ok
 LOAD jit_sljit
@@ -75,6 +76,8 @@ SELECT 'join_keeps_all', count(*), sum(f.payload + d.v) FROM fact f JOIN dim_all
 UNION ALL
 SELECT 'count_only', count(*), 0 FROM fact f JOIN dim_selective d ON f.k = d.k WHERE f.f_day < 200
 UNION ALL
+SELECT 'selective_count_only', count(*), 0 FROM fact f JOIN dim_selective d ON f.k = d.k WHERE f.f_day = 7
+UNION ALL
 SELECT 'grouped', count(*), sum(s) FROM (SELECT d.v, sum(f.f_price) AS s FROM fact f JOIN dim_selective d ON f.k = d.k
                                           WHERE f.f_day < 300 GROUP BY d.v)
 
@@ -89,7 +92,7 @@ SELECT count(*) FROM ((SELECT * FROM r_off EXCEPT ALL SELECT * FROM r_auto)
 query I
 SELECT count(*) FROM r_auto WHERE n > 0
 ----
-7
+8
 
 endloop
 
@@ -161,3 +164,39 @@ FROM duckdb_jit_events()
 WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%hash_join_probe%'
 ----
 0	1
+
+# an equality on a column of a hundred values keeps one row in a hundred: behind a selective join filter, storage runs
+# it ahead of the join filter's column, which the scan reads besides the filter's
+statement ok
+CREATE TABLE po_dim AS SELECT (i * 1000003)::BIGINT AS fk, 'name_' || i AS name, (i % 10)::INTEGER AS cat
+FROM range(50000) t(i)
+
+statement ok
+CREATE TABLE po_fact AS SELECT ((hash(i) % 50000) * 1000003)::BIGINT AS fk, (hash(i * 7) % 100)::INTEGER AS v
+FROM range(2000000) t(i)
+
+statement ok
+SET jit_trace_decisions=true
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+CREATE TABLE po_auto AS SELECT v, name FROM po_fact JOIN po_dim USING (fk) WHERE cat = 3 AND v = 7
+
+query I
+SELECT count(*) FROM duckdb_jit_events()
+WHERE phase = 'compile' AND reason LIKE '%source_strategy_reason=storage-filters-before-payload-reads%'
+----
+1
+
+statement ok
+SET jit_policy='off'
+
+query I
+SELECT count(*) FROM ((SELECT v, name FROM po_fact JOIN po_dim USING (fk) WHERE cat = 3 AND v = 7
+                       EXCEPT ALL FROM po_auto)
+                      UNION ALL (FROM po_auto EXCEPT ALL
+                                 SELECT v, name FROM po_fact JOIN po_dim USING (fk) WHERE cat = 3 AND v = 7))
+----
+0

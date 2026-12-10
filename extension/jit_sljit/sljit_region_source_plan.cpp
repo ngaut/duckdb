@@ -261,24 +261,135 @@ static bool SljitPreferStorageFilters(const ExecutionRegionNode &node, const Exe
 	return false;
 }
 
+//! The share of a column's rows the comparison of its reference with a constant keeps, estimated from the column's
+//! statistics: an equality keeps one distinct value, a range compare its share of the column's range. A predicate of
+//! another form keeps every row
+static double SljitComparisonKeepFraction(const ExecutionExpressionIR &predicate, idx_t column,
+                                          const ExecutionRegionTableScanContract &contract) {
+	switch (predicate.kind) {
+	case ExecutionExpressionIRKind::CONJUNCTION: {
+		if (predicate.conjunction_op != ExecutionExpressionConjunctionOp::AND) {
+			return 1;
+		}
+		double result = 1;
+		for (auto &child : predicate.children) {
+			result *= child ? SljitComparisonKeepFraction(*child, column, contract) : 1;
+		}
+		return result;
+	}
+	case ExecutionExpressionIRKind::BINARY:
+		break;
+	default:
+		return 1;
+	}
+	if (!predicate.left || !predicate.right) {
+		return 1;
+	}
+	auto op = predicate.binary_op;
+	const ExecutionExpressionIR *constant = predicate.right.get();
+	if (predicate.left->kind == ExecutionExpressionIRKind::CONSTANT &&
+	    predicate.right->kind == ExecutionExpressionIRKind::REFERENCE) {
+		constant = predicate.left.get();
+		switch (op) {
+		case ExecutionExpressionBinaryOp::COMPARE_LESSTHAN:
+			op = ExecutionExpressionBinaryOp::COMPARE_GREATERTHAN;
+			break;
+		case ExecutionExpressionBinaryOp::COMPARE_GREATERTHAN:
+			op = ExecutionExpressionBinaryOp::COMPARE_LESSTHAN;
+			break;
+		case ExecutionExpressionBinaryOp::COMPARE_LESSTHANOREQUALTO:
+			op = ExecutionExpressionBinaryOp::COMPARE_GREATERTHANOREQUALTO;
+			break;
+		case ExecutionExpressionBinaryOp::COMPARE_GREATERTHANOREQUALTO:
+			op = ExecutionExpressionBinaryOp::COMPARE_LESSTHANOREQUALTO;
+			break;
+		default:
+			break;
+		}
+	} else if (predicate.left->kind != ExecutionExpressionIRKind::REFERENCE ||
+	           predicate.right->kind != ExecutionExpressionIRKind::CONSTANT) {
+		return 1;
+	}
+	if (constant->constant.IsNull()) {
+		return 1;
+	}
+	if (op == ExecutionExpressionBinaryOp::COMPARE_EQUAL) {
+		const auto distinct_count = column < contract.source_contract_input_distinct_counts.size()
+		                                ? contract.source_contract_input_distinct_counts[column]
+		                                : 0;
+		return distinct_count > 0 ? 1.0 / double(distinct_count) : 1;
+	}
+	if (column >= contract.source_contract_input_min_values.size() ||
+	    column >= contract.source_contract_input_max_values.size()) {
+		return 1;
+	}
+	auto as_double = [](const Value &value, double &result) {
+		if (value.IsNull()) {
+			return false;
+		}
+		auto cast = value.DefaultTryCastAs(LogicalType::DOUBLE);
+		if (!cast || cast->IsNull()) {
+			return false;
+		}
+		result = cast->GetValue<double>();
+		return true;
+	};
+	double min = 0, max = 0, value = 0;
+	if (!as_double(contract.source_contract_input_min_values[column], min) ||
+	    !as_double(contract.source_contract_input_max_values[column], max) || !as_double(constant->constant, value)) {
+		return 1;
+	}
+	if (!(max > min)) {
+		return 1;
+	}
+	double below = (value - min) / (max - min);
+	below = below < 0 ? 0 : (below > 1 ? 1 : below);
+	switch (op) {
+	case ExecutionExpressionBinaryOp::COMPARE_LESSTHAN:
+	case ExecutionExpressionBinaryOp::COMPARE_LESSTHANOREQUALTO:
+		return below;
+	case ExecutionExpressionBinaryOp::COMPARE_GREATERTHAN:
+	case ExecutionExpressionBinaryOp::COMPARE_GREATERTHANOREQUALTO:
+		return 1 - below;
+	default:
+		return 1;
+	}
+}
+
 //! Whether a scan whose finalized runtime join filters keep at most half of its rows (the source estimate then stays
 //! below the table's rows) keeps its static filters in storage. Behind the join filters, a generated static filter sees
 //! rows whose payload, the columns the pipeline reads that no filter reads, the scan already decoded; storage decodes
 //! the payload only for the rows every filter keeps, runs the region's compiled filter kernels, and orders the filters
-//! by what each costs and keeps. Join filters that keep more turn themselves off.
+//! by what each costs and keeps. Static filters that keep at most one row in 64, by their columns' statistics, run
+//! first and spare the join filters' columns too (a generated filter keeping two rows in a hundred or more beats them
+//! there). Join filters that keep more turn themselves off.
 static bool SljitStoragePrecedesPayloadReads(const ExecutionRegionNode &node,
                                              const ExecutionRegionTableScanContract &contract) {
 	if (!contract.finalized_dynamic_filter_cardinality_estimate ||
 	    node.source->estimated_source_cardinality >= contract.estimated_source_cardinality) {
 		return false;
 	}
-	vector<idx_t> filter_columns = contract.dynamic_filter_columns;
+	vector<idx_t> static_filter_columns;
+	double static_keep_fraction = 1;
 	for (auto &filter : node.source->filters) {
-		filter_columns.push_back(filter.scan_column_index);
+		static_filter_columns.push_back(filter.scan_column_index);
+		if (filter.expression && filter.expression->root) {
+			static_keep_fraction *=
+			    SljitComparisonKeepFraction(*filter.expression->root, filter.scan_column_index, contract);
+		}
 	}
-	return std::any_of(contract.read_columns.begin(), contract.read_columns.end(), [&](idx_t column) {
-		return std::find(filter_columns.begin(), filter_columns.end(), column) == filter_columns.end();
-	});
+	auto reads_column_outside = [&](const vector<idx_t> &filter_columns) {
+		return std::any_of(contract.read_columns.begin(), contract.read_columns.end(), [&](idx_t column) {
+			return std::find(filter_columns.begin(), filter_columns.end(), column) == filter_columns.end();
+		});
+	};
+	static constexpr double SELECTIVE_STATIC_KEEP_FRACTION = 1.0 / 64;
+	if (static_keep_fraction <= SELECTIVE_STATIC_KEEP_FRACTION && reads_column_outside(static_filter_columns)) {
+		return true;
+	}
+	vector<idx_t> filter_columns = contract.dynamic_filter_columns;
+	filter_columns.insert(filter_columns.end(), static_filter_columns.begin(), static_filter_columns.end());
+	return reads_column_outside(filter_columns);
 }
 
 static SljitRegionNodePlan SljitSourceBoundaryRequiresContract(const ExecutionRegionNode &node,
