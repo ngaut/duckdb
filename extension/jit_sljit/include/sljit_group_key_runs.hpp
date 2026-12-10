@@ -70,9 +70,17 @@ template <class T, class EQUAL>
 static void SljitMarkGroupKeyRunBoundaries(const UnifiedVectorFormat &format, idx_t count, uint8_t *boundaries) {
 	// the key compares by its bytes, read under the unsigned type of their width
 	auto data = reinterpret_cast<const T *>(format.data);
-	if (!format.sel->IsSet() && format.validity.CannotHaveNull()) {
+	if (format.validity.CannotHaveNull()) {
+		if (!format.sel->IsSet()) {
+			for (idx_t row_idx = 1; row_idx < count; row_idx++) {
+				boundaries[row_idx] |= !EQUAL::Operation(data[row_idx], data[row_idx - 1]);
+			}
+			return;
+		}
+		// a filter's survivors: the selected keys, compared without a validity test per row
+		auto sel = format.sel->data();
 		for (idx_t row_idx = 1; row_idx < count; row_idx++) {
-			boundaries[row_idx] |= !EQUAL::Operation(data[row_idx], data[row_idx - 1]);
+			boundaries[row_idx] |= !EQUAL::Operation(data[sel[row_idx]], data[sel[row_idx - 1]]);
 		}
 		return;
 	}
