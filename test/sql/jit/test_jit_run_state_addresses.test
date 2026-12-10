@@ -3,9 +3,10 @@
 # group: [jit]
 
 # Where a thread's first batch shows its keys repeating in runs, the hash-table update resolves the state of each run
-# once and the generated update reaches it from every row of the run, in interleaved streams where the updates leave
-# no trace of their rows' order. Extremums and averages of integer columns take this path; so do accumulations whose
-# runs the pending preaggregation does not take, such as a filter's surviving rows.
+# once and the generated update reaches it from every row of the run: rows whose states come in runs carry a run's
+# state in registers, in order, and other rows run in interleaved streams where the updates leave no trace of their
+# order. Extremums and averages take this path; so do accumulations whose runs the pending preaggregation does not
+# take, such as a filter's surviving rows.
 
 statement ok
 LOAD jit_sljit
@@ -29,7 +30,8 @@ CREATE TABLE runs AS SELECT i,
   CASE WHEN i % 7 = 0 THEN NULL ELSE ((i * 13) % 1000 - 500)::INTEGER END AS nv,
   ((i * 101) % 100000)::BIGINT * 1000000000000 AS big,
   ((i * 53) % 100000)::DECIMAL(15, 2) / 7 AS d,
-  (i % 100)::DOUBLE / 7 AS f
+  CASE WHEN i % 97 = 0 THEN 'NaN'::DOUBLE WHEN i % 89 = 0 THEN -0.0::DOUBLE WHEN i % 83 = 0 THEN 'inf'::DOUBLE
+       WHEN i % 13 = 0 THEN NULL ELSE (i % 100)::DOUBLE / 7 END AS f
 FROM range(400000) t(i)
 
 # the last rows' keys show no runs: the thread decided on its first batch, and every batch still resolves its runs
@@ -53,6 +55,8 @@ UNION ALL
 SELECT 6, k, NULL, min(v), max(v), avg(v), NULL FROM runs WHERE v % 3 = 0 GROUP BY k
 UNION ALL
 SELECT 7, k, NULL, min(f), max(f), sum(f), avg(f) FROM runs GROUP BY k
+UNION ALL
+SELECT 11, k, NULL, sum(f), avg(f), count(f), min(v) FROM runs WHERE f IS NOT NULL GROUP BY k
 UNION ALL
 SELECT 8, k, NULL, min(v) FILTER (WHERE v < 30), max(v) FILTER (WHERE v > 70), NULL, NULL FROM runs GROUP BY k
 UNION ALL

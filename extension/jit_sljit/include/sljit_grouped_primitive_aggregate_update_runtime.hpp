@@ -218,7 +218,7 @@ SljitExecuteBoundGroupedPrimitiveAggregateUpdate(ExecutionRegionRuntime &runtime
 		    op.AggregateUpdate().payload_source_layout, op.AggregateUpdate().combined_payload_source_indices,
 		    op.AggregateUpdate().combined_payload_source_not_null, reduction_lanes, input, grouped_state_address_data,
 		    grouped_state_address_format.sel->data(), execute_sel, false, count, payload_scratch, nullptr, nullptr,
-		    nullptr, nullptr, run_state_addresses && SljitRunsSeparateInStreams(runs));
+		    nullptr, nullptr, run_state_addresses && SljitRunsSeparateInStreams(runs), run_state_addresses);
 		RecordSljitRegionMaterializationElision(runtime, op.Kind(),
 		                                        "fused_payload_update_with_grouped_state_addresses");
 		RecordSljitRegionStageRuntime(runtime, bound.op_idx, op.Kind(), "primitive_payload_update_fused",

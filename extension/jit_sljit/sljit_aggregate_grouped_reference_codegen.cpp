@@ -67,7 +67,9 @@ BuildSljitNativeGroupedPrimitiveReference(const SljitAggregatePayloadDescriptor 
 		return nullptr;
 	}
 
-	sljit_emit_enter(compiler, 0, SLJIT_ARGS1V(P), 5, 5, SLJIT_GROUPED_STREAM_LOCALS);
+	// a DOUBLE's bits load as a machine word; its updates see their rows in order (see the fused kernel)
+	const bool order_invisible = descriptor.value_abi != SljitAggregatePayloadValueABI::DOUBLE;
+	sljit_emit_enter(compiler, 0, SLJIT_ARGS1V(P), 5 | SLJIT_ENTER_FLOAT(2), 5, SLJIT_GROUPED_STREAM_LOCALS);
 	EmitInitSljitNativeVectorLoop(compiler);
 
 	auto done = EmitSljitGroupedAggregateSelectedSourceLoop(
@@ -77,7 +79,7 @@ BuildSljitNativeGroupedPrimitiveReference(const SljitAggregatePayloadDescriptor 
 		                                       NativeIntegerLoadOp(kind), NativeIntegerDataScale(kind), SLJIT_R2);
 		    EmitSljitGroupedAggregateUpdateValueImmediate(compiler, descriptor, SLJIT_S4, 0, SLJIT_R2);
 	    },
-	    0);
+	    order_invisible ? 0 : -1);
 
 	sljit_set_label(done, sljit_emit_label(compiler));
 	sljit_emit_return_void(compiler);

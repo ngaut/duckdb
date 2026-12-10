@@ -175,9 +175,9 @@ bool SljitFusedGroupedPrimitiveAggregatePayloadSupported(const SljitNativeRegion
 	case AggregatePrimitiveUpdateKind::MIN:
 	case AggregatePrimitiveUpdateKind::MAX:
 	case AggregatePrimitiveUpdateKind::AVG_HUGEINT:
-		// an extremum or an average of an integer column
-		return payload.kind == SljitNativeRegionExpressionKind::REFERENCE &&
-		       descriptor.value_abi != SljitAggregatePayloadValueABI::DOUBLE;
+	case AggregatePrimitiveUpdateKind::AVG_DOUBLE:
+		// an extremum or an average of a column
+		return payload.kind == SljitNativeRegionExpressionKind::REFERENCE;
 	default:
 		return false;
 	}

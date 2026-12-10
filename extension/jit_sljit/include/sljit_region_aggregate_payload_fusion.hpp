@@ -57,14 +57,17 @@ static bool SljitPrimitiveAggregatePayloadSupported(SljitNativeRegionExpressionP
 		return payload.kind == SljitNativeRegionExpressionKind::REFERENCE;
 	}
 	// an update other than an accumulation (an extremum or an average) updates grouped states: a perfect hash's
-	// kernels take a column or a typed tree, a DOUBLE column's reference loading the value's bits as a machine word; a
-	// hash table's update takes an integer column, at the states its rows resolve (once per run of their keys)
+	// kernels take a column or a typed tree, a hash table's update a column, at the states its rows resolve (once per
+	// run of their keys); a DOUBLE column's reference loads the value's bits as a machine word. A hash table's DOUBLE
+	// extremum stays DuckDB's: it keeps the first of equal values (-0.0 and 0.0), so its rows update a run's state in
+	// order, each waiting on the previous row's compare and store
 	if (!AggregatePrimitiveUpdateKindIsAccumulation(descriptor.primitive_kind)) {
 		if (!grouped_state) {
 			return false;
 		}
 		if (!perfect_hash_state && (payload.kind != SljitNativeRegionExpressionKind::REFERENCE ||
-		                            descriptor.value_abi == SljitAggregatePayloadValueABI::DOUBLE)) {
+		                            (descriptor.value_abi == SljitAggregatePayloadValueABI::DOUBLE &&
+		                             descriptor.primitive_kind != AggregatePrimitiveUpdateKind::AVG_DOUBLE))) {
 			return false;
 		}
 		if (payload.kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE) {

@@ -385,6 +385,9 @@ struct SljitNativeVectorInput {
 	//! The batch's group keys repeat in runs, which rows a quarter batch apart leave: an update whose row order is
 	//! invisible runs its rows in interleaved streams (EmitSljitRowStreams)
 	bool keys_repeat = false;
+	//! Consecutive rows that reach their states through aggregate_state_address_sel share them in runs, one run per
+	//! state, and every address is resolved: the update carries a run's state in registers
+	bool aggregate_state_address_runs = false;
 };
 
 struct SljitNativePrimitiveRunLaneInput {

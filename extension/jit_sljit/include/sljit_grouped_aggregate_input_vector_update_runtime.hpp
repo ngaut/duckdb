@@ -225,6 +225,7 @@ static bool SljitTryExecuteRunGroupedAggregateUpdate(
 	    op, payload_input, payload_lanes, reduction_lanes, payload_scratch,
 	    optional_ptr<const vector<idx_t>>(&payload_source_indices), payload_source_not_null);
 	update_state.keys_repeat = SljitRunsSeparateInStreams(runs);
+	update_state.state_address_runs = true;
 	SljitExecuteGroupedSelectedStateAddressUpdate(FlatVector::GetData<uintptr_t>(runs.run_state_addresses),
 	                                              runs.row_runs.data(), nullptr, payload_input.size(), &update_state);
 	RecordSljitRegionStageRuntime(runtime, op_idx, op.Kind(), "run_group_payload_update", update_start);

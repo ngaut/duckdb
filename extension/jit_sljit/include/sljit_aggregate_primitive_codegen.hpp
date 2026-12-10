@@ -263,7 +263,7 @@ void EmitSljitGroupedAggregateUpdateValueImmediate(struct sljit_compiler *compil
                                                    const SljitAggregatePayloadDescriptor &descriptor,
                                                    sljit_s32 base_reg, idx_t state_offset, sljit_s32 value_reg,
                                                    sljit_s32 set_flag = SLJIT_IMM);
-//! A grouped MIN, MAX or AVG of an INTEGER or BIGINT column: each valid row updates its group's state in place
+//! A grouped MIN, MAX or AVG of a column: each valid row updates its group's state in place
 unique_ptr<ExecutionRegionCodeHandle>
 BuildSljitNativeGroupedPrimitiveReference(const SljitAggregatePayloadDescriptor &descriptor,
                                           SljitNativeIntegerKind kind, SljitNativeAggregateUpdateFunction &function,

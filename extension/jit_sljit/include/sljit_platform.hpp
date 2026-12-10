@@ -31,6 +31,7 @@ struct SljitRegisterFile {
 	sljit_s32 register_count = 0;
 	sljit_s32 saved_register_count = 0;
 	sljit_s32 addressable_saved_register_count = 0;
+	sljit_s32 float_register_count = 0;
 
 	bool CanEnter(sljit_s32 scratch_count, sljit_s32 requested_saved_register_count) const;
 	bool HasAddressableSavedRegisters(sljit_s32 requested_saved_register_count) const;

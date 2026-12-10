@@ -59,10 +59,10 @@ bool SljitBuildExecutableAggregateUpdateFallbackPayloadCode(const SljitNativeAgg
 					code = BuildSljitNativeGroupedSumDoubleReference(function, error);
 				} else if (primitive_kind == AggregatePrimitiveUpdateKind::COUNT) {
 					code = BuildSljitNativeGroupedCountReference(function, error);
-				} else if (descriptor.value_abi != SljitAggregatePayloadValueABI::DOUBLE &&
-				           (primitive_kind == AggregatePrimitiveUpdateKind::MIN ||
-				            primitive_kind == AggregatePrimitiveUpdateKind::MAX ||
-				            primitive_kind == AggregatePrimitiveUpdateKind::AVG_HUGEINT)) {
+				} else if (primitive_kind == AggregatePrimitiveUpdateKind::MIN ||
+				           primitive_kind == AggregatePrimitiveUpdateKind::MAX ||
+				           primitive_kind == AggregatePrimitiveUpdateKind::AVG_HUGEINT ||
+				           primitive_kind == AggregatePrimitiveUpdateKind::AVG_DOUBLE) {
 					code = BuildSljitNativeGroupedPrimitiveReference(descriptor, payload.integer_kind, function, error);
 				} else {
 					error = "SLJIT grouped aggregate reference reducer has no primitive state kind";

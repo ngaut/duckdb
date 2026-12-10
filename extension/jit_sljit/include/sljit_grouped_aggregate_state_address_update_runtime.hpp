@@ -33,6 +33,8 @@ struct SljitGroupedStateAddressUpdateState {
 	idx_t deferred_row_count = 0;
 	//! SljitNativeVectorInput::keys_repeat
 	bool keys_repeat = false;
+	//! SljitNativeVectorInput::aggregate_state_address_runs
+	bool state_address_runs = false;
 };
 
 static SljitGroupedStateAddressUpdateState
@@ -75,7 +77,7 @@ static void SljitExecuteGroupedSelectedStateAddressUpdate(const uintptr_t *addre
 	    *state.combined_payload_source_indices, *state.combined_payload_source_not_null, *state.reduction_lanes,
 	    *state.input, addresses, address_sel, execute_sel ? &execute_selection : nullptr, state_addresses_by_loop_index,
 	    count, *state.adapter_scratch, state.input_source_indices_override, state.input_source_not_null_override,
-	    state.deferred_rows, &state.deferred_row_count, state.keys_repeat);
+	    state.deferred_rows, &state.deferred_row_count, state.keys_repeat, state.state_address_runs);
 }
 
 static void SljitExecuteGroupedStateTargetSpan(const ExecutionGroupedAggregateStateTargetSpan &span,

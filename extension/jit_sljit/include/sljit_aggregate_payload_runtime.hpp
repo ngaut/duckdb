@@ -29,7 +29,7 @@ static void SljitExecuteFusedGroupedPrimitiveAggregatePayloadUpdate(
     SljitAggregatePayloadAdapterScratch &adapter_scratch,
     optional_ptr<const vector<idx_t>> input_source_indices_override = nullptr,
     optional_ptr<const vector<bool>> input_source_not_null_override = nullptr, sel_t *deferred_rows = nullptr,
-    optional_ptr<idx_t> deferred_row_count = nullptr, bool keys_repeat = false) {
+    optional_ptr<idx_t> deferred_row_count = nullptr, bool keys_repeat = false, bool state_address_runs = false) {
 	if (!function) {
 		throw InternalException("SLJIT fused grouped aggregate primitive payload update is missing generated code");
 	}
@@ -167,6 +167,7 @@ static void SljitExecuteFusedGroupedPrimitiveAggregatePayloadUpdate(
 	native_input.aggregate_state_addresses_by_loop_index = state_addresses_by_loop_index;
 	native_input.aggregate_state_deferred_rows = deferred_rows;
 	native_input.keys_repeat = keys_repeat;
+	native_input.aggregate_state_address_runs = state_address_runs;
 	native_input.count = count;
 	native_input.has_error = false;
 	SljitExecuteNativeAggregatePayloadFunction(function, native_input);

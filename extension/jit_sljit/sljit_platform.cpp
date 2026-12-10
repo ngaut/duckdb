@@ -102,6 +102,7 @@ static SljitTargetCapabilities DetectSljitTargetCapabilities() {
 	result.machine_word_bytes = static_cast<sljit_s32>(sizeof(sljit_sw));
 	result.registers.register_count = SLJIT_NUMBER_OF_REGISTERS;
 	result.registers.saved_register_count = SLJIT_NUMBER_OF_SAVED_REGISTERS;
+	result.registers.float_register_count = SLJIT_NUMBER_OF_FLOAT_REGISTERS;
 	result.platform_available = sljit_get_platform_name() != nullptr;
 	if (!result.platform_available) {
 		return result;
