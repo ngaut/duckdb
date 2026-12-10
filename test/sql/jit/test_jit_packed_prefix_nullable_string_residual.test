@@ -1,0 +1,81 @@
+# name: test/sql/jit/test_jit_packed_prefix_nullable_string_residual.test
+# description: A packed prefix's string residual rejects the rows whose string is NULL
+# group: [jit]
+
+# An AND of comparisons packs its leading numeric comparisons and leaves the string comparison as a residual. A batch
+# whose residual reads its dictionary's pass table brings no per-entry results of the string match itself, so the rows
+# the packed loops leave (all of them, when a packed source has NULLs) compare the strings and must see their NULLs:
+# NULL <> 'AIR' keeps no row. The string column is a stored dictionary, so the table is checkpointed.
+
+require jit_sljit
+
+load {TEST_DIR}/jit_packed_prefix_nullable_string_residual.db
+
+statement ok
+CREATE TABLE t AS SELECT
+  CASE WHEN i % 19 = 0 THEN NULL ELSE DATE '1992-01-01' + (i % 2500)::INTEGER END AS dn,
+  DATE '1992-01-01' + (i % 2500)::INTEGER AS dv,
+  CASE WHEN i % 23 = 0 THEN NULL ELSE TIMESTAMP '1992-01-01' + to_seconds((i % 2500) * 86400) END AS tn,
+  TIMESTAMP '1992-01-01' + to_seconds((i % 2500) * 86400) AS tv,
+  CASE WHEN i % 17 = 0 THEN NULL ELSE ['AIR','MAIL','SHIP','RAIL','TRUCK','FOB','REG AIR'][(i % 7) + 1] END AS mn,
+  ['AIR','MAIL','SHIP','RAIL','TRUCK','FOB','REG AIR'][(i % 7) + 1] AS mv
+FROM range(300000) t(i)
+
+statement ok
+CHECKPOINT
+
+restart
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+query I
+SELECT bool_and(compression = 'DICT_FSST') FROM pragma_storage_info('t') WHERE column_name = 'mn' AND segment_type = 'VARCHAR'
+----
+true
+
+statement ok
+CREATE MACRO q() AS TABLE
+SELECT 1 AS q, count(*) AS n FROM t WHERE tn < TIMESTAMP '1995-06-15' AND dn < DATE '1994-06-20' AND mn <> 'AIR'
+UNION ALL
+SELECT 2, count(*) FROM t WHERE tn < TIMESTAMP '1995-06-15' AND dv < DATE '1994-06-20' AND mn <> 'AIR'
+UNION ALL
+SELECT 3, count(*) FROM t WHERE tv < TIMESTAMP '1995-06-15' AND dn < DATE '1994-06-20' AND mn <> 'AIR'
+UNION ALL
+SELECT 4, count(*) FROM t WHERE tv < TIMESTAMP '1995-06-15' AND dv < DATE '1994-06-20' AND mn <> 'AIR'
+UNION ALL
+SELECT 5, count(*) FROM t WHERE tn < TIMESTAMP '1995-06-15' AND dn < DATE '1994-06-20' AND mv <> 'AIR'
+UNION ALL
+SELECT 6, count(*) FROM t WHERE tn < TIMESTAMP '1995-06-15' AND dn < DATE '1994-06-20' AND mn <> 'AIR' AND mn <> 'FOB'
+UNION ALL
+SELECT 7, count(*) FROM t WHERE tn < TIMESTAMP '1995-06-15' AND dn < DATE '1994-06-20' AND mn = 'MAIL'
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+statement ok
+SET jit_policy='off'
+
+statement ok
+CREATE OR REPLACE TABLE expected AS FROM q()
+
+statement ok
+SET jit_policy='auto'
+
+statement ok
+CREATE OR REPLACE TABLE actual AS FROM q()
+
+query I
+SELECT count(*) FROM ((FROM expected EXCEPT ALL FROM actual) UNION ALL (FROM actual EXCEPT ALL FROM expected))
+----
+0
+
+endloop

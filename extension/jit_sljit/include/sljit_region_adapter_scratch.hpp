@@ -33,19 +33,10 @@ struct SljitExpressionAdapterScratch {
 		auto &plan = expr.plan;
 		auto &source_indices =
 		    expr.input_source_indices.empty() ? plan.expression_tree_source_indices : expr.input_source_indices;
-		auto &match_only = expr.select_match_only_sources;
-		idx_t next_match_only = 0;
 		sources.Resize(source_indices.size());
 		for (idx_t source_idx = 0; source_idx < source_indices.size(); source_idx++) {
 			auto input_index = source_indices[source_idx];
 			auto known_not_null = SljitInputSourceKnownNotNull(expr.input_source_not_null, source_idx);
-			if (next_match_only < match_only.size() && match_only[next_match_only] == source_idx) {
-				// a source a select reads only through string matches whose results this batch brings: its NULL
-				// entries match FALSE, which rejects the row as its NULL would
-				next_match_only++;
-				known_not_null = known_not_null || (input_index < input.ColumnCount() &&
-				                                    SljitStringMatchHasDictionary(input.data[input_index], count));
-			}
 			sources.PrepareTypedExpressionSource(input, input_index, source_idx, execute_sel, count,
 			                                     "SLJIT expression-tree source is out of range", known_not_null);
 		}
@@ -71,6 +62,20 @@ struct SljitExpressionAdapterScratch {
 				string_matches.resize(expr.select_string_matches.size() + 1);
 				string_matches.back() = nullptr;
 				native_input.string_matches = string_matches.data();
+			}
+		}
+		// a source the select reads only through string matches whose results this batch brings needs no look at its
+		// rows' validity: a NULL entry's result is FALSE, which rejects the row as its NULL would. A batch whose
+		// residual reads the pass table brings no match results: its rows outside the packed loops compare the strings
+		// themselves, and see their NULLs
+		for (auto source_idx : expr.select_match_only_sources) {
+			bool every_result = native_input.string_matches != nullptr && !pass_table;
+			for (idx_t match_idx = 0; every_result && match_idx < expr.select_string_matches.size(); match_idx++) {
+				every_result = expr.select_string_matches[match_idx].source_index != source_idx ||
+				               native_input.string_matches[match_idx] != nullptr;
+			}
+			if (every_result) {
+				sources.SetValidity(source_idx, nullptr);
 			}
 		}
 		const auto any_selection = sources.HasAnySelection();
