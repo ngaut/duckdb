@@ -513,6 +513,28 @@ bool SljitSourceFilterMatchesCompressedStrings(const ExecutionRegionTableScanCon
 	       TryReadSljitStringMatchFormula(*expression, formula) && SljitStringPatternAutomatonSupports(formula);
 }
 
+//! Whether the predicate reads only its columns' validity: IS [NOT] NULL tests of columns, alone or under AND
+static bool SljitPredicateReadsOnlyValidity(const ExecutionExpressionIR &predicate) {
+	switch (predicate.kind) {
+	case ExecutionExpressionIRKind::UNARY:
+		return (predicate.unary_op == ExecutionExpressionUnaryOp::IS_NULL ||
+		        predicate.unary_op == ExecutionExpressionUnaryOp::IS_NOT_NULL) &&
+		       predicate.left && predicate.left->kind == ExecutionExpressionIRKind::REFERENCE;
+	case ExecutionExpressionIRKind::CONJUNCTION:
+		if (predicate.conjunction_op != ExecutionExpressionConjunctionOp::AND || predicate.children.empty()) {
+			return false;
+		}
+		for (auto &child : predicate.children) {
+			if (!child || !SljitPredicateReadsOnlyValidity(*child)) {
+				return false;
+			}
+		}
+		return true;
+	default:
+		return false;
+	}
+}
+
 void PlanSljitStorageScanFilters(const ExecutionRegionNode &node, vector<SljitNativeScanFilterPlan> &scan_filters,
                                  optional_ptr<ClientContext> context, bool render_diagnostics) {
 	scan_filters.clear();
@@ -542,6 +564,10 @@ void PlanSljitStorageScanFilters(const ExecutionRegionNode &node, vector<SljitNa
 		unique_ptr<ExecutionExpressionIR> predicate;
 		string error;
 		if (!TryBuildSljitGeneratedSourceFilterExpression(source_filter, contract, predicate, 0, context, error)) {
+			continue;
+		}
+		// DuckDB's storage selects a validity test's rows a mask word at a time, where generated code tests each row
+		if (SljitPredicateReadsOnlyValidity(*predicate)) {
 			continue;
 		}
 		ExecutionExpressionFragment fragment;

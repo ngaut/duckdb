@@ -5,7 +5,7 @@
 # Where a thread's first batch shows its keys repeating in runs, the hash-table update resolves the state of each run
 # once and the generated update reaches it from every row of the run, in interleaved streams where the updates leave
 # no trace of their rows' order. Extremums and averages of integer columns take this path; so do accumulations whose
-# runs the pending preaggregation does not take.
+# runs the pending preaggregation does not take, such as a filter's surviving rows.
 
 statement ok
 LOAD jit_sljit
@@ -55,6 +55,10 @@ UNION ALL
 SELECT 7, k, NULL, min(f), max(f), sum(f), avg(f) FROM runs GROUP BY k
 UNION ALL
 SELECT 8, k, NULL, min(v) FILTER (WHERE v < 30), max(v) FILTER (WHERE v > 70), NULL, NULL FROM runs GROUP BY k
+UNION ALL
+SELECT 9, k, NULL, sum(v), count(*), min(v), avg(nv) FROM runs WHERE v > -400 GROUP BY k
+UNION ALL
+SELECT 10, k, sk, sum(v), count(*), max(v), NULL FROM runs WHERE nv IS NOT NULL GROUP BY k, sk
 
 foreach threads 1 4
 
@@ -108,6 +112,19 @@ SELECT * FROM duckdb_jit_clear_events()
 
 statement ok
 CREATE OR REPLACE TABLE actual AS SELECT k, sk, min(v), avg(v) FROM runs GROUP BY k, sk
+
+query I
+SELECT sum(regexp_extract(jit_runtime_path_counts, 'resolve_run_state_addresses=(\d+)', 1)::BIGINT) > 0
+FROM duckdb_jit_events() WHERE phase = 'runtime'
+----
+true
+
+# a filter's survivors resolve their runs once each
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+CREATE OR REPLACE TABLE actual AS SELECT k, sum(v), count(*) FROM runs WHERE v > -400 GROUP BY k
 
 query I
 SELECT sum(regexp_extract(jit_runtime_path_counts, 'resolve_run_state_addresses=(\d+)', 1)::BIGINT) > 0

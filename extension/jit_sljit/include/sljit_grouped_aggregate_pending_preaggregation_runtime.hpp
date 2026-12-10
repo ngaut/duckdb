@@ -877,6 +877,18 @@ TryPreaggregateInputVectorGroupKeyTupleRuns(ExecutionRegionRuntime &runtime, Slj
 	if (!SljitRunStrategyMayTakeRuns(pending.run_strategy)) {
 		return reject("buffered_strategy");
 	}
+	// the run kernel reads the payloads where the rows lie: selected payloads (a filter's survivors) leave their runs
+	// to the update that resolves them once each, before any run is computed here
+	auto &payload_sources = pending.payload_sources;
+	if (!payload_sources.Prepare(input, payload_source_indices, payload_lanes)) {
+		return reject("payload_prepare");
+	}
+	for (idx_t lane_idx = 0; lane_idx < payload_lanes.size(); lane_idx++) {
+		auto payload_source = payload_sources.GetSource(lane_idx);
+		if (payload_source && payload_source->type != PhysicalType::INVALID && payload_source->format.sel->IsSet()) {
+			return reject("payload_selection");
+		}
+	}
 	auto &runs = scratch.AggregateGroupKeyRuns(op_idx);
 	if (!SljitComputeGroupKeyRuns(input, group_sources, runs)) {
 		return reject("group_source");
@@ -891,13 +903,6 @@ TryPreaggregateInputVectorGroupKeyTupleRuns(ExecutionRegionRuntime &runtime, Slj
 		if (!profitable) {
 			return reject("economics");
 		}
-	}
-	auto &payload_sources = pending.payload_sources;
-	if (!payload_sources.Prepare(input, payload_source_indices, payload_lanes)) {
-		return reject("payload_prepare");
-	}
-	if (!SljitPrimitiveAggregateLanesReplayable(payload_lanes)) {
-		return reject("payload_replay");
 	}
 	ExecutionRowPointerGroupKeySource ordinal_source;
 	SljitInitializeInputVectorGroupKeySource(0, LogicalType::BIGINT, LogicalType::BIGINT, ordinal_source);

@@ -71,6 +71,8 @@ FILTERS = {
     "varchar_equal": "s = 'key_77'",
     "varchar_like": "s LIKE '%7%'",
     "nullable_is_null": "nv IS NULL",
+    "nullable_is_not_null": "nv IS NOT NULL",
+    "int_keeps_most": "v > 10",
     "and_or": "(v < 50 AND d > 10) OR f = 3",
 }
 
@@ -121,7 +123,11 @@ def shapes(family: str | None) -> list[tuple[str, str, str]]:
                 f"SELECT key_{key}, key_second, sum(v), count(*) FROM {order} GROUP BY ALL",
             )
         for aggregate, expression in AGGREGATES.items():
-            add("aggregates", f"{order}/{aggregate}", f"SELECT key_bigint_sparse, {expression} FROM {order} GROUP BY ALL")
+            add(
+                "aggregates",
+                f"{order}/{aggregate}",
+                f"SELECT key_bigint_sparse, {expression} FROM {order} GROUP BY ALL",
+            )
             add(
                 "aggregates",
                 f"{order}/{aggregate}/2keys",

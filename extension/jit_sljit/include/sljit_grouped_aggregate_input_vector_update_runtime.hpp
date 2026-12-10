@@ -419,6 +419,12 @@ static bool SljitTryExecuteInputVectorGroupedAggregateUpdate(
 			return true;
 		}
 	}
+	if (SljitTryExecuteRunGroupedAggregateUpdate(
+	        runtime, scratch, op_idx, op, payload_input, group_sources, payload_source_indices, payload_source_not_null,
+	        payload_lanes, reduction_lanes, grouped_state, payload_scratch, pending_preaggregated_groups)) {
+		return true;
+	}
+
 	auto &preaggregated_groups = scratch.AggregatePreaggregatedGroups(op_idx);
 	auto &preaggregate_scratch = scratch.AggregatePreaggregateScratch(op_idx);
 	auto preaggregate_stage_start = SljitRegionStageStart(runtime);
@@ -442,12 +448,6 @@ static bool SljitTryExecuteInputVectorGroupedAggregateUpdate(
 				return true;
 			}
 		}
-	}
-
-	if (SljitTryExecuteRunGroupedAggregateUpdate(
-	        runtime, scratch, op_idx, op, payload_input, group_sources, payload_source_indices, payload_source_not_null,
-	        payload_lanes, reduction_lanes, grouped_state, payload_scratch, pending_preaggregated_groups)) {
-		return true;
 	}
 
 	// The paths below look groups up in the table instead of appending them, which voids any proven-unique append
