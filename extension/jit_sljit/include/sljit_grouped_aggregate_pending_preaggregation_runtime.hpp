@@ -688,7 +688,7 @@ SljitTryPreparePendingPrimitiveRunInput(ExecutionRegionRuntime &runtime, SljitEx
 		blocker = "group_null";
 		return false;
 	}
-	if (pending.run_strategy == SljitPendingRunStrategy::BUFFERED) {
+	if (!SljitRunStrategyMayTakeRuns(pending.run_strategy)) {
 		blocker = "buffered_strategy";
 		return false;
 	}
@@ -874,7 +874,7 @@ TryPreaggregateInputVectorGroupKeyTupleRuns(ExecutionRegionRuntime &runtime, Slj
 	if (!SljitGroupKeyTupleRunsSupported(op, group_sources)) {
 		return reject("shape");
 	}
-	if (pending.run_strategy == SljitPendingRunStrategy::BUFFERED) {
+	if (!SljitRunStrategyMayTakeRuns(pending.run_strategy)) {
 		return reject("buffered_strategy");
 	}
 	auto &runs = scratch.AggregateGroupKeyRuns(op_idx);

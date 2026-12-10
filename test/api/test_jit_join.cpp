@@ -2268,7 +2268,7 @@ TEST_CASE("JIT two-join grouped aggregate over a mixed VARCHAR projection chain 
 	REQUIRE_NO_FAIL(*result);
 	RequireSameResultValues(*result, *reference);
 
-	RequireNativeContinuation(manager);
+	RequireNativeContinuationAfterRunSample(manager);
 	RequireSelectedHashJoinViewMaterializationHasNoElisionCredit(manager);
 }
 
@@ -2837,7 +2837,7 @@ TEST_CASE("JIT two-projection between-join chain hands its pipeline over", "[api
 	REQUIRE_NO_FAIL(*result);
 	RequireSameResultValues(*result, *reference);
 
-	RequireNativeContinuation(manager);
+	RequireNativeContinuationAfterRunSample(manager);
 }
 
 TEST_CASE("JIT hash join pair probe preserves bloom-filtered sparse misses", "[api][jit]") {

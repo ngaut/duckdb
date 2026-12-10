@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "sljit_group_key_runs.hpp"
 #include "sljit_grouped_aggregate_input_vector_groups.hpp"
 #include "sljit_grouped_aggregate_preaggregated_update_runtime.hpp"
 #include "sljit_grouped_aggregate_preaggregation_common_runtime.hpp"
@@ -18,8 +19,6 @@
 #include <type_traits>
 
 namespace duckdb {
-
-enum class SljitPendingRunStrategy : uint8_t { UNDECIDED, BUFFERED, STREAMING };
 
 // Keep one compact group unpublished between source chunks. If an input run crosses a
 // vector boundary, its next delta merges into this carry before any hash-table append.

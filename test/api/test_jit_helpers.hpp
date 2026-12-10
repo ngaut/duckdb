@@ -535,4 +535,14 @@ static void RequireNativeContinuation(ExecutionRegionManager &manager) {
 	    });
 }
 
+//! A key tuple without runs: the update's first batch samples the runs, and the region hands the remaining rows to
+//! DuckDB's operators
+static void RequireNativeContinuationAfterRunSample(ExecutionRegionManager &manager) {
+	RequireJitEvent(manager, [](const ExecutionRegionEvent &event) {
+		auto paths = EventJitRuntimePathCounts(event);
+		return EventPhase(event) == "runtime" && (StringUtil::Contains(paths, "source.native_continuation=") ||
+		                                          StringUtil::Contains(paths, "no_group_runs_native_pipeline="));
+	});
+}
+
 } // namespace

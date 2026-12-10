@@ -2285,7 +2285,8 @@ TEST_CASE("JIT projected source grouped aggregate preserves dense key semantics"
 	RequireMaterializationElisionRuntimeProof(manager, materialization_elision_kernel_ids);
 }
 
-TEST_CASE("JIT projected source grouped aggregate supports substring group keys without delegation", "[api][jit]") {
+TEST_CASE("JIT projected source grouped aggregate over substring group keys without runs hands its pipeline over",
+          "[api][jit]") {
 	DuckDB db;
 	Connection con(db);
 	auto &manager = ExecutionRegionManager::Get(*con.context);
@@ -2323,9 +2324,8 @@ TEST_CASE("JIT projected source grouped aggregate supports substring group keys 
 	REQUIRE_NO_FAIL(*result);
 	RequireSameResultValues(*result, *reference);
 
-	auto materialization_elision_kernel_ids =
-	    RequireSljitMaterializationElisionCboKernelIds(manager, ExecutionRegionSinkKind::HASH_AGGREGATE_UPDATE);
-	RequireMaterializationElisionRuntimeProof(manager, materialization_elision_kernel_ids);
+	// the generated lookups lose to DuckDB's sink on keys without runs
+	RequireNativeContinuationAfterRunSample(manager);
 }
 
 TEST_CASE("JIT projected source grouped aggregate handles sparse projected groups without delegation", "[api][jit]") {

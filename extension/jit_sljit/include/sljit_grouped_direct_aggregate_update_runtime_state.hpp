@@ -203,8 +203,9 @@ private:
 			sink_result = SinkResultType::NEED_MORE_INPUT;
 		} else {
 			HandOverHeldRows(runtime, ops, primitive);
-			sink_result = SljitExecuteBoundGroupedPrimitiveAggregateUpdate(runtime, scratch, bound_direct_update,
-			                                                               input_chunk, input.selection, input.count);
+			sink_result = SljitExecuteBoundGroupedPrimitiveAggregateUpdate(
+			    runtime, scratch, bound_direct_update, input_chunk, input.selection, input.count,
+			    &grouped_update.Pending(scratch).run_strategy);
 		}
 		sink_result = native_runtime.RecordSinkResult(input.count, sink_result);
 		if (SljitNativeSinkResultStopsExecution(sink_result, result)) {

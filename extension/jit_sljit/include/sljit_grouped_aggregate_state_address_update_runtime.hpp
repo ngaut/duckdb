@@ -31,6 +31,8 @@ struct SljitGroupedStateAddressUpdateState {
 	//! Where the update appends the rows whose state address is null, when some may be; how many it appended
 	sel_t *deferred_rows = nullptr;
 	idx_t deferred_row_count = 0;
+	//! SljitNativeVectorInput::keys_repeat
+	bool keys_repeat = false;
 };
 
 static SljitGroupedStateAddressUpdateState
@@ -73,7 +75,7 @@ static void SljitExecuteGroupedSelectedStateAddressUpdate(const uintptr_t *addre
 	    *state.combined_payload_source_indices, *state.combined_payload_source_not_null, *state.reduction_lanes,
 	    *state.input, addresses, address_sel, execute_sel ? &execute_selection : nullptr, state_addresses_by_loop_index,
 	    count, *state.adapter_scratch, state.input_source_indices_override, state.input_source_not_null_override,
-	    state.deferred_rows, &state.deferred_row_count);
+	    state.deferred_rows, &state.deferred_row_count, state.keys_repeat);
 }
 
 static void SljitExecuteGroupedStateTargetSpan(const ExecutionGroupedAggregateStateTargetSpan &span,

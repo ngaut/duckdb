@@ -378,14 +378,11 @@ static bool SljitPendingPrimitiveRunsSupported(const SljitExecutableRegionOp &op
 	       SljitPreaggregatedInputVectorGroupKeyCastReplayable(group_sources[0]);
 }
 
-//! Whether the generated update preaggregates runs of a key tuple, or of a single key it does not key directly: its
-//! runs keyed by their ordinals
-static bool SljitGroupKeyTupleRunsSupported(const SljitExecutableRegionOp &op,
-                                            const vector<ExecutionRowPointerGroupKeySource> &group_sources) {
-	auto &aggregate_update = op.AggregateUpdate();
-	if (group_sources.empty() || group_sources.size() != aggregate_update.plan.sink_info.groups.size() ||
-	    !aggregate_update.primitive_run_update.HasDeferredCodegen() ||
-	    aggregate_update.primitive_run_update.group_type != SLJIT_GROUP_KEY_RUN_ORDINAL_TYPE) {
+//! Whether the runs of the key tuple are found on the input: every key an input vector, whose bytes mark them. Such
+//! runs resolve their table states once each, whatever the update's aggregates
+static bool SljitGroupKeyRunsAddressable(const SljitExecutableRegionOp &op,
+                                         const vector<ExecutionRowPointerGroupKeySource> &group_sources) {
+	if (group_sources.empty() || group_sources.size() != op.AggregateUpdate().plan.sink_info.groups.size()) {
 		return false;
 	}
 	for (auto &source : group_sources) {
@@ -396,11 +393,35 @@ static bool SljitGroupKeyTupleRunsSupported(const SljitExecutableRegionOp &op,
 	return true;
 }
 
-//! Whether the generated update preaggregates runs of keys of this shape: a single key, or a key tuple
+//! Whether the generated update preaggregates runs of a key tuple, or of a single key it does not key directly: its
+//! runs keyed by their ordinals
+static bool SljitGroupKeyTupleRunsSupported(const SljitExecutableRegionOp &op,
+                                            const vector<ExecutionRowPointerGroupKeySource> &group_sources) {
+	auto &run_update = op.AggregateUpdate().primitive_run_update;
+	return run_update.HasDeferredCodegen() && run_update.group_type == SLJIT_GROUP_KEY_RUN_ORDINAL_TYPE &&
+	       SljitGroupKeyRunsAddressable(op, group_sources);
+}
+
+//! Whether the fused generated update takes rows that resolve their states once per run of their keys
+static bool SljitGroupKeyRunsResolveOnce(const SljitExecutableRegionOp &op,
+                                         const vector<ExecutionRowPointerGroupKeySource> &group_sources) {
+	if (!op.AggregateUpdate().fused_payload_update.Function() || !SljitGroupKeyRunsAddressable(op, group_sources)) {
+		return false;
+	}
+	for (auto &source : group_sources) {
+		if (source.HasOutputTransform()) {
+			return false;
+		}
+	}
+	return true;
+}
+
+//! Whether the generated update wins on runs of keys of this shape: a single key it preaggregates, or keys whose runs
+//! it preaggregates or resolves once each
 static bool SljitPendingRunShapeSupported(const SljitExecutableRegionOp &op,
                                           const vector<ExecutionRowPointerGroupKeySource> &group_sources) {
 	return SljitPendingPrimitiveRunKeyShapeSupported(op, group_sources) ||
-	       SljitGroupKeyTupleRunsSupported(op, group_sources);
+	       SljitGroupKeyTupleRunsSupported(op, group_sources) || SljitGroupKeyRunsResolveOnce(op, group_sources);
 }
 
 struct SljitInputVectorGroupKeyRunSample {
@@ -431,11 +452,11 @@ static bool SljitInputVectorGroupKeyHasProfitableRuns(DataChunk &input,
 	       sample.profitable;
 }
 
-//! Whether the keys the generated update reads from the input repeat in runs it preaggregates: a key tuple's (or a
-//! single key's it keys by run ordinals), or a single key's
+//! Whether the keys the generated update reads from the input repeat in runs: the bytes of the keys whose runs it
+//! keys by ordinals or resolves once each, or else the single key it preaggregates
 static bool SljitInputVectorGroupKeysHaveProfitableRuns(const SljitExecutableRegionOp &op, DataChunk &input,
                                                         const vector<ExecutionRowPointerGroupKeySource> &sources) {
-	if (!SljitGroupKeyTupleRunsSupported(op, sources)) {
+	if (!SljitGroupKeyTupleRunsSupported(op, sources) && !SljitGroupKeyRunsResolveOnce(op, sources)) {
 		return SljitPendingPrimitiveRunsSupported(op, sources) &&
 		       SljitInputVectorGroupKeyHasProfitableRuns(input, sources[0]);
 	}

@@ -32,6 +32,16 @@ static bool SljitPrimitiveRunsProfitable(idx_t transition_count, idx_t sample_co
 //! tuples that started before it
 static constexpr PhysicalType SLJIT_GROUP_KEY_RUN_ORDINAL_TYPE = PhysicalType::INT64;
 
+//! What a grouped update's keys show it, decided on a batch: runs it takes (STREAMING), no runs (BUFFERED: its
+//! batches may go to DuckDB's operators), or no runs but a storage dictionary whose groups resolve once per entry
+//! (DICTIONARY: the update keeps its batches)
+enum class SljitPendingRunStrategy : uint8_t { UNDECIDED, BUFFERED, STREAMING, DICTIONARY };
+
+//! Whether an update of this strategy may still take runs: until a batch decides it showed none
+static bool SljitRunStrategyMayTakeRuns(SljitPendingRunStrategy strategy) {
+	return strategy == SljitPendingRunStrategy::UNDECIDED || strategy == SljitPendingRunStrategy::STREAMING;
+}
+
 //! The runs of equal key tuples in a batch: each row's run ordinal, and the row each run starts at. Tuples compare by
 //! their bytes: equal bytes are one group, and values that group together under unequal bytes (-0.0 and 0.0) start
 //! separate runs, which the table merges
@@ -49,11 +59,11 @@ struct SljitGroupKeyRuns {
 	SelectionVector row_runs {STANDARD_VECTOR_SIZE};
 	//! the table states of the runs, which the rows reach through row_runs
 	Vector run_state_addresses {LogicalType::POINTER};
-	//! whether the thread's keys repeat in runs, decided on its first batch: unset until then
-	optional_idx keys_repeat;
-	//! whether the thread's runs separate rows a quarter batch apart (SljitKeysSeparateInStreams), decided with
-	//! keys_repeat
-	bool keys_separate_in_streams = false;
+	//! whether the thread's keys repeat in runs, for an update whose owner keeps no strategy of its own
+	SljitPendingRunStrategy run_strategy = SljitPendingRunStrategy::UNDECIDED;
+	//! whether the thread's runs separate rows a quarter batch apart (SljitKeysSeparateInStreams), decided on the
+	//! first batch the runs are taken from: unset until then
+	optional_idx keys_separate_in_streams;
 };
 
 template <class T, class EQUAL>
@@ -211,6 +221,33 @@ static bool SljitKeysSeparateInStreams(const vector<reference<Vector>> &vectors,
 		}
 	}
 	return true;
+}
+
+//! The runs of a batch's keys, where the update takes them: each row's run in row_runs, and the rows that start the
+//! runs sliced from the input as start_rows. An undecided strategy is decided by the batch
+static bool SljitPrepareGroupKeyRunStarts(DataChunk &input, const vector<reference<Vector>> &keys,
+                                          SljitPendingRunStrategy &strategy, SljitGroupKeyRuns &runs) {
+	const auto count = input.size();
+	if (strategy == SljitPendingRunStrategy::UNDECIDED) {
+		strategy = SljitVectorsRepeatInRuns(keys, count) ? SljitPendingRunStrategy::STREAMING
+		                                                 : SljitPendingRunStrategy::BUFFERED;
+	}
+	if (strategy != SljitPendingRunStrategy::STREAMING ||
+	    !SljitComputeGroupKeyRuns(keys, count, runs, runs.row_runs.data())) {
+		return false;
+	}
+	if (!runs.keys_separate_in_streams.IsValid()) {
+		runs.keys_separate_in_streams = SljitKeysSeparateInStreams(keys, count) ? 1 : 0;
+	}
+	runs.start_rows.Destroy();
+	runs.start_rows.InitializeEmpty(input.GetTypes());
+	runs.start_rows.Slice(input, runs.starts, runs.count);
+	return true;
+}
+
+//! Whether rows a quarter batch apart lie in different runs of the thread's keys
+static bool SljitRunsSeparateInStreams(const SljitGroupKeyRuns &runs) {
+	return runs.keys_separate_in_streams.IsValid() && runs.keys_separate_in_streams.GetIndex() != 0;
 }
 
 } // namespace duckdb

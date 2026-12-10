@@ -101,3 +101,16 @@ SELECT sum(regexp_extract(jit_runtime_path_counts, 'resolve_run_state_addresses=
 FROM duckdb_jit_events() WHERE phase = 'runtime'
 ----
 true
+
+# a key tuple's runs resolve once each too
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+CREATE OR REPLACE TABLE actual AS SELECT k, sk, min(v), avg(v) FROM runs GROUP BY k, sk
+
+query I
+SELECT sum(regexp_extract(jit_runtime_path_counts, 'resolve_run_state_addresses=(\d+)', 1)::BIGINT) > 0
+FROM duckdb_jit_events() WHERE phase = 'runtime'
+----
+true

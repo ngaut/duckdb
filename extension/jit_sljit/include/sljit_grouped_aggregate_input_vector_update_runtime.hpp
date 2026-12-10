@@ -169,6 +169,69 @@ static bool SljitTryExecuteDictionaryGroupedAggregateUpdate(
 	return true;
 }
 
+//! Keys that repeat in runs resolve their groups once per run: DuckDB finds or creates the row of each run's keys,
+//! and the generated update reaches every row's states through its run
+static bool SljitTryExecuteRunGroupedAggregateUpdate(
+    ExecutionRegionRuntime &runtime, SljitRegionExecutionScratch &scratch, idx_t op_idx, SljitExecutableRegionOp &op,
+    DataChunk &payload_input, const vector<ExecutionRowPointerGroupKeySource> &group_sources,
+    const vector<idx_t> &payload_source_indices, optional_ptr<const vector<bool>> payload_source_not_null,
+    const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
+    const vector<SljitGroupedReductionLaneBinding> &reduction_lanes,
+    ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitAggregatePayloadAdapterScratch &payload_scratch,
+    optional_ptr<SljitPendingPreaggregatedPrimitiveGroupBatch> pending_preaggregated_groups) {
+	if (!SljitGroupKeyRunsResolveOnce(op, group_sources) ||
+	    !SljitCanExecuteDirectGroupedStateAddressPayloadUpdate(scratch, op_idx, op, payload_input, reduction_lanes,
+	                                                           nullptr, payload_input.size())) {
+		return false;
+	}
+	vector<reference<Vector>> keys;
+	for (auto &source : group_sources) {
+		if (source.input_vector_index >= payload_input.ColumnCount()) {
+			return false;
+		}
+		keys.push_back(payload_input.data[source.input_vector_index]);
+	}
+	auto &runs = scratch.AggregateGroupKeyRuns(op_idx);
+	auto &run_strategy = pending_preaggregated_groups ? pending_preaggregated_groups->run_strategy : runs.run_strategy;
+	if (!SljitPrepareGroupKeyRunStarts(payload_input, keys, run_strategy, runs)) {
+		return false;
+	}
+	DataChunk *groups = nullptr;
+	if (!SljitTryBuildInputVectorGroups(runtime, payload_scratch, runs.start_rows, group_sources, groups, false) ||
+	    !groups || groups->size() != runs.count) {
+		return false;
+	}
+	if (pending_preaggregated_groups) {
+		if (pending_preaggregated_groups->HasPending() &&
+		    !SljitFlushPendingPreaggregatedPrimitiveGroups(runtime, scratch, op_idx, op, *pending_preaggregated_groups,
+		                                                   grouped_state)) {
+			return false;
+		}
+		SljitInvalidateProvenUniqueAppendContract(runtime, op, *pending_preaggregated_groups, grouped_state);
+	}
+	auto lookup_start = SljitRegionStageStart(runtime);
+	const auto resolved = ExecuteSljitRegionRecordedOperation(
+	    runtime, op_idx, op.Kind(), "run_group_rows", lookup_start,
+	    [&](optional_ptr<ExecutionOperatorStageRecorder> recorder) {
+		    return grouped_state.state->TryResolveGroupRows(*groups, runs.run_state_addresses,
+		                                                    GroupRowAddresses::PER_DISTINCT_VALUE, recorder);
+	    });
+	if (!resolved) {
+		throw InternalException("SLJIT run grouped update could not resolve its run groups");
+	}
+	runs.run_state_addresses.Flatten(runs.count);
+	auto update_start = SljitRegionStageStart(runtime);
+	auto update_state = SljitBuildGroupedStateAddressUpdateState(
+	    op, payload_input, payload_lanes, reduction_lanes, payload_scratch,
+	    optional_ptr<const vector<idx_t>>(&payload_source_indices), payload_source_not_null);
+	update_state.keys_repeat = SljitRunsSeparateInStreams(runs);
+	SljitExecuteGroupedSelectedStateAddressUpdate(FlatVector::GetData<uintptr_t>(runs.run_state_addresses),
+	                                              runs.row_runs.data(), nullptr, payload_input.size(), &update_state);
+	RecordSljitRegionStageRuntime(runtime, op_idx, op.Kind(), "run_group_payload_update", update_start);
+	RecordSljitRegionRuntimePath(runtime, op.Kind(), "resolve_run_state_addresses", payload_input.size());
+	return true;
+}
+
 //! The stage's chunk, initialized again when a column's type differs from type_at's
 template <class TYPE_AT>
 static DataChunk &SljitPayloadStageChunk(Allocator &allocator, unique_ptr<DataChunk> &chunk, idx_t column_count,
@@ -275,15 +338,22 @@ static bool SljitTryExecuteInputVectorGroupedAggregateUpdate(
 		                             payload_input.size());
 	}
 	const bool direct_payload_sources = payload_source_layout == SljitAggregatePayloadSourceLayout::DIRECT_PER_LANE;
-	// a key whose runs are keyed by their ordinals preaggregates its runs, when its first batch shows them, instead of
-	// resolving its groups per dictionary entry
+	// keys whose runs are keyed by their ordinals or resolve once each take their runs, when a batch shows them,
+	// instead of resolving their groups per dictionary entry. Keys without runs may go to DuckDB, except a storage
+	// dictionary's, whose groups resolve once per entry
 	bool ordinal_runs = false;
-	if (pending_preaggregated_groups && direct_payload_sources && SljitGroupKeyTupleRunsSupported(op, group_sources)) {
+	if (pending_preaggregated_groups &&
+	    ((direct_payload_sources && SljitGroupKeyTupleRunsSupported(op, group_sources)) ||
+	     SljitGroupKeyRunsResolveOnce(op, group_sources))) {
 		auto &strategy = pending_preaggregated_groups->run_strategy;
 		if (strategy == SljitPendingRunStrategy::UNDECIDED) {
-			strategy = SljitInputVectorGroupKeysHaveProfitableRuns(op, payload_input, group_sources)
-			               ? SljitPendingRunStrategy::STREAMING
-			               : SljitPendingRunStrategy::BUFFERED;
+			if (SljitInputVectorGroupKeysHaveProfitableRuns(op, payload_input, group_sources)) {
+				strategy = SljitPendingRunStrategy::STREAMING;
+			} else {
+				strategy = SljitInputVectorGroupKeyResolvesPerEntry(payload_input, group_sources)
+				               ? SljitPendingRunStrategy::DICTIONARY
+				               : SljitPendingRunStrategy::BUFFERED;
+			}
 		}
 		ordinal_runs = strategy == SljitPendingRunStrategy::STREAMING;
 	}
@@ -372,6 +442,12 @@ static bool SljitTryExecuteInputVectorGroupedAggregateUpdate(
 				return true;
 			}
 		}
+	}
+
+	if (SljitTryExecuteRunGroupedAggregateUpdate(
+	        runtime, scratch, op_idx, op, payload_input, group_sources, payload_source_indices, payload_source_not_null,
+	        payload_lanes, reduction_lanes, grouped_state, payload_scratch, pending_preaggregated_groups)) {
+		return true;
 	}
 
 	// The paths below look groups up in the table instead of appending them, which voids any proven-unique append
