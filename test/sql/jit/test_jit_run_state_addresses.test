@@ -31,6 +31,7 @@ CREATE TABLE runs AS SELECT i,
   ((i * 101) % 100000)::BIGINT * 1000000000000 AS big,
   ((i * 53) % 100000)::DECIMAL(15, 2) / 7 AS d,
   CASE WHEN i % 97 = 0 THEN 'NaN'::DOUBLE WHEN i % 89 = 0 THEN -0.0::DOUBLE WHEN i % 83 = 0 THEN 'inf'::DOUBLE
+       WHEN i % 71 = 0 THEN 0.0::DOUBLE WHEN i % 67 = 0 THEN '-inf'::DOUBLE
        WHEN i % 13 = 0 THEN NULL ELSE (i % 100)::DOUBLE / 7 END AS f
 FROM range(400000) t(i)
 
@@ -57,6 +58,8 @@ UNION ALL
 SELECT 7, k, NULL, min(f), max(f), sum(f), avg(f) FROM runs GROUP BY k
 UNION ALL
 SELECT 11, k, NULL, sum(f), avg(f), count(f), min(v) FROM runs WHERE f IS NOT NULL GROUP BY k
+UNION ALL
+SELECT 12, k, min(f)::VARCHAR || '/' || max(f)::VARCHAR, min(nv), max(nv), NULL, NULL FROM runs WHERE v > -400 GROUP BY k
 UNION ALL
 SELECT 8, k, NULL, min(v) FILTER (WHERE v < 30), max(v) FILTER (WHERE v > 70), NULL, NULL FROM runs GROUP BY k
 UNION ALL
