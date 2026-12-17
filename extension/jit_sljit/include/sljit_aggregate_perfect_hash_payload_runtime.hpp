@@ -276,8 +276,10 @@ static void SljitExecuteFusedPerfectHashGroupedPrimitiveAggregatePayloadUpdate(
 	native_input.string_matches = string_matches;
 	if (decide_row_streams) {
 		adapter_scratch.perfect_hash_row_streams = SljitKeysSeparateInStreams(key_columns, input.size()) ? 1 : 0;
+		adapter_scratch.perfect_hash_key_runs = SljitVectorsRepeatInRuns(key_columns, input.size());
 	}
 	native_input.keys_repeat = adapter_scratch.perfect_hash_row_streams.GetIndex() != 0;
+	native_input.perfect_hash_key_runs = adapter_scratch.perfect_hash_key_runs;
 	if (group_witness.deferred) {
 		auto &marks = *layout.deferred_group_marks;
 		marks.pending = true;

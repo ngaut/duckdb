@@ -197,5 +197,10 @@ void EmitSljitPerfectHashGuardValue(const SljitPerfectHashFusedUpdateEmitContext
 void EmitSljitPerfectHashPredicateSkipLabel(struct sljit_compiler *compiler,
                                             const vector<sljit_jump *> &predicate_skip_jumps);
 void EmitLoadSljitCommonSelectedSourceIndex(struct sljit_compiler *compiler);
+//! The key's value in R2 as its share of the group index: offset past the NULL group and its minimum, shifted to its
+//! bits
+void EmitSljitPerfectHashNormalizeGroupContribution(struct sljit_compiler *compiler,
+                                                    const SljitPerfectHashGroupPlan &group,
+                                                    bool fuse_nonempty_string_compress_bias);
 
 } // namespace duckdb

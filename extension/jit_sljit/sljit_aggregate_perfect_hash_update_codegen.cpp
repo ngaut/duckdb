@@ -2,13 +2,136 @@
 
 #include "sljit_aggregate_perfect_hash_codegen.hpp"
 #include "sljit_aggregate_perfect_hash_update_codegen.hpp"
+#include "sljit_aggregate_run_carried_codegen.hpp"
 #include "sljit_codegen_internal.hpp"
 #include "sljit_codegen_util.hpp"
+#include "sljit_platform.hpp"
 #include "sljit_region_executable.hpp"
 
 #include "sljitLir.h"
 
 namespace duckdb {
+
+//! The registers of a perfect-hash update whose rows carry each run of a group's states (SljitRunCarriedLane): its
+//! keys are column values read at the row, and each payload a column or COUNT(*)
+struct SljitPerfectHashRunCarriedPlan {
+	vector<SljitRunCarriedLane> lanes;
+	vector<idx_t> lane_sources;
+	//! each key's data pointer
+	vector<sljit_s32> key_data;
+	sljit_s32 scratch_count = 0;
+	sljit_s32 float_count = 0;
+	sljit_s32 saved_count = 0;
+
+	bool Ready() const {
+		return !lanes.empty();
+	}
+};
+
+//! The run loop's key and saved registers: S3 to S6 (EmitSljitRunCarriedRows), the run's group index in S5
+static constexpr sljit_s32 SLJIT_PERFECT_HASH_RUN_SAVED_REGISTERS = 7;
+
+static SljitPerfectHashRunCarriedPlan
+PlanSljitPerfectHashRunCarriedRows(const ExecutionExpressionIR *predicate, const SljitPerfectHashFusedUpdatePlan &plan,
+                                   const vector<SljitNativeRegionExpressionPlan> &payloads,
+                                   const ExecutionRegionAggregateContract &contract) {
+	SljitPerfectHashRunCarriedPlan result;
+	// the kernel enters with the saved registers of both its loops
+	result.saved_count = MaxValue<sljit_s32>(plan.saved_register_count, SLJIT_PERFECT_HASH_RUN_SAVED_REGISTERS);
+	if (predicate || payloads.empty()) {
+		return result;
+	}
+	for (auto &group : plan.group_plans) {
+		if (group.expression_kind != SljitNativeRegionExpressionKind::REFERENCE) {
+			return result;
+		}
+	}
+	auto &descriptors = plan.codegen_plan.payload_descriptors;
+	vector<SljitRunCarriedLane> lanes;
+	if (!PlanSljitRunCarriedLanes(payloads, descriptors, contract, result.saved_count, lanes, result.scratch_count,
+	                              result.float_count)) {
+		return result;
+	}
+	for (idx_t group_idx = 0; group_idx < plan.group_plans.size(); group_idx++) {
+		result.key_data.push_back(SLJIT_R(result.scratch_count++));
+	}
+	if (!GetSljitTargetCapabilities().registers.CanEnter(result.scratch_count, result.saved_count)) {
+		result.key_data.clear();
+		return result;
+	}
+	PlanSljitRunCarriedData(payloads, descriptors, result.saved_count, lanes, result.scratch_count);
+	for (idx_t lane_idx = 0; lane_idx < payloads.size(); lane_idx++) {
+		const auto source = payloads[lane_idx].source_index;
+		result.lane_sources.push_back(descriptors[lane_idx].has_payload ? source : 0);
+	}
+	result.lanes = std::move(lanes);
+	return result;
+}
+
+//! Rows whose keys repeat in runs (SljitNativeVectorInput::perfect_hash_key_runs), with flat keys without NULLs and
+//! flat payloads, carry each run's states in registers and return; other batches continue to the jumps returned
+static vector<sljit_jump *> EmitSljitPerfectHashRunCarriedRows(struct sljit_compiler *compiler,
+                                                               const SljitPerfectHashFusedUpdatePlan &plan,
+                                                               const SljitPerfectHashRunCarriedPlan &run_plan,
+                                                               const vector<SljitNativeRegionExpressionPlan> &payloads,
+                                                               vector<sljit_jump *> &group_out_of_range) {
+	vector<sljit_jump *> other_rows;
+	for (auto offset : {offsetof(SljitNativeVectorInput, perfect_hash_key_runs),
+	                    offsetof(SljitNativeVectorInput, perfect_hash_group_flat_all_valid),
+	                    offsetof(SljitNativeVectorInput, expression_tree_flat_no_selection)}) {
+		sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0), NumericCast<sljit_sw>(offset));
+		other_rows.push_back(sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0));
+	}
+	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
+	               offsetof(SljitNativeVectorInput, execute_sel));
+	other_rows.push_back(sljit_emit_cmp(compiler, SLJIT_NOT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0));
+	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
+	               offsetof(SljitNativeVectorInput, group_data_array));
+	for (idx_t group_idx = 0; group_idx < run_plan.key_data.size(); group_idx++) {
+		sljit_emit_op1(compiler, SLJIT_MOV_P, run_plan.key_data[group_idx], 0, SLJIT_MEM1(SLJIT_R0),
+		               SljitPointerArrayOffset(group_idx));
+	}
+	auto &groups = plan.group_plans;
+	auto &descriptors = plan.codegen_plan.payload_descriptors;
+	// the run key is the row's group index
+	auto emit_key = [&]() {
+		for (idx_t group_idx = 0; group_idx < groups.size(); group_idx++) {
+			EmitLoadFusedAggregateGroupData(compiler, group_idx, groups[group_idx], SLJIT_S1, SLJIT_R2,
+			                                run_plan.key_data[group_idx], false, false);
+			EmitSljitPerfectHashNormalizeGroupContribution(compiler, groups[group_idx], false);
+			if (group_idx == 0) {
+				sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_R2, 0);
+			} else {
+				sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_R2, 0);
+			}
+		}
+	};
+	// a run's group, in range, is an output group whose states the run sets
+	auto emit_state = [&]() {
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S4, 0, SLJIT_S5, 0);
+		group_out_of_range.push_back(sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_S4, 0, SLJIT_IMM,
+		                                            NumericCast<sljit_sw>(plan.perfect_hash_group_count)));
+		EmitSljitPerfectHashSetOutputGroup(compiler, SLJIT_S4, SljitPerfectHashTableRegisters());
+		if (plan.valid_row_group_marking == SljitPerfectHashGroupMarking::FIRST_TOUCH) {
+			sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
+			               offsetof(SljitNativeVectorInput, perfect_hash_group_states_marked));
+			sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_MEM2(SLJIT_R0, SLJIT_S4), 0, SLJIT_IMM, 1);
+		}
+		EmitSljitPerfectHashStatePointer(compiler, SLJIT_S4, SLJIT_S4, SljitPerfectHashTableRegisters());
+	};
+	sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
+	               offsetof(SljitNativeVectorInput, expression_tree_flat_all_valid));
+	auto nullable_rows = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
+	for (auto shape : {SljitRunCarriedRowShape::FLAT, SljitRunCarriedRowShape::FLAT_NULLABLE}) {
+		if (shape == SljitRunCarriedRowShape::FLAT_NULLABLE) {
+			sljit_set_label(nullable_rows, sljit_emit_label(compiler));
+		}
+		EmitSljitRunCarriedRows(compiler, payloads, descriptors, run_plan.lanes, run_plan.lane_sources, shape, SLJIT_S5,
+		                        -1, emit_key, emit_state);
+		sljit_emit_return_void(compiler);
+	}
+	return other_rows;
+}
 
 static unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativePerfectHashGroupedFusedAggregateUpdateInternal(
     const ExecutionExpressionIR *predicate, const vector<SljitNativeRegionExpressionPlan> &payloads,
@@ -47,8 +170,22 @@ static unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativePerfectHashGroupedF
 	vector<SljitArithmeticOverflowSite> overflows;
 	vector<sljit_jump *> group_out_of_range;
 	vector<SljitPerfectHashFirstTouchSite> first_touch_sites;
-	sljit_emit_enter(compiler, 0, SLJIT_ARGS1V(P), SljitTypedExpressionTreeEnterScratches(scratch_register_count),
-	                 saved_register_count, local_size);
+	const auto run_plan = PlanSljitPerfectHashRunCarriedRows(predicate, update_plan, payloads, contract);
+	auto enter_scratches = SljitTypedExpressionTreeEnterScratches(scratch_register_count);
+	auto enter_saved = saved_register_count;
+	if (run_plan.Ready()) {
+		const auto float_count = MaxValue<sljit_s32>((enter_scratches >> 8) & 0xff, run_plan.float_count);
+		enter_scratches =
+		    MaxValue<sljit_s32>(enter_scratches & 0xff, run_plan.scratch_count) | SLJIT_ENTER_FLOAT(float_count);
+		enter_saved = run_plan.saved_count;
+	}
+	sljit_emit_enter(compiler, 0, SLJIT_ARGS1V(P), enter_scratches, enter_saved, local_size);
+	if (run_plan.Ready()) {
+		EmitInitSljitNativeVectorLoop(compiler);
+		auto other_rows =
+		    EmitSljitPerfectHashRunCarriedRows(compiler, update_plan, run_plan, payloads, group_out_of_range);
+		SetSljitJumpLabels(other_rows, sljit_emit_label(compiler));
+	}
 	EmitZeroSljitDensePerfectHashAggregateReduction(compiler, dense_reduction_plan);
 	EmitInitSljitNativeVectorLoop(compiler);
 	EmitInitSljitNativeVectorSourceArrays(compiler);

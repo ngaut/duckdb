@@ -10,6 +10,7 @@ set(JIT_SLJIT_EXTENSION_FILES
     jit_sljit_extension.cpp
     sljit_aggregate_fused_codegen.cpp
     sljit_aggregate_grouped_codegen.cpp
+    sljit_aggregate_run_carried_codegen.cpp
     sljit_aggregate_grouped_primitive_codegen.cpp
     sljit_aggregate_grouped_reference_codegen.cpp
     sljit_aggregate_grouped_typed_codegen.cpp

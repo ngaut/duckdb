@@ -130,9 +130,9 @@ static void EmitSljitPerfectHashPayloadInvalidContinuation(struct sljit_compiler
 	sljit_set_label(payload_done, sljit_emit_label(compiler));
 }
 
-static void EmitSljitPerfectHashNormalizeGroupContribution(struct sljit_compiler *compiler,
-                                                           const SljitPerfectHashGroupPlan &group,
-                                                           bool fuse_nonempty_string_compress_bias) {
+void EmitSljitPerfectHashNormalizeGroupContribution(struct sljit_compiler *compiler,
+                                                    const SljitPerfectHashGroupPlan &group,
+                                                    bool fuse_nonempty_string_compress_bias) {
 	const auto group_offset = (fuse_nonempty_string_compress_bias ? 2 : 1) - group.minimum;
 	if (group_offset != 0) {
 		sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_IMM, NumericCast<sljit_sw>(group_offset));
