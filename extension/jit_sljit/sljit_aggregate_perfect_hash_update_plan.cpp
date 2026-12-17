@@ -181,10 +181,29 @@ static void PlanSljitPerfectHashLoopRegisters(const vector<SljitNativeRegionExpr
 
 //! Whether the expression raises an error that names the operands of the row it fails on: an arithmetic overflow or
 //! a cast the statistics did not rule out, or an error call
+//! An integer division or modulo by a constant other than 0 and -1: it raises no error and overflows no integer
+static bool SljitDividesBySafeConstant(const ExecutionExpressionIR &node) {
+	if (node.kind != ExecutionExpressionIRKind::BINARY || !node.right ||
+	    node.right->kind != ExecutionExpressionIRKind::CONSTANT || node.right->constant.IsNull() ||
+	    !node.right->constant.type().IsIntegral()) {
+		return false;
+	}
+	switch (node.binary_op) {
+	case ExecutionExpressionBinaryOp::MODULO:
+	case ExecutionExpressionBinaryOp::INTEGER_DIVIDE: {
+		auto divisor = node.right->constant.DefaultTryCastAs(LogicalType::HUGEINT);
+		return divisor && !divisor->IsNull() && divisor->GetValue<hugeint_t>() != hugeint_t(0) &&
+		       divisor->GetValue<hugeint_t>() != hugeint_t(-1);
+	}
+	default:
+		return false;
+	}
+}
+
 static bool SljitExpressionRaisesRowError(const ExecutionExpressionIR &node) {
 	switch (node.exception_behavior) {
 	case ExecutionExpressionExceptionKind::ARITHMETIC:
-		if (node.arithmetic_overflow_check) {
+		if (node.arithmetic_overflow_check && !SljitDividesBySafeConstant(node)) {
 			return true;
 		}
 		break;

@@ -137,15 +137,16 @@ static void SljitExecuteFusedPerfectHashGroupedPrimitiveAggregatePayloadUpdate(
 				throw InternalException("SLJIT fused perfect-hash typed aggregate group expression is unsupported");
 			}
 			if (decide_row_streams) {
+				// the tree's references index its own source list
+				auto &tree_sources = group_expression.expression_tree_source_indices;
 				vector<idx_t> references;
 				CollectSljitTypedExpressionTreeReferences(*group_expression.expression_tree, references);
 				for (auto reference : references) {
-					if (reference >= combined_payload_sources.size() ||
-					    combined_payload_sources[reference] >= input.ColumnCount()) {
+					if (reference >= tree_sources.size() || tree_sources[reference] >= input.ColumnCount()) {
 						throw InternalException(
 						    "SLJIT fused perfect-hash typed aggregate group source is out of range");
 					}
-					key_columns.push_back(input.data[combined_payload_sources[reference]]);
+					key_columns.push_back(input.data[tree_sources[reference]]);
 				}
 			}
 			continue;

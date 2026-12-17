@@ -46,6 +46,12 @@ UNION ALL
 SELECT 7, k, NULL, NULL, sum(f) FROM runs GROUP BY k
 UNION ALL
 SELECT 8, k, NULL, NULL, min(-f) FROM runs GROUP BY k
+UNION ALL
+SELECT 9, k // 7, sum(v), count(nv), min(nv) FROM runs GROUP BY k // 7
+UNION ALL
+SELECT 10, k % -1, sum(v), count(*), NULL FROM runs GROUP BY k % -1
+UNION ALL
+SELECT 11, nk % 997, sum(nv), count(*), max(v) FROM runs GROUP BY nk % 997
 
 foreach threads 1 4
 
