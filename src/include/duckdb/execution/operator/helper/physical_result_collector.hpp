@@ -61,7 +61,7 @@ public:
 
 protected:
 	//! The execution-region sink contract of a collector whose Sink a compiled region may append to
-	ExecutionContract BuildExecutionResultCollectorSinkContract() const;
+	ExecutionContract BuildExecutionResultCollectorSinkContract(bool render_diagnostics) const;
 };
 
 } // namespace duckdb

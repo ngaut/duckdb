@@ -716,7 +716,7 @@ static ExecutionCompiledStageContract BuildExecutionCompiledSinkStage(const Exec
 	return stage;
 }
 
-ExecutionContract FinalizeExecutionContract(ExecutionContract descriptor) {
+void FinalizeExecutionContract(ExecutionContract &descriptor) {
 	auto &contract = descriptor.compiled_contract;
 	contract.stages.clear();
 
@@ -729,8 +729,6 @@ ExecutionContract FinalizeExecutionContract(ExecutionContract descriptor) {
 	if (descriptor.HasSink()) {
 		contract.stages.push_back(BuildExecutionCompiledSinkStage(descriptor.sink));
 	}
-
-	return descriptor;
 }
 
 static string BuildExecutionContractJoinComparisonList(const vector<ExecutionRegionComparisonType> &comparison_types) {
@@ -1462,16 +1460,18 @@ static ExecutionContract BuildExecutionContractSortStateContracts(
     PhysicalOperatorType type, const vector<BoundOrderByNode> &orders, const vector<LogicalType> &payload_types,
     const vector<idx_t> &projections, idx_t output_column_count, const string &function_name,
     const string &native_scan_capability, const string &source_marker, bool is_index_sort, bool has_limit, idx_t limit,
-    idx_t offset, bool dynamic_filter) {
+    idx_t offset, bool dynamic_filter, bool render_diagnostics) {
 	ExecutionContract result;
 	auto order_contract = BuildExecutionContractOrderContract(type, orders, payload_types, projections, is_index_sort,
 	                                                          has_limit, limit, offset, dynamic_filter);
 	auto state_scan_contract = BuildExecutionContractNativeStateScanContract(native_scan_capability, string());
 	MarkExecutionContractNativeStateScanContractReady(state_scan_contract);
-	result.source_boundary_reason = source_marker;
-	result.source_boundary_reason += ";operator=" + PhysicalOperatorToString(type);
-	result.source_boundary_reason += ";order_count=" + std::to_string(order_contract.order_count);
-	result.source_boundary_reason += ";projection_count=" + std::to_string(order_contract.projection_count);
+	if (render_diagnostics) {
+		result.source_boundary_reason = source_marker;
+		result.source_boundary_reason += ";operator=" + PhysicalOperatorToString(type);
+		result.source_boundary_reason += ";order_count=" + std::to_string(order_contract.order_count);
+		result.source_boundary_reason += ";projection_count=" + std::to_string(order_contract.projection_count);
+	}
 	result.source.kind = ExecutionRegionSourceKind::STATEFUL_OPERATOR;
 	result.source.execution = ExecutionRegionSourceExecutionKind::SOURCE_CONTRACT;
 	result.source.source_contract = BuildExecutionSourceProtocolContract(result.source.kind, result.source.execution);
@@ -1485,11 +1485,13 @@ static ExecutionContract BuildExecutionContractSortStateContracts(
 	result.source.reason = result.source_boundary_reason;
 
 	result.sink.SetKind(ExecutionRegionSinkKind::SORT);
-	result.sink.reason = "DuckDB ordered sink contract";
-	result.sink.reason += ";operator=" + PhysicalOperatorToString(type);
-	result.sink.reason += ";order_count=" + std::to_string(order_contract.order_count);
-	result.sink.reason += ";projection_count=" + std::to_string(order_contract.projection_count);
-	result.sink.reason += ";output_columns=" + std::to_string(output_column_count);
+	if (render_diagnostics) {
+		result.sink.reason = "DuckDB ordered sink contract";
+		result.sink.reason += ";operator=" + PhysicalOperatorToString(type);
+		result.sink.reason += ";order_count=" + std::to_string(order_contract.order_count);
+		result.sink.reason += ";projection_count=" + std::to_string(order_contract.projection_count);
+		result.sink.reason += ";output_columns=" + std::to_string(output_column_count);
+	}
 	// DuckDB's sort computes the keys of the rows a region hands it
 	result.sink.Native() = BuildExecutionContractNativeOperatorContract("order-native-sink-update", string());
 	MarkExecutionContractNativeOperatorContractReady(result.sink.Native());
@@ -1498,18 +1500,19 @@ static ExecutionContract BuildExecutionContractSortStateContracts(
 	return result;
 }
 
-static void ApplyExecutionContractFinalizedSourceCardinality(ExecutionContract &contract, optional_idx cardinality) {
+static void ApplyExecutionContractFinalizedSourceCardinality(ExecutionContract &contract, optional_idx cardinality,
+                                                             bool render_diagnostics) {
 	contract.source.finalized_source_cardinality_required = true;
-	if (!cardinality.IsValid()) {
-		contract.source_boundary_reason += ";finalized_source_cardinality=not_ready";
-		contract.source.reason = contract.source_boundary_reason;
-		return;
+	if (cardinality.IsValid()) {
+		contract.source.estimated_source_cardinality = cardinality.GetIndex();
+		contract.source.estimated_source_cardinality_exact = true;
 	}
-	const auto count = cardinality.GetIndex();
-	contract.source.estimated_source_cardinality = count;
-	contract.source.estimated_source_cardinality_exact = true;
-	contract.source_boundary_reason += ";finalized_source_cardinality=" + std::to_string(count);
-	contract.source.reason = contract.source_boundary_reason;
+	if (render_diagnostics) {
+		contract.source_boundary_reason +=
+		    ";finalized_source_cardinality=" +
+		    (cardinality.IsValid() ? std::to_string(cardinality.GetIndex()) : string("not_ready"));
+		contract.source.reason = contract.source_boundary_reason;
+	}
 }
 
 static ExecutionRegionAggregateContract
@@ -2291,7 +2294,8 @@ ExecutionContract PhysicalTableScan::GetExecutionContract(ExecutionRegionOperato
 	result.source.table_scan_contract = std::move(table_scan_contract);
 	result.source.estimated_source_cardinality = result.source.table_scan_contract.estimated_source_cardinality;
 	AddExecutionContractTableScanSourceFilters(*this, result.source);
-	return FinalizeExecutionContract(std::move(result));
+	FinalizeExecutionContract(result);
+	return result;
 }
 
 //! A stateful source that hands its native chunks to the source contract unchanged.
@@ -2317,7 +2321,7 @@ static ExecutionContract BuildExecutionChunkSourceContract(const PhysicalOperato
 ExecutionContract PhysicalColumnDataScan::GetExecutionContract(ExecutionRegionOperatorSlot slot,
                                                                bool render_diagnostics) const {
 	if (type != PhysicalOperatorType::CTE_SCAN && type != PhysicalOperatorType::COLUMN_DATA_SCAN) {
-		return FinalizeExecutionContract(ExecutionContract());
+		return ExecutionContract();
 	}
 	auto result = BuildExecutionChunkSourceContract(*this, "DuckDB column data source contract", render_diagnostics);
 	if (collection) {
@@ -2329,13 +2333,14 @@ ExecutionContract PhysicalColumnDataScan::GetExecutionContract(ExecutionRegionOp
 		}
 	}
 	result.source.reason = result.source_boundary_reason;
-	return FinalizeExecutionContract(std::move(result));
+	FinalizeExecutionContract(result);
+	return result;
 }
 
 ExecutionContract PhysicalCTEConsumerSource::GetExecutionContract(ExecutionRegionOperatorSlot slot,
                                                                   bool render_diagnostics) const {
 	if (!SupportsExecutionChunkSourceContract()) {
-		return FinalizeExecutionContract(ExecutionContract());
+		return ExecutionContract();
 	}
 	// The exchange is still being produced while it is consumed, so the source cardinality is not exact.
 	auto result = BuildExecutionChunkSourceContract(*this, "DuckDB CTE consumer source contract", render_diagnostics);
@@ -2343,7 +2348,8 @@ ExecutionContract PhysicalCTEConsumerSource::GetExecutionContract(ExecutionRegio
 		result.source_boundary_reason += ";cte_consumer=" + std::to_string(consumer_idx);
 	}
 	result.source.reason = result.source_boundary_reason;
-	return FinalizeExecutionContract(std::move(result));
+	FinalizeExecutionContract(result);
+	return result;
 }
 
 ExecutionContract PhysicalHashJoin::GetExecutionContract(ExecutionRegionOperatorSlot slot,
@@ -2407,7 +2413,8 @@ ExecutionContract PhysicalHashJoin::GetExecutionContract(ExecutionRegionOperator
 	default:
 		break;
 	}
-	return FinalizeExecutionContract(std::move(result));
+	FinalizeExecutionContract(result);
+	return result;
 }
 
 ExecutionContract PhysicalNestedLoopJoin::GetExecutionContract(ExecutionRegionOperatorSlot slot,
@@ -2454,34 +2461,47 @@ ExecutionContract PhysicalNestedLoopJoin::GetExecutionContract(ExecutionRegionOp
 	default:
 		break;
 	}
-	return FinalizeExecutionContract(std::move(result));
+	FinalizeExecutionContract(result);
+	return result;
 }
 
 ExecutionContract PhysicalOrder::GetExecutionContract(ExecutionRegionOperatorSlot slot, bool render_diagnostics) const {
 	auto result = BuildExecutionContractSortStateContracts(
 	    type, orders, children[0].get().types, projections, GetTypes().size(), "order_by_scan",
-	    "order-by-native-state-scan", "DuckDB order by native state scan contract", is_index_sort, false, 0, 0, false);
-	result.source_boundary_reason += ";is_index_sort=" + ExecutionContractBool(is_index_sort);
-	ApplyExecutionContractFinalizedSourceCardinality(result, FinalizedSourceCardinality());
+	    "order-by-native-state-scan", "DuckDB order by native state scan contract", is_index_sort, false, 0, 0, false,
+	    render_diagnostics);
+	if (render_diagnostics) {
+		result.source_boundary_reason += ";is_index_sort=" + ExecutionContractBool(is_index_sort);
+	}
+	ApplyExecutionContractFinalizedSourceCardinality(result, FinalizedSourceCardinality(), render_diagnostics);
 	result.source.reason = result.source_boundary_reason;
-	result.sink.reason += ";is_index_sort=" + ExecutionContractBool(is_index_sort);
-	return FinalizeExecutionContract(std::move(result));
+	if (render_diagnostics) {
+		result.sink.reason += ";is_index_sort=" + ExecutionContractBool(is_index_sort);
+	}
+	FinalizeExecutionContract(result);
+	return result;
 }
 
 ExecutionContract PhysicalTopN::GetExecutionContract(ExecutionRegionOperatorSlot slot, bool render_diagnostics) const {
 	vector<idx_t> projections;
 	auto result = BuildExecutionContractSortStateContracts(
 	    type, orders, GetTypes(), projections, GetTypes().size(), "top_n_scan", "top-n-native-state-scan",
-	    "DuckDB top-n native state scan contract", false, true, limit, offset, static_cast<bool>(dynamic_filter));
-	result.source_boundary_reason += ";limit=" + std::to_string(limit);
-	result.source_boundary_reason += ";offset=" + std::to_string(offset);
-	result.source_boundary_reason += ";dynamic_filter=" + ExecutionContractBool(static_cast<bool>(dynamic_filter));
-	ApplyExecutionContractFinalizedSourceCardinality(result, FinalizedSourceCardinality());
+	    "DuckDB top-n native state scan contract", false, true, limit, offset, static_cast<bool>(dynamic_filter),
+	    render_diagnostics);
+	if (render_diagnostics) {
+		result.source_boundary_reason += ";limit=" + std::to_string(limit);
+		result.source_boundary_reason += ";offset=" + std::to_string(offset);
+		result.source_boundary_reason += ";dynamic_filter=" + ExecutionContractBool(static_cast<bool>(dynamic_filter));
+	}
+	ApplyExecutionContractFinalizedSourceCardinality(result, FinalizedSourceCardinality(), render_diagnostics);
 	result.source.reason = result.source_boundary_reason;
-	result.sink.reason += ";limit=" + std::to_string(limit);
-	result.sink.reason += ";offset=" + std::to_string(offset);
-	result.sink.reason += ";dynamic_filter=" + ExecutionContractBool(static_cast<bool>(dynamic_filter));
-	return FinalizeExecutionContract(std::move(result));
+	if (render_diagnostics) {
+		result.sink.reason += ";limit=" + std::to_string(limit);
+		result.sink.reason += ";offset=" + std::to_string(offset);
+		result.sink.reason += ";dynamic_filter=" + ExecutionContractBool(static_cast<bool>(dynamic_filter));
+	}
+	FinalizeExecutionContract(result);
+	return result;
 }
 
 ExecutionContract PhysicalHashAggregate::GetExecutionContract(ExecutionRegionOperatorSlot slot,
@@ -2526,7 +2546,7 @@ ExecutionContract PhysicalHashAggregate::GetExecutionContract(ExecutionRegionOpe
 		result.source.output_column_count = GetTypes().size();
 		result.source.returned_column_count = GetTypes().size();
 		result.source.reason = result.source_boundary_reason;
-		ApplyExecutionContractFinalizedSourceCardinality(result, FinalizedSourceCardinality());
+		ApplyExecutionContractFinalizedSourceCardinality(result, FinalizedSourceCardinality(), render_diagnostics);
 	} else if (slot == ExecutionRegionOperatorSlot::SINK) {
 		result.sink.SetKind(ExecutionRegionSinkKind::HASH_AGGREGATE_UPDATE);
 		if (render_diagnostics) {
@@ -2539,16 +2559,14 @@ ExecutionContract PhysicalHashAggregate::GetExecutionContract(ExecutionRegionOpe
 		result.sink.Aggregate().aggregates = std::move(sink_aggregates);
 		result.sink.Aggregate().groups = std::move(sink_groups);
 	}
-	return FinalizeExecutionContract(std::move(result));
+	FinalizeExecutionContract(result);
+	return result;
 }
 
 ExecutionContract PhysicalPerfectHashAggregate::GetExecutionContract(ExecutionRegionOperatorSlot slot,
                                                                      bool render_diagnostics) const {
 	ExecutionContract result;
 	auto contract = BuildExecutionContractPerfectHashAggregateContract(*this);
-	auto sink_aggregates = BuildExecutionContractPerfectHashAggregateInputs(*this);
-	auto sink_groups = BuildExecutionContractGroupInputs(*this);
-	MarkExecutionContractAggregateStateUpdateContract(contract, sink_aggregates, sink_groups);
 	if (slot == ExecutionRegionOperatorSlot::SOURCE) {
 		auto state_scan_contract = BuildExecutionContractNativeStateScanContract(
 		    "perfect-hash-aggregate-native-state-scan", "aggregate-state-scan-contract-boundary");
@@ -2572,8 +2590,11 @@ ExecutionContract PhysicalPerfectHashAggregate::GetExecutionContract(ExecutionRe
 		result.source.output_column_count = GetTypes().size();
 		result.source.returned_column_count = GetTypes().size();
 		result.source.reason = result.source_boundary_reason;
-		ApplyExecutionContractFinalizedSourceCardinality(result, FinalizedSourceCardinality());
+		ApplyExecutionContractFinalizedSourceCardinality(result, FinalizedSourceCardinality(), render_diagnostics);
 	} else if (slot == ExecutionRegionOperatorSlot::SINK) {
+		auto sink_aggregates = BuildExecutionContractPerfectHashAggregateInputs(*this);
+		auto sink_groups = BuildExecutionContractGroupInputs(*this);
+		MarkExecutionContractAggregateStateUpdateContract(contract, sink_aggregates, sink_groups);
 		result.sink.SetKind(ExecutionRegionSinkKind::PERFECT_HASH_AGGREGATE_UPDATE);
 		if (render_diagnostics) {
 			result.sink.reason = BuildExecutionContractPerfectHashAggregateBoundaryReason(
@@ -2585,16 +2606,14 @@ ExecutionContract PhysicalPerfectHashAggregate::GetExecutionContract(ExecutionRe
 		result.sink.Aggregate().aggregates = std::move(sink_aggregates);
 		result.sink.Aggregate().groups = std::move(sink_groups);
 	}
-	return FinalizeExecutionContract(std::move(result));
+	FinalizeExecutionContract(result);
+	return result;
 }
 
 ExecutionContract PhysicalUngroupedAggregate::GetExecutionContract(ExecutionRegionOperatorSlot slot,
                                                                    bool render_diagnostics) const {
 	ExecutionContract result;
 	auto contract = BuildExecutionContractUngroupedAggregateContract(*this);
-	auto sink_aggregates = BuildExecutionContractUngroupedAggregateInputs(*this);
-	vector<ExecutionRegionGroupInput> sink_groups;
-	MarkExecutionContractAggregateStateUpdateContract(contract, sink_aggregates, sink_groups);
 	if (slot == ExecutionRegionOperatorSlot::SOURCE) {
 		auto state_scan_contract = BuildExecutionContractNativeStateScanContract(
 		    "ungrouped-aggregate-native-state-scan", "aggregate-state-scan-contract-boundary");
@@ -2619,6 +2638,9 @@ ExecutionContract PhysicalUngroupedAggregate::GetExecutionContract(ExecutionRegi
 		result.source.returned_column_count = GetTypes().size();
 		result.source.reason = result.source_boundary_reason;
 	} else if (slot == ExecutionRegionOperatorSlot::SINK) {
+		auto sink_aggregates = BuildExecutionContractUngroupedAggregateInputs(*this);
+		vector<ExecutionRegionGroupInput> sink_groups;
+		MarkExecutionContractAggregateStateUpdateContract(contract, sink_aggregates, sink_groups);
 		result.sink.SetKind(ExecutionRegionSinkKind::UNGROUPED_AGGREGATE_UPDATE);
 		if (render_diagnostics) {
 			result.sink.reason = BuildExecutionContractUngroupedAggregateBoundaryReason(
@@ -2630,7 +2652,8 @@ ExecutionContract PhysicalUngroupedAggregate::GetExecutionContract(ExecutionRegi
 		result.sink.Aggregate().aggregates = std::move(sink_aggregates);
 		result.sink.Aggregate().groups = std::move(sink_groups);
 	}
-	return FinalizeExecutionContract(std::move(result));
+	FinalizeExecutionContract(result);
+	return result;
 }
 
 } // namespace duckdb

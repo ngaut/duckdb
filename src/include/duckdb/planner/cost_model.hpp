@@ -231,6 +231,10 @@ public:
 
 	static PhysicalRunnerCostProfile SelectPhysicalRunner(const PhysicalRunnerCostInput &input,
 	                                                      const PhysicalRunnerCostParameters &parameters);
+	//! Whether SelectPhysicalRunner rejects the input on its source alone: no available runner's startup is repaid by
+	//! a source of that size, whatever its stages
+	static bool SourceCannotRepayStartup(const PhysicalRunnerCostInput &input,
+	                                     const PhysicalRunnerCostParameters &parameters);
 };
 
 DUCKDB_API const char *PhysicalRunnerGeneratedWorkClassToString(PhysicalRunnerGeneratedWorkClass work_class);

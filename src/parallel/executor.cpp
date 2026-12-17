@@ -3,6 +3,7 @@
 #include "duckdb/common/types/timestamp.hpp"
 #include "duckdb/common/time_point.hpp"
 #include "duckdb/execution/execution_context.hpp"
+#include "duckdb/execution/execution_region_settings.hpp"
 #include "duckdb/execution/operator/helper/physical_result_collector.hpp"
 #include "duckdb/execution/operator/set/physical_cte.hpp"
 #include "duckdb/execution/operator/set/physical_recursive_cte.hpp"
@@ -567,7 +568,20 @@ QueryResultState Executor::FinishExecution() {
 	return execution_result;
 }
 
+const ExecutionRegionQuerySettings &Executor::GetExecutionRegionQuerySettings() {
+	lock_guard<mutex> guard(execution_region_settings_lock);
+	if (!execution_region_settings) {
+		execution_region_settings =
+		    make_uniq<ExecutionRegionQuerySettings>(ExecutionRegionQuerySettings::Read(context));
+	}
+	return *execution_region_settings;
+}
+
 void Executor::Reset() {
+	{
+		lock_guard<mutex> guard(execution_region_settings_lock);
+		execution_region_settings.reset();
+	}
 	lock_guard<mutex> elock(executor_lock);
 	physical_plan = nullptr;
 	cancelled = false;

@@ -3164,6 +3164,14 @@ TEST_CASE("JIT CBO requires a source large enough to repay startup", "[api][jit]
 	REQUIRE(profile.accelerated_runner_benefit > profile.required_benefit);
 	REQUIRE(profile.selection_reason == "rejected_small_source");
 	REQUIRE_FALSE(profile.SelectedAcceleratedRunner());
+	// the source alone decides, before any stage is costed
+	REQUIRE(DuckDBCostModel::SourceCannotRepayStartup(input, parameters));
+	// a free runner without an enabled benefit is never selected, so it cannot repay the startup either
+	parameters.gpu.available = true;
+	REQUIRE(DuckDBCostModel::SourceCannotRepayStartup(input, parameters));
+	parameters.gpu.generated_stage_benefit = 1;
+	REQUIRE_FALSE(DuckDBCostModel::SourceCannotRepayStartup(input, parameters));
+	parameters.gpu = RunnerCostAxis();
 
 	// a stateful source-sink protocol is held to the same source size
 	input.native_protocol_class = PhysicalRunnerNativeProtocolClass::STATEFUL_SOURCE_SINK_PROTOCOL;
@@ -3177,12 +3185,38 @@ TEST_CASE("JIT CBO requires a source large enough to repay startup", "[api][jit]
 	REQUIRE(profile.materialization_elision_work == 4096);
 	REQUIRE(profile.SelectedAcceleratedRunner());
 
+	REQUIRE_FALSE(DuckDBCostModel::SourceCannotRepayStartup(input, parameters));
+
 	// a free startup admits any source
 	input.estimated_cardinality = 31680;
 	input.source_contract_input_cardinality = 31680;
 	parameters.compiled_vectorized.startup_base_cost = 0;
 	profile = DuckDBCostModel::SelectPhysicalRunner(input, parameters);
 	REQUIRE(profile.SelectedAcceleratedRunner());
+	REQUIRE_FALSE(DuckDBCostModel::SourceCannotRepayStartup(input, parameters));
+}
+
+TEST_CASE("JIT CBO never selects a runner whose benefits are all disabled", "[api][jit]") {
+	// generated-native fusion admits a runner without crediting any benefit: the expression work alone pays
+	PhysicalRunnerCostInput input;
+	input.estimated_cardinality = 300000;
+	input.expression_cost = 100000;
+	input.generated_stage_count = 1;
+	input.native_join_stage_count = 1;
+	input.generated_work_class = PhysicalRunnerGeneratedWorkClass::COMPUTE;
+	input.has_accelerated_work = true;
+
+	PhysicalRunnerCostParameters parameters;
+	parameters.gpu.available = true;
+	auto profile = DuckDBCostModel::SelectPhysicalRunner(input, parameters);
+	REQUIRE(profile.admission_class == "generated_native_fusion");
+	REQUIRE(profile.accelerated_runner_benefit > profile.required_benefit);
+	REQUIRE(profile.selection_reason == "rejected_no_enabled_benefit");
+	REQUIRE_FALSE(profile.SelectedAcceleratedRunner());
+
+	parameters.gpu.generated_stage_benefit = 1;
+	profile = DuckDBCostModel::SelectPhysicalRunner(input, parameters);
+	REQUIRE(profile.SelectedGpuRunner());
 }
 
 TEST_CASE("JIT CBO amortizes native grouped state-address lookup through deep serial native work", "[api][jit]") {

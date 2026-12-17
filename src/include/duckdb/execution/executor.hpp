@@ -21,6 +21,7 @@
 #include <condition_variable>
 
 namespace duckdb {
+struct ExecutionRegionQuerySettings;
 class BufferedData;
 class ClientContext;
 class DataChunk;
@@ -146,6 +147,8 @@ public:
 	bool IsCompiledExecutionSuppressed() const {
 		return suppress_compiled_execution;
 	}
+	//! The execution-region settings this query plans with, read when its first pipeline plans
+	const ExecutionRegionQuerySettings &GetExecutionRegionQuerySettings();
 
 	//! The progress verifier of this query (if debug_verify_progress is enabled)
 	optional_ptr<ProgressVerifier> GetProgressVerifier() {
@@ -241,5 +244,8 @@ private:
 	atomic<idx_t> blocked_thread_time;
 	//! Statement-local compiled execution-region suppression, applied to every pipeline owned by this executor.
 	bool suppress_compiled_execution = false;
+	//! Leaf lock for reading the execution-region settings once: pipelines plan on any thread
+	mutex execution_region_settings_lock;
+	unique_ptr<ExecutionRegionQuerySettings> execution_region_settings;
 };
 } // namespace duckdb

@@ -4,6 +4,7 @@
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/settings.hpp"
+#include "execution_region_decision.hpp"
 
 namespace duckdb {
 
@@ -66,6 +67,25 @@ ExecutionRegionPolicyMode ExecutionRegionSettings::Policy(ClientContext &context
 		return ExecutionRegionPolicyMode::OFF;
 	}
 	throw InvalidInputException("Invalid execution region policy \"%s\"", policy);
+}
+
+ExecutionRegionQuerySettings ExecutionRegionQuerySettings::Read(ClientContext &context) {
+	ExecutionRegionQuerySettings result;
+	result.enabled = ExecutionRegionSettings::Enabled(context);
+	if (!result.enabled) {
+		return result;
+	}
+	result.policy = ExecutionRegionSettings::Policy(context);
+	result.dump_ir = ExecutionRegionSettings::DumpIR(context);
+	result.trace_vectorized_baseline = ExecutionRegionSettings::TraceVectorizedBaseline(context);
+	result.record_detailed_telemetry = ExecutionRegionSettings::ShouldRecordDetailedTelemetry(context);
+	result.record_decision_telemetry = ExecutionRegionSettings::ShouldRecordDecisionTelemetry(context);
+	result.requested_backend = ExecutionRegionSettings::RequestedBackend(context);
+	result.requested_backend_is_auto = StringUtil::CIEquals(result.requested_backend, "auto");
+	if (result.policy != ExecutionRegionPolicyMode::OFF) {
+		result.cost_parameters = BuildPhysicalRunnerCostParameters(context);
+	}
+	return result;
 }
 
 } // namespace duckdb

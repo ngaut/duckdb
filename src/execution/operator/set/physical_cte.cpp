@@ -349,26 +349,34 @@ SinkNextBatchType PhysicalCTE::UpdateMinBatchIndex(ExecutionContext &, OperatorS
 ExecutionContract PhysicalCTE::GetExecutionContract(ExecutionRegionOperatorSlot slot, bool render_diagnostics) const {
 	ExecutionContract result;
 	result.sink.SetKind(ExecutionRegionSinkKind::MATERIALIZATION);
-	result.sink.reason = "DuckDB materialization append sink contract";
-	result.sink.reason += ";operator=CTE";
-	result.sink.reason += ";output_columns=" + std::to_string(types.size());
+	if (render_diagnostics) {
+		result.sink.reason = "DuckDB materialization append sink contract";
+		result.sink.reason += ";operator=CTE";
+		result.sink.reason += ";output_columns=" + std::to_string(types.size());
+	}
 	if (exchange && pipeline_selection_state == CTEPipelineSelectionState::UNRESOLVED) {
 		// Until consumer selection resolves, the sink does not know whether it materializes, fans out, or both
 		result.sink.Native().status = ExecutionRegionStateContractStatus::BLOCKED;
 		result.sink.Native().required_capability = "materialization-append-sink";
 		result.sink.Native().contract_version = "v1";
 		result.sink.Native().blocker = "cte-unresolved-exchange-sink";
-		result.sink.reason += ";sink_contract_status=blocked;sink_contract_blocker=cte-unresolved-exchange-sink";
-		return FinalizeExecutionContract(std::move(result));
+		if (render_diagnostics) {
+			result.sink.reason += ";sink_contract_status=blocked;sink_contract_blocker=cte-unresolved-exchange-sink";
+		}
+		FinalizeExecutionContract(result);
+		return result;
 	}
 	result.sink.Native().status = ExecutionRegionStateContractStatus::READY;
 	result.sink.Native().required_capability = "materialization-append-sink";
 	result.sink.Native().contract_version = "v1";
 	result.sink.Native().blocker.clear();
-	result.sink.reason += ";sink_contract_status=ready";
-	result.sink.reason += ";sink_required_capability=materialization-append-sink";
-	result.sink.reason += ";sink_contract_version=v1";
-	return FinalizeExecutionContract(std::move(result));
+	if (render_diagnostics) {
+		result.sink.reason += ";sink_contract_status=ready";
+		result.sink.reason += ";sink_required_capability=materialization-append-sink";
+		result.sink.reason += ";sink_contract_version=v1";
+	}
+	FinalizeExecutionContract(result);
+	return result;
 }
 
 SinkCombineResultType PhysicalCTE::Combine(ExecutionContext &context, OperatorSinkCombineInput &input) const {

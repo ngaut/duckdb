@@ -180,7 +180,7 @@ SinkResultType PhysicalResultSink::SinkDraining(ResultSinkGlobalState &gstate, R
 //===--------------------------------------------------------------------===//
 ExecutionContract PhysicalResultSink::GetExecutionContract(ExecutionRegionOperatorSlot slot,
                                                            bool render_diagnostics) const {
-	return BuildExecutionResultCollectorSinkContract();
+	return BuildExecutionResultCollectorSinkContract(render_diagnostics);
 }
 
 SinkCombineResultType PhysicalResultSink::Combine(ExecutionContext &context, OperatorSinkCombineInput &input) const {

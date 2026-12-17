@@ -110,29 +110,13 @@ PhysicalRunnerCostParameters BuildPhysicalRunnerCostParameters(ClientContext &co
 	return result;
 }
 
-static bool PhysicalRunnerCostingHasEnabledBenefit(const PhysicalRunnerCostParameters &parameters) {
+bool PhysicalRunnerCostingHasEnabledBenefit(const PhysicalRunnerCostParameters &parameters) {
 	for (idx_t axis_idx = 0; axis_idx < PhysicalRunnerCostParameters::AXIS_COUNT; axis_idx++) {
 		if (parameters.AxisAt(axis_idx).HasEnabledBenefit()) {
 			return true;
 		}
 	}
 	return false;
-}
-
-bool ExecutionRegionProductionEligibilityAllowsPlanning(ClientContext &context,
-                                                        const PhysicalRunnerCostParameters &parameters) {
-	if (ExecutionRegionSettings::ShouldRecordDetailedTelemetry(context)) {
-		return true;
-	}
-	return PhysicalRunnerCostingHasEnabledBenefit(parameters);
-}
-
-bool ExecutionRegionPlanningNeedsBackendDiagnostics(ClientContext &context) {
-	return ExecutionRegionSettings::DumpIR(context);
-}
-
-bool ExecutionRegionPlanningNeedsCandidateDiagnostics(ClientContext &context) {
-	return ExecutionRegionSettings::DumpIR(context);
 }
 
 bool ExecutionRegionGraphMayHaveCostedAcceleration(const ExecutionRegionGraph &graph,
@@ -213,7 +197,7 @@ static bool PhysicalPipelineNeedsRegionGraph(const PhysicalRunnerCostInput &cost
 	       PhysicalPipelineDecisionNeedsRegionGraph(cost_input);
 }
 
-static string PhysicalPipelineRegionGraphDecisionReason(const PhysicalRunnerCostInput &cost_input) {
+static const char *PhysicalPipelineRegionGraphDecisionReason(const PhysicalRunnerCostInput &cost_input) {
 	if (HashJoinBuildNeedsBackendCapabilityAnalysis(cost_input)) {
 		return "duckdb_cbo requires execution-region graph for hash-join build sink decision";
 	}
@@ -227,55 +211,80 @@ SelectExecutionRegionPipelineCandidateUpperBoundRunner(const PhysicalRunnerCostP
 	return DuckDBCostModel::SelectPhysicalRunner(upper_bound_input, cost_parameters);
 }
 
+//! A pipeline-level reason only describes the decision to telemetry: its head, an optional token, and the cost
+//! model's selection reason
+static void DescribeExecutionRegionPipelineSelection(ExecutionRegionPhysicalRunnerSelection &selection,
+                                                     bool describe_selection, const char *head, const char *token,
+                                                     const PhysicalRunnerCostProfile *cost) {
+	if (!describe_selection) {
+		return;
+	}
+	selection.reason = head;
+	if (token) {
+		selection.reason += token;
+	}
+	if (cost) {
+		AppendExecutionRegionCboCostReason(selection.reason, *cost);
+	}
+}
+
+static constexpr const char *VECTORIZED_BEFORE_REGION_GRAPH =
+    "duckdb_cbo selects vectorized physical runner before region graph";
+
 ExecutionRegionPhysicalRunnerSelection
-SelectExecutionRegionPipelinePhysicalRunner(const PhysicalRunnerCostParameters &cost_parameters, Pipeline &pipeline) {
+SelectExecutionRegionPipelinePhysicalRunner(const PhysicalRunnerCostParameters &cost_parameters, Pipeline &pipeline,
+                                            bool describe_selection) {
 	ExecutionRegionPhysicalRunnerSelection selection;
 	if (ExecutionRegionPipelineHasNonProducingSource(pipeline)) {
-		auto source = pipeline.GetSource();
-		D_ASSERT(source);
-		PhysicalRunnerCostInput cost_input;
-		cost_input.estimated_cardinality = source->estimated_cardinality;
-		selection.runner_cost = DuckDBCostModel::SelectPhysicalRunner(cost_input, cost_parameters);
-		selection.reason = "duckdb_cbo selects vectorized physical runner before region graph";
-		selection.reason += ";source_produces_rows=false";
-		AppendExecutionRegionCboCostReason(selection.reason, selection.runner_cost);
 		selection.blocker = EXECUTION_REGION_BLOCKER_DUCKDB_SELECTED_VECTORIZED;
+		if (describe_selection) {
+			auto source = pipeline.GetSource();
+			D_ASSERT(source);
+			PhysicalRunnerCostInput cost_input;
+			cost_input.estimated_cardinality = source->estimated_cardinality;
+			selection.runner_cost = DuckDBCostModel::SelectPhysicalRunner(cost_input, cost_parameters);
+			DescribeExecutionRegionPipelineSelection(selection, true, VECTORIZED_BEFORE_REGION_GRAPH,
+			                                         ";source_produces_rows=false", &selection.runner_cost);
+		}
 		return selection;
 	}
 	PhysicalRunnerCostInput cost_input;
-	if (!TryBuildExecutionRegionPipelineCostInput(pipeline, cost_input)) {
-		selection.reason = "duckdb_cbo selects vectorized physical runner before region graph";
-		selection.reason += ";pipeline_cost_input=unsupported";
+	auto cost_input_status =
+	    BuildExecutionRegionPipelineCostInput(pipeline, cost_input, describe_selection ? nullptr : &cost_parameters);
+	if (cost_input_status != ExecutionRegionPipelineCostInputStatus::COMPLETE) {
+		D_ASSERT(cost_input_status == ExecutionRegionPipelineCostInputStatus::UNSUPPORTED || !describe_selection);
 		selection.blocker = EXECUTION_REGION_BLOCKER_DUCKDB_SELECTED_VECTORIZED;
+		DescribeExecutionRegionPipelineSelection(selection, describe_selection, VECTORIZED_BEFORE_REGION_GRAPH,
+		                                         ";pipeline_cost_input=unsupported", nullptr);
 		return selection;
 	}
 	selection.runner_cost = DuckDBCostModel::SelectPhysicalRunner(cost_input, cost_parameters);
 	if (selection.runner_cost.SelectedAcceleratedRunner()) {
 		SelectExecutionRegionAcceleratedRunner(selection);
-		selection.reason = "duckdb_cbo physical pipeline cost admits region graph analysis";
-		AppendExecutionRegionCboCostReason(selection.reason, selection.runner_cost);
+		DescribeExecutionRegionPipelineSelection(selection, describe_selection,
+		                                         "duckdb_cbo physical pipeline cost admits region graph analysis",
+		                                         nullptr, &selection.runner_cost);
 		return selection;
 	}
 	if (PhysicalPipelineNeedsRegionGraph(cost_input)) {
 		auto upper_bound_cost = SelectExecutionRegionPipelineCandidateUpperBoundRunner(cost_parameters, cost_input);
 		if (!upper_bound_cost.SelectedAcceleratedRunner()) {
 			selection.runner_cost = std::move(upper_bound_cost);
-			selection.reason = "duckdb_cbo selects vectorized physical runner before region graph";
-			selection.reason += ";candidate_upper_bound=rejected";
-			AppendExecutionRegionCboCostReason(selection.reason, selection.runner_cost);
 			selection.blocker = EXECUTION_REGION_BLOCKER_DUCKDB_SELECTED_VECTORIZED;
+			DescribeExecutionRegionPipelineSelection(selection, describe_selection, VECTORIZED_BEFORE_REGION_GRAPH,
+			                                         ";candidate_upper_bound=rejected", &selection.runner_cost);
 			return selection;
 		}
 		selection.use_compiled_runner = true;
 		selection.selected_runner = upper_bound_cost.selected_runner;
-		selection.reason = PhysicalPipelineRegionGraphDecisionReason(cost_input);
-		selection.reason += ";region_graph=required";
-		AppendExecutionRegionCboCostReason(selection.reason, upper_bound_cost);
+		DescribeExecutionRegionPipelineSelection(selection, describe_selection,
+		                                         PhysicalPipelineRegionGraphDecisionReason(cost_input),
+		                                         ";region_graph=required", &upper_bound_cost);
 		return selection;
 	}
-	selection.reason = "duckdb_cbo selects vectorized physical runner before region graph";
-	AppendExecutionRegionCboCostReason(selection.reason, selection.runner_cost);
 	selection.blocker = EXECUTION_REGION_BLOCKER_DUCKDB_SELECTED_VECTORIZED;
+	DescribeExecutionRegionPipelineSelection(selection, describe_selection, VECTORIZED_BEFORE_REGION_GRAPH, nullptr,
+	                                         &selection.runner_cost);
 	return selection;
 }
 

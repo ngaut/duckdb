@@ -46,7 +46,8 @@ ExecutionContract PhysicalFilter::GetExecutionContract(ExecutionRegionOperatorSl
                                                        bool render_diagnostics) const {
 	ExecutionContract result;
 	result.transform.filter_expression = optional_ptr<const Expression>(*expression);
-	return FinalizeExecutionContract(std::move(result));
+	FinalizeExecutionContract(result);
+	return result;
 }
 
 OperatorResultType PhysicalFilter::ExecuteInternal(ExecutionContext &context, DataChunk &input, DataChunk &chunk,

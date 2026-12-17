@@ -85,25 +85,29 @@ ExecutionContract PhysicalDelimJoin::GetExecutionContract(ExecutionRegionOperato
 	if (join_contract && join_contract->sink.Kind() == ExecutionRegionSinkKind::HASH_JOIN_BUILD) {
 		payload.build = std::move(join_contract->sink.HashJoin());
 	}
-	result.sink.reason = "DuckDB delimiter join execution sink contract";
-	result.sink.reason += ";operator=" + GetName();
-	result.sink.reason += ";side=" + string(type == PhysicalOperatorType::LEFT_DELIM_JOIN ? "left" : "right");
-	result.sink.reason += ";input_columns=" + std::to_string(children.empty() ? 0 : children[0].get().types.size());
-	result.sink.reason += ";output_columns=" + std::to_string(types.size());
-	result.sink.reason += ";delim_scans=" + std::to_string(delim_scans.size());
-	result.sink.reason += ";delim_index=" + (delim_idx.IsValid() ? std::to_string(delim_idx.GetIndex()) : "invalid");
-	result.sink.reason +=
-	    ";distinct_sink_kind=" + string(ExecutionRegionSinkKindToString(distinct_contract.sink.Kind()));
-	result.sink.reason +=
-	    ";distinct_aggregate_update_status=" + string(ExecutionRegionStateContractStatusToString(
-	                                               payload.distinct.contract.native_state_update_contract.status));
-	if (join_contract) {
-		result.sink.reason += ";join_sink_kind=" + string(ExecutionRegionSinkKindToString(join_contract->sink.Kind()));
+	if (render_diagnostics) {
+		result.sink.reason = "DuckDB delimiter join execution sink contract";
+		result.sink.reason += ";operator=" + GetName();
+		result.sink.reason += ";side=" + string(type == PhysicalOperatorType::LEFT_DELIM_JOIN ? "left" : "right");
+		result.sink.reason += ";input_columns=" + std::to_string(children.empty() ? 0 : children[0].get().types.size());
+		result.sink.reason += ";output_columns=" + std::to_string(types.size());
+		result.sink.reason += ";delim_scans=" + std::to_string(delim_scans.size());
 		result.sink.reason +=
-		    ";join_build_contract_status=" +
-		    string(ExecutionRegionStateContractStatusToString(payload.build.contract.native_build_contract.status));
-	} else {
-		result.sink.reason += ";join_sink_kind=none";
+		    ";delim_index=" + (delim_idx.IsValid() ? std::to_string(delim_idx.GetIndex()) : "invalid");
+		result.sink.reason +=
+		    ";distinct_sink_kind=" + string(ExecutionRegionSinkKindToString(distinct_contract.sink.Kind()));
+		result.sink.reason +=
+		    ";distinct_aggregate_update_status=" + string(ExecutionRegionStateContractStatusToString(
+		                                               payload.distinct.contract.native_state_update_contract.status));
+		if (join_contract) {
+			result.sink.reason +=
+			    ";join_sink_kind=" + string(ExecutionRegionSinkKindToString(join_contract->sink.Kind()));
+			result.sink.reason +=
+			    ";join_build_contract_status=" +
+			    string(ExecutionRegionStateContractStatusToString(payload.build.contract.native_build_contract.status));
+		} else {
+			result.sink.reason += ";join_sink_kind=none";
+		}
 	}
 
 	result.sink.Native().status =
@@ -111,11 +115,14 @@ ExecutionContract PhysicalDelimJoin::GetExecutionContract(ExecutionRegionOperato
 	result.sink.Native().required_capability = "delim-join-execution-sink";
 	result.sink.Native().contract_version = "v1";
 	result.sink.Native().blocker = blocker;
-	result.sink.reason += ready ? ";sink_contract_status=ready" : ";sink_contract_status=blocked";
-	result.sink.reason += ";sink_required_capability=delim-join-execution-sink";
-	result.sink.reason += ";sink_contract_version=v1";
-	result.sink.reason += ";sink_contract_blocker=" + blocker;
-	return FinalizeExecutionContract(std::move(result));
+	if (render_diagnostics) {
+		result.sink.reason += ready ? ";sink_contract_status=ready" : ";sink_contract_status=blocked";
+		result.sink.reason += ";sink_required_capability=delim-join-execution-sink";
+		result.sink.reason += ";sink_contract_version=v1";
+		result.sink.reason += ";sink_contract_blocker=" + blocker;
+	}
+	FinalizeExecutionContract(result);
+	return result;
 }
 
 } // namespace duckdb

@@ -649,6 +649,12 @@ static PhysicalRunnerSelectionAnalysis PhysicalRunnerAnalyzeSelection(const Phys
 		result.selection_reason = "rejected_insufficient_benefit";
 		return result;
 	}
+	// an admission class that needs no benefit (generated-native fusion) still selects only a runner its settings
+	// enable: all-zero benefits switch a runner off
+	if (!axis.HasEnabledBenefit()) {
+		result.selection_reason = "rejected_no_enabled_benefit";
+		return result;
+	}
 	result.selected = true;
 	result.selection_reason = "admitted_" + admission.acceleration_basis;
 	return result;
@@ -724,6 +730,17 @@ PhysicalRunnerCostProfile DuckDBCostModel::SelectPhysicalRunner(const PhysicalRu
 		breakdown.net_benefit = axis_profiles[axis_idx].net_benefit;
 	}
 	return profile;
+}
+
+bool DuckDBCostModel::SourceCannotRepayStartup(const PhysicalRunnerCostInput &input,
+                                               const PhysicalRunnerCostParameters &parameters) {
+	for (idx_t axis_idx = 0; axis_idx < PhysicalRunnerCostParameters::AXIS_COUNT; axis_idx++) {
+		auto &axis = parameters.AxisAt(axis_idx);
+		if (axis.HasEnabledBenefit() && !PhysicalRunnerSourceCannotRepayStartup(input, axis)) {
+			return false;
+		}
+	}
+	return true;
 }
 
 const char *PhysicalRunnerGeneratedWorkClassToString(PhysicalRunnerGeneratedWorkClass work_class) {

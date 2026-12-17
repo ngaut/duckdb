@@ -511,17 +511,19 @@ static unique_ptr<ExecutionRegionPlan> KeepExecutableExecutionRegionPlan(unique_
 }
 
 unique_ptr<ExecutionRegionPlan> ExecutionRegionPlanner::Build(ClientContext &context, Pipeline &pipeline) {
-	auto plan = make_uniq<ExecutionRegionPlan>();
-	if (context.IsCompiledExecutionSuppressed() || pipeline.executor.IsCompiledExecutionSuppressed() ||
-	    !ExecutionRegionSettings::Enabled(context)) {
+	if (context.IsCompiledExecutionSuppressed() || pipeline.executor.IsCompiledExecutionSuppressed()) {
+		return nullptr;
+	}
+	auto &settings = pipeline.executor.GetExecutionRegionQuerySettings();
+	if (!settings.enabled) {
 		return nullptr;
 	}
 	auto &execution_region_manager = ExecutionRegionManager::Get(context);
-	auto policy = ExecutionRegionSettings::Policy(context);
-	auto should_record_detailed_telemetry = ExecutionRegionSettings::ShouldRecordDetailedTelemetry(context);
-	auto should_record_decision_telemetry = ExecutionRegionSettings::ShouldRecordDecisionTelemetry(context);
-	auto needs_backend_diagnostics = ExecutionRegionPlanningNeedsBackendDiagnostics(context);
-	auto needs_candidate_diagnostics = ExecutionRegionPlanningNeedsCandidateDiagnostics(context);
+	auto policy = settings.policy;
+	auto should_record_detailed_telemetry = settings.record_detailed_telemetry;
+	auto should_record_decision_telemetry = settings.record_decision_telemetry;
+	auto needs_backend_diagnostics = settings.dump_ir;
+	auto needs_candidate_diagnostics = settings.dump_ir;
 	string backend_name;
 	optional_ptr<ExecutionRegionBackend> backend;
 	const string *active_pipeline_shape = nullptr;
@@ -575,8 +577,8 @@ unique_ptr<ExecutionRegionPlan> ExecutionRegionPlanner::Build(ClientContext &con
 		                      ExecutionRegionScanFilterMode::NONE, nullptr);
 		return nullptr;
 	}
-	auto cost_parameters = BuildPhysicalRunnerCostParameters(context);
-	if (!ExecutionRegionProductionEligibilityAllowsPlanning(context, cost_parameters)) {
+	auto cost_parameters = settings.cost_parameters;
+	if (!should_record_detailed_telemetry && !PhysicalRunnerCostingHasEnabledBenefit(cost_parameters)) {
 		return nullptr;
 	}
 	auto restrict_cost_parameters_to_backend = [&]() {
@@ -589,14 +591,14 @@ unique_ptr<ExecutionRegionPlan> ExecutionRegionPlanner::Build(ClientContext &con
 			    PhysicalRunnerCostParameters::AxisRunner(axis_idx) == runner_kind;
 		}
 	};
-	auto requested_backend_is_auto = StringUtil::CIEquals(ExecutionRegionSettings::RequestedBackend(context), "auto");
+	auto requested_backend_is_auto = settings.requested_backend_is_auto;
 	auto desired_runner = ExecutionRunnerKind::COMPILED_VECTORIZED;
 	auto decision_event_backend_name = [&](ExecutionRunnerKind runner_kind) {
 		if (!backend_name.empty()) {
 			return backend_name;
 		}
 		if (!requested_backend_is_auto) {
-			return ExecutionRegionSettings::RequestedBackend(context);
+			return settings.requested_backend;
 		}
 		string selected_name;
 		try {
@@ -647,7 +649,8 @@ unique_ptr<ExecutionRegionPlan> ExecutionRegionPlanner::Build(ClientContext &con
 	auto &shared_stage_timings = decision_recorder.SharedStageTimings();
 	if (!needs_candidate_diagnostics) {
 		auto pipeline_decision_start = std::chrono::steady_clock::now();
-		auto physical_runner = SelectExecutionRegionPipelinePhysicalRunner(cost_parameters, pipeline);
+		auto physical_runner =
+		    SelectExecutionRegionPipelinePhysicalRunner(cost_parameters, pipeline, should_record_decision_telemetry);
 		auto pipeline_cbo_time_us = ExecutionRegionPlannerElapsedMicros(pipeline_decision_start);
 		shared_stage_timings.pipeline_cbo_time_us = pipeline_cbo_time_us;
 		if (!physical_runner.UsesCompiledRunner()) {
@@ -676,8 +679,7 @@ unique_ptr<ExecutionRegionPlan> ExecutionRegionPlanner::Build(ClientContext &con
 		restrict_cost_parameters_to_backend();
 	}
 	ExecutionExpressionAnalysisCache expression_analysis_cache;
-	auto region_ir_mode =
-	    ExecutionRegionSettings::DumpIR(context) ? ExecutionRegionIRMode::TRACE : ExecutionRegionIRMode::COMPACT;
+	auto region_ir_mode = settings.dump_ir ? ExecutionRegionIRMode::TRACE : ExecutionRegionIRMode::COMPACT;
 	auto graph_build_start = std::chrono::steady_clock::now();
 	auto pipeline_descriptor = BuildExecutionRegionGraph(pipeline, region_ir_mode == ExecutionRegionIRMode::TRACE);
 	auto graph_build_time_us = ExecutionRegionPlannerElapsedMicros(graph_build_start);
@@ -741,6 +743,7 @@ unique_ptr<ExecutionRegionPlan> ExecutionRegionPlanner::Build(ClientContext &con
 		return nullptr;
 	}
 
+	auto plan = make_uniq<ExecutionRegionPlan>();
 	unique_ptr<SelectedCandidate> selected_region;
 	do {
 		auto &candidate = *lowered_region.candidate;
@@ -950,7 +953,7 @@ unique_ptr<ExecutionRegionPlan> ExecutionRegionPlanner::Build(ClientContext &con
 		}
 		plan->source_open_request.min_passthrough_rows = kernel->MinPassthroughRows();
 	}
-	if (plan->HasExecutableFullPipeline() && !ExecutionRegionSettings::TraceVectorizedBaseline(context)) {
+	if (plan->HasExecutableFullPipeline() && !settings.trace_vectorized_baseline) {
 		plan->SelectRunner(selected_region->physical_runner.SelectedRunner());
 	}
 	return KeepExecutableExecutionRegionPlan(std::move(plan));

@@ -439,7 +439,7 @@ ExecutionRegionOperatorKind PhysicalOperator::GetExecutionRegionOperatorKind() c
 
 ExecutionContract PhysicalOperator::GetExecutionContract(ExecutionRegionOperatorSlot slot,
                                                          bool render_diagnostics) const {
-	return FinalizeExecutionContract(ExecutionContract());
+	return ExecutionContract();
 }
 
 bool CachingPhysicalOperator::CanCacheType(const LogicalType &type) {

@@ -51,15 +51,16 @@ string DescribeExecutionRegionLoweringRejection(const ExecutionRegionGraph &grap
 string ExecutionRegionDecisionRunnerName(ExecutionRunnerKind runner);
 
 PhysicalRunnerCostParameters BuildPhysicalRunnerCostParameters(ClientContext &context);
-bool ExecutionRegionProductionEligibilityAllowsPlanning(ClientContext &context,
-                                                        const PhysicalRunnerCostParameters &parameters);
-bool ExecutionRegionPlanningNeedsBackendDiagnostics(ClientContext &context);
-bool ExecutionRegionPlanningNeedsCandidateDiagnostics(ClientContext &context);
+//! Whether any runner has a benefit enabled: with none, no pipeline is worth planning
+bool PhysicalRunnerCostingHasEnabledBenefit(const PhysicalRunnerCostParameters &parameters);
 bool ExecutionRegionGraphMayHaveCostedAcceleration(const ExecutionRegionGraph &graph,
                                                    const PhysicalRunnerCostParameters &parameters);
 
+//! Only with describe_selection does the selection carry a reason and the cost profile of a rejection; without it, a
+//! pipeline whose source alone is rejected is selected vectorized uncosted
 ExecutionRegionPhysicalRunnerSelection
-SelectExecutionRegionPipelinePhysicalRunner(const PhysicalRunnerCostParameters &cost_parameters, Pipeline &pipeline);
+SelectExecutionRegionPipelinePhysicalRunner(const PhysicalRunnerCostParameters &cost_parameters, Pipeline &pipeline,
+                                            bool describe_selection);
 ExecutionRegionPhysicalRunnerSelection
 SelectExecutionRegionCostOnlyPhysicalRunner(const PhysicalRunnerCostParameters &cost_parameters,
                                             const ExecutionRegionCandidate &candidate);

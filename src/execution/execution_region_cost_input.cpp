@@ -500,8 +500,10 @@ enum class ExecutionRegionPhysicalPipelineSlot : uint8_t { SOURCE, OPERATOR, SIN
 struct ExecutionRegionPhysicalPipelineCostFacts {
 	PhysicalRunnerCostInput cost_input;
 	ExecutionRegionCandidateTraits traits;
-	//! The pipeline source's contract, built once for the whole costing
-	ExecutionContract source_contract;
+	//! What costing reads of the pipeline source's contract
+	bool source_uses_ready_source_contract = false;
+	idx_t source_estimated_cardinality = 0;
+	bool source_estimated_cardinality_exact = false;
 	bool exact_source_cardinality_bounds_pipeline = true;
 	bool native_sink_boundary = false;
 };
@@ -725,18 +727,21 @@ static bool TryAccumulateExecutionRegionPhysicalOperatorCost(const PhysicalOpera
 		input.estimated_cardinality = MaxValue(input.estimated_cardinality, op.estimated_cardinality);
 	}
 	if (slot == ExecutionRegionPhysicalPipelineSlot::SOURCE) {
-		facts.source_contract = op.GetExecutionContract(ExecutionRegionOperatorSlot::SOURCE, false);
-		traits.source_kind = ExecutionRegionPhysicalSourceKind(op, facts.source_contract);
-		AccumulateExecutionRegionPhysicalSourceContractCost(op, facts.source_contract, facts);
+		auto source_contract = op.GetExecutionContract(ExecutionRegionOperatorSlot::SOURCE, false);
+		traits.source_kind = ExecutionRegionPhysicalSourceKind(op, source_contract);
+		facts.source_uses_ready_source_contract = ExecutionRegionPhysicalSourceUsesReadySourceContract(source_contract);
+		facts.source_estimated_cardinality = source_contract.source.estimated_source_cardinality;
+		facts.source_estimated_cardinality_exact = source_contract.source.estimated_source_cardinality_exact;
+		AccumulateExecutionRegionPhysicalSourceContractCost(op, source_contract, facts);
 		if (traits.source_kind == ExecutionRegionSourceKind::STATEFUL_OPERATOR) {
 			return true;
 		}
 	}
-	ExecutionContract sink_contract;
+	unique_ptr<ExecutionContract> sink_contract;
 	if (slot == ExecutionRegionPhysicalPipelineSlot::SINK) {
-		sink_contract = op.GetExecutionContract(ExecutionRegionOperatorSlot::SINK, false);
+		sink_contract = make_uniq<ExecutionContract>(op.GetExecutionContract(ExecutionRegionOperatorSlot::SINK, false));
 		traits.sink_present = true;
-		traits.sink_kind = sink_contract.sink.Kind();
+		traits.sink_kind = sink_contract->sink.Kind();
 	}
 	switch (op.type) {
 	case PhysicalOperatorType::TABLE_SCAN:
@@ -766,7 +771,7 @@ static bool TryAccumulateExecutionRegionPhysicalOperatorCost(const PhysicalOpera
 			AddExecutionRegionNativeAggregateStage(input, false);
 			return true;
 		}
-		auto &sink = sink_contract.sink;
+		auto &sink = sink_contract->sink;
 		if (!ExecutionRegionAggregateUpdateGeneratesBody(sink)) {
 			// A ready native-state-update sink without a generated body is still a
 			// native contract stage inside the region (the generated prefix feeds it
@@ -798,7 +803,7 @@ static bool TryAccumulateExecutionRegionPhysicalOperatorCost(const PhysicalOpera
 			AddExecutionRegionNativeAggregateStage(input, true);
 			return true;
 		}
-		auto &sink = sink_contract.sink;
+		auto &sink = sink_contract->sink;
 		if (!ExecutionRegionAggregateUpdateGeneratesBody(sink)) {
 			// Same shape as the ungrouped case: a READY native-state-update sink is a
 			// native contract stage the generated prefix can feed, not a boundary.
@@ -835,7 +840,7 @@ static bool TryAccumulateExecutionRegionPhysicalOperatorCost(const PhysicalOpera
 			AddExecutionRegionNativeAggregateStage(input, true);
 			return true;
 		}
-		auto &sink = sink_contract.sink;
+		auto &sink = sink_contract->sink;
 		if (!ExecutionRegionAggregateUpdateGeneratesBody(sink)) {
 			// Same shape as the ungrouped case: a READY native-state-update sink is a
 			// native contract stage the generated prefix can feed, not a boundary.
@@ -922,10 +927,8 @@ static void FinalizeExecutionRegionPhysicalPipelineCostInput(Pipeline &pipeline,
                                                              ExecutionRegionPhysicalPipelineCostFacts &facts) {
 	auto &cost_input = facts.cost_input;
 	auto source = pipeline.GetSource();
-	auto &source_contract = facts.source_contract;
-	if (source && facts.exact_source_cardinality_bounds_pipeline &&
-	    source_contract.source.estimated_source_cardinality_exact) {
-		cost_input.estimated_cardinality = source_contract.source.estimated_source_cardinality;
+	if (source && facts.exact_source_cardinality_bounds_pipeline && facts.source_estimated_cardinality_exact) {
+		cost_input.estimated_cardinality = facts.source_estimated_cardinality;
 	}
 	cost_input.full_pipeline = pipeline.GetSource() && pipeline.GetSink();
 	facts.traits.source_execution = ExecutionRegionSourceExecutionKind::NONE;
@@ -934,7 +937,7 @@ static void FinalizeExecutionRegionPhysicalPipelineCostInput(Pipeline &pipeline,
 	    cost_input.generated_work_class == PhysicalRunnerGeneratedWorkClass::PROJECTION_GLUE &&
 	    facts.traits.source_kind == ExecutionRegionSourceKind::STATEFUL_OPERATOR) {
 		D_ASSERT(source);
-		if (ExecutionRegionPhysicalSourceUsesReadySourceContract(source_contract)) {
+		if (facts.source_uses_ready_source_contract) {
 			facts.traits.source_execution = ExecutionRegionSourceExecutionKind::SOURCE_CONTRACT;
 			cost_input.native_protocol_class = ClassifyExecutionRegionNativeProtocol(facts.traits);
 		}
@@ -968,29 +971,36 @@ static void FinalizeExecutionRegionPhysicalPipelineCostInput(Pipeline &pipeline,
 	     cost_input.native_sort_stage_count > 0 || cost_input.full_pipeline);
 }
 
-bool TryBuildExecutionRegionPipelineCostInput(Pipeline &pipeline, PhysicalRunnerCostInput &cost_input) {
+ExecutionRegionPipelineCostInputStatus
+BuildExecutionRegionPipelineCostInput(Pipeline &pipeline, PhysicalRunnerCostInput &cost_input,
+                                      optional_ptr<const PhysicalRunnerCostParameters> small_source_parameters) {
 	if (!pipeline.GetSource()) {
-		return false;
+		return ExecutionRegionPipelineCostInputStatus::UNSUPPORTED;
 	}
 	ExecutionRegionPhysicalPipelineCostFacts facts;
 	facts.cost_input.input_scope = PhysicalRunnerCostInputScope::PHYSICAL_PIPELINE;
 	if (!TryAccumulateExecutionRegionPhysicalOperatorCost(*pipeline.GetSource(), facts,
 	                                                      ExecutionRegionPhysicalPipelineSlot::SOURCE)) {
-		return false;
+		return ExecutionRegionPipelineCostInputStatus::UNSUPPORTED;
+	}
+	if (small_source_parameters &&
+	    DuckDBCostModel::SourceCannotRepayStartup(facts.cost_input, *small_source_parameters)) {
+		cost_input = facts.cost_input;
+		return ExecutionRegionPipelineCostInputStatus::SMALL_SOURCE;
 	}
 	for (auto &op : pipeline.GetIntermediateOperators()) {
 		if (!TryAccumulateExecutionRegionPhysicalOperatorCost(op.get(), facts,
 		                                                      ExecutionRegionPhysicalPipelineSlot::OPERATOR)) {
-			return false;
+			return ExecutionRegionPipelineCostInputStatus::UNSUPPORTED;
 		}
 	}
 	if (pipeline.GetSink() && !TryAccumulateExecutionRegionPhysicalOperatorCost(
 	                              *pipeline.GetSink(), facts, ExecutionRegionPhysicalPipelineSlot::SINK)) {
-		return false;
+		return ExecutionRegionPipelineCostInputStatus::UNSUPPORTED;
 	}
 	FinalizeExecutionRegionPhysicalPipelineCostInput(pipeline, facts);
 	cost_input = facts.cost_input;
-	return true;
+	return ExecutionRegionPipelineCostInputStatus::COMPLETE;
 }
 
 static bool ExecutionRegionStatefulSourceProducesRows(const PhysicalOperator &source) {

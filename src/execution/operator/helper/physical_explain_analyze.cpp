@@ -16,17 +16,22 @@ ExecutionContract PhysicalExplainAnalyze::GetExecutionContract(ExecutionRegionOp
                                                                bool render_diagnostics) const {
 	ExecutionContract result;
 	result.sink.SetKind(ExecutionRegionSinkKind::MATERIALIZATION);
-	result.sink.reason = "DuckDB explain analyze materialization sink contract";
-	result.sink.reason += ";operator=EXPLAIN_ANALYZE";
-	result.sink.reason += ";input_columns=" + std::to_string(children.empty() ? 0 : children[0].get().types.size());
+	if (render_diagnostics) {
+		result.sink.reason = "DuckDB explain analyze materialization sink contract";
+		result.sink.reason += ";operator=EXPLAIN_ANALYZE";
+		result.sink.reason += ";input_columns=" + std::to_string(children.empty() ? 0 : children[0].get().types.size());
+	}
 	result.sink.Native().status = ExecutionRegionStateContractStatus::READY;
 	result.sink.Native().required_capability = "materialization-append-sink";
 	result.sink.Native().contract_version = "v1";
 	result.sink.Native().blocker.clear();
-	result.sink.reason += ";sink_contract_status=ready";
-	result.sink.reason += ";sink_required_capability=materialization-append-sink";
-	result.sink.reason += ";sink_contract_version=v1";
-	return FinalizeExecutionContract(std::move(result));
+	if (render_diagnostics) {
+		result.sink.reason += ";sink_contract_status=ready";
+		result.sink.reason += ";sink_required_capability=materialization-append-sink";
+		result.sink.reason += ";sink_contract_version=v1";
+	}
+	FinalizeExecutionContract(result);
+	return result;
 }
 
 SinkResultType PhysicalExplainAnalyze::Sink(ExecutionContext &context, DataChunk &chunk,

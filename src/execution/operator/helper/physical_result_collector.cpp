@@ -33,20 +33,23 @@ unique_ptr<PhysicalOperator> PhysicalResultCollector::GetResultCollector(ClientC
 	return make_uniq<PhysicalResultSink>(physical_plan, data, ResultOrdering::BATCH_INDEX_ORDERED);
 }
 
-ExecutionContract PhysicalResultCollector::BuildExecutionResultCollectorSinkContract() const {
+ExecutionContract PhysicalResultCollector::BuildExecutionResultCollectorSinkContract(bool render_diagnostics) const {
 	ExecutionContract result;
 	result.sink.SetKind(ExecutionRegionSinkKind::RESULT_COLLECTOR_SINK);
-	result.sink.reason = "DuckDB result collector execution sink contract";
-	result.sink.reason += ";operator=RESULT_COLLECTOR";
-	result.sink.reason += ";output_columns=" + std::to_string(types.size());
 	result.sink.Native().status = ExecutionRegionStateContractStatus::READY;
 	result.sink.Native().required_capability = "result-collector-execution-sink";
 	result.sink.Native().contract_version = "v1";
 	result.sink.Native().blocker.clear();
-	result.sink.reason += ";sink_contract_status=ready";
-	result.sink.reason += ";sink_required_capability=result-collector-execution-sink";
-	result.sink.reason += ";sink_contract_version=v1";
-	return FinalizeExecutionContract(std::move(result));
+	if (render_diagnostics) {
+		result.sink.reason = "DuckDB result collector execution sink contract";
+		result.sink.reason += ";operator=RESULT_COLLECTOR";
+		result.sink.reason += ";output_columns=" + std::to_string(types.size());
+		result.sink.reason += ";sink_contract_status=ready";
+		result.sink.reason += ";sink_required_capability=result-collector-execution-sink";
+		result.sink.reason += ";sink_contract_version=v1";
+	}
+	FinalizeExecutionContract(result);
+	return result;
 }
 
 vector<const_reference<PhysicalOperator>> PhysicalResultCollector::GetChildren() const {

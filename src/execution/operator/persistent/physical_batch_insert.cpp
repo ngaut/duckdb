@@ -357,17 +357,22 @@ ExecutionContract PhysicalBatchInsert::GetExecutionContract(ExecutionRegionOpera
                                                             bool render_diagnostics) const {
 	ExecutionContract result;
 	result.sink.SetKind(ExecutionRegionSinkKind::MATERIALIZATION);
-	result.sink.reason = "DuckDB materialization append sink contract";
-	result.sink.reason += ";operator=" + GetName();
-	result.sink.reason += ";output_columns=" + std::to_string(insert_types.size());
+	if (render_diagnostics) {
+		result.sink.reason = "DuckDB materialization append sink contract";
+		result.sink.reason += ";operator=" + GetName();
+		result.sink.reason += ";output_columns=" + std::to_string(insert_types.size());
+	}
 	result.sink.Native().status = ExecutionRegionStateContractStatus::READY;
 	result.sink.Native().required_capability = "materialization-append-sink";
 	result.sink.Native().contract_version = "v1";
 	result.sink.Native().blocker.clear();
-	result.sink.reason += ";sink_contract_status=ready";
-	result.sink.reason += ";sink_required_capability=materialization-append-sink";
-	result.sink.reason += ";sink_contract_version=v1";
-	return FinalizeExecutionContract(std::move(result));
+	if (render_diagnostics) {
+		result.sink.reason += ";sink_contract_status=ready";
+		result.sink.reason += ";sink_required_capability=materialization-append-sink";
+		result.sink.reason += ";sink_contract_version=v1";
+	}
+	FinalizeExecutionContract(result);
+	return result;
 }
 
 //===--------------------------------------------------------------------===//

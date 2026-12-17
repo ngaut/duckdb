@@ -65,7 +65,8 @@ ExecutionContract PhysicalProjection::GetExecutionContract(ExecutionRegionOperat
 	for (auto &expression : select_list) {
 		result.transform.projection_expressions.emplace_back(*expression);
 	}
-	return FinalizeExecutionContract(std::move(result));
+	FinalizeExecutionContract(result);
+	return result;
 }
 
 bool PhysicalProjection::ParallelOperator() const {
