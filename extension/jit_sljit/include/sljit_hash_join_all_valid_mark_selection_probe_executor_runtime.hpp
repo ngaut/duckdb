@@ -63,9 +63,9 @@ static void SljitHashJoinNoChainMarkProbeRounds(SljitNativeRegularHashJoinProbeI
 	const auto bucket_shift = input.bucket_shift;
 	const SljitHashJoinEntryDecoder entry_decoder(input);
 	const auto count = end - begin;
-	auto load_row = [&](idx_t list_idx) {
+	auto source_index = [&](idx_t list_idx) {
 		const auto row_idx = begin + list_idx;
-		return matcher.Load(SELECTED ? key_sel[row_idx] : UnsafeNumericCast<sel_t>(row_idx));
+		return SELECTED ? key_sel[row_idx] : UnsafeNumericCast<sel_t>(row_idx);
 	};
 
 	sel_t undecided_rows[2][STANDARD_VECTOR_SIZE];
@@ -88,7 +88,7 @@ static void SljitHashJoinNoChainMarkProbeRounds(SljitNativeRegularHashJoinProbeI
 		undecided_count += occupied & !salt_matches;
 	};
 	for (idx_t list_idx = 0; list_idx < count; list_idx++) {
-		const auto hash = matcher.BuildHash(load_row(list_idx));
+		const auto hash = matcher.SourceHash(source_index(list_idx));
 		const auto slot = UnsafeNumericCast<idx_t>((hash >> bucket_shift) & bitmask);
 		// a row the bloom filter rejects sees an empty slot
 		const uint64_t entry = SljitBloomFilterMayContainTemplated<HAS_BLOOM>(input, hash) ? entries[slot] : 0;
@@ -103,7 +103,7 @@ static void SljitHashJoinNoChainMarkProbeRounds(SljitNativeRegularHashJoinProbeI
 		// a candidate whose key differs steps on, behind the rows its round already sent on
 		for (idx_t idx = 0; idx < candidate_count; idx++) {
 			const auto list_idx = candidates[idx];
-			const bool key_matches = matcher.Matches(load_row(list_idx), candidate_rows[idx]);
+			const bool key_matches = matcher.Matches(matcher.Load(source_index(list_idx)), candidate_rows[idx]);
 			matched[list_idx] = key_matches;
 			if (key_matches) {
 				consumer.MarkBuildMatch(candidate_rows[idx]);
@@ -114,7 +114,7 @@ static void SljitHashJoinNoChainMarkProbeRounds(SljitNativeRegularHashJoinProbeI
 		candidate_count = 0;
 		for (idx_t idx = 0; idx < pending_count; idx++) {
 			const auto list_idx = rows[idx];
-			const auto hash = matcher.BuildHash(load_row(list_idx));
+			const auto hash = matcher.SourceHash(source_index(list_idx));
 			const auto slot = UnsafeNumericCast<idx_t>(((hash >> bucket_shift) + round) & bitmask);
 			visit_slot(list_idx, hash, entries[slot]);
 		}
@@ -137,7 +137,7 @@ static void SljitHashJoinNoChainMarkProbeRows(SljitNativeRegularHashJoinProbeInp
 	for (idx_t row_idx = begin; row_idx < end; row_idx++) {
 		const auto source_idx = SELECTED ? key_sel[row_idx] : UnsafeNumericCast<sel_t>(row_idx);
 		const Row key_row = matcher.Load(source_idx);
-		const auto hash = matcher.BuildHash(key_row);
+		const auto hash = matcher.SourceHash(source_idx);
 		auto ht_offset = UnsafeNumericCast<idx_t>((hash >> bucket_shift) & bitmask);
 		bool matched = false;
 		if (SljitBloomFilterMayContainTemplated<HAS_BLOOM>(input, hash)) {

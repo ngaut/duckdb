@@ -45,6 +45,16 @@ static const_data_ptr_t SljitFlatHashJoinKeySourceData(Vector &source, SljitNati
 	return dispatch.data;
 }
 
+//! The cached hashes of a key's dictionary entries, where the key is a storage dictionary over flat entries whose
+//! hashes DuckDB caches (its unified format then selects the entries and their hashes alike)
+static const hash_t *SljitCachedDictionaryHashes(Vector &key) {
+	if (key.GetVectorType() != VectorType::DICTIONARY_VECTOR || !DictionaryVector::CanCacheHashes(key) ||
+	    DictionaryVector::Child(key).GetVectorType() != VectorType::FLAT_VECTOR) {
+		return nullptr;
+	}
+	return FlatVector::GetData<hash_t>(DictionaryVector::GetCachedHashes(key));
+}
+
 struct SljitHashJoinProbeSourceScratch {
 	void Resize(idx_t key_count) {
 		sources.Resize(key_count);
@@ -55,9 +65,13 @@ struct SljitHashJoinProbeSourceScratch {
 			throw InternalException("SLJIT native hash join probe key scratch width mismatch");
 		}
 		bool source_key0_int64_to_int32 = false;
+		key0_hashes = nullptr;
 		for (idx_t key_idx = 0; key_idx < plan.keys.size(); key_idx++) {
 			auto &key = plan.keys[key_idx];
 			auto &source_vector = input.data[key.key_input_index];
+			if (key_idx == 0) {
+				key0_hashes = SljitCachedDictionaryHashes(source_vector);
+			}
 			if (SljitHashJoinKeyCanUseInt64SourceForInt32Key(key_idx, key.key_kind,
 			                                                 source_vector.GetType().InternalType())) {
 				if (source_vector.GetVectorType() == VectorType::FLAT_VECTOR &&
@@ -94,6 +108,10 @@ struct SljitHashJoinProbeSourceScratch {
 		return sources.DataArray();
 	}
 
+	const hash_t *Key0Hashes() const {
+		return key0_hashes;
+	}
+
 	const sel_t **SelectionArrayOrNull() {
 		return sources.SelectionArrayOrNull();
 	}
@@ -126,6 +144,7 @@ struct SljitHashJoinProbeSourceScratch {
 
 private:
 	SljitSourceVectorScratch sources;
+	const hash_t *key0_hashes = nullptr;
 	unsafe_unique_array<sel_t> probe_rows;
 	unsafe_unique_array<data_ptr_t> probe_pointers;
 	SljitHashJoinBloomFilterVerdict bloom_filter_verdict;

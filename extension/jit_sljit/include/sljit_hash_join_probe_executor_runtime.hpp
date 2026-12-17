@@ -244,7 +244,7 @@ static void SljitExecuteRegularHashJoinProbe(
 	if (SljitRegularProbeAnsweredByExactSourceFilter(exact_source_filter_identity, probe, plan) &&
 	    SljitHashJoinProbeProducesSelectedView(output_contract)) {
 		SljitExactRegularHashJoinMembershipFilterDispatch dispatch {layout, native_input};
-		if (!SljitDispatchHashJoinSingleKeyReader(plan, native_input, dispatch)) {
+		if (!SljitDispatchHashJoinIntegralKeyReader(plan, native_input, dispatch)) {
 			throw InternalException("SLJIT exact regular membership filter has an unsupported key type");
 		}
 		state.input_offset = input.size();

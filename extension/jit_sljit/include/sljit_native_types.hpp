@@ -548,6 +548,9 @@ struct SljitNativeRegularHashJoinProbeInput {
 	bool source_key0_int64_to_int32_unchecked = false;
 	//! source_key0_int64_to_int32: the elided cast, which raises a failed narrowing's error
 	SljitBoundIntegerCastChain source_key0_cast;
+	//! the hashes of the first key's dictionary entries, where the key arrives as a storage dictionary whose hashes
+	//! DuckDB caches: the key's selection indexes them as it does the entries
+	const hash_t *source_key0_hashes = nullptr;
 	idx_t count = 0;
 	const uint64_t *entries = nullptr;
 	uint64_t bitmask = 0;

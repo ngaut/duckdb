@@ -188,6 +188,7 @@ static SljitPreparedRegularHashJoinProbeInput SljitPrepareRegularHashJoinProbeIn
 	native_input.source_key0_int64_to_int32 = source_key0_int64_to_int32;
 	native_input.source_key0_int64_to_int32_unchecked = source_key0_int64_to_int32 && allow_unchecked_int64_to_int32;
 	native_input.source_key0_cast = {source_key0_int64_to_int32 ? &plan.keys[0].source_cast : nullptr, &runtime};
+	native_input.source_key0_hashes = source_scratch.Key0Hashes();
 	native_input.count = input.size();
 	native_input.entries = layout.entries.words;
 	native_input.bitmask = layout.entries.bitmask;

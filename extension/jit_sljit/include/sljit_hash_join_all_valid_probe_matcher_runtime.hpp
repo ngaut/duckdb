@@ -37,8 +37,8 @@ struct SljitHashJoinIntegerPairMatcher {
 		return {key0_data[source_idx], key1_data[source_idx]};
 	}
 
-	inline hash_t BuildHash(const Row &row) const {
-		return SljitHashJoinCombineHashScalar(Hash<T0>(row.key0), Hash<T1>(row.key1));
+	inline hash_t SourceHash(const sel_t source_idx) const {
+		return SljitHashJoinCombineHashScalar(Hash<T0>(key0_data[source_idx]), Hash<T1>(key1_data[source_idx]));
 	}
 
 	inline idx_t PrefetchOffset() const {
@@ -65,15 +65,16 @@ struct SljitHashJoinSingleKeyMatcher {
 
 	SljitHashJoinSingleKeyMatcher(const SljitNativeHashJoinProbePlan &plan,
 	                              const SljitNativeRegularHashJoinProbeInput &input)
-	    : key_reader(input), key_offset(plan.keys[0].key_layout_offset) {
+	    : key_reader(input), key_offset(plan.keys[0].key_layout_offset), cached_hashes(input.source_key0_hashes) {
 	}
 
 	inline Row Load(const sel_t source_idx) const {
 		return {key_reader.Load(source_idx)};
 	}
 
-	inline hash_t BuildHash(const Row &row) const {
-		return Hash<T>(row.key);
+	//! The hash of the key at source_idx: its dictionary entry's cached hash, where the key brings those
+	inline hash_t SourceHash(const sel_t source_idx) const {
+		return cached_hashes ? cached_hashes[source_idx] : Hash<T>(key_reader.Load(source_idx));
 	}
 
 	inline idx_t PrefetchOffset() const {
@@ -86,6 +87,7 @@ struct SljitHashJoinSingleKeyMatcher {
 
 	KEY_READER key_reader;
 	idx_t key_offset;
+	const hash_t *__restrict cached_hashes;
 };
 
 } // namespace duckdb

@@ -1,0 +1,92 @@
+# name: test/sql/jit/test_jit_string_probe_dictionary_hashes.test
+# description: String join keys that arrive as storage dictionaries probe with the hashes DuckDB caches per entry
+# group: [jit]
+
+# A VARCHAR probe key without NULLs runs the probe passes, which hash and compare keys as DuckDB's string_t does. A
+# key that arrives as a storage dictionary takes its rows' hashes from the hashes DuckDB caches for the dictionary's
+# entries, through the key's selection: dictionaries of inlined and of long strings, keys a filter selected, build
+# keys with duplicates (chains), and the mark probes of SEMI, ANTI and IN all match DuckDB's join.
+
+load {TEST_DIR}/jit_string_probe_dictionary_hashes.db
+
+statement ok
+LOAD jit_sljit
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+CREATE TABLE probe AS SELECT i AS id,
+  'key_' || (hash(i) % 3000) AS short_key,
+  'a-much-longer-dictionary-key-' || (hash(i) % 2500) AS long_key,
+  md5((hash(i) % 40000)::VARCHAR) AS fsst_key,
+  (i % 100)::INTEGER AS v
+FROM range(500000) t(i)
+
+statement ok
+CREATE TABLE dim AS SELECT k,
+  'key_' || k AS short_key,
+  'a-much-longer-dictionary-key-' || k AS long_key,
+  md5(k::VARCHAR) AS fsst_key,
+  (k % 13)::INTEGER AS cat
+FROM range(0, 40000, 2) t(k)
+
+statement ok
+CREATE TABLE dup AS SELECT k, 'key_' || (k % 1500) AS short_key, (k % 7)::INTEGER AS cat FROM range(4500) t(k)
+
+statement ok
+CHECKPOINT
+
+statement ok
+CREATE MACRO q() AS TABLE
+SELECT 1 AS q, cat AS g, count(*) AS c, sum(v) AS s FROM probe JOIN dim USING (short_key) GROUP BY cat
+UNION ALL
+SELECT 2, cat, count(*), sum(v) FROM probe JOIN dim USING (long_key) GROUP BY cat
+UNION ALL
+SELECT 3, cat, count(*), sum(v) FROM probe JOIN dim USING (fsst_key) GROUP BY cat
+UNION ALL
+SELECT 4, cat, count(*), sum(v) FROM probe JOIN dim USING (short_key) WHERE v < 30 GROUP BY cat
+UNION ALL
+SELECT 5, cat, count(*), sum(v) FROM probe JOIN dup USING (short_key) GROUP BY cat
+UNION ALL
+SELECT 6, NULL, count(*), sum(v) FROM probe SEMI JOIN dim USING (long_key)
+UNION ALL
+SELECT 7, NULL, count(*), sum(v) FROM probe ANTI JOIN dim USING (short_key)
+UNION ALL
+SELECT 8, NULL, count(*), sum(v) FROM probe WHERE short_key IN (SELECT short_key FROM dup) OR v = 3
+UNION ALL
+SELECT 9, NULL, count(*), sum(v) FROM probe WHERE fsst_key NOT IN (SELECT fsst_key FROM dim)
+UNION ALL
+SELECT 10, v % 5, count(*), sum(id) FROM probe JOIN dim USING (long_key) WHERE id % 3 = 0 GROUP BY v % 5
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+statement ok
+SET jit_policy='off'
+
+statement ok
+CREATE OR REPLACE TEMP TABLE expected AS FROM q()
+
+statement ok
+SET jit_policy='auto'
+
+query I
+SELECT count(*) FROM (FROM q() EXCEPT ALL FROM expected)
+----
+0
+
+query I
+SELECT count(*) FROM (FROM expected EXCEPT ALL FROM q())
+----
+0
+
+endloop

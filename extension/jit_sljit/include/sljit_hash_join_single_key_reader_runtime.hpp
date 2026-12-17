@@ -63,10 +63,11 @@ struct SljitHashJoinInt64ToInt32KeyReader {
 	const SljitBoundIntegerCastChain &cast;
 };
 
+//! Dispatches the reader of the probe's first key where it is an integer
 template <class DISPATCH>
-static bool SljitDispatchHashJoinSingleKeyReader(const SljitNativeHashJoinProbePlan &plan,
-                                                 const SljitNativeRegularHashJoinProbeInput &input,
-                                                 DISPATCH &dispatch) {
+static bool SljitDispatchHashJoinIntegralKeyReader(const SljitNativeHashJoinProbePlan &plan,
+                                                   const SljitNativeRegularHashJoinProbeInput &input,
+                                                   DISPATCH &dispatch) {
 	auto &key = plan.keys[0];
 	if (input.source_key0_int64_to_int32) {
 		if (key.key_kind != SljitNativeHashJoinKeyKind::INT32) {
@@ -108,6 +109,19 @@ static bool SljitDispatchHashJoinSingleKeyReader(const SljitNativeHashJoinProbeP
 	default:
 		return false;
 	}
+}
+
+//! Dispatches the reader of the probe's first key: an integer, or a string, which hashes and compares as DuckDB's
+//! string_t does
+template <class DISPATCH>
+static bool SljitDispatchHashJoinSingleKeyReader(const SljitNativeHashJoinProbePlan &plan,
+                                                 const SljitNativeRegularHashJoinProbeInput &input,
+                                                 DISPATCH &dispatch) {
+	if (plan.keys[0].key_kind == SljitNativeHashJoinKeyKind::STRING) {
+		dispatch.template Execute<SljitHashJoinDirectKeyReader<string_t>>();
+		return true;
+	}
+	return SljitDispatchHashJoinIntegralKeyReader(plan, input, dispatch);
 }
 
 } // namespace duckdb

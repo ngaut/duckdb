@@ -188,8 +188,8 @@ static idx_t SljitHashJoinListFirstMatches(const SljitNativeRegularHashJoinProbe
 	const auto bitmask = input.bitmask;
 	const auto bucket_shift = input.bucket_shift;
 	const SljitHashJoinEntryDecoder entry_decoder(input);
-	auto load_row = [&](idx_t row_idx) {
-		return matcher.Load(SELECTED ? key_sel[row_idx] : UnsafeNumericCast<sel_t>(row_idx));
+	auto source_index = [&](idx_t row_idx) {
+		return SELECTED ? key_sel[row_idx] : UnsafeNumericCast<sel_t>(row_idx);
 	};
 	auto bucket = [&](hash_t hash) {
 		return UnsafeNumericCast<idx_t>((hash >> bucket_shift) & bitmask);
@@ -200,7 +200,7 @@ static idx_t SljitHashJoinListFirstMatches(const SljitNativeRegularHashJoinProbe
 	for (idx_t list_idx = 0; list_idx < count; list_idx++) {
 		const auto row_idx = input.input_offset + list_idx;
 		rows[list_idx] = UnsafeNumericCast<sel_t>(row_idx);
-		pointers[list_idx] = cast_uint64_to_pointer(matcher.BuildHash(load_row(row_idx)));
+		pointers[list_idx] = cast_uint64_to_pointer(matcher.SourceHash(source_index(row_idx)));
 	}
 	idx_t listed = 0;
 	idx_t rejected = 0;
@@ -243,9 +243,10 @@ static idx_t SljitHashJoinListFirstMatches(const SljitNativeRegularHashJoinProbe
 		}
 		auto row_location = pointers[list_idx];
 		const auto row_idx = rows[list_idx];
-		const auto key_row = load_row(row_idx);
+		const auto source_idx = source_index(row_idx);
+		const auto key_row = matcher.Load(source_idx);
 		if (!matcher.Matches(key_row, row_location)) {
-			const auto hash = matcher.BuildHash(key_row);
+			const auto hash = matcher.SourceHash(source_idx);
 			row_location = SljitHashJoinFindFirstChainPointer<USE_SALT, false>(
 			    input, entry_decoder, entries, hash, bucket(hash), key_offset,
 			    [&](data_ptr_t candidate) { return matcher.Matches(key_row, candidate); });
