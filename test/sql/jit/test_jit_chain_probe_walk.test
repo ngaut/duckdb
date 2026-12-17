@@ -116,6 +116,6 @@ SELECT count(*), sum(coalesce(p.id, 0) * 3 + b.id) FROM probe p RIGHT JOIN build
 
 query I
 SELECT count(*) FROM duckdb_jit_events()
-WHERE phase = 'runtime' AND (jit_runtime_path_counts LIKE '%single_key.chain=%' OR jit_runtime_path_counts LIKE '%int64_pair.chain=%')
+WHERE phase = 'runtime' AND (jit_runtime_path_counts LIKE '%single_key.chain=%' OR jit_runtime_path_counts LIKE '%integer_pair.chain=%')
 ----
 3

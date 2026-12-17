@@ -1,0 +1,96 @@
+# name: test/sql/jit/test_jit_integer_pair_probe.test
+# description: A join on two integer keys of 32 or 64 bits probes them as a pair
+# group: [jit]
+
+# The pair probe reads each key under the unsigned type of its width: DuckDB hashes a 32-bit integer by its 32 bits
+# whatever its sign, so negative keys of every width combination must find their rows.
+
+statement ok
+LOAD jit_sljit
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+CREATE TABLE probe AS SELECT i,
+  ((hash(i) % 50000)::BIGINT - 25000) * 1000003 AS k64,
+  ((hash(i) % 50000)::INTEGER - 25000) AS k32,
+  (hash(i * 3) % 7)::INTEGER - 3 AS s32,
+  ((hash(i * 3) % 7)::BIGINT - 3) * 1000000007 AS s64,
+  ((hash(i) % 50000))::UINTEGER AS u32,
+  (i % 100)::INTEGER AS v
+FROM range(600000) t(i)
+
+statement ok
+CREATE TABLE build AS SELECT
+  (k - 25000) * 1000003 AS k64, (k - 25000)::INTEGER AS k32, k::UINTEGER AS u32,
+  (k % 7)::INTEGER - 3 AS s32, ((k % 7)::BIGINT - 3) * 1000000007 AS s64, 'name_' || (k % 997) AS name
+FROM range(50000) t(k)
+
+statement ok
+CREATE MACRO q() AS TABLE
+SELECT 1 AS q, name, sum(v) AS s, count(*) AS n FROM probe JOIN build USING (k64, s32) GROUP BY name
+UNION ALL
+SELECT 2, name, sum(v), count(*) FROM probe JOIN build USING (k32, s64) GROUP BY name
+UNION ALL
+SELECT 3, name, sum(v), count(*) FROM probe JOIN build USING (k32, s32) GROUP BY name
+UNION ALL
+SELECT 4, name, sum(v), count(*) FROM probe JOIN build USING (k64, s64) GROUP BY name
+UNION ALL
+SELECT 5, name, sum(v), count(*) FROM probe JOIN build USING (u32, s32) GROUP BY name
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+statement ok
+SET jit_policy='off'
+
+statement ok
+CREATE OR REPLACE TABLE expected AS FROM q()
+
+statement ok
+SET jit_policy='auto'
+
+statement ok
+CREATE OR REPLACE TABLE actual AS FROM q()
+
+query I
+SELECT count(*) FROM ((FROM expected EXCEPT ALL FROM actual) UNION ALL (FROM actual EXCEPT ALL FROM expected))
+----
+0
+
+query I
+SELECT count(*) > 0 FROM expected
+----
+true
+
+endloop
+
+# a mixed-width pair takes the pair probe
+statement ok
+SET threads=1
+
+statement ok
+SET jit_event_log_size=100000
+
+statement ok
+SET jit_trace_runtime=true
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+CREATE OR REPLACE TABLE actual AS SELECT name, sum(v) FROM probe JOIN build USING (k64, s32) GROUP BY name
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events() WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%integer_pair%'
+----
+true

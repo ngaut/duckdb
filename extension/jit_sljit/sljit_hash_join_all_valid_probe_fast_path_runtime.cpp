@@ -24,14 +24,14 @@ static constexpr const char *SLJIT_GENERATED_MARK_MATCH_SELECTED_ALL_VALID_HASH_
     "regular_probe.generated.all_valid.mark_match.selected";
 static constexpr const char *SLJIT_GENERATED_MARK_NONMATCH_SELECTED_ALL_VALID_HASH_JOIN_PROBE_STAGE =
     "regular_probe.generated.all_valid.mark_nonmatch.selected";
-static constexpr const char *SLJIT_FAST_FLAT_ALL_VALID_UINT64_PAIR_HASH_JOIN_PROBE_STAGE =
-    "regular_probe.all_valid.flat.int64_pair.no_chain";
-static constexpr const char *SLJIT_FAST_FLAT_ALL_VALID_UINT64_PAIR_CHAIN_HASH_JOIN_PROBE_STAGE =
-    "regular_probe.all_valid.flat.int64_pair.chain";
-static constexpr const char *SLJIT_FAST_SELECTED_ALL_VALID_UINT64_PAIR_HASH_JOIN_PROBE_STAGE =
-    "regular_probe.all_valid.selected.int64_pair.no_chain";
-static constexpr const char *SLJIT_FAST_SELECTED_ALL_VALID_UINT64_PAIR_CHAIN_HASH_JOIN_PROBE_STAGE =
-    "regular_probe.all_valid.selected.int64_pair.chain";
+static constexpr const char *SLJIT_FAST_FLAT_ALL_VALID_INTEGER_PAIR_HASH_JOIN_PROBE_STAGE =
+    "regular_probe.all_valid.flat.integer_pair.no_chain";
+static constexpr const char *SLJIT_FAST_FLAT_ALL_VALID_INTEGER_PAIR_CHAIN_HASH_JOIN_PROBE_STAGE =
+    "regular_probe.all_valid.flat.integer_pair.chain";
+static constexpr const char *SLJIT_FAST_SELECTED_ALL_VALID_INTEGER_PAIR_HASH_JOIN_PROBE_STAGE =
+    "regular_probe.all_valid.selected.integer_pair.no_chain";
+static constexpr const char *SLJIT_FAST_SELECTED_ALL_VALID_INTEGER_PAIR_CHAIN_HASH_JOIN_PROBE_STAGE =
+    "regular_probe.all_valid.selected.integer_pair.chain";
 static constexpr const char *SLJIT_FAST_FLAT_ALL_VALID_SINGLE_KEY_HASH_JOIN_PROBE_STAGE =
     "regular_probe.all_valid.flat.single_key.no_chain";
 static constexpr const char *SLJIT_FAST_SELECTED_ALL_VALID_SINGLE_KEY_HASH_JOIN_PROBE_STAGE =
@@ -62,13 +62,13 @@ static constexpr const char *SLJIT_FAST_MARK_NONMATCH_SELECTED_ALL_VALID_SINGLE_
     "regular_probe.all_valid.mark_nonmatch.selected.single_key.chain";
 
 template <bool SELECTED, bool CHAIN>
-static bool ExecuteAllValidUint64PairProbeFastPath(const SljitNativeHashJoinProbePlan &plan,
-                                                   SljitNativeRegularHashJoinProbeInput &input,
-                                                   const SljitAllValidHashJoinProbeFacts &facts) {
+static bool ExecuteAllValidIntegerPairProbeFastPath(const SljitNativeHashJoinProbePlan &plan,
+                                                    SljitNativeRegularHashJoinProbeInput &input,
+                                                    const SljitAllValidHashJoinProbeFacts &facts) {
 	if constexpr (CHAIN) {
-		return TryExecuteAllValidUint64PairProbe<SELECTED, true>(plan, input, facts.can_use_equality_chain_input);
+		return TryExecuteAllValidIntegerPairProbe<SELECTED, true>(plan, input, facts.can_use_equality_chain_input);
 	}
-	return TryExecuteAllValidUint64PairProbe<SELECTED, false>(plan, input);
+	return TryExecuteAllValidIntegerPairProbe<SELECTED, false>(plan, input);
 }
 
 template <bool SELECTED, bool CHAIN>
@@ -99,12 +99,12 @@ static bool ExecuteAllValidSingleKeyMarkSelectionProbeFastPath(const SljitNative
 template <bool SELECTED>
 static const std::array<SljitAllValidHashJoinProbeFastPath, 5> &SljitAllValidHashJoinProbeFastPaths() {
 	static const std::array<SljitAllValidHashJoinProbeFastPath, 5> fast_paths {{
-	    {SLJIT_FAST_FLAT_ALL_VALID_UINT64_PAIR_HASH_JOIN_PROBE_STAGE,
-	     SLJIT_FAST_SELECTED_ALL_VALID_UINT64_PAIR_HASH_JOIN_PROBE_STAGE,
-	     ExecuteAllValidUint64PairProbeFastPath<SELECTED, false>},
-	    {SLJIT_FAST_FLAT_ALL_VALID_UINT64_PAIR_CHAIN_HASH_JOIN_PROBE_STAGE,
-	     SLJIT_FAST_SELECTED_ALL_VALID_UINT64_PAIR_CHAIN_HASH_JOIN_PROBE_STAGE,
-	     ExecuteAllValidUint64PairProbeFastPath<SELECTED, true>},
+	    {SLJIT_FAST_FLAT_ALL_VALID_INTEGER_PAIR_HASH_JOIN_PROBE_STAGE,
+	     SLJIT_FAST_SELECTED_ALL_VALID_INTEGER_PAIR_HASH_JOIN_PROBE_STAGE,
+	     ExecuteAllValidIntegerPairProbeFastPath<SELECTED, false>},
+	    {SLJIT_FAST_FLAT_ALL_VALID_INTEGER_PAIR_CHAIN_HASH_JOIN_PROBE_STAGE,
+	     SLJIT_FAST_SELECTED_ALL_VALID_INTEGER_PAIR_CHAIN_HASH_JOIN_PROBE_STAGE,
+	     ExecuteAllValidIntegerPairProbeFastPath<SELECTED, true>},
 	    {SLJIT_FAST_FLAT_ALL_VALID_UNCHECKED_INT64_TO_INT32_SINGLE_KEY_HASH_JOIN_PROBE_STAGE,
 	     SLJIT_FAST_SELECTED_ALL_VALID_UNCHECKED_INT64_TO_INT32_SINGLE_KEY_HASH_JOIN_PROBE_STAGE,
 	     ExecuteAllValidUncheckedInt64ToInt32SingleKeyProbeFastPath<SELECTED>},

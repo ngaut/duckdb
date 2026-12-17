@@ -14,23 +14,45 @@
 
 namespace duckdb {
 
-static bool SljitHashJoinHasUint64PairEqualityKeys(const SljitNativeHashJoinProbePlan &plan) {
-	if (plan.keys.size() != 2 || plan.equality_key_count != 2) {
+//! The width of a 32 or 64-bit integer key, or 0 for another key
+static idx_t SljitHashJoinIntegerPairKeyWidth(const SljitNativeHashJoinProbeKeyPlan &key) {
+	switch (key.key_kind) {
+	case SljitNativeHashJoinKeyKind::INT32:
+	case SljitNativeHashJoinKeyKind::UINT32:
+		return sizeof(uint32_t);
+	case SljitNativeHashJoinKeyKind::INT64:
+	case SljitNativeHashJoinKeyKind::UINT64:
+		return sizeof(uint64_t);
+	default:
+		return 0;
+	}
+}
+
+static bool SljitHashJoinHasIntegerPairEqualityKeys(const SljitNativeHashJoinProbePlan &plan,
+                                                    const SljitNativeRegularHashJoinProbeInput &input) {
+	if (plan.keys.size() != 2 || plan.equality_key_count != 2 || input.source_key0_int64_to_int32) {
 		return false;
 	}
 	for (auto &key : plan.keys) {
-		if (!SljitHashJoinHasAllValidEqualityKey(key) || !SljitHashJoinHasUint64CompatibleKey(key)) {
+		if (!SljitHashJoinHasAllValidEqualityKey(key) || SljitHashJoinIntegerPairKeyWidth(key) == 0) {
 			return false;
 		}
 	}
 	return true;
 }
 
+template <class T0, class T1, bool SELECTED, bool CHAIN>
+static void ExecuteAllValidIntegerPairProbe(const SljitNativeHashJoinProbePlan &plan,
+                                            SljitNativeRegularHashJoinProbeInput &input) {
+	SljitHashJoinIntegerPairMatcher<T0, T1> matcher(plan, input);
+	ExecuteAllValidHashJoinProbeWithMatcher<SELECTED, CHAIN>(plan, input, matcher);
+}
+
 template <bool SELECTED, bool CHAIN>
-static bool TryExecuteAllValidUint64PairProbe(const SljitNativeHashJoinProbePlan &plan,
-                                              SljitNativeRegularHashJoinProbeInput &input,
-                                              bool can_use_equality_chain_input = false) {
-	if (!SljitHashJoinHasUint64PairEqualityKeys(plan)) {
+static bool TryExecuteAllValidIntegerPairProbe(const SljitNativeHashJoinProbePlan &plan,
+                                               SljitNativeRegularHashJoinProbeInput &input,
+                                               bool can_use_equality_chain_input = false) {
+	if (!SljitHashJoinHasIntegerPairEqualityKeys(plan, input)) {
 		return false;
 	}
 	if constexpr (CHAIN) {
@@ -42,8 +64,17 @@ static bool TryExecuteAllValidUint64PairProbe(const SljitNativeHashJoinProbePlan
 			return false;
 		}
 	}
-	SljitHashJoinUint64PairMatcher matcher(plan, input);
-	ExecuteAllValidHashJoinProbeWithMatcher<SELECTED, CHAIN>(plan, input, matcher);
+	const bool wide0 = SljitHashJoinIntegerPairKeyWidth(plan.keys[0]) == sizeof(uint64_t);
+	const bool wide1 = SljitHashJoinIntegerPairKeyWidth(plan.keys[1]) == sizeof(uint64_t);
+	if (wide0 && wide1) {
+		ExecuteAllValidIntegerPairProbe<uint64_t, uint64_t, SELECTED, CHAIN>(plan, input);
+	} else if (wide0) {
+		ExecuteAllValidIntegerPairProbe<uint64_t, uint32_t, SELECTED, CHAIN>(plan, input);
+	} else if (wide1) {
+		ExecuteAllValidIntegerPairProbe<uint32_t, uint64_t, SELECTED, CHAIN>(plan, input);
+	} else {
+		ExecuteAllValidIntegerPairProbe<uint32_t, uint32_t, SELECTED, CHAIN>(plan, input);
+	}
 	return true;
 }
 

@@ -17,17 +17,20 @@
 
 namespace duckdb {
 
-struct SljitHashJoinUint64PairMatcher {
+//! Two integer keys of 32 or 64 bits, read under the unsigned type of their width: DuckDB hashes a 32-bit integer by
+//! its 32 bits whatever its sign, and compares keys by their bits
+template <class T0, class T1>
+struct SljitHashJoinIntegerPairMatcher {
 	struct Row {
-		uint64_t key0;
-		uint64_t key1;
+		T0 key0;
+		T1 key1;
 	};
 
-	SljitHashJoinUint64PairMatcher(const SljitNativeHashJoinProbePlan &plan,
-	                               const SljitNativeRegularHashJoinProbeInput &input)
-	    : key0_data(reinterpret_cast<const uint64_t *>(input.source_data[0])),
-	      key1_data(reinterpret_cast<const uint64_t *>(input.source_data[1])),
-	      key0_offset(plan.keys[0].key_layout_offset), key1_offset(plan.keys[1].key_layout_offset) {
+	SljitHashJoinIntegerPairMatcher(const SljitNativeHashJoinProbePlan &plan,
+	                                const SljitNativeRegularHashJoinProbeInput &input)
+	    : key0_data(reinterpret_cast<const T0 *>(input.source_data[0])),
+	      key1_data(reinterpret_cast<const T1 *>(input.source_data[1])), key0_offset(plan.keys[0].key_layout_offset),
+	      key1_offset(plan.keys[1].key_layout_offset) {
 	}
 
 	inline Row Load(const sel_t source_idx) const {
@@ -35,7 +38,7 @@ struct SljitHashJoinUint64PairMatcher {
 	}
 
 	inline hash_t BuildHash(const Row &row) const {
-		return SljitHashJoinCombineHashScalar(Hash<uint64_t>(row.key0), Hash<uint64_t>(row.key1));
+		return SljitHashJoinCombineHashScalar(Hash<T0>(row.key0), Hash<T1>(row.key1));
 	}
 
 	inline idx_t PrefetchOffset() const {
@@ -43,12 +46,12 @@ struct SljitHashJoinUint64PairMatcher {
 	}
 
 	inline bool Matches(const Row &row, data_ptr_t row_location) const {
-		return SljitHashJoinKeysEqual<uint64_t>(row_location, key0_offset, row.key0) &&
-		       SljitHashJoinKeysEqual<uint64_t>(row_location, key1_offset, row.key1);
+		return SljitHashJoinKeysEqual<T0>(row_location, key0_offset, row.key0) &&
+		       SljitHashJoinKeysEqual<T1>(row_location, key1_offset, row.key1);
 	}
 
-	const uint64_t *__restrict key0_data;
-	const uint64_t *__restrict key1_data;
+	const T0 *__restrict key0_data;
+	const T1 *__restrict key1_data;
 	idx_t key0_offset;
 	idx_t key1_offset;
 };
