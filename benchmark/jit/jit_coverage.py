@@ -144,6 +144,22 @@ def shapes(family: str | None) -> list[tuple[str, str, str]]:
                 f"{order}/{filter_name}",
                 f"SELECT key_bigint_sparse, sum(v), count(*) FROM {order} WHERE {predicate} GROUP BY ALL",
             )
+    # what real queries compute around the keys and payloads: expression keys, wide aggregate lists, HAVING
+    expressions = {
+        "date_trunc_key": "SELECT date_trunc('month', key_date), sum(v), count(*) FROM {t} GROUP BY ALL",
+        "modulo_key": "SELECT key_int % 1000, sum(v), count(*) FROM {t} GROUP BY ALL",
+        "substring_key": "SELECT substring(s, 1, 6), sum(v), count(*) FROM {t} GROUP BY ALL",
+        "product_payload": "SELECT key_bigint_sparse, sum(v * d), sum(d - v) FROM {t} GROUP BY ALL",
+        "wide_aggregates": "SELECT key_bigint_sparse, sum(v), sum(d), sum(f), min(v), max(v), avg(d), count(nv), "
+        "count(*), max(f) FROM {t} GROUP BY ALL",
+        "having": "SELECT key_bigint_sparse, sum(v) AS s FROM {t} GROUP BY ALL HAVING s > 3000",
+        "top_n": "SELECT key_bigint_sparse, sum(v) AS s FROM {t} GROUP BY ALL ORDER BY s DESC LIMIT 10",
+        "case_keys": "SELECT CASE WHEN v < 30 THEN 'low' WHEN v < 70 THEN 'mid' ELSE 'high' END, sum(d), count(*) "
+        "FROM {t} GROUP BY ALL",
+    }
+    for order in ("clustered", "random"):
+        for name, sql in expressions.items():
+            add("expressions", f"{order}/{name}", sql.format(t=order))
     for aggregate, expression in AGGREGATES.items():
         add("ungrouped", aggregate, f"SELECT {expression} FROM random")
     for filter_name, predicate in FILTERS.items():
@@ -158,6 +174,13 @@ def shapes(family: str | None) -> list[tuple[str, str, str]]:
         "projection_out": "SELECT v, name FROM random JOIN dim USING (fk) WHERE cat = 3 AND v = 7",
         "ubigint_key": "SELECT name, sum(v) FROM random JOIN dim USING (ufk) GROUP BY name",
         "varchar_key": "SELECT cat, sum(v) FROM random JOIN dim ON random.s = 'key_' || (dim.fk // 1000003) GROUP BY cat",
+        "left_join": "SELECT cat, sum(v) FROM random LEFT JOIN (FROM dim WHERE cat < 6) USING (fk) GROUP BY cat",
+        "two_key": "SELECT name, sum(v) FROM random JOIN dim ON random.fk = dim.fk AND random.key_second = dim.cat % 7 "
+        "GROUP BY name",
+        "filtered_both_sides": "SELECT name, sum(v) FROM random JOIN dim USING (fk) WHERE cat = 3 AND v < 50 "
+        "GROUP BY name",
+        "clustered_probe_groups": "SELECT key_bigint_sparse, sum(v) FROM clustered JOIN dim USING (fk) WHERE cat < 7 "
+        "GROUP BY ALL",
     }
     for join, sql in joins.items():
         add("joins", join, sql)
@@ -251,7 +274,7 @@ def main() -> int:
     parser.add_argument("--duckdb", type=Path, default=repo_root() / "build" / "reldebug" / "duckdb")
     parser.add_argument("--database", type=Path, default=Path.home() / ".cache" / "duckdb_jit_coverage.duckdb")
     parser.add_argument("--rebuild", action="store_true", help="recreate the database")
-    parser.add_argument("--family", choices=["types", "aggregates", "filters", "ungrouped", "joins"])
+    parser.add_argument("--family", choices=["types", "aggregates", "filters", "expressions", "ungrouped", "joins"])
     parser.add_argument("--shape", help="only shapes whose name contains this text")
     parser.add_argument("--threads", type=int, default=1)
     parser.add_argument("--repeats", type=int, default=3)
