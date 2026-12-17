@@ -70,14 +70,18 @@ struct SljitRunCarriedLane {
 
 //! Plans the registers that carry each lane's run state, from R5 and FR2 up; false when a lane's update is not carried
 //! (a double-word sum) or the registers run out
-static bool PlanSljitRunCarriedLanes(const vector<SljitAggregatePayloadDescriptor> &descriptors,
+static bool PlanSljitRunCarriedLanes(const vector<SljitNativeRegionExpressionPlan> &payloads,
+                                     const vector<SljitAggregatePayloadDescriptor> &descriptors,
                                      const ExecutionRegionAggregateContract &contract, sljit_s32 saved_count,
                                      vector<SljitRunCarriedLane> &lanes, sljit_s32 &scratch_count,
                                      sljit_s32 &float_count) {
 	scratch_count = 5;
 	float_count = 2;
 	lanes.clear();
-	for (auto &descriptor : descriptors) {
+	// lanes reading one column see the same valid rows: their set flags are equal, and share a register
+	unordered_map<idx_t, sljit_s32> column_set_registers;
+	for (idx_t lane_idx = 0; lane_idx < descriptors.size(); lane_idx++) {
+		auto &descriptor = descriptors[lane_idx];
 		SljitRunCarriedLane lane;
 		lane.state_offset = NumericCast<sljit_sw>(contract.grouped_state_offsets[descriptor.aggregate_index]);
 		const bool is_double = descriptor.value_abi == SljitAggregatePayloadValueABI::DOUBLE;
@@ -117,12 +121,22 @@ static bool PlanSljitRunCarriedLanes(const vector<SljitAggregatePayloadDescripto
 			return false;
 		}
 		if (AggregatePrimitiveUpdateHasStateIsSet(descriptor.primitive_kind)) {
-			lane.set = SLJIT_R(scratch_count++);
+			auto &payload = payloads[lane_idx];
+			if (payload.kind == SljitNativeRegionExpressionKind::REFERENCE) {
+				auto entry = column_set_registers.find(payload.source_index);
+				if (entry == column_set_registers.end()) {
+					entry = column_set_registers.emplace(payload.source_index, SLJIT_R(scratch_count++)).first;
+				}
+				lane.set = entry->second;
+			} else {
+				lane.set = SLJIT_R(scratch_count++);
+			}
 		}
 		lanes.push_back(lane);
 	}
 	auto &registers = GetSljitTargetCapabilities().registers;
-	return registers.CanEnter(scratch_count, saved_count) && float_count <= registers.float_register_count;
+	return registers.CanEnter(scratch_count, saved_count) && SljitSavedRegisterAt(saved_count - 1) != 0 &&
+	       float_count <= registers.float_register_count;
 }
 
 //! The run state at S4 into the lanes' registers; an extremum's state without a value starts at the extreme of its
@@ -240,11 +254,16 @@ static void EmitSljitRunCarriedDoubleExtremum(struct sljit_compiler *compiler, b
 	sljit_set_label(keep, sljit_emit_label(compiler));
 }
 
-//! The row at S1 updates the lanes' registers with its valid payloads, each read through its source selection
+//! How the run loop reads a batch's payloads: at S1 through the data array in S3 (FLAT, no NULLs; FLAT_NULLABLE, the
+//! validity array in the seventh saved register), or each through its source selection (SELECTED)
+enum class SljitRunCarriedRowShape : uint8_t { FLAT, FLAT_NULLABLE, SELECTED };
+
+//! The row at S1 updates the lanes' registers with its valid payloads
 static void EmitSljitRunCarriedRow(struct sljit_compiler *compiler,
                                    const vector<SljitNativeRegionExpressionPlan> &payloads,
                                    const vector<SljitAggregatePayloadDescriptor> &descriptors,
-                                   const vector<SljitRunCarriedLane> &lanes) {
+                                   const vector<SljitRunCarriedLane> &lanes, SljitRunCarriedRowShape shape) {
+	const bool flat = shape != SljitRunCarriedRowShape::SELECTED;
 	const auto source_data_array = offsetof(SljitNativeVectorInput, source_data_array);
 	for (idx_t lane_idx = 0; lane_idx < lanes.size(); lane_idx++) {
 		auto &descriptor = descriptors[lane_idx];
@@ -253,16 +272,40 @@ static void EmitSljitRunCarriedRow(struct sljit_compiler *compiler,
 			sljit_emit_op2(compiler, SLJIT_ADD, lane.value, 0, lane.value, 0, SLJIT_IMM, 1);
 			continue;
 		}
-		EmitLoadFusedAggregateSourceIndex(compiler, offsetof(SljitNativeVectorInput, source_sel_array), lane_idx,
-		                                  SLJIT_R1, true);
-		auto source_is_null = EmitFusedAggregateJumpIfValidityNull(
-		    compiler, offsetof(SljitNativeVectorInput, source_validity_array), lane_idx, SLJIT_R1);
+		sljit_jump *source_is_null = nullptr;
 		const bool is_double = descriptor.value_abi == SljitAggregatePayloadValueABI::DOUBLE;
-		if (is_double) {
-			EmitLoadFusedAggregateDoubleData(compiler, source_data_array, lane_idx, SLJIT_R1, SLJIT_FR0);
-		} else if (descriptor.primitive_kind != AggregatePrimitiveUpdateKind::COUNT) {
-			EmitLoadFusedAggregateIntegerData(compiler, source_data_array, lane_idx, payloads[lane_idx].integer_kind,
-			                                  SLJIT_R1, SLJIT_R2);
+		if (flat) {
+			if (shape == SljitRunCarriedRowShape::FLAT_NULLABLE) {
+				// a lane's validity is absent or present for the whole batch: the branch on it predicts
+				sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SljitSavedRegisterAt(6)),
+				               SljitPointerArrayOffset(lane_idx));
+				auto all_valid = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
+				source_is_null = EmitJumpIfSljitValidityBitClear(compiler, SLJIT_R0, SLJIT_S1, SLJIT_R2);
+				sljit_set_label(all_valid, sljit_emit_label(compiler));
+			}
+			if (descriptor.primitive_kind != AggregatePrimitiveUpdateKind::COUNT) {
+				sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S3),
+				               SljitPointerArrayOffset(lane_idx));
+				if (is_double) {
+					sljit_emit_fmem(compiler, SLJIT_MOV_F64 | SLJIT_MEM_ALIGNED_32, SLJIT_FR0,
+					                SLJIT_MEM2(SLJIT_R0, SLJIT_S1), 3);
+				} else {
+					const auto kind = payloads[lane_idx].integer_kind;
+					sljit_emit_op1(compiler, NativeIntegerLoadOp(kind), SLJIT_R2, 0, SLJIT_MEM2(SLJIT_R0, SLJIT_S1),
+					               NativeIntegerDataScale(kind));
+				}
+			}
+		} else {
+			EmitLoadFusedAggregateSourceIndex(compiler, offsetof(SljitNativeVectorInput, source_sel_array), lane_idx,
+			                                  SLJIT_R1, true);
+			source_is_null = EmitFusedAggregateJumpIfValidityNull(
+			    compiler, offsetof(SljitNativeVectorInput, source_validity_array), lane_idx, SLJIT_R1);
+			if (is_double) {
+				EmitLoadFusedAggregateDoubleData(compiler, source_data_array, lane_idx, SLJIT_R1, SLJIT_FR0);
+			} else if (descriptor.primitive_kind != AggregatePrimitiveUpdateKind::COUNT) {
+				EmitLoadFusedAggregateIntegerData(compiler, source_data_array, lane_idx,
+				                                  payloads[lane_idx].integer_kind, SLJIT_R1, SLJIT_R2);
+			}
 		}
 		switch (descriptor.primitive_kind) {
 		case AggregatePrimitiveUpdateKind::COUNT:
@@ -299,7 +342,9 @@ static void EmitSljitRunCarriedRow(struct sljit_compiler *compiler,
 		if (lane.set) {
 			sljit_emit_op1(compiler, SLJIT_MOV, lane.set, 0, SLJIT_IMM, 1);
 		}
-		sljit_set_label(source_is_null, sljit_emit_label(compiler));
+		if (source_is_null) {
+			sljit_set_label(source_is_null, sljit_emit_label(compiler));
+		}
 	}
 }
 
@@ -331,12 +376,13 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeGroupedFusedPrimitiveAggre
 	sljit_s32 scratch_count = 5;
 	sljit_s32 float_count = 2;
 	const bool run_carried =
-	    PlanSljitRunCarriedLanes(descriptors, contract, 6, carried_lanes, scratch_count, float_count);
+	    PlanSljitRunCarriedLanes(payloads, descriptors, contract, 7, carried_lanes, scratch_count, float_count);
 	if (!run_carried) {
 		scratch_count = 5;
 		float_count = 2;
 	}
-	sljit_emit_enter(compiler, 0, SLJIT_ARGS1V(P), scratch_count | SLJIT_ENTER_FLOAT(float_count), 6,
+	// the run loop keeps a batch's validity array in the seventh saved register
+	sljit_emit_enter(compiler, 0, SLJIT_ARGS1V(P), scratch_count | SLJIT_ENTER_FLOAT(float_count), run_carried ? 7 : 6,
 	                 SLJIT_GROUPED_STREAM_LOCALS);
 	EmitInitSljitNativeVectorLoop(compiler);
 
@@ -423,31 +469,56 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeGroupedFusedPrimitiveAggre
 		sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
 		               offsetof(SljitNativeVectorInput, aggregate_state_address_runs));
 		auto not_in_runs = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
-		// S3 is the row's logical index, which the payloads' selections read
-		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_S5, 0, SLJIT_MEM1(SLJIT_S0),
-		               offsetof(SljitNativeVectorInput, aggregate_state_addresses));
-		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S4, 0, SLJIT_IMM, 0);
-		vector<sljit_jump *> carried_rows_done;
-		auto carried_loop = EmitSljitRowLoopHead(compiler, carried_rows_done);
-		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S3, 0, SLJIT_S1, 0);
+		// a batch whose payloads have no selection and no NULLs runs the flat loop, S3 holding the data array; another
+		// keeps the row's logical index in S3, which the payloads' selections read
+		auto emit_carried_loop = [&](SljitRunCarriedRowShape shape) {
+			const bool flat = shape != SljitRunCarriedRowShape::SELECTED;
+			sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_S5, 0, SLJIT_MEM1(SLJIT_S0),
+			               offsetof(SljitNativeVectorInput, aggregate_state_addresses));
+			if (flat) {
+				sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_S3, 0, SLJIT_MEM1(SLJIT_S0),
+				               offsetof(SljitNativeVectorInput, source_data_array));
+			}
+			if (shape == SljitRunCarriedRowShape::FLAT_NULLABLE) {
+				sljit_emit_op1(compiler, SLJIT_MOV_P, SljitSavedRegisterAt(6), 0, SLJIT_MEM1(SLJIT_S0),
+				               offsetof(SljitNativeVectorInput, source_validity_array));
+			}
+			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S4, 0, SLJIT_IMM, 0);
+			vector<sljit_jump *> carried_rows_done;
+			auto carried_loop = EmitSljitRowLoopHead(compiler, carried_rows_done);
+			if (!flat) {
+				sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S3, 0, SLJIT_S1, 0);
+			}
+			sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
+			               offsetof(SljitNativeVectorInput, aggregate_state_address_sel));
+			sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_R1, 0, SLJIT_MEM2(SLJIT_R0, SLJIT_S1), 2);
+			sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM2(SLJIT_S5, SLJIT_R1), 3);
+			auto same_run = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_S4, 0);
+			auto first_run = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_S4, 0, SLJIT_IMM, 0);
+			EmitSljitRunCarriedStore(compiler, descriptors, carried_lanes);
+			sljit_set_label(first_run, sljit_emit_label(compiler));
+			sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_S4, 0, SLJIT_R0, 0);
+			EmitSljitRunCarriedLoad(compiler, descriptors, carried_lanes);
+			sljit_set_label(same_run, sljit_emit_label(compiler));
+			EmitSljitRunCarriedRow(compiler, payloads, descriptors, carried_lanes, shape);
+			EmitSljitRowLoopLatch(compiler, carried_loop, carried_rows_done);
+			SetSljitJumpLabels(carried_rows_done, sljit_emit_label(compiler));
+			auto no_rows = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_S4, 0, SLJIT_IMM, 0);
+			EmitSljitRunCarriedStore(compiler, descriptors, carried_lanes);
+			run_carried_done.push_back(no_rows);
+			run_carried_done.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
+		};
 		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
-		               offsetof(SljitNativeVectorInput, aggregate_state_address_sel));
-		sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_R1, 0, SLJIT_MEM2(SLJIT_R0, SLJIT_S1), 2);
-		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM2(SLJIT_S5, SLJIT_R1), 3);
-		auto same_run = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_S4, 0);
-		auto first_run = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_S4, 0, SLJIT_IMM, 0);
-		EmitSljitRunCarriedStore(compiler, descriptors, carried_lanes);
-		sljit_set_label(first_run, sljit_emit_label(compiler));
-		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_S4, 0, SLJIT_R0, 0);
-		EmitSljitRunCarriedLoad(compiler, descriptors, carried_lanes);
-		sljit_set_label(same_run, sljit_emit_label(compiler));
-		EmitSljitRunCarriedRow(compiler, payloads, descriptors, carried_lanes);
-		EmitSljitRowLoopLatch(compiler, carried_loop, carried_rows_done);
-		SetSljitJumpLabels(carried_rows_done, sljit_emit_label(compiler));
-		auto no_rows = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_S4, 0, SLJIT_IMM, 0);
-		EmitSljitRunCarriedStore(compiler, descriptors, carried_lanes);
-		run_carried_done.push_back(no_rows);
-		run_carried_done.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
+		               offsetof(SljitNativeVectorInput, source_sel_array));
+		auto selected_rows = sljit_emit_cmp(compiler, SLJIT_NOT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
+		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
+		               offsetof(SljitNativeVectorInput, source_validity_array));
+		auto nullable_rows = sljit_emit_cmp(compiler, SLJIT_NOT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
+		emit_carried_loop(SljitRunCarriedRowShape::FLAT);
+		sljit_set_label(nullable_rows, sljit_emit_label(compiler));
+		emit_carried_loop(SljitRunCarriedRowShape::FLAT_NULLABLE);
+		sljit_set_label(selected_rows, sljit_emit_label(compiler));
+		emit_carried_loop(SljitRunCarriedRowShape::SELECTED);
 		sljit_set_label(not_in_runs, sljit_emit_label(compiler));
 	}
 	// Rows that reach their states through a selection of addresses (one address per distinct group, as a storage
