@@ -559,12 +559,12 @@ SljitTypedExpressionTreeSimdPlan TryPlanSljitTypedExpressionTreeSimd(const Execu
 		return plan; // 64->32 mask narrowing (UZP1) is emitted as a raw ARM64 instruction
 	}
 	// Register budget: persistent registers (constants + all-ones) plus peak live
-	// temporaries plus one accumulator must fit the vector register file with
-	// margin. This uses true register pressure, not node count. Mixed-width masks
-	// hold up to two extra half-masks while narrowing.
+	// temporaries plus one accumulator and the select loop's block folds must fit
+	// the vector register file with margin. This uses true register pressure, not
+	// node count. Mixed-width masks hold up to two extra half-masks while narrowing.
 	auto max_live = SljitSimdMaxLiveTemps(root) + (mixed ? 2 : 0);
 	auto persistent = distinct_constants.size() + (needs_all_ones ? 1 : 0);
-	if (persistent + max_live + 1 > 28) {
+	if (persistent + max_live + 1 + SLJIT_SIMD_UNIFORM_BLOCK_VECTOR_REGISTERS > 28) {
 		return plan;
 	}
 	// Mixed masks combine at the 32-bit width (4 lanes); pure trees keep their width, and BOOLEAN columns alone take
@@ -1403,6 +1403,73 @@ static void EmitSljitSimdEnsureIdentityPrefixMaterialized(struct sljit_compiler 
 	sljit_set_label(backfill_done, materialized);
 }
 
+//! Appends the rows S1, S1 + 1, ... S1 + rows - 1 at the selection cursor S3 (when there is a selection)
+static void EmitSljitAppendRowRange(struct sljit_compiler *compiler, sljit_s32 rows) {
+	auto no_true_sel = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_S4, 0, SLJIT_IMM, 0);
+	sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R2, 0, SLJIT_S3, 0, SLJIT_IMM, 2);
+	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R2, 0, SLJIT_S4, 0, SLJIT_R2, 0);
+	for (sljit_s32 row = 0; row < rows; row++) {
+		if (row == 0) {
+			sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_MEM1(SLJIT_R2), 0, SLJIT_S1, 0);
+		} else {
+			sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R1, 0, SLJIT_S1, 0, SLJIT_IMM, row);
+			sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_MEM1(SLJIT_R2), row * sizeof(sel_t), SLJIT_R1, 0);
+		}
+	}
+	sljit_set_label(no_true_sel, sljit_emit_label(compiler));
+}
+
+//! Blocks of SLJIT_SIMD_UNIFORM_BLOCK_GROUPS lane groups, while a whole block remains: a block whose groups keep no
+//! lane, or every lane, takes one branch for all its rows (outcomes that come in runs, like a range over clustered
+//! values, pass and fail whole blocks), and a block whose groups disagree compacts each group without a branch. Leaves
+//! S1 at the first row no block took
+template <class EMIT_MASK, class EMIT_MASK_BITS>
+static void EmitSljitSimdUniformBlocks(struct sljit_compiler *compiler, const SljitTypedExpressionTreeSimdPlan &plan,
+                                       SljitSimdEmitContext &ctx, sljit_s32 mask_reduce_reg, sljit_s32 any_reg,
+                                       sljit_s32 all_reg, EMIT_MASK &emit_mask, EMIT_MASK_BITS &emit_mask_bits) {
+	const sljit_s32 block_rows = SLJIT_SIMD_UNIFORM_BLOCK_GROUPS * plan.lanes;
+	auto block_loop = EmitSljitSimdLaneLoopEntry(compiler, block_rows);
+	for (sljit_s32 group = 0; group < SLJIT_SIMD_UNIFORM_BLOCK_GROUPS; group++) {
+		auto mask = emit_mask();
+		EmitSljitSimdOp2(compiler, ctx.simd_type | SLJIT_SIMD_OP2_OR, SLJIT_VR(any_reg),
+		                 SLJIT_VR(group == 0 ? mask.reg : any_reg), SLJIT_VR(mask.reg), 0);
+		EmitSljitSimdOp2(compiler, ctx.simd_type | SLJIT_SIMD_OP2_AND, SLJIT_VR(all_reg),
+		                 SLJIT_VR(group == 0 ? mask.reg : all_reg), SLJIT_VR(mask.reg), 0);
+		FreeSimdValue(ctx, mask);
+		sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_S1, 0, SLJIT_S1, 0, SLJIT_IMM, plan.lanes);
+	}
+	sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_S1, 0, SLJIT_S1, 0, SLJIT_IMM, block_rows);
+	EmitSljitSimdMaskClass(compiler, ctx, plan, any_reg, mask_reduce_reg);
+	auto no_lane_kept = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R3, 0, SLJIT_IMM, 0);
+	const auto all_lanes = EmitSljitSimdMaskClass(compiler, ctx, plan, all_reg, mask_reduce_reg);
+	auto every_lane_kept = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R3, 0, SLJIT_IMM, all_lanes);
+
+	// groups that disagree: the deferred identity prefix becomes real before the first compacted lane
+	EmitSljitSimdEnsureIdentityPrefixMaterialized(compiler);
+	for (sljit_s32 group = 0; group < SLJIT_SIMD_UNIFORM_BLOCK_GROUPS; group++) {
+		emit_mask_bits();
+		EmitSljitCompactLanes(compiler, plan.lanes);
+		sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_S1, 0, SLJIT_S1, 0, SLJIT_IMM, plan.lanes);
+	}
+	auto mixed_done = sljit_emit_jump(compiler, SLJIT_JUMP);
+
+	// every row kept: appended, or still counted alone while every row so far passed
+	sljit_set_label(every_lane_kept, sljit_emit_label(compiler));
+	auto defer_kept = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_S3, 0, SLJIT_S1, 0);
+	EmitSljitAppendRowRange(compiler, block_rows);
+	sljit_set_label(defer_kept, sljit_emit_label(compiler));
+	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_S3, 0, SLJIT_S3, 0, SLJIT_IMM, block_rows);
+	auto kept_done = sljit_emit_jump(compiler, SLJIT_JUMP);
+
+	// no row kept: the first such block makes the deferred identity prefix real
+	sljit_set_label(no_lane_kept, sljit_emit_label(compiler));
+	EmitSljitSimdEnsureIdentityPrefixMaterialized(compiler);
+	sljit_set_label(kept_done, sljit_emit_label(compiler));
+	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_S1, 0, SLJIT_S1, 0, SLJIT_IMM, block_rows);
+	sljit_set_label(mixed_done, sljit_emit_label(compiler));
+	EmitSljitSimdLaneLoopLatch(compiler, block_loop, block_rows);
+}
+
 idx_t SljitTypedExpressionTreeSimdMaskRegisterCount(const SljitTypedExpressionTreeSimdPlan &plan) {
 	return plan.constant_count + (plan.needs_all_ones ? 1 : 0) + plan.max_live_temps;
 }
@@ -1518,6 +1585,9 @@ void EmitSljitTypedExpressionTreeSimdSelectLoop(struct sljit_compiler *compiler,
 	}
 	// Persistent reduction destination; predicate temporaries start after it.
 	const auto mask_reduce_reg = GetSljitTargetCapabilities().IsArm64() ? ctx.next_temp++ : 0;
+	// a block's masks folded: some lane kept (OR) and every lane kept (AND)
+	const auto block_any_reg = ctx.next_temp++;
+	const auto block_all_reg = ctx.next_temp++;
 
 	// Flat packed selection does not use the generic-loop logical-index register
 	// (S3) or the source-selection-array register (S4). Keep the append cursor in
@@ -1611,9 +1681,11 @@ void EmitSljitTypedExpressionTreeSimdSelectLoop(struct sljit_compiler *compiler,
 	EmitSljitSimdLaneLoopLatch(compiler, compact_loop, plan.lanes);
 	auto compact_done = sljit_emit_jump(compiler, SLJIT_JUMP);
 
-	// A mask that is mostly uniform: whole groups take their lanes at once, and a selection all rows pass so far stays
-	// implicit
+	// A mask that is mostly uniform: whole blocks of groups, then whole groups, take their lanes at once, and a
+	// selection all rows pass so far stays implicit
 	SetSljitJumpLabels(classified, sljit_emit_label(compiler));
+	EmitSljitSimdUniformBlocks(compiler, plan, ctx, mask_reduce_reg, block_any_reg, block_all_reg, emit_mask,
+	                           emit_mask_bits);
 	auto simd_loop = EmitSljitSimdLaneLoopEntry(compiler, plan.lanes);
 	auto mask = emit_mask();
 	// Classify all-true/all-false masks cheaply. ARM64 uses a two-instruction

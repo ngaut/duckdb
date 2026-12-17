@@ -166,6 +166,9 @@ struct SljitSimdCompactTables {
 const SljitSimdCompactTables &GetSljitSimdCompactTables();
 //! The vector registers EmitSljitTypedExpressionTreeSimdCompactLoop needs beyond the predicate's
 static constexpr sljit_s32 SLJIT_SIMD_COMPACT_VECTOR_REGISTERS = 2;
+//! The lane groups the select loop's uniform blocks take at once, and the vector registers they fold their masks in
+static constexpr sljit_s32 SLJIT_SIMD_UNIFORM_BLOCK_GROUPS = 4;
+static constexpr sljit_s32 SLJIT_SIMD_UNIFORM_BLOCK_VECTOR_REGISTERS = 2;
 //! The groups a sampling compaction runs, and the most changes the rows may show in that sample while they still
 //! count as clustered: a group whose state, holding a match or not, differs from the one before, and a mixed group
 //! (some rows kept, some not). The hybrid loop's branches predict runs of uniform groups only; the end of a run

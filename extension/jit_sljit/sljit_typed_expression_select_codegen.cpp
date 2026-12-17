@@ -749,7 +749,8 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeTypedExpressionTreeSelect(
 		// Vector registers used: constants + all-ones + lane bits + validity nibble
 		// + peak live temporaries.
 		auto vector_regs = simd_plan.constant_count + (simd_plan.needs_all_ones ? 1 : 0) + simd_plan.max_live_temps +
-		                   (simd_plan.nullable_capable ? idx_t(2) : idx_t(0));
+		                   (simd_plan.nullable_capable ? idx_t(2) : idx_t(0)) +
+		                   SLJIT_SIMD_UNIFORM_BLOCK_VECTOR_REGISTERS;
 		// ARM64 selection keeps one horizontal-mask reduction destination live
 		// alongside the predicate temporaries.
 		if (GetSljitTargetCapabilities().IsArm64()) {
