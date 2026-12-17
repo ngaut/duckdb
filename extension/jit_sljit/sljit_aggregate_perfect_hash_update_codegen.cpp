@@ -17,8 +17,9 @@ namespace duckdb {
 struct SljitPerfectHashRunCarriedPlan {
 	vector<SljitRunCarriedLane> lanes;
 	vector<idx_t> lane_sources;
-	//! each key's data pointer
+	//! each key's data pointer and validity mask (none where the column has no NULLs)
 	vector<sljit_s32> key_data;
+	vector<sljit_s32> key_validity;
 	sljit_s32 scratch_count = 0;
 	sljit_s32 float_count = 0;
 	sljit_s32 saved_count = 0;
@@ -54,6 +55,7 @@ PlanSljitPerfectHashRunCarriedRows(const ExecutionExpressionIR *predicate, const
 	}
 	for (idx_t group_idx = 0; group_idx < plan.group_plans.size(); group_idx++) {
 		result.key_data.push_back(SLJIT_R(result.scratch_count++));
+		result.key_validity.push_back(SLJIT_R(result.scratch_count++));
 	}
 	if (!GetSljitTargetCapabilities().registers.CanEnter(result.scratch_count, result.saved_count)) {
 		result.key_data.clear();
@@ -68,8 +70,9 @@ PlanSljitPerfectHashRunCarriedRows(const ExecutionExpressionIR *predicate, const
 	return result;
 }
 
-//! Rows whose keys repeat in runs (SljitNativeVectorInput::perfect_hash_key_runs), with flat keys without NULLs and
-//! flat payloads, carry each run's states in registers and return; other batches continue to the jumps returned
+//! Rows whose keys repeat in runs (SljitNativeVectorInput::perfect_hash_key_runs), with flat keys and payloads, carry
+//! each run's states in registers and return; other batches continue to the jumps returned. A NULL key takes its
+//! NULL slot, as in the update's other loops
 static vector<sljit_jump *> EmitSljitPerfectHashRunCarriedRows(struct sljit_compiler *compiler,
                                                                const SljitPerfectHashFusedUpdatePlan &plan,
                                                                const SljitPerfectHashRunCarriedPlan &run_plan,
@@ -77,8 +80,7 @@ static vector<sljit_jump *> EmitSljitPerfectHashRunCarriedRows(struct sljit_comp
                                                                vector<sljit_jump *> &group_out_of_range) {
 	vector<sljit_jump *> other_rows;
 	for (auto offset : {offsetof(SljitNativeVectorInput, perfect_hash_key_runs),
-	                    offsetof(SljitNativeVectorInput, perfect_hash_group_flat_all_valid),
-	                    offsetof(SljitNativeVectorInput, expression_tree_flat_no_selection)}) {
+	                    offsetof(SljitNativeVectorInput, perfect_hash_inputs_flat_no_selection)}) {
 		sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0), NumericCast<sljit_sw>(offset));
 		other_rows.push_back(sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0));
 	}
@@ -91,19 +93,43 @@ static vector<sljit_jump *> EmitSljitPerfectHashRunCarriedRows(struct sljit_comp
 		sljit_emit_op1(compiler, SLJIT_MOV_P, run_plan.key_data[group_idx], 0, SLJIT_MEM1(SLJIT_R0),
 		               SljitPointerArrayOffset(group_idx));
 	}
+	// the keys' validity masks: none at all where the array is absent
+	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
+	               offsetof(SljitNativeVectorInput, group_validity_array));
+	for (auto validity : run_plan.key_validity) {
+		sljit_emit_op1(compiler, SLJIT_MOV, validity, 0, SLJIT_R0, 0);
+	}
+	auto no_validity_array = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
+	for (idx_t group_idx = 0; group_idx < run_plan.key_validity.size(); group_idx++) {
+		sljit_emit_op1(compiler, SLJIT_MOV_P, run_plan.key_validity[group_idx], 0, SLJIT_MEM1(SLJIT_R0),
+		               SljitPointerArrayOffset(group_idx));
+	}
+	sljit_set_label(no_validity_array, sljit_emit_label(compiler));
 	auto &groups = plan.group_plans;
 	auto &descriptors = plan.codegen_plan.payload_descriptors;
-	// the run key is the row's group index
+	// the run key is the row's group index; a NULL key adds nothing to it
+	bool nullable_keys = false;
 	auto emit_key = [&]() {
+		if (nullable_keys) {
+			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_IMM, 0);
+		}
 		for (idx_t group_idx = 0; group_idx < groups.size(); group_idx++) {
+			vector<sljit_jump *> key_is_null;
+			if (nullable_keys) {
+				const auto validity = run_plan.key_validity[group_idx];
+				auto key_valid = sljit_emit_cmp(compiler, SLJIT_EQUAL, validity, 0, SLJIT_IMM, 0);
+				key_is_null.push_back(EmitJumpIfSljitValidityBitClear(compiler, validity, SLJIT_S1, SLJIT_R4));
+				sljit_set_label(key_valid, sljit_emit_label(compiler));
+			}
 			EmitLoadFusedAggregateGroupData(compiler, group_idx, groups[group_idx], SLJIT_S1, SLJIT_R2,
 			                                run_plan.key_data[group_idx], false, false);
 			EmitSljitPerfectHashNormalizeGroupContribution(compiler, groups[group_idx], false);
-			if (group_idx == 0) {
-				sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_R2, 0);
-			} else {
+			if (nullable_keys || group_idx != 0) {
 				sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_R2, 0);
+			} else {
+				sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_R2, 0);
 			}
+			SetSljitJumpLabels(key_is_null, sljit_emit_label(compiler));
 		}
 	};
 	// a run's group, in range, is an output group whose states the run sets
@@ -119,16 +145,26 @@ static vector<sljit_jump *> EmitSljitPerfectHashRunCarriedRows(struct sljit_comp
 		}
 		EmitSljitPerfectHashStatePointer(compiler, SLJIT_S4, SLJIT_S4, SljitPerfectHashTableRegisters());
 	};
+	// a loop for each of: keys with or without NULLs, payloads with or without NULLs
 	sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
-	               offsetof(SljitNativeVectorInput, expression_tree_flat_all_valid));
-	auto nullable_rows = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
-	for (auto shape : {SljitRunCarriedRowShape::FLAT, SljitRunCarriedRowShape::FLAT_NULLABLE}) {
-		if (shape == SljitRunCarriedRowShape::FLAT_NULLABLE) {
-			sljit_set_label(nullable_rows, sljit_emit_label(compiler));
+	               offsetof(SljitNativeVectorInput, perfect_hash_group_all_valid));
+	auto keys_with_nulls = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
+	for (auto keys_nullable : {false, true}) {
+		if (keys_nullable) {
+			sljit_set_label(keys_with_nulls, sljit_emit_label(compiler));
 		}
-		EmitSljitRunCarriedRows(compiler, payloads, descriptors, run_plan.lanes, run_plan.lane_sources, shape, SLJIT_S5,
-		                        -1, emit_key, emit_state);
-		sljit_emit_return_void(compiler);
+		nullable_keys = keys_nullable;
+		sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
+		               offsetof(SljitNativeVectorInput, expression_tree_flat_all_valid));
+		auto nullable_rows = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
+		for (auto shape : {SljitRunCarriedRowShape::FLAT, SljitRunCarriedRowShape::FLAT_NULLABLE}) {
+			if (shape == SljitRunCarriedRowShape::FLAT_NULLABLE) {
+				sljit_set_label(nullable_rows, sljit_emit_label(compiler));
+			}
+			EmitSljitRunCarriedRows(compiler, payloads, descriptors, run_plan.lanes, run_plan.lane_sources, shape,
+			                        SLJIT_S5, -1, emit_key, emit_state);
+			sljit_emit_return_void(compiler);
+		}
 	}
 	return other_rows;
 }

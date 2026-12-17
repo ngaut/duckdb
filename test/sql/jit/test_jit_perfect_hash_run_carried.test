@@ -4,8 +4,8 @@
 
 # Where a thread's keys repeat in runs, a perfect-hash update whose keys are columns and whose payloads are columns or
 # COUNT(*) keeps each run's states in registers and stores them when the next run starts. The run's group is marked
-# when the run starts; a lane over a nullable column marks its state set only for a valid row. Batches whose rows do
-# not run (the shuffled tail) take the same loop and store at nearly every row.
+# when the run starts; a lane over a nullable column marks its state set only for a valid row, and a NULL key takes its
+# NULL slot. Batches whose rows do not run (the shuffled tail) take the same loop and store at nearly every row.
 
 statement ok
 LOAD jit_sljit
@@ -23,6 +23,8 @@ statement ok
 CREATE TABLE runs AS SELECT i,
   (i // 64)::INTEGER AS k,
   ((i // 640) % 7)::INTEGER AS k2,
+  CASE WHEN (i // 64) % 5 = 0 THEN NULL ELSE (i // 64)::INTEGER END AS nk,
+  CASE WHEN (i // 640) % 3 = 0 THEN NULL ELSE ((i // 640) % 7)::INTEGER END AS nk2,
   (i % 100)::INTEGER AS v,
   CASE WHEN i % 7 = 0 THEN NULL ELSE (i % 100)::INTEGER END AS nv,
   CASE WHEN (i // 64) % 3 = 0 THEN NULL ELSE (i % 50)::INTEGER END AS run_null,
@@ -31,7 +33,9 @@ CREATE TABLE runs AS SELECT i,
   CASE WHEN i % 5 = 0 THEN NULL ELSE (i % 100)::DOUBLE - 50 END AS nf
 FROM range(300000) t(i)
 UNION ALL
-SELECT i, (hash(i) % 4000)::INTEGER, (hash(i) % 7)::INTEGER, (i % 100)::INTEGER, NULL, (i % 50)::INTEGER,
+SELECT i, (hash(i) % 4000)::INTEGER, (hash(i) % 7)::INTEGER,
+  CASE WHEN i % 3 = 0 THEN NULL ELSE (hash(i) % 4000)::INTEGER END, CASE WHEN i % 4 = 0 THEN NULL ELSE 1 END,
+  (i % 100)::INTEGER, NULL, (i % 50)::INTEGER,
   i::BIGINT, (i % 13)::DOUBLE, NULL
 FROM range(300000, 320000) t(i)
 
@@ -52,6 +56,12 @@ UNION ALL
 SELECT 7, k, k2, sum(v), min(f), max(nv), count(*) FROM runs GROUP BY k, k2
 UNION ALL
 SELECT 8, k2, NULL, sum(v), count(*), min(v), max(nf) FROM runs GROUP BY k2
+UNION ALL
+SELECT 9, nk, NULL, sum(v), count(*), min(nv), max(nf) FROM runs GROUP BY nk
+UNION ALL
+SELECT 10, nk, nk2, sum(nv), count(*), max(v), NULL FROM runs GROUP BY nk, nk2
+UNION ALL
+SELECT 11, k, nk2, sum(v), count(*), NULL, NULL FROM runs GROUP BY k, nk2
 
 foreach threads 1 4
 
