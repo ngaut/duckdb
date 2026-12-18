@@ -13,6 +13,10 @@
 
 #include "duckdb/common/types/cast_helpers.hpp"
 #include "duckdb/common/types/decimal.hpp"
+#include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/function/scalar/compressed_materialization_utils.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
 
 namespace duckdb {
 
@@ -40,6 +44,89 @@ bool SljitExpressionTreeHasTabulation(const ExecutionExpressionIR &node) {
 		}
 	}
 	return false;
+}
+
+//! The result nodes of a CASE whose every result is a constant: its THEN nodes and its ELSE; empty for any other node
+static vector<reference<ExecutionExpressionIR>> SljitConstantCaseResults(ExecutionExpressionIR &node) {
+	vector<reference<ExecutionExpressionIR>> results;
+	if (node.kind != ExecutionExpressionIRKind::CASE || !node.else_node || node.children.size() % 2 != 0) {
+		return results;
+	}
+	for (idx_t child_idx = 1; child_idx < node.children.size(); child_idx += 2) {
+		results.push_back(*node.children[child_idx]);
+	}
+	results.push_back(*node.else_node);
+	for (auto &result : results) {
+		if (result.get().kind != ExecutionExpressionIRKind::CONSTANT) {
+			results.clear();
+			break;
+		}
+	}
+	return results;
+}
+
+static bool SljitIsCompressedConstantCase(const ExecutionExpressionIR &node) {
+	return node.kind == ExecutionExpressionIRKind::INTRINSIC &&
+	       node.intrinsic == ExecutionExpressionIntrinsicKind::STRING_COMPRESS && node.children.size() == 1 &&
+	       node.children[0] && node.children[0]->kind == ExecutionExpressionIRKind::CASE;
+}
+
+static bool SljitExpressionTreeHasCompressedConstantCase(const ExecutionExpressionIR &node) {
+	if (SljitIsCompressedConstantCase(node)) {
+		return true;
+	}
+	for (auto child : {node.left.get(), node.right.get(), node.else_node.get()}) {
+		if (child && SljitExpressionTreeHasCompressedConstantCase(*child)) {
+			return true;
+		}
+	}
+	for (auto &child : node.children) {
+		if (child && SljitExpressionTreeHasCompressedConstantCase(*child)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//! A string compression of a CASE whose results are constants as the CASE of their compressions, which DuckDB's own
+//! compress function computes here: the typed tree chooses among integers where it has no string values
+static void SljitFoldCompressedConstantCases(unique_ptr<ExecutionExpressionIR> &node, ClientContext &context) {
+	for (auto child : {&node->left, &node->right, &node->else_node}) {
+		if (*child) {
+			SljitFoldCompressedConstantCases(*child, context);
+		}
+	}
+	for (auto &child : node->children) {
+		if (child) {
+			SljitFoldCompressedConstantCases(child, context);
+		}
+	}
+	if (!SljitIsCompressedConstantCase(*node)) {
+		return;
+	}
+	auto folded = node->children[0]->Copy();
+	auto results = SljitConstantCaseResults(*folded);
+	if (results.empty()) {
+		return;
+	}
+	BoundScalarFunction compress(CMStringCompressFun::GetFunction(node->return_type));
+	compress.SetReturnType(node->return_type);
+	for (auto &result : results) {
+		auto &constant = result.get();
+		vector<unique_ptr<Expression>> arguments;
+		arguments.push_back(make_uniq<BoundConstantExpression>(constant.constant));
+		BoundFunctionExpression call(compress, std::move(arguments), nullptr);
+		Value compressed;
+		if (!ExpressionExecutor::TryEvaluateScalar(context, call, compressed)) {
+			return;
+		}
+		constant.constant = std::move(compressed);
+		constant.return_type = node->return_type;
+		constant.physical_type = node->physical_type;
+	}
+	folded->return_type = node->return_type;
+	folded->physical_type = node->physical_type;
+	node = std::move(folded);
 }
 
 static bool TryGetSljitIntegerRangeBound(const Value &value, int64_t &result) {
@@ -163,13 +250,17 @@ unique_ptr<ExecutionExpressionFragment> SljitExpressionRangeBinding::Bind(const 
 		return nullptr;
 	}
 	const bool tabulates = context && SljitExpressionTreeHasTabulation(*fragment.root);
+	const bool folds = context && SljitExpressionTreeHasCompressedConstantCase(*fragment.root);
 	narrow = narrow && SljitExpressionTreeHasWideDecimalDoubleCast(*fragment.root);
-	if (!tabulates && !narrow) {
+	if (!tabulates && !folds && !narrow) {
 		return nullptr;
 	}
 	auto result = make_uniq<ExecutionExpressionFragment>(fragment);
+	optional_ptr<ClientContext> evaluation_context = context;
+	if (folds) {
+		SljitFoldCompressedConstantCases(result->root, *evaluation_context);
+	}
 	if (tabulates) {
-		optional_ptr<ClientContext> evaluation_context = context;
 		BindSljitExpressionTreeTables(*result->root, *evaluation_context, *min_values, *max_values);
 	}
 	if (narrow) {
