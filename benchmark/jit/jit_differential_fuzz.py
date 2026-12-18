@@ -14,8 +14,10 @@ process, so a crash that invalidates the database cannot poison the next query. 
 order-independent fingerprint (row count and the sum of row hashes); generated queries use exact types only and give
 every LIMIT a total order, so any difference is a JIT bug.
 
-The campaign builds its database: TPC-H with the derived columns below, in which every column the generator references
-is NULL in one row of NULL_EVERY.
+The campaign builds its database: TPC-H with the derived columns below. About half the columns the generator references
+are NULL in one row of NULL_EVERY; the others hold no NULL, so their statistics prove them NOT NULL and the code
+generated over them tests no validity. The seed picks the half, so a campaign over several seeds covers every column
+both ways.
 
     python3 benchmark/jit/jit_differential_fuzz.py --queries 300 --seed 1 --report r.json
     python3 benchmark/jit/jit_differential_fuzz.py --replay r.json
@@ -31,6 +33,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zlib
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -760,7 +763,12 @@ class QueryGenerator:
         )
 
 
-def database_sql(scale_factor: float) -> str:
+def column_holds_nulls(column: str, seed: int) -> bool:
+    """Whether the database puts NULLs in the column: about half the columns, picked by name and seed"""
+    return zlib.crc32(f"{seed}:{column}".encode()) % 2 == 0
+
+
+def database_sql(scale_factor: float, seed: int) -> str:
     statements = [f"CALL dbgen(sf={scale_factor});"]
     for table, columns in DERIVED_COLUMNS.items():
         derived = ", ".join(f"{expression} AS {column}" for column, expression in columns.items())
@@ -769,8 +777,10 @@ def database_sql(scale_factor: float) -> str:
         replacements = ", ".join(
             f"CASE WHEN hash(rowid, '{column}') % {NULL_EVERY} = 0 THEN NULL ELSE {column} END AS {column}"
             for column in columns
+            if column_holds_nulls(column, seed)
         )
-        statements.append(f"CREATE OR REPLACE TABLE {table} AS SELECT * REPLACE ({replacements}) FROM {table};")
+        if replacements:
+            statements.append(f"CREATE OR REPLACE TABLE {table} AS SELECT * REPLACE ({replacements}) FROM {table};")
     return "\n".join(statements)
 
 
@@ -909,7 +919,7 @@ def main(argv: list[str] | None = None) -> int:
         concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool,
     ):
         args.database = Path(directory) / "tpch.duckdb"
-        create_database(args.duckdb, args.database, database_sql(args.scale_factor))
+        create_database(args.duckdb, args.database, database_sql(args.scale_factor, args.seed))
         futures = [pool.submit(check, args, index, sql, threads) for index, sql, threads in jobs]
         for future in concurrent.futures.as_completed(futures):
             record = future.result()

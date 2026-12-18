@@ -112,20 +112,28 @@ class QueryGeneratorTest(unittest.TestCase):
 
 
 class DatabaseTest(unittest.TestCase):
-    def test_every_referenced_column_gets_nulls(self) -> None:
-        sql = jit_differential_fuzz.database_sql(0.1)
-        self.assertTrue(sql.startswith("CALL dbgen(sf=0.1);"))
-        for table, columns in SCHEMA.items():
-            self.assertIn(f"CREATE OR REPLACE TABLE {table} AS SELECT * REPLACE (", sql)
+    def test_the_seed_picks_the_columns_that_get_nulls(self) -> None:
+        seeds = range(1, 9)
+        for seed in seeds:
+            sql = jit_differential_fuzz.database_sql(0.1, seed)
+            self.assertTrue(sql.startswith("CALL dbgen(sf=0.1);"))
+            for columns in SCHEMA.values():
+                for column in columns:
+                    gets_nulls = f"THEN NULL ELSE {column} END AS {column}" in sql
+                    self.assertEqual(gets_nulls, jit_differential_fuzz.column_holds_nulls(column, seed), column)
+        # over a few seeds every column is generated both with and without NULLs
+        for columns in SCHEMA.values():
             for column in columns:
-                self.assertIn(f"THEN NULL ELSE {column} END AS {column}", sql)
+                ways = {jit_differential_fuzz.column_holds_nulls(column, seed) for seed in seeds}
+                self.assertEqual(ways, {True, False}, column)
 
     def test_derived_columns_exist_before_they_get_nulls(self) -> None:
-        sql = jit_differential_fuzz.database_sql(0.1)
+        sql = jit_differential_fuzz.database_sql(0.1, 1)
         for table, columns in DERIVED_COLUMNS.items():
             derive = sql.index(f"CREATE OR REPLACE TABLE {table} AS SELECT *, ")
-            nulls = sql.index(f"CREATE OR REPLACE TABLE {table} AS SELECT * REPLACE (")
-            self.assertLess(derive, nulls)
+            nulls = sql.find(f"CREATE OR REPLACE TABLE {table} AS SELECT * REPLACE (")
+            if nulls >= 0:
+                self.assertLess(derive, nulls)
             for column, expression in columns.items():
                 self.assertIn(f"{expression} AS {column}", sql)
                 self.assertIn(column, SCHEMA[table])
