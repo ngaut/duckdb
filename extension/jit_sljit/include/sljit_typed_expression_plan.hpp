@@ -85,6 +85,9 @@ bool SljitTypedExpressionTreeCastExceptionBehaviorIsSafe(const ExecutionExpressi
 //! INT64_MAX, so it is computed exactly in one 64-bit register (INT64 register semantics) and only sign-extended where
 //! the value leaves the tree. On success, `bound` is a conservative bound on |value|.
 bool TryGetSljitTypedExpressionTreeNarrowDecimal128Bound(const ExecutionExpressionIR &node, uint64_t &bound);
+//! The largest magnitude a register may hold for the node's raw value, and its decimal scale (0 for an integer): an
+//! integer's type range, a DECIMAL64's width, or a narrow DECIMAL128's bound
+bool TryGetSljitTypedExpressionTreeRawBound(const ExecutionExpressionIR &node, uint64_t &bound, uint8_t &scale);
 bool SljitTypedExpressionTreeIsNarrowDecimal128Node(const ExecutionExpressionIR &node);
 //! A function of an INTEGER/BIGINT/DATE column read from the table the planner bound over the column's statistics
 bool SljitTypedExpressionTreeReadsTable(const ExecutionExpressionIR &node);

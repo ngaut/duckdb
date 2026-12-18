@@ -765,10 +765,23 @@ bool TryGetSljitTypedExpressionTreeDecimalCast(const ExecutionExpressionIR &node
                                                SljitTypedExpressionTreeDecimalCast &cast) {
 	cast = SljitTypedExpressionTreeDecimalCast();
 	if (node.kind != ExecutionExpressionIRKind::CAST || !node.left ||
-	    !SljitTypedExpressionTreeCastExceptionBehaviorIsSafe(node) || !SljitTypedExpressionTreeIsDecimal64(node)) {
+	    !SljitTypedExpressionTreeCastExceptionBehaviorIsSafe(node)) {
 		return false;
 	}
 	auto &source = *node.left;
+	if (SljitTypedExpressionTreeIsNarrowDecimal128Node(node)) {
+		// the narrow bound proves the scaled raw value a 64-bit integer: the cast cannot fail
+		uint64_t source_bound;
+		uint8_t source_scale;
+		if (!TryGetSljitTypedExpressionTreeRawBound(source, source_bound, source_scale)) {
+			return false;
+		}
+		cast.factor = NumericHelper::POWERS_OF_TEN[DecimalType::GetScale(node.return_type) - source_scale];
+		return true;
+	}
+	if (!SljitTypedExpressionTreeIsDecimal64(node)) {
+		return false;
+	}
 	const auto source_kind = SljitTypedExpressionTreeValue(source).kind;
 	uint8_t source_scale = 0;
 	int64_t source_min;

@@ -62,6 +62,59 @@ static bool SljitTypedExpressionTreeIsDecimal128Node(const ExecutionExpressionIR
 	return node.return_type.id() == LogicalTypeId::DECIMAL && node.physical_type == PhysicalType::INT128;
 }
 
+//! The largest magnitude of an integer kind's values, which a register holds as a signed 64-bit integer
+static bool TryGetSljitIntegerKindBound(SljitNativeIntegerKind kind, uint64_t &bound) {
+	switch (kind) {
+	case SljitNativeIntegerKind::INT8:
+		bound = 128;
+		return true;
+	case SljitNativeIntegerKind::INT16:
+		bound = 32768;
+		return true;
+	case SljitNativeIntegerKind::INT32:
+		bound = 2147483648ULL;
+		return true;
+	case SljitNativeIntegerKind::UINT8:
+		bound = NumericLimits<uint8_t>::Maximum();
+		return true;
+	case SljitNativeIntegerKind::UINT16:
+		bound = NumericLimits<uint16_t>::Maximum();
+		return true;
+	case SljitNativeIntegerKind::UINT32:
+		bound = NumericLimits<uint32_t>::Maximum();
+		return true;
+	case SljitNativeIntegerKind::INT64:
+		bound = 9223372036854775808ULL;
+		return true;
+	default:
+		return false;
+	}
+}
+
+bool TryGetSljitTypedExpressionTreeRawBound(const ExecutionExpressionIR &node, uint64_t &bound, uint8_t &scale) {
+	scale = 0;
+	const auto value = SljitTypedExpressionTreeValue(node);
+	if (value.kind == SljitNativeIntegerKind::DECIMAL64) {
+		int64_t min;
+		int64_t max;
+		if (!TryGetSljitTypedExpressionTreeDecimal64Range(node.return_type, min, max)) {
+			return false;
+		}
+		bound = static_cast<uint64_t>(max);
+		scale = DecimalType::GetScale(node.return_type);
+		return true;
+	}
+	if (SljitTypedExpressionTreeIsDecimal128Node(node)) {
+		scale = DecimalType::GetScale(node.return_type);
+		return TryGetSljitTypedExpressionTreeNarrowDecimal128Bound(node, bound);
+	}
+	if (value.value_class != SljitTypedValueClass::INTEGER &&
+	    value.value_class != SljitTypedValueClass::MOVED_INTEGER) {
+		return false;
+	}
+	return TryGetSljitIntegerKindBound(value.kind, bound);
+}
+
 bool TryGetSljitTypedExpressionTreeNarrowDecimal128Bound(const ExecutionExpressionIR &node, uint64_t &bound) {
 	static constexpr uint64_t MAX_BOUND = static_cast<uint64_t>(NumericLimits<int64_t>::Maximum());
 	if (!SljitTypedExpressionTreeIsDecimal128Node(node)) {
@@ -86,19 +139,19 @@ bool TryGetSljitTypedExpressionTreeNarrowDecimal128Bound(const ExecutionExpressi
 		if (!node.left || !SljitTypedExpressionTreeCastExceptionBehaviorIsSafe(node)) {
 			return false;
 		}
-		auto &source = *node.left;
-		int64_t source_min;
-		int64_t source_max;
-		if (SljitTypedExpressionTreeValue(source).kind == SljitNativeIntegerKind::DECIMAL64) {
-			if (DecimalType::GetScale(source.return_type) != scale ||
-			    !TryGetSljitTypedExpressionTreeDecimal64Range(source.return_type, source_min, source_max)) {
-				return false;
-			}
-			bound = static_cast<uint64_t>(source_max);
-			return true;
+		// the cast multiplies the source's raw value by 10^(scale difference), which must stay a 64-bit integer
+		uint64_t source_bound;
+		uint8_t source_scale;
+		if (!TryGetSljitTypedExpressionTreeRawBound(*node.left, source_bound, source_scale) || source_scale > scale ||
+		    scale - source_scale >= NumericHelper::CACHED_POWERS_OF_TEN) {
+			return false;
 		}
-		return TryGetSljitTypedExpressionTreeNarrowDecimal128Bound(source, bound) &&
-		       DecimalType::GetScale(source.return_type) == scale;
+		const auto factor = static_cast<uint64_t>(NumericHelper::POWERS_OF_TEN[scale - source_scale]);
+		if (source_bound > MAX_BOUND / factor) {
+			return false;
+		}
+		bound = source_bound * factor;
+		return true;
 	}
 	case ExecutionExpressionIRKind::BINARY: {
 		if ((node.binary_op != ExecutionExpressionBinaryOp::ADD &&

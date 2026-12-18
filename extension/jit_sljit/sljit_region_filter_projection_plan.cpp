@@ -244,6 +244,84 @@ static void SljitNarrowStatsProvenDoubleCasts(ExecutionExpressionIR &node, const
 	node.left = std::move(narrowed);
 }
 
+//! A cast into a DECIMAL128 of an integer whose type range is too wide for the scaled value to stay a 64-bit integer
+static bool SljitIsWideIntegerDecimal128Cast(const ExecutionExpressionIR &node) {
+	if (node.kind != ExecutionExpressionIRKind::CAST || node.try_cast || !node.left ||
+	    node.return_type.id() != LogicalTypeId::DECIMAL || node.physical_type != PhysicalType::INT128 ||
+	    !node.left->return_type.IsIntegral() || SljitTypedExpressionTreeIsNarrowDecimal128Node(node)) {
+		return false;
+	}
+	uint64_t bound;
+	uint8_t scale;
+	return TryGetSljitTypedExpressionTreeRawBound(*node.left, bound, scale);
+}
+
+static bool SljitExpressionTreeHasWideIntegerDecimal128Cast(const ExecutionExpressionIR &node) {
+	if (SljitIsWideIntegerDecimal128Cast(node)) {
+		return true;
+	}
+	for (auto child : {node.left.get(), node.right.get(), node.else_node.get()}) {
+		if (child && SljitExpressionTreeHasWideIntegerDecimal128Cast(*child)) {
+			return true;
+		}
+	}
+	for (auto &child : node.children) {
+		if (child && SljitExpressionTreeHasWideIntegerDecimal128Cast(*child)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//! An integer's cast into a DECIMAL128 whose source values the ranges bound below 10^digits reads them through a cast
+//! to DECIMAL(digits, 0) that keeps every value: where digits plus the scale fit 18 digits, the scaled value stays a
+//! 64-bit integer and the DECIMAL128 is narrow (TryGetSljitTypedExpressionTreeNarrowDecimal128Bound). Narrow values
+//! compose only through additions and subtractions, so only a cast at the root or under one narrows; a product's
+//! operands keep their casts, which the widening multiply reads
+static void SljitNarrowStatsProvenDecimal128Casts(ExecutionExpressionIR &node, const vector<Value> &min_values,
+                                                  const vector<Value> &max_values, bool narrows) {
+	const bool children_narrow =
+	    node.kind == ExecutionExpressionIRKind::BINARY &&
+	    (node.binary_op == ExecutionExpressionBinaryOp::ADD || node.binary_op == ExecutionExpressionBinaryOp::SUBTRACT);
+	for (auto child : {node.left.get(), node.right.get(), node.else_node.get()}) {
+		if (child) {
+			SljitNarrowStatsProvenDecimal128Casts(*child, min_values, max_values, children_narrow);
+		}
+	}
+	for (auto &child : node.children) {
+		if (child) {
+			SljitNarrowStatsProvenDecimal128Casts(*child, min_values, max_values, false);
+		}
+	}
+	if (!narrows || !SljitIsWideIntegerDecimal128Cast(node)) {
+		return;
+	}
+	SljitExecutableInt128Range range;
+	if (!SljitExecutableExpressionTreeRange(*node.left, min_values, max_values, range)) {
+		return;
+	}
+	const auto scale = DecimalType::GetScale(node.return_type);
+	// fewer than 10 digits would store the narrowed value in 16 or 32 bits instead of a DECIMAL64
+	uint8_t digits = Decimal::MAX_WIDTH_INT32 + 1;
+	while (digits + scale <= 18 && (range.min <= -Hugeint::Convert(NumericHelper::POWERS_OF_TEN[digits]) ||
+	                                range.max >= Hugeint::Convert(NumericHelper::POWERS_OF_TEN[digits]))) {
+		digits++;
+	}
+	if (digits + scale > 18) {
+		return;
+	}
+	auto narrowed = make_uniq<ExecutionExpressionIR>();
+	narrowed->kind = ExecutionExpressionIRKind::CAST;
+	narrowed->return_type = LogicalType::DECIMAL(digits, 0);
+	narrowed->physical_type = narrowed->return_type.InternalType();
+	narrowed->validity = ExecutionExpressionValidityKind::CHILD;
+	narrowed->source = ExecutionExpressionSourceKind::DERIVED;
+	narrowed->exception_behavior = ExecutionExpressionExceptionKind::NONE;
+	narrowed->value_preserving_cast = true;
+	narrowed->left = std::move(node.left);
+	node.left = std::move(narrowed);
+}
+
 unique_ptr<ExecutionExpressionFragment> SljitExpressionRangeBinding::Bind(const ExecutionExpressionFragment &fragment,
                                                                           bool narrow) const {
 	if (!min_values || !max_values || !fragment.root) {
@@ -251,7 +329,8 @@ unique_ptr<ExecutionExpressionFragment> SljitExpressionRangeBinding::Bind(const 
 	}
 	const bool tabulates = context && SljitExpressionTreeHasTabulation(*fragment.root);
 	const bool folds = context && SljitExpressionTreeHasCompressedConstantCase(*fragment.root);
-	narrow = narrow && SljitExpressionTreeHasWideDecimalDoubleCast(*fragment.root);
+	narrow = narrow && (SljitExpressionTreeHasWideDecimalDoubleCast(*fragment.root) ||
+	                    SljitExpressionTreeHasWideIntegerDecimal128Cast(*fragment.root));
 	if (!tabulates && !folds && !narrow) {
 		return nullptr;
 	}
@@ -265,6 +344,7 @@ unique_ptr<ExecutionExpressionFragment> SljitExpressionRangeBinding::Bind(const 
 	}
 	if (narrow) {
 		SljitNarrowStatsProvenDoubleCasts(*result->root, *min_values, *max_values);
+		SljitNarrowStatsProvenDecimal128Casts(*result->root, *min_values, *max_values, true);
 	}
 	// a rendered expression shows the tables it reads and the casts it narrows
 	if (!result->ir.empty()) {
