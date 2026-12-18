@@ -15,7 +15,10 @@
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/types/hash.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
+#include "duckdb/common/deque.hpp"
+#include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/unordered_map.hpp"
+#include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/vector.hpp"
 
 namespace duckdb {
@@ -215,8 +218,14 @@ private:
 	static thread_local ExecutionRegionSuppressionGuard *active;
 };
 
+struct ExecutionRegionCounterKey;
+
 class ExecutionRegionEventLog {
 public:
+	//! Counters keep the rows of the most recent kernels apart. The rows of older kernels join the kernel-less rows
+	//! with their other fields, which keeps every total while a long-running process compiles without bound
+	static constexpr idx_t RETAINED_KERNEL_COUNTERS = 1024;
+
 	idx_t Record(idx_t event_log_size, ExecutionRegionEvent event);
 	vector<ExecutionRegionEvent> GetEvents() const;
 	vector<ExecutionRegionCounter> GetCounters() const;
@@ -226,6 +235,8 @@ public:
 
 private:
 	void RecordCounter(const ExecutionRegionEvent &event);
+	optional_ptr<ExecutionRegionCounter> FindCounter(const ExecutionRegionCounterKey &key, hash_t hash);
+	void RetireOldestKernelCounters();
 	void ResizeEventRing(idx_t event_log_size);
 	void PushEvent(idx_t event_log_size, ExecutionRegionEvent event);
 	vector<ExecutionRegionEvent> CopyEventsInOrder() const;
@@ -240,6 +251,9 @@ private:
 	idx_t event_ring_count = 0;
 	vector<ExecutionRegionCounter> counters;
 	unordered_map<hash_t, vector<idx_t>> counter_index;
+	//! The kernels whose counter rows stay apart, oldest first
+	deque<idx_t> retained_kernels;
+	unordered_set<idx_t> retained_kernel_set;
 	idx_t next_event_id = 1;
 };
 

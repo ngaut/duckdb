@@ -539,6 +539,47 @@ TEST_CASE("Execution region runner cost schema accumulates every numeric field",
 	                                   });
 }
 
+TEST_CASE("Execution region counters keep recent kernels apart and fold older ones into totals", "[api][jit]") {
+	// one compile and one runtime event per kernel, for more kernels than the counters keep apart
+	ExecutionRegionEventLog log;
+	const idx_t kernel_count = 5 * ExecutionRegionEventLog::RETAINED_KERNEL_COUNTERS + 17;
+	idx_t last_kernel = 0;
+	for (idx_t kernel_idx = 0; kernel_idx < kernel_count; kernel_idx++) {
+		ExecutionRegionEvent compiled;
+		compiled.backend_name = "retention-test";
+		compiled.status_kind = ExecutionRegionEventStatus::COMPILED;
+		compiled.compile_time_us = 3;
+		last_kernel = log.Record(0, compiled);
+		ExecutionRegionEvent runtime;
+		runtime.backend_name = "retention-test";
+		runtime.kernel_id = last_kernel;
+		runtime.status_kind = ExecutionRegionEventStatus::COMPILED;
+		runtime.execution_mode_kind = ExecutionRegionExecutionMode::NATIVE;
+		runtime.invocation_count = 2;
+		runtime.input_rows = 5;
+		log.Record(0, runtime);
+	}
+	auto counters = log.GetCounters();
+	REQUIRE(counters.size() <= 2 * 2 * ExecutionRegionEventLog::RETAINED_KERNEL_COUNTERS + 2);
+	idx_t count = 0;
+	int64_t compile_time_us = 0;
+	idx_t invocations = 0;
+	idx_t input_rows = 0;
+	bool last_kernel_apart = false;
+	for (auto &counter : counters) {
+		count += counter.count;
+		compile_time_us += counter.compile_time_us;
+		invocations += counter.invocation_count;
+		input_rows += counter.input_rows;
+		last_kernel_apart = last_kernel_apart || counter.kernel_id == last_kernel;
+	}
+	REQUIRE(count == 2 * kernel_count);
+	REQUIRE(compile_time_us == int64_t(3 * kernel_count));
+	REQUIRE(invocations == 2 * kernel_count);
+	REQUIRE(input_rows == 5 * kernel_count);
+	REQUIRE(last_kernel_apart);
+}
+
 TEST_CASE("JIT auto vectorized skips avoid telemetry when unobserved", "[api][jit]") {
 	DuckDB db;
 	Connection con(db);
