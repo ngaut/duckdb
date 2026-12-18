@@ -1,0 +1,85 @@
+# name: test/sql/jit/test_jit_perfect_hash_wide_payload_lanes.test
+# description: A perfect-hash GROUP BY that sums a HUGEINT column updates its extremum and average lanes as such
+# group: [jit]
+
+# A HUGEINT column's sum reads two machine words, which the perfect-hash update over typed payloads does not take: the
+# column-payload update runs instead, and every lane next to the sum (MIN, MAX and AVG of integers and DOUBLEs, COUNT,
+# narrow sums) must update its own state. Keys are a small dense INTEGER and DECIMAL domain; payload columns are sorted,
+# reversed and shuffled so an extremum of the first batch differs from the later ones, and some hold NULLs.
+
+statement ok
+LOAD jit_sljit
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_generated_stage_benefit=4096
+
+statement ok
+SET jit_cbo_materialization_elision_benefit=4096
+
+statement ok
+SET jit_cbo_native_operator_stage_benefit=4096
+
+statement ok
+SET jit_cbo_full_pipeline_benefit=4096
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+CREATE TABLE t AS SELECT (i % 11)::INTEGER AS k,
+  ((i % 11) / 100)::DECIMAL(15,2) AS dk,
+  (i // 4 + 1)::BIGINT AS asc_v,
+  (100000 - i)::BIGINT AS desc_v,
+  (hash(i) % 1000003)::BIGINT AS rnd_v,
+  CASE WHEN i % 13 = 0 THEN NULL ELSE (hash(i * 3) % 997)::INTEGER END AS nv,
+  ((hash(i * 5) % 2001)::BIGINT - 1000)::DOUBLE / 8 AS d,
+  ((i % 7 - 3)::HUGEINT * 100000000000000000000) AS h,
+  CASE WHEN i % 17 = 0 THEN NULL ELSE ((i % 5 - 2)::HUGEINT * 100000000000000000000) END AS hn
+FROM range(30000) r(i)
+
+statement ok
+CREATE MACRO q() AS TABLE
+SELECT 1 AS q, k AS g, max(asc_v)::DOUBLE AS a, min(asc_v)::DOUBLE AS b, sum(h)::DOUBLE AS c, count(*) AS n
+FROM t GROUP BY k
+UNION ALL
+SELECT 2, k, min(desc_v), max(rnd_v), sum(hn), count(nv) FROM t GROUP BY k
+UNION ALL
+SELECT 3, k, avg(asc_v), avg(nv), sum(h), count(*) FROM t GROUP BY k
+UNION ALL
+SELECT 4, k, min(d), max(d), sum(h), count(*) FROM t GROUP BY k
+UNION ALL
+SELECT 5, k, round(avg(d), 6), sum(nv), sum(hn), count(*) FROM t GROUP BY k
+UNION ALL
+SELECT 6, (dk * 100)::INTEGER, max(asc_v), min(nv), sum(h), count(*) FROM t GROUP BY dk
+
+statement ok
+SET jit_policy='off'
+
+statement ok
+CREATE TABLE expected AS SELECT * FROM q()
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+statement ok
+SET jit_policy='auto'
+
+query I
+SELECT count(*) FROM (SELECT * FROM q() EXCEPT ALL SELECT * FROM expected)
+----
+0
+
+query I
+SELECT count(*) FROM (SELECT * FROM expected EXCEPT ALL SELECT * FROM q())
+----
+0
+
+endloop

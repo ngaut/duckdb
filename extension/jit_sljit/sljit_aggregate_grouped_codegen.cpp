@@ -57,6 +57,50 @@ static sljit_jump *EmitSljitDeferRowWithUnresolvedState(struct sljit_compiler *c
 	return skip;
 }
 
+void EmitSljitGroupedFusedValidPayloadUpdate(struct sljit_compiler *compiler,
+                                             const SljitAggregatePayloadDescriptor &descriptor,
+                                             const SljitNativeRegionExpressionPlan &payload, idx_t payload_idx,
+                                             idx_t state_offset, sljit_s32 index_reg) {
+	const auto source_data_array = offsetof(SljitNativeVectorInput, source_data_array);
+	switch (descriptor.primitive_kind) {
+	case AggregatePrimitiveUpdateKind::COUNT:
+		EmitSljitGroupedAggregateIncrementInt64Immediate(compiler, SLJIT_S4, state_offset,
+		                                                 descriptor.state_value_offset);
+		return;
+	case AggregatePrimitiveUpdateKind::SUM_INT64:
+		EmitLoadFusedAggregateIntegerData(compiler, source_data_array, payload_idx, payload.integer_kind, index_reg,
+		                                  SLJIT_R2);
+		EmitSljitGroupedAggregateAccumulateInt64Immediate(
+		    compiler, SLJIT_S4, state_offset, descriptor.state_value_offset, descriptor.state_is_set_offset, SLJIT_R2);
+		return;
+	case AggregatePrimitiveUpdateKind::SUM_HUGEINT:
+		if (descriptor.IsDoubleWord()) {
+			EmitLoadFusedAggregateHugeintData(compiler, source_data_array, payload_idx, index_reg, SLJIT_R2, SLJIT_R3);
+			EmitSljitGroupedAggregateAccumulateHugeintValueImmediate(
+			    compiler, SLJIT_S4, state_offset, descriptor.state_value_offset, descriptor.state_is_set_offset,
+			    SLJIT_R2, SLJIT_R3);
+		} else {
+			EmitLoadFusedAggregateIntegerData(compiler, source_data_array, payload_idx, payload.integer_kind, index_reg,
+			                                  SLJIT_R2);
+			EmitSljitGroupedAggregateAccumulateHugeintImmediate(compiler, SLJIT_S4, state_offset,
+			                                                    descriptor.state_value_offset,
+			                                                    descriptor.state_is_set_offset, SLJIT_R2);
+		}
+		return;
+	case AggregatePrimitiveUpdateKind::SUM_DOUBLE:
+		EmitLoadFusedAggregateDoubleData(compiler, source_data_array, payload_idx, index_reg, SLJIT_FR0);
+		EmitSljitGroupedAggregateAccumulateDoubleImmediate(
+		    compiler, SLJIT_S4, state_offset, descriptor.state_value_offset, descriptor.state_is_set_offset, SLJIT_FR0);
+		return;
+	default:
+		// an extremum or an average of a column: a DOUBLE's bits load as a machine word
+		EmitLoadFusedAggregateIntegerData(compiler, source_data_array, payload_idx, payload.integer_kind, index_reg,
+		                                  SLJIT_R2);
+		EmitSljitGroupedAggregateUpdateValueImmediate(compiler, descriptor, SLJIT_S4, state_offset, SLJIT_R2);
+		return;
+	}
+}
+
 unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeGroupedFusedPrimitiveAggregateUpdate(
     const vector<SljitNativeRegionExpressionPlan> &payloads, const vector<ExecutionRegionAggregateInput> &aggregates,
     const ExecutionRegionAggregateContract &contract, SljitNativeAggregateUpdateFunction &function, string &error) {
@@ -129,43 +173,8 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeGroupedFusedPrimitiveAggre
 	// a valid payload value of the row at index_reg updates the states at S4
 	auto emit_valid_payload_update = [&](idx_t payload_idx, sljit_s32 index_reg) {
 		auto &descriptor = descriptors[payload_idx];
-		auto &payload = payloads[payload_idx];
-		const auto state_offset = contract.grouped_state_offsets[descriptor.aggregate_index];
-		const auto source_data_array = offsetof(SljitNativeVectorInput, source_data_array);
-		if (descriptor.primitive_kind == AggregatePrimitiveUpdateKind::COUNT) {
-			EmitSljitGroupedAggregateIncrementInt64Immediate(compiler, SLJIT_S4, state_offset,
-			                                                 descriptor.state_value_offset);
-		} else if (descriptor.primitive_kind == AggregatePrimitiveUpdateKind::SUM_INT64) {
-			EmitLoadFusedAggregateIntegerData(compiler, source_data_array, payload_idx, payload.integer_kind, index_reg,
-			                                  SLJIT_R2);
-			EmitSljitGroupedAggregateAccumulateInt64Immediate(compiler, SLJIT_S4, state_offset,
-			                                                  descriptor.state_value_offset,
-			                                                  descriptor.state_is_set_offset, SLJIT_R2);
-		} else if (descriptor.primitive_kind == AggregatePrimitiveUpdateKind::SUM_HUGEINT) {
-			if (descriptor.IsDoubleWord()) {
-				EmitLoadFusedAggregateHugeintData(compiler, source_data_array, payload_idx, index_reg, SLJIT_R2,
-				                                  SLJIT_R3);
-				EmitSljitGroupedAggregateAccumulateHugeintValueImmediate(
-				    compiler, SLJIT_S4, state_offset, descriptor.state_value_offset, descriptor.state_is_set_offset,
-				    SLJIT_R2, SLJIT_R3);
-			} else {
-				EmitLoadFusedAggregateIntegerData(compiler, source_data_array, payload_idx, payload.integer_kind,
-				                                  index_reg, SLJIT_R2);
-				EmitSljitGroupedAggregateAccumulateHugeintImmediate(compiler, SLJIT_S4, state_offset,
-				                                                    descriptor.state_value_offset,
-				                                                    descriptor.state_is_set_offset, SLJIT_R2);
-			}
-		} else if (descriptor.primitive_kind == AggregatePrimitiveUpdateKind::SUM_DOUBLE) {
-			EmitLoadFusedAggregateDoubleData(compiler, source_data_array, payload_idx, index_reg, SLJIT_FR0);
-			EmitSljitGroupedAggregateAccumulateDoubleImmediate(compiler, SLJIT_S4, state_offset,
-			                                                   descriptor.state_value_offset,
-			                                                   descriptor.state_is_set_offset, SLJIT_FR0);
-		} else {
-			// an extremum or an average of a column: a DOUBLE's bits load as a machine word
-			EmitLoadFusedAggregateIntegerData(compiler, source_data_array, payload_idx, payload.integer_kind, index_reg,
-			                                  SLJIT_R2);
-			EmitSljitGroupedAggregateUpdateValueImmediate(compiler, descriptor, SLJIT_S4, state_offset, SLJIT_R2);
-		}
+		EmitSljitGroupedFusedValidPayloadUpdate(compiler, descriptor, payloads[payload_idx], payload_idx,
+		                                        contract.grouped_state_offsets[descriptor.aggregate_index], index_reg);
 	};
 	// a DOUBLE sum or average rounds by the order of its rows, and a DOUBLE extremum keeps the first of equal values
 	// (-0.0 and 0.0); the integer updates leave no trace of it

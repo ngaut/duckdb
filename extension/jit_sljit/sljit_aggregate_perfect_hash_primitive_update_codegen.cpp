@@ -104,36 +104,7 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativePerfectHashGroupedFusedPri
 			}
 			auto source_is_null = EmitFusedAggregateJumpIfValidityNull(
 			    compiler, offsetof(SljitNativeVectorInput, source_validity_array), payload_idx, SLJIT_R1);
-			if (descriptor.primitive_kind == AggregatePrimitiveUpdateKind::COUNT) {
-				EmitSljitGroupedAggregateIncrementInt64Immediate(compiler, SLJIT_S4, state_offset,
-				                                                 descriptor.state_value_offset);
-			} else if (descriptor.primitive_kind == AggregatePrimitiveUpdateKind::SUM_INT64) {
-				EmitLoadFusedAggregateIntegerData(compiler, offsetof(SljitNativeVectorInput, source_data_array),
-				                                  payload_idx, payload.integer_kind, SLJIT_R1, SLJIT_R2);
-				EmitSljitGroupedAggregateAccumulateInt64Immediate(compiler, SLJIT_S4, state_offset,
-				                                                  descriptor.state_value_offset,
-				                                                  descriptor.state_is_set_offset, SLJIT_R2);
-			} else if (descriptor.primitive_kind == AggregatePrimitiveUpdateKind::SUM_HUGEINT) {
-				if (descriptor.IsDoubleWord()) {
-					EmitLoadFusedAggregateHugeintData(compiler, offsetof(SljitNativeVectorInput, source_data_array),
-					                                  payload_idx, SLJIT_R1, SLJIT_R2, SLJIT_R3);
-					EmitSljitGroupedAggregateAccumulateHugeintValueImmediate(
-					    compiler, SLJIT_S4, state_offset, descriptor.state_value_offset, descriptor.state_is_set_offset,
-					    SLJIT_R2, SLJIT_R3);
-				} else {
-					EmitLoadFusedAggregateIntegerData(compiler, offsetof(SljitNativeVectorInput, source_data_array),
-					                                  payload_idx, payload.integer_kind, SLJIT_R1, SLJIT_R2);
-					EmitSljitGroupedAggregateAccumulateHugeintImmediate(compiler, SLJIT_S4, state_offset,
-					                                                    descriptor.state_value_offset,
-					                                                    descriptor.state_is_set_offset, SLJIT_R2);
-				}
-			} else {
-				EmitLoadFusedAggregateDoubleData(compiler, offsetof(SljitNativeVectorInput, source_data_array),
-				                                 payload_idx, SLJIT_R1, SLJIT_FR0);
-				EmitSljitGroupedAggregateAccumulateDoubleImmediate(compiler, SLJIT_S4, state_offset,
-				                                                   descriptor.state_value_offset,
-				                                                   descriptor.state_is_set_offset, SLJIT_FR0);
-			}
+			EmitSljitGroupedFusedValidPayloadUpdate(compiler, descriptor, payload, payload_idx, state_offset, SLJIT_R1);
 			auto payload_done = sljit_emit_jump(compiler, SLJIT_JUMP);
 			auto payload_invalid = sljit_emit_label(compiler);
 			sljit_set_label(source_is_null, payload_invalid);

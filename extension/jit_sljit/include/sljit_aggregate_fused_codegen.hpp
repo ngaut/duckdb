@@ -39,6 +39,12 @@ EmitLoadFusedAggregateReferenceValue(struct sljit_compiler *compiler, const Slji
 
 bool SljitAggregateTypedPayloadPlanSupported(const SljitTypedExpressionTreePlan &payload_plan,
                                              const SljitAggregatePayloadDescriptor &descriptor);
+//! A valid payload value of the row at index_reg updates its aggregate's state at S4, for every primitive kind the
+//! fused grouped updates accept (SljitFusedGroupedPrimitiveAggregatePayloadSupported)
+void EmitSljitGroupedFusedValidPayloadUpdate(struct sljit_compiler *compiler,
+                                             const SljitAggregatePayloadDescriptor &descriptor,
+                                             const SljitNativeRegionExpressionPlan &payload, idx_t payload_idx,
+                                             idx_t state_offset, sljit_s32 index_reg);
 bool SljitFusedGroupedPrimitiveAggregatePayloadSupported(const SljitNativeRegionExpressionPlan &payload,
                                                          const ExecutionRegionAggregateInput &aggregate,
                                                          const ExecutionRegionAggregateContract &contract);
