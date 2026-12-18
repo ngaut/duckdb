@@ -644,12 +644,19 @@ TEST_CASE("Execution region artifact cache eviction preserves active artifact ow
 }
 
 TEST_CASE("SLJIT artifact cache keys include compile-affecting bindings", "[api][jit]") {
-	REQUIRE(ComposeSljitRegionArtifactCacheKey("same-semantic-plan", "source-min=0;source-max=10") !=
-	        ComposeSljitRegionArtifactCacheKey("same-semantic-plan", "source-min=0;source-max=20"));
-	REQUIRE(ComposeSljitRegionArtifactCacheKey("same-semantic-plan", "source-min=0;source-max=10") ==
-	        ComposeSljitRegionArtifactCacheKey("same-semantic-plan", "source-min=0;source-max=10"));
-	// the length prefix keeps a delimiter inside one part from shifting the boundary between the parts
-	REQUIRE(ComposeSljitRegionArtifactCacheKey("a;binding=1:b", "") != ComposeSljitRegionArtifactCacheKey("a", "b"));
+	SljitNativeRegionPlan max_ten;
+	max_ten.source_min_values.emplace_back(Value::INTEGER(0));
+	max_ten.source_max_values.emplace_back(Value::INTEGER(10));
+	SljitNativeRegionPlan max_twenty;
+	max_twenty.source_min_values.emplace_back(Value::INTEGER(0));
+	max_twenty.source_max_values.emplace_back(Value::INTEGER(20));
+	REQUIRE(BuildSljitRegionArtifactCacheKey(max_ten) != BuildSljitRegionArtifactCacheKey(max_twenty));
+	REQUIRE(BuildSljitRegionArtifactCacheKey(max_ten) == BuildSljitRegionArtifactCacheKey(max_ten));
+	// a value's type is part of it: the same digits of another type key apart
+	SljitNativeRegionPlan bigint_max;
+	bigint_max.source_min_values.emplace_back(Value::INTEGER(0));
+	bigint_max.source_max_values.emplace_back(Value::BIGINT(10));
+	REQUIRE(BuildSljitRegionArtifactCacheKey(max_ten) != BuildSljitRegionArtifactCacheKey(bigint_max));
 
 	SljitNativeRegionPlan one_delimited_value;
 	one_delimited_value.source_min_values.emplace_back("x|VARCHAR:y");
@@ -988,8 +995,7 @@ TEST_CASE("SLJIT runtime aggregate estimates do not partition the artifact cache
 	region.source_min_values = {Value::BIGINT(0)};
 	region.source_max_values = {Value::BIGINT(31)};
 	auto key = [&]() {
-		return ComposeSljitRegionArtifactCacheKey(BuildSljitRegionArtifactSemanticKey(region),
-		                                          BuildSljitRegionArtifactBindingKey(region));
+		return BuildSljitRegionArtifactCacheKey(region);
 	};
 	auto initial = key();
 	region.ops[0].estimated_input_count = 20000;

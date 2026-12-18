@@ -13,8 +13,9 @@
 
 namespace duckdb {
 
-// Database-local, versioned structural identity. Diagnostic renderers never participate. Each field is its name and
-// its value in a fixed width, or with its length in front, so equal keys hold equal fields in the same order.
+// Database-local, versioned structural identity. Diagnostic renderers never participate. Each field is its name's
+// 64-bit hash and its value in a fixed width, or with its length in front, so equal keys hold equal fields in the same
+// order. A key runs to kilobytes, so its fields cost bytes, not their names' spelling.
 class SljitArtifactKeyWriter {
 public:
 	template <class T>
@@ -61,7 +62,12 @@ public:
 
 private:
 	void Name(const char *name) {
-		key.append(name, strlen(name) + 1);
+		// FNV-1a: the names are a fixed set of literals, so the hash keeps them apart as their spelling did
+		uint64_t hash = 14695981039346656037ULL;
+		for (auto c = name; *c; c++) {
+			hash = (hash ^ static_cast<uint8_t>(*c)) * 1099511628211ULL;
+		}
+		Fixed(hash);
 	}
 	template <class T>
 	void Fixed(T value) {
@@ -92,8 +98,54 @@ private:
 	void Append(const Value &value) {
 		Append(value.type());
 		Fixed(value.IsNull());
-		if (!value.IsNull()) {
+		if (value.IsNull()) {
+			return;
+		}
+		// a scalar is its type's raw bytes (a DOUBLE's bits keep -0.0 apart from 0.0); any other value serializes
+		switch (value.type().InternalType()) {
+		case PhysicalType::BOOL:
+		case PhysicalType::INT8:
+			Fixed(value.GetValueUnsafe<int8_t>());
+			return;
+		case PhysicalType::UINT8:
+			Fixed(value.GetValueUnsafe<uint8_t>());
+			return;
+		case PhysicalType::INT16:
+			Fixed(value.GetValueUnsafe<int16_t>());
+			return;
+		case PhysicalType::UINT16:
+			Fixed(value.GetValueUnsafe<uint16_t>());
+			return;
+		case PhysicalType::INT32:
+			Fixed(value.GetValueUnsafe<int32_t>());
+			return;
+		case PhysicalType::UINT32:
+			Fixed(value.GetValueUnsafe<uint32_t>());
+			return;
+		case PhysicalType::INT64:
+			Fixed(value.GetValueUnsafe<int64_t>());
+			return;
+		case PhysicalType::UINT64:
+			Fixed(value.GetValueUnsafe<uint64_t>());
+			return;
+		case PhysicalType::INT128:
+			Fixed(value.GetValueUnsafe<hugeint_t>());
+			return;
+		case PhysicalType::UINT128:
+			Fixed(value.GetValueUnsafe<uhugeint_t>());
+			return;
+		case PhysicalType::FLOAT:
+			Fixed(value.GetValueUnsafe<float>());
+			return;
+		case PhysicalType::DOUBLE:
+			Fixed(value.GetValueUnsafe<double>());
+			return;
+		case PhysicalType::VARCHAR:
+			Append(StringValue::Get(value));
+			return;
+		default:
 			Serialized(value);
+			return;
 		}
 	}
 	template <class T>
@@ -538,9 +590,8 @@ string BuildSljitExpressionArtifactKey(const SljitNativeRegionExpressionPlan &ex
 	return key.Take();
 }
 
-string BuildSljitRegionArtifactSemanticKey(const SljitNativeRegionPlan &region) {
-	SljitArtifactKeyWriter key;
-	key.Field("schema", "sljit-artifact-v10");
+static void AppendSljitRegionArtifactSemanticKey(SljitArtifactKeyWriter &key, const SljitNativeRegionPlan &region) {
+	key.Field("schema", "sljit-artifact-v11");
 	key.Field("cast_error_count", region.cast_errors.size());
 	key.Field("scan_filter_mode", region.scan_filter_mode);
 	key.Field("source_filter_reads_beyond_table_filters", region.source_filter_reads_beyond_table_filters);
@@ -563,23 +614,32 @@ string BuildSljitRegionArtifactSemanticKey(const SljitNativeRegionPlan &region) 
 	for (auto &op : region.native_continuation_source_ops) {
 		key.Nested("native_continuation_source_op", [&]() { AppendOpKey(key, op); });
 	}
+}
+
+static void AppendSljitRegionArtifactBindingKey(SljitArtifactKeyWriter &key, const SljitNativeRegionPlan &region) {
+	key.Field("schema", "sljit-binding-v5");
+	key.Field("distinct", region.source_distinct_counts);
+	key.Field("min", region.source_min_values);
+	key.Field("max", region.source_max_values);
+}
+
+string BuildSljitRegionArtifactSemanticKey(const SljitNativeRegionPlan &region) {
+	SljitArtifactKeyWriter key;
+	AppendSljitRegionArtifactSemanticKey(key, region);
 	return key.Take();
 }
 
 string BuildSljitRegionArtifactBindingKey(const SljitNativeRegionPlan &region) {
 	SljitArtifactKeyWriter key;
-	key.Field("schema", "sljit-binding-v4");
-	key.Field("distinct", region.source_distinct_counts);
-	key.Field("min", region.source_min_values);
-	key.Field("max", region.source_max_values);
+	AppendSljitRegionArtifactBindingKey(key, region);
 	return key.Take();
 }
 
-string ComposeSljitRegionArtifactCacheKey(const string &semantic_key, const string &binding_key) {
+string BuildSljitRegionArtifactCacheKey(const SljitNativeRegionPlan &region) {
 	SljitArtifactKeyWriter key;
-	key.Field("schema", "sljit-cache-v2");
-	key.Field("semantic", semantic_key);
-	key.Field("binding", binding_key);
+	key.Field("schema", "sljit-cache-v3");
+	key.Nested("semantic", [&]() { AppendSljitRegionArtifactSemanticKey(key, region); });
+	key.Nested("binding", [&]() { AppendSljitRegionArtifactBindingKey(key, region); });
 	return key.Take();
 }
 

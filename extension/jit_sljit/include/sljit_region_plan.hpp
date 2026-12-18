@@ -366,7 +366,8 @@ vector<SljitAggregateInstanceParameters> BuildSljitAggregateInstanceParameters(c
 string DescribeNativeRegionShape(const SljitNativeRegionPlan &region);
 string BuildSljitRegionArtifactSemanticKey(const SljitNativeRegionPlan &region);
 string BuildSljitRegionArtifactBindingKey(const SljitNativeRegionPlan &region);
-string ComposeSljitRegionArtifactCacheKey(const string &semantic_key, const string &binding_key);
+//! The artifact cache's key: the semantic key and the binding key, written as one
+string BuildSljitRegionArtifactCacheKey(const SljitNativeRegionPlan &region);
 
 struct SljitRegionBackendPlan : public ExecutionRegionBackendPlan {
 	//! The planner lowers every candidate but compiles few, so the key is described only when one compiles
@@ -374,8 +375,7 @@ struct SljitRegionBackendPlan : public ExecutionRegionBackendPlan {
 		if (!native_region) {
 			throw InternalException("SLJIT backend plan has no native region to key its artifact on");
 		}
-		return ComposeSljitRegionArtifactCacheKey(BuildSljitRegionArtifactSemanticKey(*native_region),
-		                                          BuildSljitRegionArtifactBindingKey(*native_region));
+		return BuildSljitRegionArtifactCacheKey(*native_region);
 	}
 
 	unique_ptr<SljitNativeRegionPlan> native_region;
