@@ -151,28 +151,34 @@ void EmitSljitTypedExpressionTreeDoubleBinary(struct sljit_compiler *compiler, E
 	sljit_emit_fcopy(compiler, SLJIT_COPY_FROM_F64, SLJIT_FR0, target_reg);
 }
 
-void EmitSljitTypedExpressionTreeCastCheck(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
+void EmitSljitTypedExpressionTreeCastValue(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
                                            sljit_s32 value_reg, vector<SljitArithmeticOverflowSite> &overflows) {
-	SljitTypedExpressionTreeCastCheck check;
-	if (!TryGetSljitTypedExpressionTreeCastCheck(node, check) || !check.Checks()) {
+	SljitTypedExpressionTreeDecimalCast cast;
+	if (!TryGetSljitTypedExpressionTreeDecimalCast(node, cast) &&
+	    !TryGetSljitTypedExpressionTreeCastCheck(node, cast.check)) {
 		return;
 	}
-	SljitArithmeticOverflowSite site;
-	site.cast = true;
-	site.cast_source = node.left->return_type.id();
-	site.cast_target = node.return_type.id();
-	site.cast_error_binding = node.cast_error_binding;
-	site.left_reg = value_reg;
-	site.right_reg = value_reg;
-	if (check.check_min) {
-		site.jumps.push_back(
-		    sljit_emit_cmp(compiler, SLJIT_SIG_LESS, value_reg, 0, SLJIT_IMM, NumericCast<sljit_sw>(check.min)));
+	auto &check = cast.check;
+	if (check.Checks()) {
+		SljitArithmeticOverflowSite site;
+		site.cast = true;
+		site.cast_error_binding = node.cast_error_binding;
+		site.left_reg = value_reg;
+		site.right_reg = value_reg;
+		if (check.check_min) {
+			site.jumps.push_back(
+			    sljit_emit_cmp(compiler, SLJIT_SIG_LESS, value_reg, 0, SLJIT_IMM, NumericCast<sljit_sw>(check.min)));
+		}
+		if (check.check_max) {
+			site.jumps.push_back(
+			    sljit_emit_cmp(compiler, SLJIT_SIG_GREATER, value_reg, 0, SLJIT_IMM, NumericCast<sljit_sw>(check.max)));
+		}
+		overflows.push_back(std::move(site));
 	}
-	if (check.check_max) {
-		site.jumps.push_back(
-		    sljit_emit_cmp(compiler, SLJIT_SIG_GREATER, value_reg, 0, SLJIT_IMM, NumericCast<sljit_sw>(check.max)));
+	// the check bounds the value below 10^18 / factor, so the product cannot overflow
+	if (cast.factor != 1) {
+		sljit_emit_op2(compiler, SLJIT_MUL, value_reg, 0, value_reg, 0, SLJIT_IMM, NumericCast<sljit_sw>(cast.factor));
 	}
-	overflows.push_back(std::move(site));
 }
 
 void EmitSljitTypedExpressionTreeNegate(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,

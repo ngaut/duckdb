@@ -185,7 +185,7 @@ static SljitNativeRegionExpressionPlan MakeBoundBigintToIntegerCast(idx_t source
 	cast.exception_behavior = ExecutionExpressionExceptionKind::CAST;
 	cast.cast_error_binding = errors.size();
 	cast.left = std::move(column);
-	errors.push_back({QueryLocation(), alias});
+	errors.push_back({QueryLocation(), alias, LogicalType::BIGINT, LogicalType::INTEGER});
 	SljitNativeRegionExpressionPlan plan;
 	REQUIRE(TryBuildSljitNativeTypedExpressionTreePlan(cast, plan));
 	return plan;

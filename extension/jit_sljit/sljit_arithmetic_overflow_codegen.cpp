@@ -63,15 +63,13 @@ static void RunNativeDateOverflowCheck(SljitNativeIntegerBinaryOp op, int64_t le
 static constexpr sljit_sw SLJIT_OVERFLOW_NEGATION = 1 << 16;
 static constexpr sljit_sw SLJIT_OVERFLOW_CAST = 1 << 17;
 //! a cast's error identity, held in the operation's top bits; an unbound cast holds the largest one
-static constexpr idx_t SLJIT_OVERFLOW_CAST_BINDING_SHIFT = 40;
+static constexpr idx_t SLJIT_OVERFLOW_CAST_BINDING_SHIFT = 24;
 static constexpr idx_t SLJIT_OVERFLOW_CAST_BINDING_LIMIT = (idx_t(1) << (63 - SLJIT_OVERFLOW_CAST_BINDING_SHIFT)) - 1;
 
 static sljit_sw SljitArithmeticOverflowOperation(const SljitArithmeticOverflowSite &site) {
 	if (site.cast) {
 		const auto binding = MinValue(site.cast_error_binding, SLJIT_OVERFLOW_CAST_BINDING_LIMIT);
-		return SLJIT_OVERFLOW_CAST | static_cast<sljit_sw>(site.cast_source) << 24 |
-		       static_cast<sljit_sw>(site.cast_target) << 32 |
-		       static_cast<sljit_sw>(binding) << SLJIT_OVERFLOW_CAST_BINDING_SHIFT;
+		return SLJIT_OVERFLOW_CAST | static_cast<sljit_sw>(binding) << SLJIT_OVERFLOW_CAST_BINDING_SHIFT;
 	}
 	return (site.negation ? SLJIT_OVERFLOW_NEGATION : 0) | static_cast<sljit_sw>(site.kind) << 8 |
 	       static_cast<sljit_sw>(site.op);
@@ -83,11 +81,16 @@ static sljit_sw SljitArithmeticOverflowOperation(const SljitArithmeticOverflowSi
 	if (!cast_errors) {
 		throw InternalException("SLJIT cast error has no execution binding");
 	}
+	const auto binding = static_cast<idx_t>(operation >> SLJIT_OVERFLOW_CAST_BINDING_SHIFT);
+	if (binding >= cast_errors->size()) {
+		throw InternalException("SLJIT cast error identity is not bound");
+	}
+	auto &identity = (*cast_errors)[binding];
 	SljitIntegerCastChain chain;
-	chain.source_type = LogicalType(static_cast<LogicalTypeId>((operation >> 24) & 0xFF));
+	chain.source_type = identity.source_type;
 	SljitIntegerCastStep step;
-	step.target_type = LogicalType(static_cast<LogicalTypeId>((operation >> 32) & 0xFF));
-	step.error_binding = static_cast<idx_t>(operation >> SLJIT_OVERFLOW_CAST_BINDING_SHIFT);
+	step.target_type = identity.target_type;
+	step.error_binding = binding;
 	chain.steps.push_back(std::move(step));
 	chain.ThrowCastError(input.overflow_value, *cast_errors);
 }

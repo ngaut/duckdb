@@ -80,13 +80,26 @@ static bool ExecutionCastExpressionCanThrow(const BoundFunctionExpression &cast)
 	                             BoundCastExpression::IsTryCast(cast));
 }
 
-//! The conversion errors lowered are those of a signed integer source into an integer target
+//! The conversion errors lowered are those of a signed integer source into an integer target, and of an integer or
+//! DECIMAL source into a DECIMAL of no smaller scale: DuckDB rejects a source whose raw value reaches a power of ten
+static bool ExecutionCastErrorIsLowered(const LogicalType &source, const LogicalType &target) {
+	if (ExecutionExpressionIsSignedIntegerType(source)) {
+		if (ExecutionExpressionIsSignedIntegerType(target) || ExecutionExpressionIsUnsignedIntegerType(target)) {
+			return true;
+		}
+	}
+	if (target.id() != LogicalTypeId::DECIMAL || source.HasAlias() || target.HasAlias()) {
+		return false;
+	}
+	if (source.id() == LogicalTypeId::DECIMAL) {
+		return DecimalType::GetScale(target) >= DecimalType::GetScale(source);
+	}
+	return ExecutionExpressionIsSignedIntegerType(source) || ExecutionExpressionIsUnsignedIntegerType(source);
+}
+
 static bool ExecutionCastThrowsUnsupportedError(const BoundFunctionExpression &cast) {
-	const auto source_type = BoundCastExpression::SourceType(cast);
-	const auto &target_type = BoundCastExpression::TargetType(cast);
-	return ExecutionCastExpressionCanThrow(cast) && (!ExecutionExpressionIsSignedIntegerType(source_type) ||
-	                                                 (!ExecutionExpressionIsSignedIntegerType(target_type) &&
-	                                                  !ExecutionExpressionIsUnsignedIntegerType(target_type)));
+	return ExecutionCastExpressionCanThrow(cast) &&
+	       !ExecutionCastErrorIsLowered(BoundCastExpression::SourceType(cast), BoundCastExpression::TargetType(cast));
 }
 
 static bool ExecutionExpressionIsCompressibleIntegralType(const LogicalType &type) {
@@ -1924,8 +1937,7 @@ static string BuildExecutionCastFailureReason(const Expression &expression) {
 		return BuildExecutionExpressionReasonWithSubject("cast_type_not_scalar", expression);
 	}
 	if (ExecutionCastThrowsUnsupportedError(cast)) {
-		return BuildExecutionExpressionReasonWithSubject("throwing_cast_requires_signed_source_and_integer_target",
-		                                                 expression);
+		return BuildExecutionExpressionReasonWithSubject("throwing_cast_error_not_lowered", expression);
 	}
 	auto &child = BoundCastExpression::Child(cast);
 	if (!TryBuildExecutionExpressionIR(child)) {

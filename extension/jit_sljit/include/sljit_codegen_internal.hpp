@@ -29,10 +29,8 @@ struct SljitArithmeticOverflowSite {
 	//! the register the operation's result overwrote, none (0) for a cast, whose check leaves its value in place
 	sljit_s32 result_reg = 0;
 	bool negation = false;
-	//! a cast of the value in left_reg from cast_source to cast_target, whose error has the identity cast_error_binding
+	//! a cast of the value in left_reg, whose error identity cast_error_binding holds its types
 	bool cast = false;
-	LogicalTypeId cast_source = LogicalTypeId::INVALID;
-	LogicalTypeId cast_target = LogicalTypeId::INVALID;
 	idx_t cast_error_binding = DConstants::INVALID_INDEX;
 	vector<sljit_jump *> jumps;
 };
@@ -161,9 +159,9 @@ void EmitSljitTypedExpressionTreeDoubleBinary(struct sljit_compiler *compiler, E
 //! Negates the value in value_reg in place: flips a DOUBLE's sign, or subtracts an integer from zero, held in R1
 void EmitSljitTypedExpressionTreeNegate(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
                                         sljit_s32 value_reg, vector<SljitArithmeticOverflowSite> &overflows);
-//! An integral cast's check of the source value in value_reg against the target type's range; a value outside raises
-//! DuckDB's cast error (SljitTypedExpressionTreeCastCheck)
-void EmitSljitTypedExpressionTreeCastCheck(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
+//! An integral or decimal cast of the source value in value_reg: a value outside the check's range raises DuckDB's cast
+//! error (SljitTypedExpressionTreeCastCheck), a decimal cast then multiplies the value by its factor
+void EmitSljitTypedExpressionTreeCastValue(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
                                            sljit_s32 value_reg, vector<SljitArithmeticOverflowSite> &overflows);
 void SetSljitJumpLabels(const vector<sljit_jump *> &jumps, sljit_label *label);
 void EmitLoadSljitTypedExpressionTreeFastSourceIndex(struct sljit_compiler *compiler, idx_t source_index,

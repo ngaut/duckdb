@@ -56,11 +56,11 @@ vector<SljitAggregateInstanceParameters> BuildSljitAggregateInstanceParameters(c
 	return parameters;
 }
 
-static void BindCastIdentity(QueryLocation &location, string &alias, idx_t &binding,
-                             vector<SljitCastErrorIdentity> &errors) {
+static void BindCastIdentity(QueryLocation &location, string &alias, idx_t &binding, const LogicalType &source_type,
+                             const LogicalType &target_type, vector<SljitCastErrorIdentity> &errors) {
 	if (binding == DConstants::INVALID_INDEX) {
 		binding = errors.size();
-		errors.push_back({location, std::move(alias)});
+		errors.push_back({location, std::move(alias), source_type, target_type});
 	} else if (binding >= errors.size()) {
 		throw InternalException("SLJIT cast error slot is outside its instance bindings");
 	}
@@ -69,14 +69,18 @@ static void BindCastIdentity(QueryLocation &location, string &alias, idx_t &bind
 }
 
 void BindSljitCastErrorSlots(SljitIntegerCastChain &chain, vector<SljitCastErrorIdentity> &errors) {
+	reference<const LogicalType> source_type(chain.source_type);
 	for (auto &step : chain.steps) {
-		BindCastIdentity(step.query_location, step.source_alias, step.error_binding, errors);
+		BindCastIdentity(step.query_location, step.source_alias, step.error_binding, source_type, step.target_type,
+		                 errors);
+		source_type = step.target_type;
 	}
 }
 
 static void BindTree(ExecutionExpressionIR &node, vector<SljitCastErrorIdentity> &errors) {
 	if (node.kind == ExecutionExpressionIRKind::CAST) {
-		BindCastIdentity(node.query_location, node.cast_source_alias, node.cast_error_binding, errors);
+		BindCastIdentity(node.query_location, node.cast_source_alias, node.cast_error_binding, node.left->return_type,
+		                 node.return_type, errors);
 	} else {
 		node.query_location = QueryLocation();
 		node.cast_source_alias.clear();

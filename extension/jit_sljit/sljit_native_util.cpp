@@ -51,8 +51,16 @@ void SljitBoundIntegerCastChain::ThrowCastError(int64_t source_value) const {
 	chain->ThrowCastError(source_value, SljitCastErrorBindings(*runtime.get_mutable()));
 }
 
+//! The value of a register holding source_type: a DECIMAL's raw integer, or an integer
+static Value SljitRegisterValue(int64_t raw, const LogicalType &type) {
+	if (type.id() == LogicalTypeId::DECIMAL) {
+		return Value::DECIMAL(raw, DecimalType::GetWidth(type), DecimalType::GetScale(type));
+	}
+	return Value::BIGINT(raw).DefaultCastAs(type);
+}
+
 void SljitIntegerCastChain::ThrowCastError(int64_t source_value, const vector<SljitCastErrorIdentity> &errors) const {
-	auto value = Value::BIGINT(source_value).DefaultCastAs(source_type);
+	auto value = SljitRegisterValue(source_value, source_type);
 	for (auto &step : steps) {
 		string error;
 		auto result = value.DefaultTryCastAs(step.target_type, &error);

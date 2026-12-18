@@ -228,7 +228,7 @@ static void SljitElideStatsProvenTreeChecks(ExecutionExpressionIR &node, const v
 		SljitElideStatsProvenTreeChecks(*child, min_values, max_values);
 	}
 	SljitTypedExpressionTreeCastCheck check;
-	if (TryGetSljitTypedExpressionTreeCastCheck(node, check) && check.Checks()) {
+	if (TryGetSljitTypedExpressionTreeCastRangeCheck(node, check) && check.Checks()) {
 		SljitExecutableInt128Range range;
 		if (SljitExecutableExpressionTreeRange(*node.left, min_values, max_values, range) &&
 		    range.min >= hugeint_t(check.min) && range.max <= hugeint_t(check.max)) {

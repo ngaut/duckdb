@@ -241,6 +241,8 @@ struct SljitPerfectHashDictionaryGroupRuntime {
 struct SljitCastErrorIdentity {
 	QueryLocation query_location;
 	string source_alias;
+	LogicalType source_type;
+	LogicalType target_type;
 };
 
 //! Lowering moves the error identity into an execution-local slot before artifact construction.

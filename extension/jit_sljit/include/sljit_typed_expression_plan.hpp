@@ -206,6 +206,18 @@ struct SljitTypedExpressionTreeCastCheck {
 //! Whether the node is a cast between integral types whose source a register holds as a signed 64-bit integer
 bool TryGetSljitTypedExpressionTreeCastCheck(const ExecutionExpressionIR &node,
                                              SljitTypedExpressionTreeCastCheck &check);
+//! A cast into a DECIMAL64 from an integer a register holds as a signed 64-bit integer, or from a DECIMAL64 of no
+//! larger scale. DuckDB raises its cast error where the source's raw value reaches the target's limit (the check) and
+//! multiplies the others by 10^(scale difference) (the factor)
+struct SljitTypedExpressionTreeDecimalCast {
+	SljitTypedExpressionTreeCastCheck check;
+	int64_t factor = 1;
+};
+bool TryGetSljitTypedExpressionTreeDecimalCast(const ExecutionExpressionIR &node,
+                                               SljitTypedExpressionTreeDecimalCast &cast);
+//! The range check an integral or decimal cast runs on its source, if it is one of them
+bool TryGetSljitTypedExpressionTreeCastRangeCheck(const ExecutionExpressionIR &node,
+                                                  SljitTypedExpressionTreeCastCheck &check);
 //! DuckDB's compressed-materialization encoding of an integer: compression stores its value minus the minimum in an
 //! unsigned type, decompression widens that back and adds the minimum. The optimizer's statistics prove the result
 //! fits its type, and DuckDB's functions neither check nor raise, so neither does the tree

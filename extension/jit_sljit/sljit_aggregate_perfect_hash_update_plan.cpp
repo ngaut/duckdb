@@ -209,7 +209,7 @@ static bool SljitExpressionRaisesRowError(const ExecutionExpressionIR &node) {
 		break;
 	case ExecutionExpressionExceptionKind::CAST: {
 		SljitTypedExpressionTreeCastCheck check;
-		if (!TryGetSljitTypedExpressionTreeCastCheck(node, check) || check.Checks()) {
+		if (!TryGetSljitTypedExpressionTreeCastRangeCheck(node, check) || check.Checks()) {
 			return true;
 		}
 		break;

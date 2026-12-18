@@ -58,7 +58,7 @@ static string DescribeSljitExpressionTreeNode(const ExecutionExpressionIR &node)
 	case ExecutionExpressionIRKind::CAST: {
 		result = "cast:" + node.return_type.ToString();
 		SljitTypedExpressionTreeCastCheck check;
-		if (TryGetSljitTypedExpressionTreeCastCheck(node, check) && check.Checks()) {
+		if (TryGetSljitTypedExpressionTreeCastRangeCheck(node, check) && check.Checks()) {
 			result += ":checked";
 		}
 		break;

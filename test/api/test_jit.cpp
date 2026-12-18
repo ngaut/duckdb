@@ -1088,8 +1088,12 @@ TEST_CASE("SLJIT instance slots remove cast identities from shared plans", "[api
 		auto &expression = projection.Projections().back();
 		expression.expression_tree = make_uniq<ExecutionExpressionIR>();
 		expression.expression_tree->kind = ExecutionExpressionIRKind::CAST;
+		expression.expression_tree->return_type = LogicalType::INTEGER;
 		expression.expression_tree->query_location = QueryLocation(position, 5);
 		expression.expression_tree->cast_source_alias = alias;
+		expression.expression_tree->left = make_uniq<ExecutionExpressionIR>();
+		expression.expression_tree->left->kind = ExecutionExpressionIRKind::REFERENCE;
+		expression.expression_tree->left->return_type = LogicalType::BIGINT;
 		region.ops.push_back(std::move(projection));
 		BindSljitRegionInstanceSlots(region);
 		return region;
@@ -1100,6 +1104,9 @@ TEST_CASE("SLJIT instance slots remove cast identities from shared plans", "[api
 	REQUIRE(first.cast_errors.size() == 1);
 	REQUIRE(second.cast_errors[0].source_alias == "second_column");
 	REQUIRE(second.cast_errors[0].query_location.offset == 101);
+	// the identity holds the cast's types, which the error replays it through
+	REQUIRE(second.cast_errors[0].source_type == LogicalType::BIGINT);
+	REQUIRE(second.cast_errors[0].target_type == LogicalType::INTEGER);
 	auto &expression = first.ops[0].Projections()[0];
 	REQUIRE(expression.expression_tree->cast_source_alias.empty());
 	REQUIRE_FALSE(expression.expression_tree->query_location.IsValid());

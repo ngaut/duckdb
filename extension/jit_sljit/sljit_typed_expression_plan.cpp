@@ -12,6 +12,7 @@
 #include "sljit_native_string_plan.hpp"
 #include "sljit_string_test_runtime.hpp"
 
+#include "duckdb/common/types/cast_helpers.hpp"
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/common/types/string_type.hpp"
 #include "duckdb/common/types/value.hpp"
@@ -640,36 +641,6 @@ bool SljitTypedExpressionTreeIsNarrowSourceWideningCast(const ExecutionExpressio
 	return SljitTypedExpressionTreeIs(node, SljitTypedValueClass::INTEGER);
 }
 
-static bool SljitTypedExpressionTreeDecimal64RawCastLogic(const ExecutionExpressionIR &node) {
-	if (node.kind != ExecutionExpressionIRKind::CAST || !SljitTypedExpressionTreeCastExceptionBehaviorIsSafe(node) ||
-	    !node.left) {
-		return false;
-	}
-	if (!SljitTypedExpressionTreeIsDecimal64(node) || !SljitTypedExpressionTreeIsDecimal64(*node.left)) {
-		return false;
-	}
-	// A same-scale DECIMAL64 -> DECIMAL64 cast that widens, or that is proven to keep every value, keeps the physical
-	// INT64 payload identical, so the cast is a value passthrough that cannot round, rescale, or overflow.
-	return DecimalType::GetScale(node.return_type) == DecimalType::GetScale(node.left->return_type) &&
-	       (DecimalType::GetWidth(node.return_type) >= DecimalType::GetWidth(node.left->return_type) ||
-	        node.value_preserving_cast) &&
-	       SljitTypedExpressionTreeIsSupported(*node.left);
-}
-
-static bool SljitTypedExpressionTreeInt32ToDecimal64ScaleZeroCastLogic(const ExecutionExpressionIR &node) {
-	if (node.kind != ExecutionExpressionIRKind::CAST || !SljitTypedExpressionTreeCastExceptionBehaviorIsSafe(node) ||
-	    !node.left) {
-		return false;
-	}
-	// INT32 -> DECIMAL64 with scale 0 stores the sign-extended integer as the payload (no fractional digits), so it
-	// reuses the integer widening cast codegen. A width >= 10 covers the whole INT32 range, so it cannot overflow. This
-	// is what the binder emits to align `int_col * decimal_col` (e.g. quantity * price) before a decimal multiply.
-	const auto source = SljitTypedExpressionTreeValue(*node.left);
-	return SljitTypedExpressionTreeIsDecimal64(node) && DecimalType::GetScale(node.return_type) == 0 &&
-	       DecimalType::GetWidth(node.return_type) >= 10 && source.value_class == SljitTypedValueClass::INTEGER &&
-	       source.kind == SljitNativeIntegerKind::INT32 && SljitTypedExpressionTreeIsSupported(*node.left);
-}
-
 static bool SljitTypedExpressionTreeNarrowDecimal128CastLogic(const ExecutionExpressionIR &node) {
 	// A same-scale cast into a narrow DECIMAL128 (the binder's DECIMAL64 -> DECIMAL128 widening for +/-) keeps the
 	// exact value, proven to fit INT64, in its 64-bit register, so it is a passthrough that cannot round or overflow.
@@ -790,11 +761,69 @@ static bool SljitTypedExpressionTreeIntegralCastLogic(const ExecutionExpressionI
 	                      : SljitTypedExpressionTreeCastExceptionBehaviorIsSafe(node);
 }
 
+bool TryGetSljitTypedExpressionTreeDecimalCast(const ExecutionExpressionIR &node,
+                                               SljitTypedExpressionTreeDecimalCast &cast) {
+	cast = SljitTypedExpressionTreeDecimalCast();
+	if (node.kind != ExecutionExpressionIRKind::CAST || !node.left ||
+	    !SljitTypedExpressionTreeCastExceptionBehaviorIsSafe(node) || !SljitTypedExpressionTreeIsDecimal64(node)) {
+		return false;
+	}
+	auto &source = *node.left;
+	const auto source_kind = SljitTypedExpressionTreeValue(source).kind;
+	uint8_t source_scale = 0;
+	int64_t source_min;
+	int64_t source_max;
+	if (source_kind == SljitNativeIntegerKind::DECIMAL64) {
+		source_scale = DecimalType::GetScale(source.return_type);
+		if (!TryGetSljitTypedExpressionTreeDecimal64Range(source.return_type, source_min, source_max)) {
+			return false;
+		}
+	} else if (SljitTypedExpressionTreeIsIntegralNode(source) && source_kind != SljitNativeIntegerKind::UINT64) {
+		GetSljitTypedExpressionTreeIntegralRange(source_kind, source_min, source_max);
+	} else {
+		return false;
+	}
+	const auto target_scale = DecimalType::GetScale(node.return_type);
+	if (source_scale > target_scale) {
+		return false;
+	}
+	const auto scale_difference = target_scale - source_scale;
+	cast.factor = NumericHelper::POWERS_OF_TEN[scale_difference];
+	if (node.value_preserving_cast) {
+		return true;
+	}
+	// TryCastToDecimal and DecimalScaleUpCheckOperator reject |raw| >= 10^(target width - scale difference)
+	const auto limit = NumericHelper::POWERS_OF_TEN[DecimalType::GetWidth(node.return_type) - scale_difference];
+	cast.check.min = 1 - limit;
+	cast.check.max = limit - 1;
+	cast.check.check_min = source_min < cast.check.min;
+	cast.check.check_max = source_max > cast.check.max;
+	return true;
+}
+
+bool TryGetSljitTypedExpressionTreeCastRangeCheck(const ExecutionExpressionIR &node,
+                                                  SljitTypedExpressionTreeCastCheck &check) {
+	SljitTypedExpressionTreeDecimalCast decimal_cast;
+	if (TryGetSljitTypedExpressionTreeDecimalCast(node, decimal_cast)) {
+		check = decimal_cast.check;
+		return true;
+	}
+	return TryGetSljitTypedExpressionTreeCastCheck(node, check);
+}
+
+static bool SljitTypedExpressionTreeDecimalCastLogic(const ExecutionExpressionIR &node) {
+	SljitTypedExpressionTreeDecimalCast cast;
+	if (node.try_cast || !TryGetSljitTypedExpressionTreeDecimalCast(node, cast) ||
+	    !SljitTypedExpressionTreeIsSupported(*node.left)) {
+		return false;
+	}
+	// a cast that may fail raises DuckDB's cast error, which the expression IR records
+	return !cast.check.Checks() || node.exception_behavior == ExecutionExpressionExceptionKind::CAST;
+}
+
 bool SljitTypedExpressionTreeValueCastSupported(const ExecutionExpressionIR &node) {
 	return SljitTypedExpressionTreeIntegralCastLogic(node) || SljitTypedExpressionTreeDoubleCastLogic(node) ||
-	       SljitTypedExpressionTreeIsNarrowSourceWideningCast(node) ||
-	       SljitTypedExpressionTreeDecimal64RawCastLogic(node) ||
-	       SljitTypedExpressionTreeInt32ToDecimal64ScaleZeroCastLogic(node) ||
+	       SljitTypedExpressionTreeIsNarrowSourceWideningCast(node) || SljitTypedExpressionTreeDecimalCastLogic(node) ||
 	       SljitTypedExpressionTreeNarrowDecimal128CastLogic(node);
 }
 
