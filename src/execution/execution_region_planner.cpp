@@ -1074,6 +1074,7 @@ void ExecutionRegionPlanner::Compile(ClientContext &context, ExecutionRegionBack
 			cached->execution_mode = result.execution_mode;
 			cached->compile_reason = result.reason;
 			cached->ir = result.ir;
+			cached->code_size = result.kernel->CodeSize();
 			execution_region_manager.artifact_cache.Publish(artifact_reservation, std::move(cached));
 		}
 	} else if (artifact_reservation.IsBuilder()) {

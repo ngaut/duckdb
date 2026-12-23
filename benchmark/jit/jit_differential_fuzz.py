@@ -10,7 +10,9 @@ columns used as values among them), FILTER aggregates,
 partitioned and ordered window functions, materialized CTEs with one or two consumers, UNION ALL and set operations,
 IN (one or two columns), EXISTS and correlated count subqueries -- and runs each one with the JIT off, at the default
 cost model and with compilation forced. Every run is a fresh shell
-process, so a crash that invalidates the database cannot poison the next query. Results are compared through an
+process, so a crash that invalidates the database cannot poison the next query. A session is the exception: it runs
+SESSION_QUERIES generated queries, each with SESSION_VARIANTS copies that differ in their literals and one exact repeat,
+in one process, where a compiled artifact serves every plan with its key. Results are compared through an
 order-independent fingerprint (row count and the sum of row hashes); generated queries use exact types only and give
 every LIMIT a total order, so any difference is a JIT bug.
 
@@ -29,6 +31,7 @@ import argparse
 import concurrent.futures
 import json
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -47,6 +50,10 @@ FORCED_SETTINGS = (
     "SET jit_cbo_startup_base_cost=0; "
     "SET jit_cbo_startup_margin_basis_points=0;"
 )
+SESSION_QUERIES = 20
+SESSION_VARIANTS = 2
+SESSION_MARKER = "@@session query"
+
 CONFIGS = {
     "off": "SET jit_policy='off';",
     "default": "",
@@ -758,7 +765,7 @@ class QueryGenerator:
         where_sql = f" WHERE {' AND '.join(where)}" if where else ""
         columns_sql = ", ".join(f"c{i}" for i in range(len(expressions)))
         return (
-            f"CREATE TABLE memory.main.r AS SELECT {select} FROM {tree.from_clause()}{where_sql};\n"
+            f"CREATE OR REPLACE TABLE memory.main.r AS SELECT {select} FROM {tree.from_clause()}{where_sql};\n"
             f"SELECT count(*) AS n, sum(hash(rowid, {columns_sql})) AS h FROM memory.main.r"
         )
 
@@ -879,11 +886,90 @@ def check(args: argparse.Namespace, index: int, sql: str, threads: int) -> dict:
     return record
 
 
+def literal_variant(rng: random.Random, sql: str) -> str:
+    """The query with up to two of its integer literals moved. Arguments of types and functions, and the ordinals of an
+    ORDER BY, which give a LIMIT its total order, stay."""
+    literals = [
+        match
+        for match in re.finditer(r"'[^']*'|(?<![\w.(])(\d+)(?![\w.)])", sql)
+        if match.group(1) and not re.search(r"ORDER BY[\d, ]*$", sql[: match.start()])
+    ]
+    for match in sorted(rng.sample(literals, min(len(literals), 2)), key=lambda match: -match.start()):
+        value = max(0, int(match.group()) + rng.choice([-1, 1, 3]))
+        sql = sql[: match.start()] + str(value) + sql[match.end() :]
+    return sql
+
+
+def session_queries(rng: random.Random, generator: QueryGenerator) -> list[str]:
+    queries = []
+    for _ in range(SESSION_QUERIES):
+        sql = generator.query()
+        queries += [sql, *(literal_variant(rng, sql) for _ in range(SESSION_VARIANTS)), sql]
+    return queries
+
+
+def run_session(
+    duckdb: Path, database: Path, settings: str, threads: int, queries: list[str], timeout: int
+) -> list[RunResult]:
+    """One result for each query of the session; the queries after a crash report the crash"""
+    script = f"ATTACH '{database}' AS tpch (READ_ONLY);\nUSE tpch;\nSET threads={threads};\n{settings}\n.mode csv\n"
+    script += "".join(f".print {SESSION_MARKER}\n{sql};\n" for sql in queries)
+    start = time.monotonic()
+    try:
+        result = subprocess.run(
+            [str(duckdb)],
+            input=script,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=timeout,
+            env=duckdb_shell_environment(),
+        )
+    except subprocess.TimeoutExpired:
+        return [RunResult(-1, "TIMEOUT", time.monotonic() - start)] * len(queries)
+    seconds = time.monotonic() - start
+    setup, *outputs = result.stdout.split(f"{SESSION_MARKER}\n")
+    if setup.strip():
+        raise RuntimeError(f"the session's setup failed: {setup.strip()}")
+    runs = [RunResult(1 if error_signature(output) else 0, output.strip(), seconds) for output in outputs]
+    if result.returncode < 0:
+        # a signal ended the process in its last query
+        died = max(len(runs) - 1, 0)
+        runs[died:] = [RunResult(result.returncode, run.output, seconds) for run in runs[died:]]
+    missing = len(queries) - len(runs)
+    return runs + [RunResult(min(result.returncode, -1), "the session ended before this query", seconds)] * missing
+
+
+def check_session(args: argparse.Namespace, index: int, queries: list[str], threads: int) -> dict:
+    """The record of the session, naming the first query with a finding"""
+    record = {"index": index, "threads": threads, "session": queries, "results": {}, "first_findings": {}}
+    off = run_session(args.duckdb, args.database, args.settings + CONFIGS["off"], threads, queries, args.timeout)
+    for sql, run in zip(queries, off):
+        if failure := execution_failure(run):
+            record.update(sql=sql, off=output_excerpt(run.output), reference_failure=failure)
+            return record
+    for name in ("default", "forced"):
+        runs = run_session(args.duckdb, args.database, args.settings + CONFIGS[name], threads, queries, args.timeout)
+        record["results"][name] = "ok"
+        for sql, reference, run in zip(queries, off, runs):
+            verdict = classify(reference, run)
+            if verdict != "ok":
+                record["results"][name] = verdict
+                record["first_findings"][name] = {
+                    "sql": sql,
+                    "off": output_excerpt(reference.output),
+                    "output": output_excerpt(run.output),
+                }
+                break
+    return record
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--duckdb", type=Path, default=ROOT / "build" / "reldebug" / "duckdb")
     parser.add_argument("--scale-factor", type=float, default=0.1, help="TPC-H scale factor of the database")
     parser.add_argument("--queries", type=int, default=200)
+    parser.add_argument("--sessions", type=int, default=0, help="sessions to run besides the single queries")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--workers", type=int, default=3)
@@ -903,13 +989,29 @@ def main(argv: list[str] | None = None) -> int:
     if args.replay:
         earlier = json.loads(args.replay.read_text(encoding="utf-8"))
         jobs = [
-            (record["index"], record["sql"], threads)
+            (
+                (check_session, record["index"], record["session"], threads)
+                if "session" in record
+                else (check, record["index"], record["sql"], threads)
+            )
             for record in earlier["records"]
             for threads in dict.fromkeys((1, args.threads))
         ]
     else:
         generator = QueryGenerator(args.seed)
-        jobs = [(index, generator.query(), 1 if index % 4 == 0 else args.threads) for index in range(args.queries)]
+        jobs = [
+            (check, index, generator.query(), 1 if index % 4 == 0 else args.threads) for index in range(args.queries)
+        ]
+        rng = random.Random(args.seed)
+        jobs += [
+            (
+                check_session,
+                args.queries + index,
+                session_queries(rng, generator),
+                1 if index % 4 == 0 else args.threads,
+            )
+            for index in range(args.sessions)
+        ]
     if not jobs:
         parser.error("replay contains no queries")
     records = []
@@ -920,7 +1022,7 @@ def main(argv: list[str] | None = None) -> int:
     ):
         args.database = Path(directory) / "tpch.duckdb"
         create_database(args.duckdb, args.database, database_sql(args.scale_factor, args.seed))
-        futures = [pool.submit(check, args, index, sql, threads) for index, sql, threads in jobs]
+        futures = [pool.submit(run, args, *job) for run, *job in jobs]
         for future in concurrent.futures.as_completed(futures):
             record = future.result()
             summary["attempted"] += 1
@@ -939,7 +1041,7 @@ def main(argv: list[str] | None = None) -> int:
                 )
     records.sort(key=lambda record: (record["index"], record["threads"]))
     print(
-        f"attempted {summary['attempted']} queries, compared {summary['compared']}, "
+        f"attempted {summary['attempted']} queries and sessions, compared {summary['compared']}, "
         f"{summary['inconclusive']} inconclusive, {summary['findings']} with findings"
     )
     if args.report:

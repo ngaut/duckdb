@@ -69,11 +69,12 @@ class ChecksTest(unittest.TestCase):
         )
 
     def test_the_full_guard_runs_the_longer_fuzz_campaign(self) -> None:
-        def queries(level: str) -> int:
+        def argument(level: str, name: str) -> int:
             command = next(check.command for check in checks(level) if check.name == "differential fuzz")
-            return int(command[command.index("--queries") + 1])
+            return int(command[command.index(name) + 1])
 
-        self.assertLess(queries("unit"), queries("full"))
+        for name in ("--queries", "--sessions"):
+            self.assertLess(argument("unit", name), argument("full", name))
 
     def test_every_script_and_suite_a_check_names_exists(self) -> None:
         for check in checks("full"):

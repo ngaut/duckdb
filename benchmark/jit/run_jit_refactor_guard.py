@@ -40,6 +40,7 @@ ASSERTION_UNITTEST = str(ASSERTION_BUILD / "test" / "unittest")
 # makes a campaign's findings reproducible.
 FUZZ_SEED = 20261018
 FUZZ_QUERIES = {"unit": 120, "full": 300}
+FUZZ_SESSIONS = {"unit": 8, "full": 40}
 # The default unittest runner does not load jit_sljit, so the general SQL suites never run compiled. This config
 # loads it and calibrates the CBO to compile whatever it can; these suites are where compiled kernels meet the plan
 # shapes (joins, subqueries, aggregates, CTE exchanges, TPC-H) of the sink and drain protocols.
@@ -101,6 +102,8 @@ def checks(level: str) -> list[Check]:
                 str(FUZZ_SEED),
                 "--queries",
                 str(FUZZ_QUERIES[level]),
+                "--sessions",
+                str(FUZZ_SESSIONS[level]),
             ),
             concurrent=True,
         ),

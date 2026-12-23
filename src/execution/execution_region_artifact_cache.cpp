@@ -101,7 +101,7 @@ void ExecutionRegionArtifactCache::Publish(ExecutionRegionArtifactCacheReservati
 		// Ready-cache insertion is the only potentially-throwing publication
 		// step. Keep the build private until it succeeds so reservation
 		// cleanup makes waiters retry instead of exposing a partial publish.
-		ready.Put(reservation.key, artifact);
+		ready.Put(reservation.key, artifact, reservation.key.size(), artifact->code_size);
 		state->published = std::move(artifact);
 		building.erase(found);
 		state->building = false;

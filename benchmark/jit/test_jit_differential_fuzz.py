@@ -1,6 +1,7 @@
 import re
 import sys
 import json
+import random
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from unittest import mock
 
 import jit_differential_fuzz
-from jit_differential_fuzz import DERIVED_COLUMNS, EDGES, SCHEMA, QueryGenerator, RunResult, classify
+from jit_differential_fuzz import DERIVED_COLUMNS, EDGES, SCHEMA, QueryGenerator, RunResult, classify, literal_variant
 
 
 class QueryGeneratorTest(unittest.TestCase):
@@ -160,10 +161,10 @@ class ClassifyTest(unittest.TestCase):
 
 
 class CampaignTest(unittest.TestCase):
-    def run_campaign(self, runs, queries=1, replay=None):
+    def run_campaign(self, runs, queries=1, replay=None, extra=()):
         with tempfile.TemporaryDirectory() as directory:
             report = Path(directory) / "report.json"
-            argv = ["--queries", str(queries), "--workers", "1", "--report", str(report)]
+            argv = ["--queries", str(queries), "--workers", "1", "--report", str(report), *extra]
             if replay is not None:
                 earlier = Path(directory) / "replay.json"
                 earlier.write_text(json.dumps(replay))
@@ -227,6 +228,43 @@ class CampaignTest(unittest.TestCase):
         self.assertEqual(status, 2)
         self.assertEqual(report["records"][0]["off"], error)
         self.assertEqual(report["records"][0]["off_returncode"], 1)
+
+    def run_session_campaign(self, change):
+        """A campaign of one session whose forced run returns what `change` makes of the native results"""
+
+        def run_session(duckdb, database, settings, threads, queries, timeout):
+            runs = [RunResult(0, "1", 0)] * len(queries)
+            return change(runs) if jit_differential_fuzz.CONFIGS["forced"] in settings else runs
+
+        with (
+            mock.patch.object(jit_differential_fuzz, "run_session", side_effect=run_session),
+            mock.patch.object(jit_differential_fuzz, "check", return_value={"results": {}, "index": 0, "threads": 1}),
+        ):
+            return self.run_campaign([], extra=["--sessions", "1"])
+
+    def test_a_session_reports_its_first_finding_and_keeps_every_query(self):
+        status, report = self.run_session_campaign(lambda runs: runs)
+        self.assertEqual((status, report["summary"]["compared"]), (0, 2))
+        wrong = RunResult(0, "2", 0)
+        status, report = self.run_session_campaign(lambda runs: [runs[0], wrong] + runs[2:])
+        self.assertEqual(status, 1)
+        record = report["records"][0]
+        self.assertEqual(record["results"], {"default": "ok", "forced": "mismatch"})
+        self.assertEqual(record["first_findings"]["forced"]["output"], "2")
+        self.assertEqual(
+            len(record["session"]),
+            jit_differential_fuzz.SESSION_QUERIES * (jit_differential_fuzz.SESSION_VARIANTS + 2),
+        )
+
+    def test_literal_variants_keep_strings_types_and_orders(self):
+        sql = "SELECT CAST(a AS DECIMAL(12,2)), '17' FROM t1 WHERE a > 40 ORDER BY 1, 2 LIMIT 50"
+        variants = {literal_variant(random.Random(seed), sql) for seed in range(20)}
+        self.assertGreater(len(variants), 1)
+        for variant in variants:
+            self.assertRegex(
+                variant,
+                r"^SELECT CAST\(a AS DECIMAL\(12,2\)\), '17' FROM t1 WHERE a > \d+ ORDER BY 1, 2 LIMIT \d+$",
+            )
 
 
 if __name__ == "__main__":

@@ -78,8 +78,14 @@ schema and runs each with the JIT off, at the default cost model and with
 compilation forced, at one and at several threads. It compares the results,
 including the errors the native engine raises.
 
-The campaign builds its own database: TPC-H at `--scale-factor` in which every
-column the generator references is NULL in one row of sixteen. TPC-H has no
+Each query runs in its own process. `--sessions` adds runs of many queries in
+one process: each generated query, copies that differ in their literals and an
+exact repeat. Only there does one plan's compiled artifact serve another, so
+only there does a fact missing from the artifact key show up.
+
+The campaign builds its own database: TPC-H at `--scale-factor` in which about
+half the columns the generator references, picked by the seed, are NULL in one
+row of sixteen; the others hold no NULL. TPC-H has no
 floating-point column, so the database adds FLOAT and DOUBLE columns derived
 from TPC-H ones that mix in both NaN signs, both infinities and both zeros,
 and likewise derives the types TPC-H never stores: TINYINT, UTINYINT, SMALLINT
@@ -89,7 +95,7 @@ also appear as values (select lists, group keys, aggregate arguments), where
 the input slots a compiled predicate reads differ from its columns.
 
 ```sh
-python3 benchmark/jit/jit_differential_fuzz.py --queries 3000 --seed 7 --scale-factor 1 --report report.json
+python3 benchmark/jit/jit_differential_fuzz.py --queries 3000 --sessions 100 --seed 7 --scale-factor 1 --report report.json
 python3 benchmark/jit/jit_differential_fuzz.py --replay report.json
 ```
 

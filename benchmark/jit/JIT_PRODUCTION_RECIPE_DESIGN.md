@@ -125,7 +125,7 @@ recipe is a failed proof, not evidence that the route was never selected.
 
 **Target:** one decision point after the graph is built, with one typed input
 and typed rejection reasons. **Current state:** five gates
-(`ExecutionRegionProductionEligibilityAllowsPlanning`, the pre-graph runner
+(the small-source exit in `SourceCannotRepayStartup`, the pre-graph runner
 selection, `ExecutionRegionGraphMayHaveCostedAcceleration`, the cost-only
 runner, and the post-analysis runner), all reaching
 `DuckDBCostModel::SelectPhysicalRunner` with different inputs. Observed
@@ -233,8 +233,7 @@ terminals.
   changes flush buffered rows before advancing, and a finished sink consumes no
   further rows.
 - Downstream batching rules still exist in
-  `SljitChunkHasOutOfLineValues`, `SljitAppendChunkToInitializedBatch`,
-  `SljitProjectionHasVariableWidthOutput`, `CanBatchTerminalAggregateUpdate`,
+  `SljitAppendChunkToInitializedBatch`, `SljitProjectionHasVariableWidthOutput`,
   the pending row-pointer and input-vector batches, the pending preaggregated
   group batch, the count-star pending state, the matched-row microbatch, and
   core's sink coalescing. The hash-join materialize batch and the post-join
@@ -292,8 +291,8 @@ terminals.
 ### Contract
 
 - **Artifact and instance.** The database-local execution-region manager owns
-  reusable artifacts in a bounded LRU. An artifact holds compiled code,
-  immutable descriptors, and concurrency-safe lazy specialization cells.
+  reusable artifacts in an LRU bounded by their memory. An artifact holds
+  compiled code, immutable descriptors, and concurrency-safe lazy specialization cells.
   Telemetry, counters, operator bindings, runtime-filter identities,
   hash-table dictionaries, and all other query data live in the instance (the
   kernel, its local states, and the chunk step). Live pointers never enter an
@@ -468,7 +467,7 @@ without NULL values keeps an absent validity mask, the no-NULL proof that
 all-valid RHS consumers read.
 
 Execution-region backends use DuckDB's version- and platform-matched C++
-extension contract plus an execution-region ABI version, currently 21. Any
+extension contract plus an execution-region ABI version. Any
 backend-visible layout or virtual-interface change advances it; registration
 rejects other versions, and the boundary verifier pins the value.
 
@@ -760,8 +759,9 @@ gates.
 - **Differential first.** The guard runs a fixed-seed campaign of random
   queries over a NULL-injected TPC-H schema at every pre-commit; longer
   campaigns over larger scale factors catch size-dependent classes such as
-  key compression. A value domain the schema lacks and a query shape
-  the generator never builds are untested classes, so the fuzz database
+  key compression. Sessions of many queries in one process, with copies that
+  differ in their literals, test that the artifact key is complete. A value
+  domain the schema lacks and a query shape the generator never builds are untested classes, so the fuzz database
   derives the types TPC-H never stores (FLOAT and DOUBLE with NaN, infinities
   and both zeros; narrow signed and unsigned integers at both ends of their
   ranges; UBIGINT above BIGINT; signed HUGEINT; DECIMAL(38,6); BOOLEAN;

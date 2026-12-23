@@ -621,13 +621,16 @@ TEST_CASE("Execution region artifact cache retries after an aborted build", "[ap
 }
 
 TEST_CASE("Execution region artifact cache eviction preserves active artifact ownership", "[api][jit]") {
-	ExecutionRegionArtifactCache cache(2);
+	// Room for two artifacts of this size, and not for three
+	constexpr idx_t CODE_SIZE = 1000;
+	ExecutionRegionArtifactCache cache(CODE_SIZE * 5 / 2);
 	auto publish = [&](const string &key, idx_t value) {
 		auto reservation = cache.LookupOrReserve(key);
 		REQUIRE(reservation.IsBuilder());
 		auto cached = make_shared_ptr<ExecutionRegionCachedArtifact>();
 		cached->artifact = make_shared_ptr<UnitTestExecutionRegionArtifact>(value);
 		cached->execution_mode = ExecutionRegionExecutionMode::NATIVE;
+		cached->code_size = CODE_SIZE;
 		cache.Publish(reservation, std::move(cached));
 	};
 	publish("one", 1);
@@ -1382,6 +1385,36 @@ TEST_CASE("JIT prepared executions reuse immutable compiled artifacts", "[api][j
 		REQUIRE(event.code_size > 0);
 	}
 	REQUIRE(found_cached_compile);
+}
+
+TEST_CASE("JIT artifact cache keeps the artifacts of a mixed workload", "[api][jit]") {
+	DuckDB db;
+	Connection con(db);
+	auto &manager = ExecutionRegionManager::Get(*con.context);
+
+	ConfigureSljitForCoverage(con, false, true, 10000);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	constexpr idx_t QUERY_COUNT = 64;
+	auto run_workload = [&](bool expect_cached) {
+		for (idx_t query_idx = 0; query_idx < QUERY_COUNT; query_idx++) {
+			ClearJitTrace(manager, true);
+			auto factor = query_idx + 3;
+			auto result = con.Query("SELECT sum(i * " + to_string(factor) + ") FROM range(10000) tbl(i)");
+			REQUIRE_NO_FAIL(*result);
+			REQUIRE(result->Collection().GetValue(0, 0).ToString() == to_string(49995000 * factor));
+			idx_t compiled = 0;
+			for (auto &event : manager.GetEvents()) {
+				if (!IsCompiledSljitRegionEvent(event) || EventPhase(event) != "compile") {
+					continue;
+				}
+				compiled++;
+				REQUIRE(StringUtil::Contains(event.reason, "compiled artifact cache hit") == expect_cached);
+			}
+			REQUIRE(compiled > 0);
+		}
+	};
+	run_workload(false);
+	run_workload(true);
 }
 
 TEST_CASE("JIT artifact cache separates refreshed source bindings after DML", "[api][jit]") {

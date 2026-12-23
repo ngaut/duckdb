@@ -24,6 +24,23 @@ struct ExecutionRegionCachedArtifact {
 	ExecutionRegionExecutionMode execution_mode = ExecutionRegionExecutionMode::UNSUPPORTED;
 	string compile_reason;
 	string ir;
+	//! Bytes of generated code the artifact holds
+	idx_t code_size = 0;
+};
+
+//! The memory a cached artifact is charged for
+struct ExecutionRegionArtifactPayload {
+	//! An artifact holds the plan its key encodes in several forms, and its key: this many bytes for each key byte
+	static constexpr idx_t PLAN_BYTES_PER_KEY_BYTE = 5;
+
+	ExecutionRegionArtifactPayload(idx_t key_size, idx_t code_size)
+	    : weight(code_size + key_size * PLAN_BYTES_PER_KEY_BYTE) {
+	}
+	idx_t GetWeight() const {
+		return weight;
+	}
+
+	idx_t weight;
 };
 
 //! A reservation returned by the artifact cache. Exactly one caller builds a
@@ -39,7 +56,8 @@ private:
 	friend class ExecutionRegionArtifactCacheReservation;
 
 public:
-	static constexpr idx_t DEFAULT_CAPACITY = 8;
+	//! Bytes of artifacts a database keeps ready
+	static constexpr idx_t DEFAULT_CAPACITY = 32ULL * 1024ULL * 1024ULL;
 
 	explicit ExecutionRegionArtifactCache(idx_t capacity = DEFAULT_CAPACITY);
 	~ExecutionRegionArtifactCache();
@@ -63,7 +81,7 @@ private:
 	};
 
 	mutable mutex lock;
-	SharedLruCache<string, ExecutionRegionCachedArtifact> ready;
+	SharedLruCache<string, ExecutionRegionCachedArtifact, ExecutionRegionArtifactPayload> ready;
 	unordered_map<string, shared_ptr<BuildState>> building;
 };
 
