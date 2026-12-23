@@ -129,7 +129,7 @@ static bool SljitTryPrepareRowPointerGroupedAggregateUpdate(
 	auto &binding = SljitBindRecordedNativeSink(
 	    runtime, native_runtime, scratch, op_idx, op.Kind(), input, op.AggregateUpdate().plan.sink_info,
 	    "aggregate-update-runtime-binding-failed", "SLJIT aggregate update sink");
-	if (!binding.ready || !binding.aggregate_update.ready || !op.AggregateUpdate().plan.UsesPrimitivePayloads()) {
+	if (!binding.ready || !binding.aggregate_update.ready) {
 		record_unsupported("sink_binding");
 		return false;
 	}
@@ -138,7 +138,7 @@ static bool SljitTryPrepareRowPointerGroupedAggregateUpdate(
 		record_unsupported("primitive_binding");
 		return false;
 	}
-	if (!NeedsGroupedAggregateStateAddressPlan(op.AggregateUpdate())) {
+	if (!op.AggregateUpdate().plan.GeneratesUpdate(ExecutionRegionSinkKind::HASH_AGGREGATE_UPDATE)) {
 		record_unsupported("grouped_state_plan");
 		return false;
 	}

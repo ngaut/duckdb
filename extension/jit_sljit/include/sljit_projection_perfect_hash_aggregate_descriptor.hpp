@@ -103,9 +103,8 @@ static bool SljitTryBuildProjectionPerfectHashAggregateDescriptor(SljitExecutabl
 	auto &aggregate_update = aggregate_op.AggregateUpdate();
 	auto &sink_info = aggregate_update.plan.sink_info;
 	auto &projection_op = descriptor.Projection();
-	if (sink_info.Kind() != ExecutionRegionSinkKind::PERFECT_HASH_AGGREGATE_UPDATE || sink_info.groups.empty() ||
-	    !aggregate_update.plan.UsesPrimitivePayloads() || !aggregate_update.plan.use_perfect_hash_group_lookup ||
-	    !aggregate_update.fused_payload_update_owns_group_lookup || !aggregate_update.fused_payload_update.Function() ||
+	if (!aggregate_update.plan.GeneratesUpdate(ExecutionRegionSinkKind::PERFECT_HASH_AGGREGATE_UPDATE) ||
+	    sink_info.groups.empty() || !aggregate_update.fused_payload_update.Function() ||
 	    aggregate_update.payloads.size() != sink_info.aggregates.size() ||
 	    projection_op.Projections().size() != projection_op.output_types.size()) {
 		return descriptor.Block("aggregate_shape");

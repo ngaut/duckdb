@@ -457,7 +457,6 @@ struct SljitExecutableAggregateUpdate {
 	SljitExecutableAggregatePayloadStage payload_stage;
 	SljitExecutableFusedAffineRunUpdate fused_affine_run_update;
 	SljitCompiledFunction<SljitNativeAggregateUpdateFunction> fused_payload_update;
-	bool fused_payload_update_owns_group_lookup = false;
 	//! A perfect-hash fused update that leaves the groups it touches unmarked
 	SljitPerfectHashGroupWitness fused_payload_group_witness;
 

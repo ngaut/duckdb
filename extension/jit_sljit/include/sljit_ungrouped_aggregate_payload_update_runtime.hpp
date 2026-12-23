@@ -20,8 +20,7 @@ static SinkResultType SljitExecuteNativeUngroupedAggregateUpdateFromInput(
     idx_t op_idx, SljitExecutableRegionOp &op, DataChunk &payload_input, const vector<idx_t> &kernel_source_indices,
     const char *stage_name, const char *runtime_path) {
 	auto &sink_info = op.AggregateUpdate().plan.sink_info;
-	if (sink_info.Kind() != ExecutionRegionSinkKind::UNGROUPED_AGGREGATE_UPDATE ||
-	    !op.AggregateUpdate().plan.UsesPrimitivePayloads() || op.AggregateUpdate().plan.use_grouped_state_addresses) {
+	if (!op.AggregateUpdate().plan.GeneratesUpdate(ExecutionRegionSinkKind::UNGROUPED_AGGREGATE_UPDATE)) {
 		throw InternalException("SLJIT ungrouped aggregate direct update received a non-ungrouped aggregate");
 	}
 	auto &binding =

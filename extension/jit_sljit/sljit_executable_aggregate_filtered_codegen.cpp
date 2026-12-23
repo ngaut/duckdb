@@ -178,8 +178,7 @@ static bool SljitTryBuildUngroupedUpdateKernel(const SljitExecutableRegionExpres
                                                const vector<bool> &input_not_null, SljitUngroupedUpdateKernel &kernel,
                                                string &error) {
 	auto &aggregates = aggregate_update.plan.sink_info.aggregates;
-	if (!aggregate_update.plan.UsesPrimitivePayloads() || aggregate_update.plan.use_grouped_state_addresses ||
-	    aggregate_update.plan.sink_info.Kind() != ExecutionRegionSinkKind::UNGROUPED_AGGREGATE_UPDATE ||
+	if (!aggregate_update.plan.GeneratesUpdate(ExecutionRegionSinkKind::UNGROUPED_AGGREGATE_UPDATE) ||
 	    aggregate_update.payloads.empty() || aggregate_update.payloads.size() != aggregates.size() ||
 	    !filter.plan.expression_tree) {
 		return true;
@@ -283,7 +282,7 @@ bool SljitTryBuildFilteredAggregateUpdate(SljitExecutableRegionOp &filter_op, Sl
 	auto &filter = filter_op.Filter()->expression;
 	auto &aggregate_update = aggregate_op.AggregateUpdate();
 	if (aggregate_update.filtered_update.IsExecutable() || aggregate_update.filtered_ungrouped_kernel.IsExecutable() ||
-	    !aggregate_update.plan.UsesPrimitivePayloads() || aggregate_update.payloads.empty() ||
+	    !aggregate_update.plan.generated_update || aggregate_update.payloads.empty() ||
 	    aggregate_update.payloads.size() != aggregate_update.plan.sink_info.aggregates.size()) {
 		return true;
 	}
@@ -299,8 +298,7 @@ bool SljitTryBuildFilteredAggregateUpdate(SljitExecutableRegionOp &filter_op, Sl
 		}
 	}
 
-	if (aggregate_update.plan.use_perfect_hash_group_lookup &&
-	    aggregate_update.plan.sink_info.Kind() == ExecutionRegionSinkKind::PERFECT_HASH_AGGREGATE_UPDATE) {
+	if (aggregate_update.plan.GeneratesUpdate(ExecutionRegionSinkKind::PERFECT_HASH_AGGREGATE_UPDATE)) {
 		SljitExecutableFilteredAggregateUpdate filtered_update;
 		filtered_update.filter.plan = filter.plan.Copy(true, false);
 		filtered_update.payloads.reserve(aggregate_update.payloads.size());

@@ -902,32 +902,25 @@ void ExecutionRegionLoweringPlan::AddBackendCompressedStringFilterCapability() {
 }
 
 void ExecutionRegionLoweringPlan::AddBackendAggregateUpdateCapability(ExecutionRegionAggregateOperatorKind kind,
-                                                                      bool primitive_payloads,
-                                                                      bool grouped_state_addresses,
-                                                                      bool perfect_hash_group_lookup) {
+                                                                      bool generated_update) {
+	const idx_t generated = generated_update ? 1 : 0;
+	capability_facts.backend_primitive_aggregate_payload_update_count += generated;
 	switch (kind) {
 	case ExecutionRegionAggregateOperatorKind::HASH:
 		capability_facts.backend_hash_aggregate_update_count++;
+		capability_facts.backend_grouped_state_address_lookup_count += generated;
+		capability_facts.backend_native_state_address_lookup_count += generated;
 		break;
 	case ExecutionRegionAggregateOperatorKind::PERFECT_HASH:
 		capability_facts.backend_perfect_hash_aggregate_update_count++;
+		capability_facts.backend_grouped_state_address_lookup_count += generated;
+		capability_facts.backend_generated_perfect_hash_lookup_count += generated;
 		break;
 	case ExecutionRegionAggregateOperatorKind::UNGROUPED:
 		capability_facts.backend_ungrouped_aggregate_update_count++;
 		break;
 	default:
 		break;
-	}
-	if (primitive_payloads) {
-		capability_facts.backend_primitive_aggregate_payload_update_count++;
-	}
-	if (grouped_state_addresses) {
-		capability_facts.backend_grouped_state_address_lookup_count++;
-		if (perfect_hash_group_lookup) {
-			capability_facts.backend_generated_perfect_hash_lookup_count++;
-		} else {
-			capability_facts.backend_native_state_address_lookup_count++;
-		}
 	}
 }
 

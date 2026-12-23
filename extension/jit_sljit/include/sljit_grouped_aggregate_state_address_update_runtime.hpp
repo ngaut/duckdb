@@ -154,8 +154,7 @@ static bool SljitPreaggregatedGroupedPrimitiveUpdateContractApplies(
     SljitPreaggregatedPrimitiveAggregateScratch &preaggregate_scratch,
     const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
     ExecutionGroupedAggregateStateAddressBinding &grouped_state) {
-	if (op.AggregateUpdate().plan.sink_info.Kind() != ExecutionRegionSinkKind::HASH_AGGREGATE_UPDATE ||
-	    !op.AggregateUpdate().plan.UsesPrimitivePayloads() || !op.AggregateUpdate().plan.use_grouped_state_addresses ||
+	if (!op.AggregateUpdate().plan.GeneratesUpdate(ExecutionRegionSinkKind::HASH_AGGREGATE_UPDATE) ||
 	    !grouped_state.ready || !grouped_state.state) {
 		return false;
 	}

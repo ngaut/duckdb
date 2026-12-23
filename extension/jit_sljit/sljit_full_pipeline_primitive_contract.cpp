@@ -147,8 +147,7 @@ void SljitCollectFusedFilterOwner(const vector<SljitExecutableRegionOp> &ops,
                                   const SljitFullPipelinePrimitiveStep &step, vector<idx_t> &owners) {
 	// A filtered aggregate step owns its filter; it must be one its binder admits, so the step can execute it
 	if (step.kind == SljitFullPipelinePrimitiveKind::UNGROUPED_AGGREGATE_UPDATE &&
-	    step.ungrouped_aggregate_update.strategy ==
-	        SljitUngroupedAggregateUpdateStrategyKind::FILTERED_PRIMITIVE_PAYLOAD_UPDATE) {
+	    step.ungrouped_aggregate_update.IsFiltered()) {
 		auto &primitive = step.ungrouped_aggregate_update;
 		if (!SljitCanBindFilteredUngroupedAggregateUpdatePrimitive(ops, primitive.filter_idx,
 		                                                           primitive.aggregate_idx)) {
@@ -156,8 +155,7 @@ void SljitCollectFusedFilterOwner(const vector<SljitExecutableRegionOp> &ops,
 		}
 		owners.push_back(primitive.filter_idx);
 	} else if (step.kind == SljitFullPipelinePrimitiveKind::GROUPED_AGGREGATE_UPDATE &&
-	           step.grouped_aggregate_update.strategy ==
-	               SljitGroupedAggregateUpdateStrategyKind::FILTERED_PRIMITIVE_PAYLOAD_UPDATE) {
+	           step.grouped_aggregate_update.IsFiltered()) {
 		auto &primitive = step.grouped_aggregate_update;
 		if (!SljitCanBindFilteredGroupedAggregateUpdatePrimitive(ops, primitive.filter_idx, primitive.aggregate_idx)) {
 			throw InternalException("SLJIT fused filter recipe has no executable grouped aggregate owner");

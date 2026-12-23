@@ -24,7 +24,7 @@ bool TryPartiallyFuseNativeProjectionIntoPerfectHashAggregateUpdate(const vector
 		return false;
 	}
 	auto &sink = aggregate_update.AggregateUpdate().sink_info;
-	if (!aggregate_update.AggregateUpdate().CanInitializePrimitivePayloads()) {
+	if (aggregate_update.AggregateUpdate().generated_update) {
 		return false;
 	}
 	if (!SljitAggregateUpdateUsesGeneratedPerfectHashLookup(sink) || sink.groups.empty()) {
@@ -76,8 +76,7 @@ bool TryPartiallyFuseNativeProjectionIntoPerfectHashAggregateUpdate(const vector
 	if (!TryNormalizePerfectHashAggregatePayloads(payloads, sink, render_diagnostics)) {
 		return false;
 	}
-	const bool use_perfect_hash_group_lookup = SljitPerfectHashGroupLookupSupported(sink, payloads);
-	if (!use_perfect_hash_group_lookup && !SljitGroupedStateAddressPayloadsSupported(sink, payloads)) {
+	if (!SljitPerfectHashGroupLookupSupported(sink, payloads)) {
 		return false;
 	}
 	const bool fused_payload_projection = SljitPrimitiveAggregatePayloadsContainNonReference(payloads, sink);
@@ -90,19 +89,12 @@ bool TryPartiallyFuseNativeProjectionIntoPerfectHashAggregateUpdate(const vector
 	projection.output_types = std::move(rewritten_types);
 	aggregate_update.AggregateUpdate().input_types = projection.output_types;
 	aggregate_update.AggregateUpdate().payloads = std::move(payloads);
-	aggregate_update.AggregateUpdate().InitializeProjectionComposedPrimitivePayloads();
-	aggregate_update.AggregateUpdate().use_grouped_state_addresses = true;
-	aggregate_update.AggregateUpdate().use_perfect_hash_group_lookup = use_perfect_hash_group_lookup;
+	aggregate_update.AggregateUpdate().generated_update = true;
 	if (render_diagnostics) {
 		AppendSljitAggregateUpdateDiagnostic(aggregate_update.AggregateUpdate(),
 		                                     "primitive_payload_projection_partially_composed=true");
-		if (aggregate_update.AggregateUpdate().use_perfect_hash_group_lookup) {
-			AppendSljitAggregateUpdateDiagnostic(aggregate_update.AggregateUpdate(),
-			                                     "grouped_state_lookup=generated-perfect-hash");
-		} else {
-			AppendSljitAggregateUpdateDiagnostic(aggregate_update.AggregateUpdate(),
-			                                     "grouped_state_lookup=native-state-address");
-		}
+		AppendSljitAggregateUpdateDiagnostic(aggregate_update.AggregateUpdate(),
+		                                     "grouped_state_lookup=generated-perfect-hash");
 	}
 	return true;
 }
@@ -116,7 +108,7 @@ bool TryPartiallyFuseNativeProjectionIntoRegularHashAggregateUpdate(const vector
 		return false;
 	}
 	auto &sink = aggregate_update.AggregateUpdate().sink_info;
-	if (!aggregate_update.AggregateUpdate().CanInitializePrimitivePayloads()) {
+	if (aggregate_update.AggregateUpdate().generated_update) {
 		return false;
 	}
 	if (sink.Kind() != ExecutionRegionSinkKind::HASH_AGGREGATE_UPDATE || sink.aggregates.empty() ||
@@ -190,9 +182,7 @@ bool TryPartiallyFuseNativeProjectionIntoRegularHashAggregateUpdate(const vector
 	projection.output_types = std::move(rewritten_types);
 	aggregate_update.AggregateUpdate().input_types = projection.output_types;
 	aggregate_update.AggregateUpdate().payloads = std::move(payloads);
-	aggregate_update.AggregateUpdate().InitializeProjectionComposedPrimitivePayloads();
-	aggregate_update.AggregateUpdate().use_grouped_state_addresses = true;
-	aggregate_update.AggregateUpdate().use_perfect_hash_group_lookup = false;
+	aggregate_update.AggregateUpdate().generated_update = true;
 	if (render_diagnostics) {
 		AppendSljitAggregateUpdateDiagnostic(aggregate_update.AggregateUpdate(),
 		                                     "primitive_payload_projection_partially_composed=true");

@@ -30,7 +30,7 @@ TEST_CASE("JIT preaggregation requires a bounded payload value ABI", "[api][jit]
 static void BuildUngroupedSumKernel(const LogicalType &type, AggregatePrimitiveUpdateKind kind,
                                     SljitExecutableAggregateUpdate &executable) {
 	SljitNativeAggregateUpdatePlan semantic;
-	semantic.InitializeDirectPrimitivePayloads();
+	semantic.generated_update = true;
 	semantic.sink_info.contract.kind = ExecutionRegionAggregateOperatorKind::UNGROUPED;
 	SljitNativeRegionExpressionPlan payload;
 	payload.kind = SljitNativeRegionExpressionKind::REFERENCE;
@@ -198,7 +198,7 @@ TEST_CASE("JIT ungrouped single sums read rows through every selection a vector 
 TEST_CASE("JIT executable aggregate scalar payloads use input slots", "[api][jit]") {
 	for (auto is_double : {false, true}) {
 		SljitNativeAggregateUpdatePlan semantic;
-		semantic.InitializeDirectPrimitivePayloads();
+		semantic.generated_update = true;
 		SljitNativeRegionExpressionPlan plan;
 		plan.kind = SljitNativeRegionExpressionKind::REFERENCE;
 		plan.return_type = is_double ? LogicalType::DOUBLE : LogicalType::INTEGER;
@@ -237,7 +237,7 @@ TEST_CASE("JIT executable aggregate scalar payloads use input slots", "[api][jit
 
 TEST_CASE("JIT combined aggregate references and auxiliary trees share input slots", "[api][jit]") {
 	SljitNativeAggregateUpdatePlan semantic;
-	semantic.InitializeProjectionComposedPrimitivePayloads();
+	semantic.generated_update = true;
 	for (idx_t column : {idx_t(5), idx_t(2)}) {
 		SljitNativeRegionExpressionPlan payload;
 		payload.kind = column == 5 ? SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE

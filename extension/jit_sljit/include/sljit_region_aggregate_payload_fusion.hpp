@@ -175,8 +175,7 @@ static bool SljitGroupedStateAddressTypedPayloadsSupported(const ExecutionRegion
 static bool SljitGroupedStateAddressPayloadsSupported(const ExecutionRegionAggregateSinkInfo &sink,
                                                       const vector<SljitNativeRegionExpressionPlan> &payloads) {
 	auto &contract = sink.contract;
-	if ((sink.Kind() != ExecutionRegionSinkKind::HASH_AGGREGATE_UPDATE &&
-	     sink.Kind() != ExecutionRegionSinkKind::PERFECT_HASH_AGGREGATE_UPDATE) ||
+	if (sink.Kind() != ExecutionRegionSinkKind::HASH_AGGREGATE_UPDATE ||
 	    contract.native_grouped_state_contract.status != ExecutionRegionStateContractStatus::READY ||
 	    !contract.grouped_state_layout_ready) {
 		return false;

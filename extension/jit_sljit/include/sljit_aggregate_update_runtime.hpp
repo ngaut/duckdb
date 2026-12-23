@@ -25,7 +25,7 @@ static SinkResultType SljitExecutePrimitiveAggregateUpdate(ExecutionRegionRuntim
 		count = input.size();
 	}
 	auto &sink_info = op.AggregateUpdate().plan.sink_info;
-	if (SljitGroupedPrimitiveAggregateSinkKind(sink_info.Kind())) {
+	if (sink_info.Kind() != ExecutionRegionSinkKind::UNGROUPED_AGGREGATE_UPDATE) {
 		auto &bound = scratch.AggregateBoundGroupedUpdate(op_idx);
 		SljitBindRecordedGroupedPrimitiveAggregateUpdate(runtime, native_runtime, scratch, op_idx, op, input, bound);
 		return SljitExecuteBoundGroupedPrimitiveAggregateUpdate(runtime, scratch, bound, input, execute_sel, count);

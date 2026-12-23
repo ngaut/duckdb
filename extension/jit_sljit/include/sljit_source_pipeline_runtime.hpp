@@ -108,8 +108,7 @@ public:
 			    "SLJIT primitive aggregate-state source requires a direct ungrouped aggregate terminal");
 		}
 		auto &primitive = TerminalStep().ungrouped_aggregate_update;
-		if (primitive.strategy != SljitUngroupedAggregateUpdateStrategyKind::DIRECT_PRIMITIVE_PAYLOAD_UPDATE ||
-		    primitive.aggregate_idx >= ops.size()) {
+		if (primitive.IsFiltered() || primitive.aggregate_idx >= ops.size()) {
 			throw InternalException("SLJIT primitive aggregate-state source has an invalid terminal binding");
 		}
 		auto &aggregate_op = ops[primitive.aggregate_idx];

@@ -108,8 +108,7 @@ struct DUCKDB_API ExecutionRegionLoweringPlan {
 	void AddBackendHashJoinBuildCapability();
 	void AddBackendDirectHashJoinBuildCapability();
 	void AddBackendCompressedStringFilterCapability();
-	void AddBackendAggregateUpdateCapability(ExecutionRegionAggregateOperatorKind kind, bool primitive_payloads,
-	                                         bool grouped_state_addresses, bool perfect_hash_group_lookup);
+	void AddBackendAggregateUpdateCapability(ExecutionRegionAggregateOperatorKind kind, bool generated_update);
 	void AddBackendReferenceOnlyStringPerfectHashAggregateCapability();
 	void AddBackendWeakAcceleratedWorkCapability();
 	void AddBackendLowCardinalityStringPredicatePreference(idx_t distinct_count);

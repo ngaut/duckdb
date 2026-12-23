@@ -14,27 +14,6 @@
 
 namespace duckdb {
 
-static bool SljitGroupedPrimitiveAggregateSinkKind(ExecutionRegionSinkKind kind) {
-	return kind == ExecutionRegionSinkKind::HASH_AGGREGATE_UPDATE ||
-	       kind == ExecutionRegionSinkKind::PERFECT_HASH_AGGREGATE_UPDATE;
-}
-
-static SljitBoundGroupedAggregateStrategy SljitBindGroupedAggregateStrategy(const SljitExecutableRegionOp &op) {
-	if (op.AggregateUpdate().fused_payload_update_owns_group_lookup) {
-		if (!op.AggregateUpdate().fused_payload_update.Function()) {
-			throw InternalException("SLJIT perfect-hash grouped aggregate strategy has no fused payload function");
-		}
-		return SljitBoundGroupedAggregateStrategy::PERFECT_HASH_FUSED;
-	}
-	if (!op.AggregateUpdate().plan.use_grouped_state_addresses) {
-		throw InternalException("SLJIT grouped aggregate strategy has no grouped-state ownership");
-	}
-	if (!op.AggregateUpdate().fused_payload_update.Function()) {
-		throw InternalException("SLJIT grouped aggregate strategy has no fused payload function");
-	}
-	return SljitBoundGroupedAggregateStrategy::GROUPED_STATE_FUSED;
-}
-
 static void SljitBindGroupedPrimitiveAggregateUpdate(ExecutionOperatorRuntime &native_runtime,
                                                      SljitRegionExecutionScratch &scratch, idx_t op_idx,
                                                      SljitExecutableRegionOp &op, DataChunk &input,
@@ -47,9 +26,9 @@ static void SljitBindGroupedPrimitiveAggregateUpdate(ExecutionOperatorRuntime &n
 		return;
 	}
 	auto &sink_info = op.AggregateUpdate().plan.sink_info;
-	if (!SljitGroupedPrimitiveAggregateSinkKind(sink_info.Kind()) ||
-	    !op.AggregateUpdate().plan.UsesPrimitivePayloads()) {
-		throw InternalException("SLJIT grouped primitive aggregate update received a non-grouped aggregate");
+	if (sink_info.Kind() == ExecutionRegionSinkKind::UNGROUPED_AGGREGATE_UPDATE ||
+	    !op.AggregateUpdate().plan.generated_update || !op.AggregateUpdate().fused_payload_update.Function()) {
+		throw InternalException("SLJIT grouped primitive aggregate update received an aggregate without a kernel");
 	}
 	auto &binding = SljitBindNativeSink(native_runtime, scratch, op_idx, input, sink_info,
 	                                    "aggregate-update-runtime-binding-failed",
@@ -70,7 +49,6 @@ static void SljitBindGroupedPrimitiveAggregateUpdate(ExecutionOperatorRuntime &n
 	bound.reduction_lanes = &scratch.GroupedReductionLanes(op_idx, sink_info.contract,
 	                                                       op.AggregateUpdate().payload_descriptors, payload_lanes);
 	auto &payload_scratch = scratch.AggregatePayloadScratch(op_idx);
-	auto strategy = SljitBindGroupedAggregateStrategy(op);
 	auto &state_binding = binding.aggregate_update.grouped_state;
 	if (!state_binding.ready || !state_binding.state) {
 		auto blocker =
@@ -78,13 +56,12 @@ static void SljitBindGroupedPrimitiveAggregateUpdate(ExecutionOperatorRuntime &n
 		throw InternalException("SLJIT aggregate grouped-state binding failed: %s", blocker.c_str());
 	}
 	bound.op_idx = op_idx;
-	bound.op = &op;
 	bound.payload_descriptors = &op.AggregateUpdate().payload_descriptors;
 	bound.payload_lanes = &payload_lanes;
 	bound.payload_scratch = &payload_scratch;
 	bound.grouped_state = &state_binding;
-	// Publish the strategy last: it is the sole bound/unbound state, after every invariant is validated.
-	bound.strategy = strategy;
+	// the operator is the bound state: it is published last, after every invariant is validated
+	bound.op = &op;
 }
 
 static void SljitBindRecordedGroupedPrimitiveAggregateUpdate(ExecutionRegionRuntime &runtime,
@@ -142,83 +119,67 @@ SljitExecuteBoundGroupedPrimitiveAggregateUpdate(ExecutionRegionRuntime &runtime
 		throw InternalException("SLJIT grouped primitive aggregate update executed before binding");
 	}
 	auto &op = *bound.op;
+	auto &aggregate_update = op.AggregateUpdate();
 	auto &reduction_lanes = *bound.reduction_lanes;
 	auto &payload_scratch = *bound.payload_scratch;
-	optional_ptr<Vector> grouped_state_addresses;
-	bool run_state_addresses = false;
-	auto &runs = scratch.AggregateGroupKeyRuns(bound.op_idx);
-	const bool owns_grouped_state_addresses = bound.strategy != SljitBoundGroupedAggregateStrategy::PERFECT_HASH_FUSED;
-	if (owns_grouped_state_addresses) {
-		auto &grouped_state = *bound.grouped_state;
-		grouped_state_addresses = &scratch.AggregateStateAddresses(bound.op_idx);
-		// keys repeating in runs take one lookup per run; other batches look their rows up
-		run_state_addresses = !execute_sel && SljitResolveRunStateAddresses(runtime, scratch, bound, input,
-		                                                                    *grouped_state_addresses, run_strategy);
-		if (!run_state_addresses) {
-			if (execute_sel) {
-				// Resolving group addresses finds or creates a group for every row of the chunk it reads: the
-				// selected rows go on as a chunk of their own, or every rejected row would leave an empty group
-				// behind
-				DataChunk selected_input;
-				selected_input.Initialize(runtime.GetAllocator(), input.GetTypes(), count);
-				input.Copy(selected_input, *execute_sel, count);
-				return SljitExecuteBoundGroupedPrimitiveAggregateUpdate(runtime, scratch, bound, selected_input,
-				                                                        nullptr, count, run_strategy);
-			}
-			SljitTryReserveGroupedAggregateGroups(runtime, scratch, bound.op_idx, op, grouped_state, count);
-			auto resolve_stage_start = SljitRegionStageStart(runtime);
-			ExecuteSljitRegionRecordedOperation(
-			    runtime, bound.op_idx, op.Kind(), "resolve_grouped_state_addresses", resolve_stage_start,
-			    [&](optional_ptr<ExecutionOperatorStageRecorder> recorder) {
-				    grouped_state.state->ResolveStateAddresses(input, *grouped_state_addresses, recorder);
-			    });
-			RecordSljitRegionRuntimePath(runtime, op.Kind(), "resolve_grouped_state_addresses");
-		}
-	}
-
-	switch (bound.strategy) {
-	case SljitBoundGroupedAggregateStrategy::PERFECT_HASH_FUSED: {
+	if (aggregate_update.plan.GeneratesUpdate(ExecutionRegionSinkKind::PERFECT_HASH_AGGREGATE_UPDATE)) {
 		auto payload_stage_start = SljitRegionStageStart(runtime);
 		SljitExecuteFusedPerfectHashGroupedPrimitiveAggregatePayloadUpdate(
-		    op.AggregateUpdate().payloads, op.AggregateUpdate().fused_payload_update.Function(),
-		    op.AggregateUpdate().fused_payload_group_witness, op.AggregateUpdate().plan.sink_info.groups,
-		    op.AggregateUpdate().plan.group_expressions, op.AggregateUpdate().group_source_not_null,
-		    op.AggregateUpdate().plan.sink_info.contract, op.AggregateUpdate().payload_descriptors,
-		    op.AggregateUpdate().payload_source_layout, op.AggregateUpdate().combined_payload_source_indices,
-		    op.AggregateUpdate().combined_payload_source_not_null, op.AggregateUpdate().combined_payload_source_facts,
+		    aggregate_update.payloads, aggregate_update.fused_payload_update.Function(),
+		    aggregate_update.fused_payload_group_witness, aggregate_update.plan.sink_info.groups,
+		    aggregate_update.plan.group_expressions, aggregate_update.group_source_not_null,
+		    aggregate_update.plan.sink_info.contract, aggregate_update.payload_descriptors,
+		    aggregate_update.payload_source_layout, aggregate_update.combined_payload_source_indices,
+		    aggregate_update.combined_payload_source_not_null, aggregate_update.combined_payload_source_facts,
 		    reduction_lanes, bound.grouped_state->perfect_hash_layout, input, execute_sel, count, payload_scratch);
 		RecordSljitRegionMaterializationElision(runtime, op.Kind(),
 		                                        "fused_payload_update_owns_perfect_hash_group_lookup");
 		RecordSljitRegionStageRuntime(runtime, bound.op_idx, op.Kind(), "primitive_payload_update_fused",
 		                              payload_stage_start);
-		break;
+		return SinkResultType::NEED_MORE_INPUT;
 	}
-	case SljitBoundGroupedAggregateStrategy::GROUPED_STATE_FUSED: {
-		if (!grouped_state_addresses) {
-			throw InternalException("SLJIT fused grouped aggregate update is missing state addresses");
+
+	auto &grouped_state = *bound.grouped_state;
+	auto &state_addresses = scratch.AggregateStateAddresses(bound.op_idx);
+	auto &runs = scratch.AggregateGroupKeyRuns(bound.op_idx);
+	// keys repeating in runs take one lookup per run; other batches look their rows up
+	const bool run_state_addresses =
+	    !execute_sel && SljitResolveRunStateAddresses(runtime, scratch, bound, input, state_addresses, run_strategy);
+	if (!run_state_addresses) {
+		if (execute_sel) {
+			// Resolving group addresses finds or creates a group for every row of the chunk it reads: the selected
+			// rows go on as a chunk of their own, or every rejected row would leave an empty group behind
+			DataChunk selected_input;
+			selected_input.Initialize(runtime.GetAllocator(), input.GetTypes(), count);
+			input.Copy(selected_input, *execute_sel, count);
+			return SljitExecuteBoundGroupedPrimitiveAggregateUpdate(runtime, scratch, bound, selected_input, nullptr,
+			                                                        count, run_strategy);
 		}
-		auto payload_stage_start = SljitRegionStageStart(runtime);
-		// constant or dictionary groups resolve one address per distinct value, which each row reaches through the
-		// selection
-		UnifiedVectorFormat grouped_state_address_format;
-		grouped_state_addresses->ToUnifiedFormat(grouped_state_address_format);
-		const auto grouped_state_address_data = UnifiedVectorFormat::GetData<uintptr_t>(grouped_state_address_format);
-		SljitExecuteFusedGroupedPrimitiveAggregatePayloadUpdate(
-		    op.AggregateUpdate().payloads, op.AggregateUpdate().fused_payload_update.Function(),
-		    op.AggregateUpdate().plan.sink_info.contract, op.AggregateUpdate().payload_descriptors,
-		    op.AggregateUpdate().payload_source_layout, op.AggregateUpdate().combined_payload_source_indices,
-		    op.AggregateUpdate().combined_payload_source_not_null, reduction_lanes, input, grouped_state_address_data,
-		    grouped_state_address_format.sel->data(), execute_sel, false, count, payload_scratch, nullptr, nullptr,
-		    nullptr, nullptr, run_state_addresses && SljitRunsSeparateInStreams(runs), run_state_addresses);
-		RecordSljitRegionMaterializationElision(runtime, op.Kind(),
-		                                        "fused_payload_update_with_grouped_state_addresses");
-		RecordSljitRegionStageRuntime(runtime, bound.op_idx, op.Kind(), "primitive_payload_update_fused",
-		                              payload_stage_start);
-		break;
+		SljitTryReserveGroupedAggregateGroups(runtime, scratch, bound.op_idx, op, grouped_state, count);
+		auto resolve_stage_start = SljitRegionStageStart(runtime);
+		ExecuteSljitRegionRecordedOperation(
+		    runtime, bound.op_idx, op.Kind(), "resolve_grouped_state_addresses", resolve_stage_start,
+		    [&](optional_ptr<ExecutionOperatorStageRecorder> recorder) {
+			    grouped_state.state->ResolveStateAddresses(input, state_addresses, recorder);
+		    });
+		RecordSljitRegionRuntimePath(runtime, op.Kind(), "resolve_grouped_state_addresses");
 	}
-	default:
-		throw InternalException("SLJIT grouped primitive aggregate update has an invalid bound strategy");
-	}
+	auto payload_stage_start = SljitRegionStageStart(runtime);
+	// constant or dictionary groups resolve one address per distinct value, which each row reaches through the
+	// selection
+	UnifiedVectorFormat state_address_format;
+	state_addresses.ToUnifiedFormat(state_address_format);
+	SljitExecuteFusedGroupedPrimitiveAggregatePayloadUpdate(
+	    aggregate_update.payloads, aggregate_update.fused_payload_update.Function(),
+	    aggregate_update.plan.sink_info.contract, aggregate_update.payload_descriptors,
+	    aggregate_update.payload_source_layout, aggregate_update.combined_payload_source_indices,
+	    aggregate_update.combined_payload_source_not_null, reduction_lanes, input,
+	    UnifiedVectorFormat::GetData<uintptr_t>(state_address_format), state_address_format.sel->data(), execute_sel,
+	    false, count, payload_scratch, nullptr, nullptr, nullptr, nullptr,
+	    run_state_addresses && SljitRunsSeparateInStreams(runs), run_state_addresses);
+	RecordSljitRegionMaterializationElision(runtime, op.Kind(), "fused_payload_update_with_grouped_state_addresses");
+	RecordSljitRegionStageRuntime(runtime, bound.op_idx, op.Kind(), "primitive_payload_update_fused",
+	                              payload_stage_start);
 	return SinkResultType::NEED_MORE_INPUT;
 }
 

@@ -576,9 +576,7 @@ static void AppendOpKey(SljitArtifactKeyWriter &key, const SljitNativeRegionOpPl
 		key.Field("aggregate_input_types", aggregate.input_types);
 		key.Nested("payloads", [&]() { AppendExpressionListKey(key, aggregate.payloads); });
 		key.Nested("groups", [&]() { AppendExpressionListKey(key, aggregate.group_expressions); });
-		key.Field("payload_binding_state", aggregate.payload_binding_state);
-		key.Field("use_grouped_state_addresses", aggregate.use_grouped_state_addresses);
-		key.Field("use_perfect_hash_group_lookup", aggregate.use_perfect_hash_group_lookup);
+		key.Field("generated_update", aggregate.generated_update);
 		break;
 	}
 	}

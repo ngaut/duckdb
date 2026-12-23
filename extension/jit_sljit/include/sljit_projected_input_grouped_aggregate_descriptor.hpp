@@ -317,11 +317,8 @@ static bool SljitTryBuildProjectedInputGroupedAggregateDescriptor(
 	auto &aggregate_op = ops[aggregate_idx];
 	auto &aggregate_update = aggregate_op.AggregateUpdate();
 	auto &sink_info = aggregate_update.plan.sink_info;
-	if (sink_info.Kind() != ExecutionRegionSinkKind::HASH_AGGREGATE_UPDATE || sink_info.groups.empty() ||
-	    !aggregate_update.plan.UsesPrimitivePayloads() || !aggregate_update.plan.use_grouped_state_addresses ||
-	    aggregate_update.plan.use_perfect_hash_group_lookup ||
-	    aggregate_update.fused_payload_update_owns_group_lookup ||
-	    aggregate_update.payloads.size() != sink_info.aggregates.size()) {
+	if (!aggregate_update.plan.GeneratesUpdate(ExecutionRegionSinkKind::HASH_AGGREGATE_UPDATE) ||
+	    sink_info.groups.empty() || aggregate_update.payloads.size() != sink_info.aggregates.size()) {
 		return block("aggregate_shape");
 	}
 

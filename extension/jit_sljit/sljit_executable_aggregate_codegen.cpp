@@ -105,7 +105,7 @@ static bool TryBuildPerfectHashGroupedFusedAggregateUpdate(const SljitNativeAggr
                                                            const vector<bool> &input_not_null,
                                                            const vector<Value> &input_min_values,
                                                            const vector<Value> &input_max_values) {
-	if (!op.UsesPrimitivePayloads() || !op.use_perfect_hash_group_lookup ||
+	if (!op.GeneratesUpdate(ExecutionRegionSinkKind::PERFECT_HASH_AGGREGATE_UPDATE) ||
 	    op.payloads.size() != op.sink_info.aggregates.size()) {
 		return true;
 	}
@@ -129,7 +129,6 @@ static bool TryBuildPerfectHashGroupedFusedAggregateUpdate(const SljitNativeAggr
 	if (compiled.IsExecutable()) {
 		executable.payloads = std::move(payloads.executable_payloads);
 		executable.fused_payload_update = std::move(compiled);
-		executable.fused_payload_update_owns_group_lookup = true;
 		executable.fused_payload_group_witness = group_witness;
 		executable.combined_payload_source_facts.string_matches = std::move(string_match_facts.string_matches);
 		executable.combined_payload_source_facts.match_only_sources = std::move(string_match_facts.match_only_sources);
@@ -148,8 +147,8 @@ static bool TryBuildPerfectHashGroupedFusedAggregateUpdate(const SljitNativeAggr
 static bool TryBuildGroupedFusedTypedExpressionAggregateUpdate(const SljitNativeAggregateUpdatePlan &op,
                                                                SljitExecutableAggregateUpdate &executable,
                                                                string &error, const vector<bool> &input_not_null) {
-	if (!op.UsesPrimitivePayloads() || !op.use_grouped_state_addresses || op.use_perfect_hash_group_lookup ||
-	    op.payloads.empty() || op.payloads.size() != op.sink_info.aggregates.size()) {
+	if (!op.GeneratesUpdate(ExecutionRegionSinkKind::HASH_AGGREGATE_UPDATE) || op.payloads.empty() ||
+	    op.payloads.size() != op.sink_info.aggregates.size()) {
 		return true;
 	}
 
@@ -223,15 +222,13 @@ void SljitBuildExecutableAggregateUpdateMetadata(const SljitNativeAggregateUpdat
                                                  const vector<bool> &input_not_null) {
 	executable.plan.sink_info = op.sink_info;
 	executable.plan.input_types = op.input_types;
-	executable.plan.payload_binding_state = op.payload_binding_state;
-	executable.plan.use_grouped_state_addresses = op.use_grouped_state_addresses;
-	executable.plan.use_perfect_hash_group_lookup = op.use_perfect_hash_group_lookup;
+	executable.plan.generated_update = op.generated_update;
 	executable.plan.group_expressions.reserve(op.group_expressions.size());
 	for (auto &group_expression : op.group_expressions) {
 		executable.plan.group_expressions.push_back(group_expression.Copy(true, false));
 	}
 	PopulateSljitExecutableAggregateGroupSourceFacts(op, executable, input_not_null);
-	if (op.UsesPrimitivePayloads()) {
+	if (op.generated_update) {
 		if (op.payloads.size() != op.sink_info.aggregates.size()) {
 			throw InternalException("SLJIT aggregate payload descriptor count mismatch");
 		}
@@ -276,7 +273,7 @@ bool SljitBuildExecutableAggregateUpdatePayloadCode(const SljitNativeAggregateUp
 	if (executable.fused_payload_update.Function()) {
 		return true;
 	}
-	if (op.UsesPrimitivePayloads() && op.use_perfect_hash_group_lookup && !op.payloads.empty()) {
+	if (op.GeneratesUpdate(ExecutionRegionSinkKind::PERFECT_HASH_AGGREGATE_UPDATE)) {
 		SljitNativeAggregateUpdateFunction fused_function = nullptr;
 		string fused_error;
 		auto fused_code = BuildSljitNativePerfectHashGroupedFusedPrimitiveAggregateUpdate(
@@ -286,15 +283,12 @@ bool SljitBuildExecutableAggregateUpdatePayloadCode(const SljitNativeAggregateUp
 		    SljitCompiledFunction<SljitNativeAggregateUpdateFunction>::TryCreate(std::move(fused_code), fused_function);
 		if (compiled.IsExecutable()) {
 			executable.fused_payload_update = std::move(compiled);
-			executable.fused_payload_update_owns_group_lookup = true;
 			return true;
 		}
-		if (!fused_error.empty()) {
-			error = fused_error;
-			return false;
-		}
+		error = fused_error.empty() ? "SLJIT perfect-hash aggregate update has no kernel" : fused_error;
+		return false;
 	}
-	if (op.UsesPrimitivePayloads() && op.use_grouped_state_addresses) {
+	if (op.GeneratesUpdate(ExecutionRegionSinkKind::HASH_AGGREGATE_UPDATE)) {
 		SljitNativeAggregateUpdateFunction fused_function = nullptr;
 		string fused_error;
 		auto fused_code = BuildSljitNativeGroupedFusedPrimitiveAggregateUpdate(
@@ -308,7 +302,7 @@ bool SljitBuildExecutableAggregateUpdatePayloadCode(const SljitNativeAggregateUp
 		error = fused_error.empty() ? "SLJIT grouped aggregate update has no fused payload backend" : fused_error;
 		return false;
 	}
-	if (op.UsesPrimitivePayloads() && !op.payloads.empty()) {
+	if (op.generated_update) {
 		error = "SLJIT ungrouped aggregate update has no kernel";
 		return false;
 	}
@@ -520,8 +514,7 @@ void SljitPlanExecutablePrimitiveRunUpdate(const SljitNativeAggregateUpdatePlan 
                                            SljitExecutableAggregateUpdate &executable) {
 	SljitPlanExecutableFusedAffineRunUpdate(executable);
 	auto &sink = op.sink_info;
-	if (sink.Kind() != ExecutionRegionSinkKind::HASH_AGGREGATE_UPDATE || !op.UsesPrimitivePayloads() ||
-	    !op.use_grouped_state_addresses || op.use_perfect_hash_group_lookup || sink.groups.empty() ||
+	if (!op.GeneratesUpdate(ExecutionRegionSinkKind::HASH_AGGREGATE_UPDATE) || sink.groups.empty() ||
 	    sink.aggregates.empty() || sink.aggregates.size() != executable.payload_descriptors.size() ||
 	    !SljitPrimitiveRunCodegenSupported()) {
 		return;

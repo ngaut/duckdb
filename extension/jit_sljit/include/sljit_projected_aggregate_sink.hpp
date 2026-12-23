@@ -23,23 +23,8 @@ static bool SljitExecuteProjectedAggregateBatch(ExecutionRegionRuntime &runtime,
 	if (input.size() == 0) {
 		return false;
 	}
-	SinkResultType sink_result;
-	if (SljitGroupedPrimitiveAggregateSinkKind(aggregate_op.AggregateUpdate().plan.sink_info.Kind())) {
-		if (!aggregate_op.AggregateUpdate().plan.UsesPrimitivePayloads()) {
-			throw InternalException("SLJIT projected grouped aggregate recipe requires a bound grouped backend");
-		}
-		auto &bound_grouped_update = scratch.AggregateBoundGroupedUpdate(aggregate_idx);
-		SljitBindGroupedPrimitiveAggregateUpdate(native_runtime, scratch, aggregate_idx, aggregate_op, input,
-		                                         bound_grouped_update);
-		sink_result = SljitExecuteBoundGroupedPrimitiveAggregateUpdate(runtime, scratch, bound_grouped_update, input,
-		                                                               nullptr, input.size());
-	} else {
-		if (!aggregate_op.AggregateUpdate().plan.UsesPrimitivePayloads()) {
-			throw InternalException("SLJIT projected aggregate recipe requires a primitive aggregate backend");
-		}
-		sink_result = SljitExecutePrimitiveAggregateUpdate(runtime, native_runtime, scratch, aggregate_idx,
-		                                                   aggregate_op, input, nullptr);
-	}
+	auto sink_result =
+	    SljitExecutePrimitiveAggregateUpdate(runtime, native_runtime, scratch, aggregate_idx, aggregate_op, input);
 	if (SljitSinkResultStopsPipeline(sink_result)) {
 		return SljitNativeSinkResultStopsExecution(sink_result, result);
 	}

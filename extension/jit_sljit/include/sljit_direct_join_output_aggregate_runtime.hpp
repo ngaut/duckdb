@@ -28,9 +28,8 @@ static bool SljitTryExecuteDirectJoinOutputPerfectHashAggregateUpdate(
 	auto &aggregate_update = op.AggregateUpdate();
 	auto &plan = aggregate_update.plan;
 	auto &sink_info = plan.sink_info;
-	if (!aggregate_update.fused_payload_update.Function() || !aggregate_update.fused_payload_update_owns_group_lookup ||
-	    !plan.UsesPrimitivePayloads() || !plan.use_perfect_hash_group_lookup ||
-	    sink_info.Kind() != ExecutionRegionSinkKind::PERFECT_HASH_AGGREGATE_UPDATE ||
+	if (!plan.GeneratesUpdate(ExecutionRegionSinkKind::PERFECT_HASH_AGGREGATE_UPDATE) ||
+	    !aggregate_update.fused_payload_update.Function() ||
 	    sink_info.aggregates.size() != aggregate_update.payloads.size()) {
 		return false;
 	}

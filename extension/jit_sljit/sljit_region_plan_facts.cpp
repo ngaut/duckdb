@@ -50,7 +50,7 @@ static bool SljitNativeRegionOpGeneratesMachineCode(const SljitNativeRegionOpPla
 	case SljitNativeRegionOpKind::HASH_JOIN_BUILD:
 		return false;
 	case SljitNativeRegionOpKind::AGGREGATE_UPDATE:
-		return op.AggregateUpdate().UsesPrimitivePayloads();
+		return op.AggregateUpdate().generated_update;
 	default:
 		return false;
 	}
@@ -87,7 +87,7 @@ static string SljitNativeRegionOpBoundaryBlocker(const SljitNativeRegionOpPlan &
 		return string();
 	}
 	if (op.Kind() == SljitNativeRegionOpKind::AGGREGATE_UPDATE) {
-		if (op.AggregateUpdate().UsesPrimitivePayloads()) {
+		if (op.AggregateUpdate().generated_update) {
 			return string();
 		}
 		if (SljitNativeRegionOpIsNativeSink(op)) {
@@ -289,7 +289,7 @@ static bool SljitRegionPlanHasReferenceOnlyStringPerfectHashAggregate(const vect
 		    has_string_group_compression || group_expression.kind == SljitNativeRegionExpressionKind::STRING_COMPRESS;
 	}
 	return aggregate.sink_info.contract.kind == ExecutionRegionAggregateOperatorKind::PERFECT_HASH &&
-	       aggregate.use_perfect_hash_group_lookup && has_string_group_compression &&
+	       aggregate.generated_update && has_string_group_compression &&
 	       SljitRegionPlanExpressionsArePerfectHashReferenceGlue(aggregate.group_expressions) &&
 	       SljitRegionPlanAggregateHasOnlyReferencePayloads(aggregate);
 }
@@ -392,9 +392,8 @@ void AddSljitNativeRegionCapabilityFacts(ExecutionRegionLoweringPlan &lowering_p
 			for (auto &payload : aggregate_update.payloads) {
 				lowering_plan.AddBackendPayloadTypeCapability(payload.return_type);
 			}
-			lowering_plan.AddBackendAggregateUpdateCapability(
-			    aggregate_update.sink_info.contract.kind, aggregate_update.UsesPrimitivePayloads(),
-			    aggregate_update.use_grouped_state_addresses, aggregate_update.use_perfect_hash_group_lookup);
+			lowering_plan.AddBackendAggregateUpdateCapability(aggregate_update.sink_info.contract.kind,
+			                                                  aggregate_update.generated_update);
 			break;
 		}
 		default:

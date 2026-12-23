@@ -184,12 +184,6 @@ struct SljitAggregateInstanceParameters {
 	idx_t group_reserve_count = 0;
 };
 
-enum class SljitAggregatePayloadBindingState : uint8_t {
-	UNBOUND,
-	DIRECT,
-	PROJECTION_COMPOSED,
-};
-
 struct SljitNativeAggregateUpdatePlan {
 	ExecutionRegionAggregateSinkInfo sink_info {ExecutionRegionAggregateOperatorKind::UNGROUPED};
 	//! The layout the region graph FEEDS this aggregate (compiled updates bind
@@ -201,36 +195,14 @@ struct SljitNativeAggregateUpdatePlan {
 	vector<LogicalType> input_types;
 	vector<SljitNativeRegionExpressionPlan> payloads;
 	vector<SljitNativeRegionExpressionPlan> group_expressions;
-	SljitAggregatePayloadBindingState payload_binding_state = SljitAggregatePayloadBindingState::UNBOUND;
-	bool use_grouped_state_addresses = false;
-	bool use_perfect_hash_group_lookup = false;
+	//! Whether generated code updates the aggregate's states from `payloads`; DuckDB's sink does otherwise. The sink's
+	//! kind decides how: one kernel updates an ungrouped aggregate, a perfect hash's kernel looks its groups up itself,
+	//! and a hash aggregate's updates the states DuckDB's table resolves
+	bool generated_update = false;
 	string ir;
 
-	bool UsesPrimitivePayloads() const {
-		return payload_binding_state != SljitAggregatePayloadBindingState::UNBOUND;
-	}
-
-	bool CanInitializePrimitivePayloads() const {
-		return payload_binding_state == SljitAggregatePayloadBindingState::UNBOUND;
-	}
-
-	bool PayloadsWereComposedThroughProjection() const {
-		return payload_binding_state == SljitAggregatePayloadBindingState::PROJECTION_COMPOSED;
-	}
-
-	void InitializeDirectPrimitivePayloads() {
-		D_ASSERT(CanInitializePrimitivePayloads());
-		payload_binding_state = SljitAggregatePayloadBindingState::DIRECT;
-	}
-
-	void InitializeProjectionComposedPrimitivePayloads() {
-		D_ASSERT(CanInitializePrimitivePayloads());
-		payload_binding_state = SljitAggregatePayloadBindingState::PROJECTION_COMPOSED;
-	}
-
-	void MarkPrimitivePayloadsProjectionComposed() {
-		D_ASSERT(UsesPrimitivePayloads());
-		payload_binding_state = SljitAggregatePayloadBindingState::PROJECTION_COMPOSED;
+	bool GeneratesUpdate(ExecutionRegionSinkKind kind) const {
+		return generated_update && sink_info.Kind() == kind;
 	}
 };
 

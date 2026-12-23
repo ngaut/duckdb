@@ -24,9 +24,8 @@ static bool SljitCanExecuteDirectGroupedStateAddressPayloadUpdate(
 	auto &plan = aggregate_update.plan;
 	auto &sink_info = plan.sink_info;
 	if (scratch.DirectNewAggregateUpdateDisabled(op_idx) || execute_sel != nullptr || count != input.size() ||
-	    !plan.UsesPrimitivePayloads() || !plan.use_grouped_state_addresses || plan.use_perfect_hash_group_lookup ||
-	    aggregate_update.fused_payload_update_owns_group_lookup || !aggregate_update.fused_payload_update.Function() ||
-	    sink_info.Kind() != ExecutionRegionSinkKind::HASH_AGGREGATE_UPDATE ||
+	    !plan.GeneratesUpdate(ExecutionRegionSinkKind::HASH_AGGREGATE_UPDATE) ||
+	    !aggregate_update.fused_payload_update.Function() ||
 	    sink_info.aggregates.size() != aggregate_update.payloads.size() ||
 	    sink_info.aggregates.size() != reduction_lanes.size() || !SljitGroupedReductionLanesReady(reduction_lanes)) {
 		return false;

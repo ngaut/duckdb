@@ -212,19 +212,16 @@ string DescribeNativeRegion(const SljitNativeRegionPlan &region, const string &m
 			if (!op.AggregateUpdate().ir.empty()) {
 				result += ";diagnostics=" + op.AggregateUpdate().ir;
 			}
-			if (op.AggregateUpdate().UsesPrimitivePayloads()) {
+			if (op.AggregateUpdate().generated_update) {
 				result += ";payload_update=generated-primitive";
-				result += op.AggregateUpdate().PayloadsWereComposedThroughProjection()
-				              ? ";payload_binding=projection-composed"
-				              : ";payload_binding=direct";
 				result += ";primitive_payloads=" + DescribeNativeRegionExpressionList(op.AggregateUpdate().payloads);
-				if (op.AggregateUpdate().use_perfect_hash_group_lookup) {
+				if (op.AggregateUpdate().sink_info.Kind() == ExecutionRegionSinkKind::PERFECT_HASH_AGGREGATE_UPDATE) {
 					result += ";grouped_state_lookup=generated-perfect-hash";
 					if (!op.AggregateUpdate().group_expressions.empty()) {
 						result += ";group_expressions=" +
 						          DescribeNativeRegionExpressionList(op.AggregateUpdate().group_expressions);
 					}
-				} else if (op.AggregateUpdate().use_grouped_state_addresses) {
+				} else if (op.AggregateUpdate().sink_info.Kind() == ExecutionRegionSinkKind::HASH_AGGREGATE_UPDATE) {
 					result += ";grouped_state_lookup=native-state-address";
 				}
 			} else {

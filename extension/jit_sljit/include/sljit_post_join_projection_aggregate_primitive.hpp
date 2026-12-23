@@ -17,7 +17,7 @@ static bool SljitAggregateUpdateHasDedicatedCompiledBackend(const SljitExecutabl
 	if (op.Kind() != SljitNativeRegionOpKind::AGGREGATE_UPDATE) {
 		return false;
 	}
-	return op.AggregateUpdate().plan.UsesPrimitivePayloads();
+	return op.AggregateUpdate().plan.generated_update;
 }
 
 struct SljitPostJoinProjectionAggregatePrimitive {

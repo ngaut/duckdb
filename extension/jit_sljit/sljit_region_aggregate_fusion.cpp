@@ -20,7 +20,7 @@ static bool TryUsePrimitiveReferenceAggregateUpdate(const vector<LogicalType> &i
                                                     SljitNativeRegionOpPlan &aggregate_update,
                                                     bool render_diagnostics) {
 	if (aggregate_update.Kind() != SljitNativeRegionOpKind::AGGREGATE_UPDATE ||
-	    !aggregate_update.AggregateUpdate().CanInitializePrimitivePayloads()) {
+	    aggregate_update.AggregateUpdate().generated_update) {
 		return false;
 	}
 	auto &sink = aggregate_update.AggregateUpdate().sink_info;
@@ -32,41 +32,36 @@ static bool TryUsePrimitiveReferenceAggregateUpdate(const vector<LogicalType> &i
 		return false;
 	}
 
-	// the payloads a state owner's kernels update: a perfect hash's generated lookup takes more than the native
-	// state addresses do
+	// a perfect hash's kernel takes more payloads than the updates of the states DuckDB's table resolves
+	const bool perfect_hash = sink.Kind() == ExecutionRegionSinkKind::PERFECT_HASH_AGGREGATE_UPDATE;
 	vector<SljitNativeRegionExpressionPlan> payloads;
-	auto build_payloads = [&](bool perfect_hash_state) {
-		payloads.clear();
-		payloads.reserve(sink.aggregates.size());
-		for (auto &aggregate : sink.aggregates) {
-			SljitNativeRegionExpressionPlan payload;
-			if (!TryBuildSljitPrimitiveReferencePayload(input_types, aggregate, payload, grouped_state,
-			                                            perfect_hash_state, render_diagnostics)) {
-				return false;
-			}
-			payloads.push_back(std::move(payload));
+	payloads.reserve(sink.aggregates.size());
+	for (auto &aggregate : sink.aggregates) {
+		SljitNativeRegionExpressionPlan payload;
+		if (!TryBuildSljitPrimitiveReferencePayload(input_types, aggregate, payload, grouped_state, perfect_hash,
+		                                            render_diagnostics)) {
+			return false;
 		}
-		return true;
-	};
-	const bool perfect_hash_state = grouped_state && SljitAggregateUpdateUsesGeneratedPerfectHashLookup(sink);
-	const bool perfect_hash_group_lookup =
-	    perfect_hash_state && build_payloads(true) && SljitPerfectHashGroupLookupSupported(sink, payloads);
-	// without aggregates the update is the generated lookup's group marking
-	if (!perfect_hash_group_lookup && (sink.aggregates.empty() || !build_payloads(false))) {
+		payloads.push_back(std::move(payload));
+	}
+	// admit exactly the payloads one kernel compiles together: without aggregates a perfect hash's kernel still marks
+	// its groups, and no other kernel has anything to do
+	const bool supported = perfect_hash    ? SljitPerfectHashGroupLookupSupported(sink, payloads)
+	                       : grouped_state ? SljitGroupedStateAddressPayloadsSupported(sink, payloads)
+	                                       : !payloads.empty();
+	if (!supported) {
 		return false;
 	}
 
 	aggregate_update.AggregateUpdate().input_types = input_types;
 	aggregate_update.AggregateUpdate().payloads = std::move(payloads);
-	aggregate_update.AggregateUpdate().InitializeDirectPrimitivePayloads();
-	aggregate_update.AggregateUpdate().use_grouped_state_addresses = grouped_state;
-	aggregate_update.AggregateUpdate().use_perfect_hash_group_lookup = perfect_hash_group_lookup;
+	aggregate_update.AggregateUpdate().generated_update = true;
 	if (render_diagnostics) {
 		AppendSljitAggregateUpdateDiagnostic(aggregate_update.AggregateUpdate(), "payload_update=generated-primitive");
-		if (aggregate_update.AggregateUpdate().use_perfect_hash_group_lookup) {
+		if (perfect_hash) {
 			AppendSljitAggregateUpdateDiagnostic(aggregate_update.AggregateUpdate(),
 			                                     "grouped_state_lookup=generated-perfect-hash");
-		} else if (aggregate_update.AggregateUpdate().use_grouped_state_addresses) {
+		} else if (grouped_state) {
 			AppendSljitAggregateUpdateDiagnostic(aggregate_update.AggregateUpdate(),
 			                                     "grouped_state_lookup=native-state-address");
 		}

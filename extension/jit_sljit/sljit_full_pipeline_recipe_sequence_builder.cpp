@@ -175,7 +175,7 @@ bool SljitFullPipelineRecipeSequenceBuilder::TryMakeGeneratedSinkStep(idx_t op_i
 		step = SljitFullPipelinePrimitiveStep::HashJoinBuildSink(sink);
 		return true;
 	}
-	if (op.Kind() != SljitNativeRegionOpKind::AGGREGATE_UPDATE || !op.AggregateUpdate().plan.UsesPrimitivePayloads()) {
+	if (op.Kind() != SljitNativeRegionOpKind::AGGREGATE_UPDATE || !op.AggregateUpdate().plan.generated_update) {
 		return false;
 	}
 	SljitUngroupedAggregateUpdatePrimitive ungrouped;
@@ -226,7 +226,7 @@ bool SljitFullPipelineRecipeSequenceBuilder::TryMakeProjectedSinkSteps(
 	const auto aggregate_idx = ops.size() - 1;
 	if (first_projection_idx >= aggregate_idx ||
 	    ops[aggregate_idx].Kind() != SljitNativeRegionOpKind::AGGREGATE_UPDATE ||
-	    !ops[aggregate_idx].AggregateUpdate().plan.UsesPrimitivePayloads()) {
+	    !ops[aggregate_idx].AggregateUpdate().plan.generated_update) {
 		return false;
 	}
 	bool reference_like = SljitExpressionsAreReferenceLike(ops[aggregate_idx].AggregateUpdate().payloads);
@@ -389,7 +389,7 @@ bool SljitFullPipelineRecipeSequenceBuilder::TryMakeFilteredSinkStep(idx_t filte
 	const auto aggregate_idx = filter_idx + 1;
 	if (aggregate_idx >= ops.size() || ops[filter_idx].Kind() != SljitNativeRegionOpKind::FILTER ||
 	    ops[aggregate_idx].Kind() != SljitNativeRegionOpKind::AGGREGATE_UPDATE ||
-	    !ops[aggregate_idx].AggregateUpdate().plan.UsesPrimitivePayloads()) {
+	    !ops[aggregate_idx].AggregateUpdate().plan.generated_update) {
 		return false;
 	}
 	SljitUngroupedAggregateUpdatePrimitive ungrouped;

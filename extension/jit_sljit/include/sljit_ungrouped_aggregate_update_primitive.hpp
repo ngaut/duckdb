@@ -19,25 +19,21 @@
 
 namespace duckdb {
 
-enum class SljitUngroupedAggregateUpdateStrategyKind : uint8_t {
-	INVALID,
-	DIRECT_PRIMITIVE_PAYLOAD_UPDATE,
-	FILTERED_PRIMITIVE_PAYLOAD_UPDATE
-};
-
 struct SljitUngroupedAggregateUpdatePrimitive {
 	idx_t aggregate_idx = DConstants::INVALID_INDEX;
 	idx_t filter_idx = DConstants::INVALID_INDEX;
-	SljitUngroupedAggregateUpdateStrategyKind strategy =
-	    SljitUngroupedAggregateUpdateStrategyKind::DIRECT_PRIMITIVE_PAYLOAD_UPDATE;
+
+	//! Whether the update executes the filter before it
+	bool IsFiltered() const {
+		return filter_idx != DConstants::INVALID_INDEX;
+	}
 };
 
 static bool SljitCanBindUngroupedAggregateUpdatePrimitive(const vector<SljitExecutableRegionOp> &ops,
                                                           idx_t aggregate_idx) {
 	return aggregate_idx < ops.size() && ops[aggregate_idx].Kind() == SljitNativeRegionOpKind::AGGREGATE_UPDATE &&
-	       ops[aggregate_idx].AggregateUpdate().plan.sink_info.Kind() ==
-	           ExecutionRegionSinkKind::UNGROUPED_AGGREGATE_UPDATE &&
-	       ops[aggregate_idx].AggregateUpdate().plan.UsesPrimitivePayloads() &&
+	       ops[aggregate_idx].AggregateUpdate().plan.GeneratesUpdate(
+	           ExecutionRegionSinkKind::UNGROUPED_AGGREGATE_UPDATE) &&
 	       !SljitAggregateSinkHasDistinctState(ops[aggregate_idx].AggregateUpdate().plan.sink_info);
 }
 
@@ -56,7 +52,6 @@ static bool SljitTryBindUngroupedAggregateUpdatePrimitive(const vector<SljitExec
 	}
 	SljitUngroupedAggregateUpdatePrimitive candidate;
 	candidate.aggregate_idx = aggregate_idx;
-	candidate.strategy = SljitUngroupedAggregateUpdateStrategyKind::DIRECT_PRIMITIVE_PAYLOAD_UPDATE;
 	primitive = candidate;
 	return true;
 }
@@ -70,24 +65,15 @@ static bool SljitTryBindFilteredUngroupedAggregateUpdatePrimitive(const vector<S
 	SljitUngroupedAggregateUpdatePrimitive candidate;
 	candidate.aggregate_idx = aggregate_idx;
 	candidate.filter_idx = filter_idx;
-	candidate.strategy = SljitUngroupedAggregateUpdateStrategyKind::FILTERED_PRIMITIVE_PAYLOAD_UPDATE;
 	primitive = candidate;
 	return true;
 }
 
 static bool SljitCanBindUngroupedAggregateUpdatePrimitive(const vector<SljitExecutableRegionOp> &ops,
                                                           const SljitUngroupedAggregateUpdatePrimitive &primitive) {
-	switch (primitive.strategy) {
-	case SljitUngroupedAggregateUpdateStrategyKind::DIRECT_PRIMITIVE_PAYLOAD_UPDATE:
-		return primitive.filter_idx == DConstants::INVALID_INDEX &&
-		       SljitCanBindUngroupedAggregateUpdatePrimitive(ops, primitive.aggregate_idx);
-	case SljitUngroupedAggregateUpdateStrategyKind::FILTERED_PRIMITIVE_PAYLOAD_UPDATE:
-		return SljitCanBindFilteredUngroupedAggregateUpdatePrimitive(ops, primitive.filter_idx,
-		                                                             primitive.aggregate_idx);
-	case SljitUngroupedAggregateUpdateStrategyKind::INVALID:
-		break;
-	}
-	return false;
+	return primitive.IsFiltered() ? SljitCanBindFilteredUngroupedAggregateUpdatePrimitive(ops, primitive.filter_idx,
+	                                                                                      primitive.aggregate_idx)
+	                              : SljitCanBindUngroupedAggregateUpdatePrimitive(ops, primitive.aggregate_idx);
 }
 
 struct SljitBoundUngroupedPrimitiveAggregateUpdate {
@@ -111,8 +97,7 @@ static void SljitBindUngroupedPrimitiveAggregateUpdate(ExecutionOperatorRuntime 
 		return;
 	}
 	auto &sink_info = op.AggregateUpdate().plan.sink_info;
-	if (sink_info.Kind() != ExecutionRegionSinkKind::UNGROUPED_AGGREGATE_UPDATE ||
-	    !op.AggregateUpdate().plan.UsesPrimitivePayloads() || op.AggregateUpdate().plan.use_grouped_state_addresses) {
+	if (!op.AggregateUpdate().plan.GeneratesUpdate(ExecutionRegionSinkKind::UNGROUPED_AGGREGATE_UPDATE)) {
 		throw InternalException("SLJIT ungrouped primitive aggregate update received a non-ungrouped aggregate");
 	}
 	auto &binding = SljitBindNativeSink(native_runtime, scratch, op_idx, input, sink_info,
@@ -198,7 +183,7 @@ struct SljitUngroupedAggregateUpdateRuntimeState {
 		if (input.count == 0) {
 			return false;
 		}
-		if (primitive.strategy == SljitUngroupedAggregateUpdateStrategyKind::FILTERED_PRIMITIVE_PAYLOAD_UPDATE) {
+		if (primitive.IsFiltered()) {
 			return ExecuteFilteredPrimitivePayloadUpdate(runtime, result, ops, scratch, primitive, input);
 		}
 		auto &input_chunk = SljitBindRuntimeBatchInput(input, "SLJIT ungrouped aggregate update");

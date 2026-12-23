@@ -95,7 +95,7 @@ bool TryFuseNativeProjectionIntoPrimitiveAggregateUpdate(const vector<LogicalTyp
                                                          bool render_diagnostics) {
 	if (projection.Kind() != SljitNativeRegionOpKind::PROJECTION ||
 	    aggregate_update.Kind() != SljitNativeRegionOpKind::AGGREGATE_UPDATE ||
-	    !aggregate_update.AggregateUpdate().CanInitializePrimitivePayloads()) {
+	    aggregate_update.AggregateUpdate().generated_update) {
 		return false;
 	}
 	auto &sink = aggregate_update.AggregateUpdate().sink_info;
@@ -130,7 +130,7 @@ bool TryFuseNativeProjectionIntoPrimitiveAggregateUpdate(const vector<LogicalTyp
 
 	aggregate_update.AggregateUpdate().input_types = input_types;
 	aggregate_update.AggregateUpdate().payloads = std::move(payloads);
-	aggregate_update.AggregateUpdate().InitializeProjectionComposedPrimitivePayloads();
+	aggregate_update.AggregateUpdate().generated_update = true;
 	if (render_diagnostics) {
 		AppendSljitAggregateUpdateDiagnostic(aggregate_update.AggregateUpdate(), "payload_update=generated-primitive");
 	}
@@ -146,7 +146,7 @@ bool TryFuseNativeProjectionIntoPerfectHashAggregateUpdate(const vector<LogicalT
 	    aggregate_update.Kind() != SljitNativeRegionOpKind::AGGREGATE_UPDATE) {
 		return false;
 	}
-	if (!aggregate_update.AggregateUpdate().CanInitializePrimitivePayloads()) {
+	if (aggregate_update.AggregateUpdate().generated_update) {
 		return false;
 	}
 	auto &sink = aggregate_update.AggregateUpdate().sink_info;
@@ -207,9 +207,7 @@ bool TryFuseNativeProjectionIntoPerfectHashAggregateUpdate(const vector<LogicalT
 	aggregate_update.AggregateUpdate().input_types = input_types;
 	aggregate_update.AggregateUpdate().payloads = std::move(payloads);
 	aggregate_update.AggregateUpdate().group_expressions = std::move(group_expressions);
-	aggregate_update.AggregateUpdate().InitializeProjectionComposedPrimitivePayloads();
-	aggregate_update.AggregateUpdate().use_grouped_state_addresses = true;
-	aggregate_update.AggregateUpdate().use_perfect_hash_group_lookup = true;
+	aggregate_update.AggregateUpdate().generated_update = true;
 	aggregate_update.output_types = input_types;
 	if (render_diagnostics) {
 		AppendSljitAggregateUpdateDiagnostic(aggregate_update.AggregateUpdate(),
@@ -228,7 +226,7 @@ bool TryComposePrimitiveAggregatePayloadsThroughProjection(const vector<LogicalT
                                                            bool render_diagnostics) {
 	if (projection.Kind() != SljitNativeRegionOpKind::PROJECTION ||
 	    aggregate_update.Kind() != SljitNativeRegionOpKind::AGGREGATE_UPDATE ||
-	    !aggregate_update.AggregateUpdate().UsesPrimitivePayloads()) {
+	    !aggregate_update.AggregateUpdate().generated_update) {
 		return false;
 	}
 	auto &sink = aggregate_update.AggregateUpdate().sink_info;
@@ -236,8 +234,7 @@ bool TryComposePrimitiveAggregatePayloadsThroughProjection(const vector<LogicalT
 		return false;
 	}
 
-	if (sink.Kind() == ExecutionRegionSinkKind::PERFECT_HASH_AGGREGATE_UPDATE &&
-	    aggregate_update.AggregateUpdate().use_perfect_hash_group_lookup) {
+	if (sink.Kind() == ExecutionRegionSinkKind::PERFECT_HASH_AGGREGATE_UPDATE) {
 		auto mark_blocker = [&](const string &blocker) {
 			if (!render_diagnostics) {
 				return;
@@ -301,7 +298,6 @@ bool TryComposePrimitiveAggregatePayloadsThroughProjection(const vector<LogicalT
 		aggregate_update.AggregateUpdate().input_types = input_types;
 		aggregate_update.AggregateUpdate().payloads = std::move(payloads);
 		aggregate_update.AggregateUpdate().group_expressions = std::move(group_expressions);
-		aggregate_update.AggregateUpdate().MarkPrimitivePayloadsProjectionComposed();
 		if (render_diagnostics) {
 			AppendSljitAggregateUpdateDiagnostic(aggregate_update.AggregateUpdate(),
 			                                     "perfect_hash_payload_projection_composed=true");
@@ -338,7 +334,6 @@ bool TryComposePrimitiveAggregatePayloadsThroughProjection(const vector<LogicalT
 	aggregate_update.output_types = input_types;
 	aggregate_update.AggregateUpdate().input_types = input_types;
 	aggregate_update.AggregateUpdate().payloads = std::move(payloads);
-	aggregate_update.AggregateUpdate().MarkPrimitivePayloadsProjectionComposed();
 	if (render_diagnostics) {
 		AppendSljitAggregateUpdateDiagnostic(aggregate_update.AggregateUpdate(),
 		                                     "primitive_payload_projection_composed=true");

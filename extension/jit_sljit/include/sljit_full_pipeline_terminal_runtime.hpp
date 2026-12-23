@@ -264,9 +264,9 @@ private:
 		auto &primitive = terminal_step.grouped_aggregate_update;
 		// a probe's output view holds build-side row pointers only the generated steps read
 		if (DelegatesToNativePipeline(terminal_step) && !input.HasHashJoinSelection()) {
-			return ExecuteNativePipeline(
-			    runtime, result, ops, scratch, terminal_step,
-			    SljitGroupedDirectPrimitivePayloadUpdateRuntimeState::NativePipelineStart(primitive), input);
+			return ExecuteNativePipeline(runtime, result, ops, scratch, terminal_step,
+			                             SljitGroupedAggregateUpdateRuntimeState::NativePipelineStart(primitive),
+			                             input);
 		}
 		return state.grouped_aggregate_update.Execute(runtime, result, ops, scratch, primitive, input);
 	}

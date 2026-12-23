@@ -174,15 +174,9 @@ struct SljitDirectAggregateUpdateTracker {
 	idx_t miss_limit;
 };
 
-enum class SljitBoundGroupedAggregateStrategy : uint8_t {
-	UNBOUND,
-	PERFECT_HASH_FUSED,
-	GROUPED_STATE_FUSED,
-};
-
 struct SljitBoundGroupedPrimitiveAggregateUpdate {
 	bool IsBound() const {
-		return strategy != SljitBoundGroupedAggregateStrategy::UNBOUND;
+		return op != nullptr;
 	}
 	idx_t op_idx = DConstants::INVALID_INDEX;
 	optional_ptr<SljitExecutableRegionOp> op;
@@ -191,7 +185,6 @@ struct SljitBoundGroupedPrimitiveAggregateUpdate {
 	optional_ptr<const vector<SljitGroupedReductionLaneBinding>> reduction_lanes;
 	optional_ptr<SljitAggregatePayloadAdapterScratch> payload_scratch;
 	optional_ptr<ExecutionGroupedAggregateStateAddressBinding> grouped_state;
-	SljitBoundGroupedAggregateStrategy strategy = SljitBoundGroupedAggregateStrategy::UNBOUND;
 };
 
 struct SljitAggregateOperatorScratch {
@@ -374,7 +367,7 @@ struct SljitAggregateUpdateScratchState {
 			throw InternalException("SLJIT aggregate update scratch initialized more than once");
 		}
 		operators[op_idx] = make_uniq<SljitAggregateOperatorScratch>();
-		if (!op.AggregateUpdate().plan.use_grouped_state_addresses) {
+		if (!op.AggregateUpdate().plan.GeneratesUpdate(ExecutionRegionSinkKind::HASH_AGGREGATE_UPDATE)) {
 			return;
 		}
 		auto &state = *operators[op_idx];

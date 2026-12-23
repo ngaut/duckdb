@@ -32,7 +32,6 @@ static bool SljitTryBindProjectedDirectPrimitivePayloadUpdateStrategy(SljitGroup
 	    !SljitProjectedInputGroupedAggregateCanUseSourceInput(*descriptor)) {
 		return false;
 	}
-	primitive.strategy = SljitGroupedAggregateUpdateStrategyKind::DIRECT_PRIMITIVE_PAYLOAD_UPDATE;
 	primitive.projected_direct_update = std::move(descriptor);
 	return true;
 }
@@ -45,11 +44,8 @@ static bool SljitTryBindProjectedInputGroupedAggregateUpdateStrategy(const vecto
 	if (!SljitCanBindProjectionChainPrimitive(ops, first_projection_idx, final_projection_idx)) {
 		return false;
 	}
-	if (!SljitCanBindGroupedAggregateUpdatePrimitive(ops, primitive.aggregate_idx)) {
-		return false;
-	}
-	if (SljitChooseGroupedAggregateUpdateStrategy(ops[primitive.aggregate_idx]) ==
-	    SljitGroupedAggregateUpdateStrategyKind::INVALID) {
+	if (primitive.aggregate_idx >= ops.size() ||
+	    !SljitGroupedAggregateUpdateCanUseDirectPrimitivePayloadUpdate(ops[primitive.aggregate_idx])) {
 		return false;
 	}
 	SljitInitializeProjectedInputGroupedAggregatePrimitive(primitive, first_projection_idx, final_projection_idx);
@@ -74,42 +70,23 @@ static bool SljitTryBindProjectedInputGroupedAggregateUpdatePrimitive(const vect
 
 static bool SljitCanBindGroupedAggregateUpdatePrimitive(const vector<SljitExecutableRegionOp> &ops,
                                                         const SljitGroupedAggregateUpdatePrimitive &primitive) {
-	if (!SljitCanBindGroupedAggregateUpdatePrimitive(ops, primitive.aggregate_idx)) {
+	if (primitive.IsFiltered()) {
+		return primitive.input_kind == SljitGroupedAggregateUpdateInputKind::MATERIALIZED &&
+		       SljitCanBindFilteredGroupedAggregateUpdatePrimitive(ops, primitive.filter_idx, primitive.aggregate_idx);
+	}
+	if (primitive.aggregate_idx >= ops.size() ||
+	    !SljitGroupedAggregateUpdateCanUseDirectPrimitivePayloadUpdate(ops[primitive.aggregate_idx])) {
 		return false;
 	}
 	switch (primitive.input_kind) {
-	case SljitGroupedAggregateUpdateInputKind::MATERIALIZED: {
-		if (primitive.first_projection_idx != DConstants::INVALID_INDEX ||
-		    primitive.final_projection_idx != DConstants::INVALID_INDEX) {
-			return false;
-		}
-		if (primitive.strategy == SljitGroupedAggregateUpdateStrategyKind::FILTERED_PRIMITIVE_PAYLOAD_UPDATE) {
-			return SljitCanBindFilteredGroupedAggregateUpdatePrimitive(ops, primitive.filter_idx,
-			                                                           primitive.aggregate_idx);
-		}
-		auto strategy = SljitChooseGroupedAggregateUpdateStrategy(ops[primitive.aggregate_idx]);
-		if (strategy == SljitGroupedAggregateUpdateStrategyKind::INVALID) {
-			return false;
-		}
-		return primitive.filter_idx == DConstants::INVALID_INDEX && primitive.strategy == strategy;
-	}
+	case SljitGroupedAggregateUpdateInputKind::MATERIALIZED:
+		return primitive.first_projection_idx == DConstants::INVALID_INDEX &&
+		       primitive.final_projection_idx == DConstants::INVALID_INDEX;
 	case SljitGroupedAggregateUpdateInputKind::PROJECTED_INPUT:
-		if (primitive.filter_idx != DConstants::INVALID_INDEX) {
-			return false;
-		}
-		if (!SljitCanBindProjectionChainPrimitive(ops, primitive.first_projection_idx,
-		                                          primitive.final_projection_idx)) {
-			return false;
-		}
-		switch (primitive.strategy) {
-		case SljitGroupedAggregateUpdateStrategyKind::DIRECT_PRIMITIVE_PAYLOAD_UPDATE:
-			return primitive.projected_direct_update && primitive.projected_direct_update->Ready() &&
-			       SljitProjectedInputGroupedAggregateCanUseSourceInput(*primitive.projected_direct_update);
-		case SljitGroupedAggregateUpdateStrategyKind::FILTERED_PRIMITIVE_PAYLOAD_UPDATE:
-			return false;
-		case SljitGroupedAggregateUpdateStrategyKind::INVALID:
-			return false;
-		}
+		return SljitCanBindProjectionChainPrimitive(ops, primitive.first_projection_idx,
+		                                            primitive.final_projection_idx) &&
+		       primitive.projected_direct_update && primitive.projected_direct_update->Ready() &&
+		       SljitProjectedInputGroupedAggregateCanUseSourceInput(*primitive.projected_direct_update);
 	}
 	return false;
 }
