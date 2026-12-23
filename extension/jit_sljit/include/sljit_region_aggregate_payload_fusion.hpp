@@ -373,27 +373,10 @@ static bool SljitPerfectHashGroupLookupSupported(
 	}
 	static const vector<SljitNativeRegionExpressionPlan> empty_group_expressions;
 	auto &resolved_group_expressions = group_expressions ? *group_expressions : empty_group_expressions;
-	vector<SljitPerfectHashGroupPlan> primitive_group_plans;
-	const bool primitive_group_lookup_supported =
-	    TryBuildSljitPerfectHashGroupPlans(sink.groups, resolved_group_expressions, contract, primitive_group_plans) &&
-	    !primitive_group_plans.empty();
-	vector<SljitPerfectHashGroupPlan> typed_group_plans;
-	if (!TryBuildSljitPerfectHashGroupPlans(sink.groups, resolved_group_expressions, contract, typed_group_plans,
-	                                        true) ||
-	    typed_group_plans.empty()) {
+	vector<SljitPerfectHashGroupPlan> group_plans;
+	if (!TryBuildSljitPerfectHashGroupPlans(sink.groups, resolved_group_expressions, contract, group_plans) ||
+	    group_plans.empty()) {
 		return false;
-	}
-
-	bool primitive_payloads_supported = true;
-	for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
-		if (!SljitFusedGroupedPrimitiveAggregatePayloadSupported(payloads[payload_idx], sink.aggregates[payload_idx],
-		                                                         contract)) {
-			primitive_payloads_supported = false;
-			break;
-		}
-	}
-	if (primitive_payloads_supported && primitive_group_lookup_supported) {
-		return true;
 	}
 
 	SljitFusedAggregateCodegenPlan codegen_plan;

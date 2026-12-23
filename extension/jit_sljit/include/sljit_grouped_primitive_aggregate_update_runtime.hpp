@@ -129,9 +129,9 @@ SljitExecuteBoundGroupedPrimitiveAggregateUpdate(ExecutionRegionRuntime &runtime
 		    aggregate_update.fused_payload_group_witness, aggregate_update.plan.sink_info.groups,
 		    aggregate_update.plan.group_expressions, aggregate_update.group_source_not_null,
 		    aggregate_update.plan.sink_info.contract, aggregate_update.payload_descriptors,
-		    aggregate_update.payload_source_layout, aggregate_update.combined_payload_source_indices,
-		    aggregate_update.combined_payload_source_not_null, aggregate_update.combined_payload_source_facts,
-		    reduction_lanes, bound.grouped_state->perfect_hash_layout, input, execute_sel, count, payload_scratch);
+		    aggregate_update.combined_payload_source_indices, aggregate_update.combined_payload_source_not_null,
+		    aggregate_update.combined_payload_source_facts, reduction_lanes, bound.grouped_state->perfect_hash_layout,
+		    input, execute_sel, count, payload_scratch);
 		RecordSljitRegionMaterializationElision(runtime, op.Kind(),
 		                                        "fused_payload_update_owns_perfect_hash_group_lookup");
 		RecordSljitRegionStageRuntime(runtime, bound.op_idx, op.Kind(), "primitive_payload_update_fused",

@@ -100,20 +100,17 @@ static bool TryBuildFusedAggregatePayloads(const SljitNativeAggregateUpdatePlan 
 	return true;
 }
 
-static bool TryBuildPerfectHashGroupedFusedAggregateUpdate(const SljitNativeAggregateUpdatePlan &op,
-                                                           SljitExecutableAggregateUpdate &executable, string &error,
-                                                           const vector<bool> &input_not_null,
-                                                           const vector<Value> &input_min_values,
-                                                           const vector<Value> &input_max_values) {
-	if (!op.GeneratesUpdate(ExecutionRegionSinkKind::PERFECT_HASH_AGGREGATE_UPDATE) ||
-	    op.payloads.size() != op.sink_info.aggregates.size()) {
-		return true;
-	}
-
+//! A generated perfect-hash update has one kernel, which looks its groups up
+static bool BuildPerfectHashGroupedFusedAggregateUpdate(const SljitNativeAggregateUpdatePlan &op,
+                                                        SljitExecutableAggregateUpdate &executable, string &error,
+                                                        const vector<bool> &input_not_null,
+                                                        const vector<Value> &input_min_values,
+                                                        const vector<Value> &input_max_values) {
 	SljitFusedAggregatePayloads payloads;
 	if (!TryBuildFusedAggregatePayloads(op, payloads, &input_not_null, &input_min_values, &input_max_values,
 	                                    &op.group_expressions)) {
-		return true;
+		error = "unsupported fused perfect-hash aggregate payload shape";
+		return false;
 	}
 
 	SljitNativeAggregateUpdateFunction fused_function = nullptr;
@@ -137,11 +134,8 @@ static bool TryBuildPerfectHashGroupedFusedAggregateUpdate(const SljitNativeAggr
 		executable.combined_payload_source_not_null = std::move(payloads.combined_source_not_null);
 		return true;
 	}
-	if (!fused_error.empty() && fused_error.rfind("unsupported", 0) != 0) {
-		error = fused_error;
-		return false;
-	}
-	return true;
+	error = fused_error.empty() ? "SLJIT perfect-hash aggregate update has no kernel" : fused_error;
+	return false;
 }
 
 static bool TryBuildGroupedFusedTypedExpressionAggregateUpdate(const SljitNativeAggregateUpdatePlan &op,
@@ -254,41 +248,20 @@ bool SljitBuildExecutableAggregateUpdatePayloadCode(const SljitNativeAggregateUp
                                                     const vector<bool> &input_not_null,
                                                     const vector<Value> &input_min_values,
                                                     const vector<Value> &input_max_values) {
-	if (!SljitTryBuildUngroupedAggregateKernel(executable, error, input_not_null)) {
-		return false;
-	}
-	if (executable.ungrouped_kernel.IsExecutable()) {
+	if (!op.generated_update) {
 		return true;
 	}
-	if (!TryBuildPerfectHashGroupedFusedAggregateUpdate(op, executable, error, input_not_null, input_min_values,
-	                                                    input_max_values)) {
-		return false;
-	}
-	if (executable.fused_payload_update.Function()) {
-		return true;
-	}
-	if (!TryBuildGroupedFusedTypedExpressionAggregateUpdate(op, executable, error, input_not_null)) {
-		return false;
-	}
-	if (executable.fused_payload_update.Function()) {
-		return true;
-	}
-	if (op.GeneratesUpdate(ExecutionRegionSinkKind::PERFECT_HASH_AGGREGATE_UPDATE)) {
-		SljitNativeAggregateUpdateFunction fused_function = nullptr;
-		string fused_error;
-		auto fused_code = BuildSljitNativePerfectHashGroupedFusedPrimitiveAggregateUpdate(
-		    op.payloads, op.sink_info.aggregates, op.sink_info.groups, op.group_expressions, op.sink_info.contract,
-		    fused_function, fused_error);
-		auto compiled =
-		    SljitCompiledFunction<SljitNativeAggregateUpdateFunction>::TryCreate(std::move(fused_code), fused_function);
-		if (compiled.IsExecutable()) {
-			executable.fused_payload_update = std::move(compiled);
+	switch (op.sink_info.Kind()) {
+	case ExecutionRegionSinkKind::PERFECT_HASH_AGGREGATE_UPDATE:
+		return BuildPerfectHashGroupedFusedAggregateUpdate(op, executable, error, input_not_null, input_min_values,
+		                                                   input_max_values);
+	case ExecutionRegionSinkKind::HASH_AGGREGATE_UPDATE: {
+		if (!TryBuildGroupedFusedTypedExpressionAggregateUpdate(op, executable, error, input_not_null)) {
+			return false;
+		}
+		if (executable.fused_payload_update.Function()) {
 			return true;
 		}
-		error = fused_error.empty() ? "SLJIT perfect-hash aggregate update has no kernel" : fused_error;
-		return false;
-	}
-	if (op.GeneratesUpdate(ExecutionRegionSinkKind::HASH_AGGREGATE_UPDATE)) {
 		SljitNativeAggregateUpdateFunction fused_function = nullptr;
 		string fused_error;
 		auto fused_code = BuildSljitNativeGroupedFusedPrimitiveAggregateUpdate(
@@ -302,11 +275,16 @@ bool SljitBuildExecutableAggregateUpdatePayloadCode(const SljitNativeAggregateUp
 		error = fused_error.empty() ? "SLJIT grouped aggregate update has no fused payload backend" : fused_error;
 		return false;
 	}
-	if (op.generated_update) {
-		error = "SLJIT ungrouped aggregate update has no kernel";
-		return false;
+	default:
+		if (!SljitTryBuildUngroupedAggregateKernel(executable, error, input_not_null)) {
+			return false;
+		}
+		if (!executable.ungrouped_kernel.IsExecutable()) {
+			error = "SLJIT ungrouped aggregate update has no kernel";
+			return false;
+		}
+		return true;
 	}
-	return true;
 }
 
 struct SljitPrimitiveRunGroupCodegenSpecialization {

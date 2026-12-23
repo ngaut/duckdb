@@ -486,8 +486,9 @@ void EmitSljitPerfectHashPayloadUpdates(const SljitPerfectHashFusedUpdateEmitCon
 			const bool selected = !options.fast_path && !options.no_source_selection;
 			const bool check_validity = !options.all_valid && !options.null_rows;
 			if (descriptor.ReadsValue()) {
-				auto reference_invalid = EmitLoadFusedAggregateReferenceValue(
-				    compiler, payloads[payload_idx], selected, check_validity, SLJIT_S3, options.payload_data_hoists);
+				auto reference_invalid =
+				    EmitLoadFusedAggregateReferenceValue(compiler, descriptor, payloads[payload_idx], selected,
+				                                         check_validity, SLJIT_S3, options.payload_data_hoists);
 				if (reference_invalid) {
 					payload_invalid.push_back(reference_invalid);
 				}

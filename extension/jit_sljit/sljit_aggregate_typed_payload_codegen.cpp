@@ -71,11 +71,7 @@ static bool BuildSljitFusedAggregatePayloadPlan(const SljitNativeRegionExpressio
 	if (!AggregatePrimitiveFacts(descriptor.primitive_kind).IsIntegerSum()) {
 		return false;
 	}
-	// The typed expression backend produces one signed machine-word result per payload. Wider values use the
-	// dedicated exact-width primitive reducer instead of entering this ABI.
-	if (!descriptor.IsMachineWord()) {
-		return false;
-	}
+	// a tree yields one signed machine word; a column loads at its own width
 	if (payload.kind == SljitNativeRegionExpressionKind::REFERENCE) {
 		payload_plan.supported = true;
 		payload_plan.fast_path.fast_path_supported = true;
@@ -85,7 +81,7 @@ static bool BuildSljitFusedAggregatePayloadPlan(const SljitNativeRegionExpressio
 		return false;
 	}
 	payload_plan = BuildSljitTypedExpressionTreePlan(*payload.expression_tree);
-	return SljitAggregateTypedPayloadPlanSupported(payload_plan, descriptor);
+	return descriptor.IsMachineWord() && SljitAggregateTypedPayloadPlanSupported(payload_plan, descriptor);
 }
 
 static bool SljitExpressionIRIsNonNullZero(const ExecutionExpressionIR &node) {

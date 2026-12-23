@@ -2,16 +2,19 @@
 # description: A perfect-hash GROUP BY that sums a HUGEINT column updates its extremum and average lanes as such
 # group: [jit]
 
-# A HUGEINT column's sum reads two machine words, which the perfect-hash update over typed payloads does not take: the
-# column-payload update runs instead, and every lane next to the sum (MIN, MAX and AVG of integers and DOUBLEs, COUNT,
-# narrow sums) must update its own state. Keys are a small dense INTEGER and DECIMAL domain; payload columns are sorted,
-# reversed and shuffled so an extremum of the first batch differs from the later ones, and some hold NULLs.
+# A HUGEINT column's sum reads two machine words beside lanes of one (MIN, MAX and AVG of integers and DOUBLEs, COUNT,
+# narrow sums, computed and FILTERed payloads): every lane must update its own state. Keys are a small dense INTEGER and
+# DECIMAL domain, or computed; payload columns are sorted, reversed and shuffled so an extremum of the first batch
+# differs from the later ones, and some hold NULLs.
 
 statement ok
 LOAD jit_sljit
 
 statement ok
 SET jit_measure_native_legs=false
+
+statement ok
+SET jit_event_log_size=100000
 
 statement ok
 SET jit_cbo_generated_stage_benefit=4096
@@ -57,6 +60,16 @@ UNION ALL
 SELECT 5, k, round(avg(d), 6), sum(nv), sum(hn), count(*) FROM t GROUP BY k
 UNION ALL
 SELECT 6, (dk * 100)::INTEGER, max(asc_v), min(nv), sum(h), count(*) FROM t GROUP BY dk
+UNION ALL
+SELECT 7, k, sum(asc_v * 3 + nv), sum(rnd_v) FILTER (nv < 500), sum(h), count(nv * 2) FROM t GROUP BY k
+UNION ALL
+SELECT 8, k, sum(asc_v - desc_v), sum(asc_v * 2), sum(hn), count(*) FROM t GROUP BY k
+UNION ALL
+SELECT 9, (nv % 5)::TINYINT, min(asc_v), sum(d), sum(hn), count(hn) FROM t GROUP BY (nv % 5)::TINYINT
+UNION ALL
+SELECT 10, k, max(rnd_v), sum(asc_v), sum(h), count(*) FROM t WHERE nv > 300 GROUP BY k
+UNION ALL
+SELECT 11, k, max(rnd_v), sum(asc_v), sum(hn), count(*) FROM (SELECT * FROM t ORDER BY k, asc_v) GROUP BY k
 
 statement ok
 SET jit_policy='off'
@@ -83,3 +96,8 @@ SELECT count(*) FROM (SELECT * FROM expected EXCEPT ALL SELECT * FROM q())
 0
 
 endloop
+
+query I
+SELECT count(*) FROM duckdb_jit_events() WHERE status = 'error'
+----
+0

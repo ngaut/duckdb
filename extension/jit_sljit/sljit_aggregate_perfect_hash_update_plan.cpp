@@ -79,16 +79,6 @@ static bool SljitPerfectHashCompactsRows(const ExecutionExpressionIR *predicate,
 	       SljitTypedExpressionTreeFastPathSupported(*predicate) && plan.codegen_plan.fast_path_supported;
 }
 
-static bool
-SljitPerfectHashGroupExpressionsUseTypedTree(const vector<SljitNativeRegionExpressionPlan> &group_expressions) {
-	for (auto &group_expression : group_expressions) {
-		if (group_expression.kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE) {
-			return true;
-		}
-	}
-	return false;
-}
-
 static bool SljitPerfectHashNullCheckedLoopSupported(const ExecutionExpressionIR *predicate,
                                                      const vector<SljitNativeRegionExpressionPlan> &payloads,
                                                      const SljitPerfectHashFusedUpdatePlan &plan) {
@@ -235,6 +225,10 @@ static bool SljitPerfectHashRowOrderInvisible(const ExecutionExpressionIR *predi
                                               const vector<SljitNativeRegionExpressionPlan> &payloads,
                                               const SljitPerfectHashFusedUpdatePlan &plan) {
 	for (auto &descriptor : plan.codegen_plan.payload_descriptors) {
+		// a 128-bit sum that overflows names the values it adds
+		if (descriptor.IsDoubleWord()) {
+			return false;
+		}
 		switch (descriptor.primitive_kind) {
 		case AggregatePrimitiveUpdateKind::COUNT_STAR:
 		case AggregatePrimitiveUpdateKind::COUNT:
@@ -277,9 +271,7 @@ bool TryBuildSljitPerfectHashFusedUpdatePlan(
     SljitPerfectHashFusedUpdatePlan &result, string &error) {
 	result = SljitPerfectHashFusedUpdatePlan();
 	const auto &registers = GetSljitPerfectHashRegisterLayout();
-	const bool typed_group_expressions = SljitPerfectHashGroupExpressionsUseTypedTree(group_expressions);
-	if (!TryBuildSljitPerfectHashGroupPlans(groups, group_expressions, contract, result.group_plans,
-	                                        typed_group_expressions) ||
+	if (!TryBuildSljitPerfectHashGroupPlans(groups, group_expressions, contract, result.group_plans) ||
 	    result.group_plans.empty() || !contract.grouped_state_layout_ready ||
 	    !BuildSljitFusedAggregateCodegenPlan(payloads, aggregates, result.codegen_plan)) {
 		error = "unsupported fused perfect-hash aggregate payload shape";
@@ -366,9 +358,9 @@ bool TryBuildSljitPerfectHashFusedUpdatePlan(
 	auto payloads_not_null = BuildSljitAggregatePayloadNotNull(payloads, aggregates, source_not_null);
 	auto batch_lower_never_overflows =
 	    BuildSljitDensePerfectHashLowerNeverOverflows(payloads, aggregates, source_min_values, source_max_values);
-	TryBuildSljitDensePerfectHashAggregateReductionPlan(aggregates, contract, payloads_not_null,
-	                                                    batch_lower_never_overflows, result.local_size,
-	                                                    result.dense_reduction_plan);
+	TryBuildSljitDensePerfectHashAggregateReductionPlan(result.codegen_plan.payload_descriptors, contract,
+	                                                    payloads_not_null, batch_lower_never_overflows,
+	                                                    result.local_size, result.dense_reduction_plan);
 	// a group's first row marks its sums as set only when every row it holds updates every sum
 	if (!result.dense_reduction_plan.Ready() && !result.codegen_plan.payloads_exit_null &&
 	    SljitPerfectHashStatesMarkableOnFirstTouch(aggregates)) {

@@ -66,8 +66,7 @@ static void SljitExecuteFusedPerfectHashGroupedPrimitiveAggregatePayloadUpdate(
     const SljitPerfectHashGroupWitness &group_witness, const vector<ExecutionRegionGroupInput> &groups,
     const vector<SljitNativeRegionExpressionPlan> &group_expressions, const vector<bool> &group_source_not_null,
     const ExecutionRegionAggregateContract &contract,
-    const vector<SljitAggregatePayloadDescriptor> &payload_descriptors,
-    SljitAggregatePayloadSourceLayout payload_source_layout, const vector<idx_t> &combined_payload_sources,
+    const vector<SljitAggregatePayloadDescriptor> &payload_descriptors, const vector<idx_t> &combined_payload_sources,
     const vector<bool> &combined_payload_source_not_null, const SljitCombinedSourceFacts &combined_payload_source_facts,
     const vector<SljitGroupedReductionLaneBinding> &reduction_lanes,
     const ExecutionPerfectAggregateStateAddressLayout &layout, DataChunk &input, const SelectionVector *execute_sel,
@@ -100,16 +99,10 @@ static void SljitExecuteFusedPerfectHashGroupedPrimitiveAggregatePayloadUpdate(
 		throw InternalException("SLJIT fused perfect-hash aggregate primitive lane layout mismatch");
 	}
 
-	const bool uses_combined_payload_sources =
-	    payload_source_layout == SljitAggregatePayloadSourceLayout::FUSED_COMBINED;
-	if (uses_combined_payload_sources) {
-		if (combined_payload_source_not_null.size() != combined_payload_sources.size()) {
-			throw InternalException("SLJIT fused perfect-hash aggregate payload source facts are not normalized");
-		}
-		adapter_scratch.PreparePerfectHash(combined_payload_sources.size(), groups.size());
-	} else {
-		adapter_scratch.PreparePerfectHash(payloads.size(), groups.size());
+	if (combined_payload_source_not_null.size() != combined_payload_sources.size()) {
+		throw InternalException("SLJIT fused perfect-hash aggregate payload source facts are not normalized");
 	}
+	adapter_scratch.PreparePerfectHash(combined_payload_sources.size(), groups.size());
 	auto &group_sources = adapter_scratch.group_sources;
 	// the columns the keys read, until the thread decided whether its rows run in streams
 	const bool decide_row_streams = !adapter_scratch.perfect_hash_row_streams.IsValid();
@@ -133,7 +126,7 @@ static void SljitExecuteFusedPerfectHashGroupedPrimitiveAggregatePayloadUpdate(
 		const auto reads_column =
 		    SljitTryReadPerfectHashGroupColumn(group_expression, group, source_index, group_kind, column_offset);
 		if (!reads_column && group_expression.kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE) {
-			if (!uses_combined_payload_sources || !group_expression.expression_tree) {
+			if (!group_expression.expression_tree) {
 				throw InternalException("SLJIT fused perfect-hash typed aggregate group expression is unsupported");
 			}
 			if (decide_row_streams) {
@@ -176,16 +169,13 @@ static void SljitExecuteFusedPerfectHashGroupedPrimitiveAggregatePayloadUpdate(
 	}
 
 	auto &payload_sources = adapter_scratch.payload_sources;
-	const uint8_t *const *string_matches = nullptr;
-	if (uses_combined_payload_sources) {
-		SljitPrepareFusedAggregatePayloadSources(input, combined_payload_sources, execute_sel, count, payload_sources,
-		                                         "SLJIT fused perfect-hash aggregate source is out of range",
-		                                         &combined_payload_source_not_null, &combined_payload_source_facts);
-		string_matches = SljitBindStringMatchResults(
-		    combined_payload_source_facts.string_matches, input, combined_payload_sources, payload_sources.DataArray(),
-		    count, adapter_scratch.string_match_storage, adapter_scratch.string_matches);
-		SljitTakeStringMatchOnlySourcesValid(combined_payload_source_facts, string_matches, payload_sources);
-	}
+	SljitPrepareFusedAggregatePayloadSources(input, combined_payload_sources, execute_sel, count, payload_sources,
+	                                         "SLJIT fused perfect-hash aggregate source is out of range",
+	                                         &combined_payload_source_not_null, &combined_payload_source_facts);
+	const uint8_t *const *string_matches = SljitBindStringMatchResults(
+	    combined_payload_source_facts.string_matches, input, combined_payload_sources, payload_sources.DataArray(),
+	    count, adapter_scratch.string_match_storage, adapter_scratch.string_matches);
+	SljitTakeStringMatchOnlySourcesValid(combined_payload_source_facts, string_matches, payload_sources);
 	for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
 		auto &descriptor = payload_descriptors[payload_idx];
 		auto &lane = *reduction_lanes[payload_idx].runtime_lane;
@@ -196,28 +186,10 @@ static void SljitExecuteFusedPerfectHashGroupedPrimitiveAggregatePayloadUpdate(
 		}
 		SljitRequireAggregatePayloadPrimitiveLane(
 		    lane, "SLJIT fused perfect-hash aggregate primitive lane has unsupported state kind");
-		if (uses_combined_payload_sources) {
-			SljitValidateFusedAggregatePayloadPlan(
-			    plan, combined_payload_sources, lane.payload_type,
-			    "SLJIT fused perfect-hash aggregate source is out of range",
-			    "SLJIT fused perfect-hash aggregate payload is unsupported",
-			    "SLJIT fused perfect-hash aggregate primitive payload type mismatch");
-		} else {
-			if (plan.kind != SljitNativeRegionExpressionKind::REFERENCE ||
-			    payloads[payload_idx].InputColumn(plan.source_index) >= input.ColumnCount()) {
-				throw InternalException("SLJIT fused perfect-hash aggregate payload source is unsupported");
-			}
-			if (plan.return_type.InternalType() != lane.payload_type) {
-				throw InternalException("SLJIT fused perfect-hash aggregate primitive payload type mismatch");
-			}
-		}
-		if (uses_combined_payload_sources) {
-			continue;
-		}
-		payload_sources.PrepareIntegerSource(
-		    input, payloads[payload_idx].InputColumn(plan.source_index), payload_idx, plan.integer_kind, execute_sel,
-		    count, "SLJIT fused perfect-hash aggregate payload source is unsupported",
-		    SljitInputSourceKnownNotNull(payloads[payload_idx].input_source_not_null, 0));
+		SljitValidateFusedAggregatePayloadPlan(plan, combined_payload_sources, lane.payload_type,
+		                                       "SLJIT fused perfect-hash aggregate source is out of range",
+		                                       "SLJIT fused perfect-hash aggregate payload is unsupported",
+		                                       "SLJIT fused perfect-hash aggregate primitive payload type mismatch");
 	}
 
 	bool dictionary_group_contributions_ready = !execute_sel && !groups.empty();
@@ -228,9 +200,7 @@ static void SljitExecuteFusedPerfectHashGroupedPrimitiveAggregatePayloadUpdate(
 	                                            : (dictionary_group_contributions_ready
 	                                                   ? nullptr
 	                                                   : payload_sources.CanonicalizeCommonSelection(group_sources));
-	const auto source_common_sel = uses_combined_payload_sources && !native_execute_sel
-	                                   ? payload_sources.CanonicalizeCommonSourceSelection()
-	                                   : nullptr;
+	const auto source_common_sel = !native_execute_sel ? payload_sources.CanonicalizeCommonSourceSelection() : nullptr;
 	// Payload expressions and group keys can expose different physical vector shapes. In particular, numeric payload
 	// columns can be flat while compressed string group keys retain dictionary selections. Keep those facts
 	// independent: expression lowering only consumes payload facts, group lookup only consumes group facts, and loops
@@ -246,18 +216,14 @@ static void SljitExecuteFusedPerfectHashGroupedPrimitiveAggregatePayloadUpdate(
 	SljitNativeVectorInput native_input;
 	native_input.execute_sel = native_execute_sel;
 	native_input.source_data_array = payload_sources.DataArray();
-	native_input.source_sel_array =
-	    uses_combined_payload_sources ? payload_sources.SelectionArray() : payload_sources.SelectionArrayOrNull();
+	native_input.source_sel_array = payload_sources.SelectionArray();
 	native_input.source_common_sel = source_common_sel;
-	native_input.source_validity_array =
-	    uses_combined_payload_sources ? payload_sources.ValidityArray() : payload_sources.ValidityArrayOrNull();
+	native_input.source_validity_array = payload_sources.ValidityArray();
 	native_input.group_data_array = group_sources.DataArray();
 	native_input.perfect_hash_dictionary_groups =
 	    dictionary_group_contributions_ready ? adapter_scratch.perfect_hash_dictionary_groups.data() : nullptr;
-	native_input.group_sel_array =
-	    uses_combined_payload_sources ? group_sources.SelectionArray() : group_sources.SelectionArrayOrNull();
-	native_input.group_validity_array =
-	    uses_combined_payload_sources ? group_sources.ValidityArray() : group_sources.ValidityArrayOrNull();
+	native_input.group_sel_array = group_sources.SelectionArray();
+	native_input.group_validity_array = group_sources.ValidityArray();
 	native_input.expression_tree_flat_no_selection = payload_flat_no_selection;
 	native_input.expression_tree_flat_all_valid = payload_flat_all_valid;
 	native_input.expression_tree_all_valid = payload_all_valid;

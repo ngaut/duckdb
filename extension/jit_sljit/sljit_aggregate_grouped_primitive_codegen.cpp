@@ -246,6 +246,13 @@ void EmitSljitGroupedAggregateUpdateValueImmediate(struct sljit_compiler *compil
 		                                                            value_reg);
 		break;
 	case AggregatePrimitiveUpdateKind::SUM_HUGEINT:
+		if (descriptor.IsDoubleWord()) {
+			const auto offset = NumericCast<sljit_sw>(state_offset + value_offset);
+			EmitSljitAccumulateHugeintWords(
+			    compiler, base_reg, offset + NumericCast<sljit_sw>(offsetof(hugeint_t, lower)),
+			    offset + NumericCast<sljit_sw>(offsetof(hugeint_t, upper)), value_reg, SLJIT_R3);
+			break;
+		}
 		EmitSljitGroupedAggregateAccumulateHugeintImmediateNoStateSet(compiler, base_reg, state_offset, value_offset,
 		                                                              value_reg);
 		break;

@@ -32,9 +32,11 @@ void EmitLoadFusedAggregateDoubleData(struct sljit_compiler *compiler, sljit_sw 
 sljit_jump *EmitJumpIfFusedAggregateReferenceNull(struct sljit_compiler *compiler,
                                                   const SljitNativeRegionExpressionPlan &payload,
                                                   bool use_source_selection, sljit_s32 direct_index_reg);
+//! The row's value in R2 (a 128-bit value's words in R2 and R3), or the jump it takes when check_validity finds it NULL
 sljit_jump *
-EmitLoadFusedAggregateReferenceValue(struct sljit_compiler *compiler, const SljitNativeRegionExpressionPlan &payload,
-                                     bool use_source_selection, bool check_validity, sljit_s32 direct_index_reg,
+EmitLoadFusedAggregateReferenceValue(struct sljit_compiler *compiler, const SljitAggregatePayloadDescriptor &descriptor,
+                                     const SljitNativeRegionExpressionPlan &payload, bool use_source_selection,
+                                     bool check_validity, sljit_s32 direct_index_reg,
                                      const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists = nullptr);
 
 bool SljitAggregateTypedPayloadPlanSupported(const SljitTypedExpressionTreePlan &payload_plan,
@@ -52,7 +54,7 @@ bool SljitFusedGroupedAggregatePayloadSupported(const SljitNativeRegionExpressio
                                                 const ExecutionRegionAggregateInput &aggregate,
                                                 const ExecutionRegionAggregateContract &contract,
                                                 SljitAggregatePayloadDescriptor *descriptor = nullptr);
-//! SljitFusedGroupedAggregatePayloadSupported, a DOUBLE column's sum, and COUNT of a column or a typed tree
+//! SljitFusedGroupedAggregatePayloadSupported, a DOUBLE or 128-bit column's sum, and COUNT of a column or a typed tree
 bool SljitPerfectHashAggregatePayloadSupported(const SljitNativeRegionExpressionPlan &payload,
                                                const ExecutionRegionAggregateInput &aggregate,
                                                const ExecutionRegionAggregateContract &contract);

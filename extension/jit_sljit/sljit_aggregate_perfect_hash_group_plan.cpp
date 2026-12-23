@@ -87,8 +87,7 @@ static bool SljitTryReadPerfectHashCompressedColumn(const SljitNativeRegionExpre
 }
 
 static bool SljitPerfectHashGroupExpressionSupported(const SljitNativeRegionExpressionPlan &expr,
-                                                     const ExecutionRegionGroupInput &group,
-                                                     bool allow_typed_expression_tree) {
+                                                     const ExecutionRegionGroupInput &group) {
 	if (expr.return_type.InternalType() != group.type.InternalType()) {
 		return false;
 	}
@@ -103,7 +102,7 @@ static bool SljitPerfectHashGroupExpressionSupported(const SljitNativeRegionExpr
 	case SljitNativeRegionExpressionKind::STRING_COMPRESS:
 		return group.type.InternalType() == PhysicalType::UINT8 && expr.string_compress_target_size == sizeof(uint8_t);
 	case SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE: {
-		if (!allow_typed_expression_tree || !expr.expression_tree) {
+		if (!expr.expression_tree) {
 			return false;
 		}
 		SljitNativeIntegerKind group_kind;
@@ -145,7 +144,7 @@ bool SljitTryReadPerfectHashGroupColumn(const SljitNativeRegionExpressionPlan &e
 bool TryBuildSljitPerfectHashGroupPlans(const vector<ExecutionRegionGroupInput> &groups,
                                         const vector<SljitNativeRegionExpressionPlan> &group_expressions,
                                         const ExecutionRegionAggregateContract &contract,
-                                        vector<SljitPerfectHashGroupPlan> &result, bool allow_typed_expression_tree) {
+                                        vector<SljitPerfectHashGroupPlan> &result) {
 	if (contract.kind != ExecutionRegionAggregateOperatorKind::PERFECT_HASH ||
 	    contract.perfect_required_bits.size() != groups.size() ||
 	    contract.perfect_group_minima.size() != groups.size() ||
@@ -172,7 +171,7 @@ bool TryBuildSljitPerfectHashGroupPlans(const vector<ExecutionRegionGroupInput> 
 		reference_group.return_type = group.type;
 		reference_group.source_index = group.input_index;
 		auto &group_expression = group_expressions.empty() ? reference_group : group_expressions[group_idx];
-		if (!SljitPerfectHashGroupExpressionSupported(group_expression, group, allow_typed_expression_tree)) {
+		if (!SljitPerfectHashGroupExpressionSupported(group_expression, group)) {
 			return false;
 		}
 		if (SljitTryReadPerfectHashGroupColumn(group_expression, group, plan.source_index, plan.integer_kind,

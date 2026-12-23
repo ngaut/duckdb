@@ -294,7 +294,6 @@ private:
 			    aggregate_op.AggregateUpdate().group_source_not_null,
 			    aggregate_op.AggregateUpdate().plan.sink_info.contract,
 			    aggregate_op.AggregateUpdate().payload_descriptors,
-			    aggregate_op.AggregateUpdate().filtered_update.payload_source_layout,
 			    aggregate_op.AggregateUpdate().filtered_update.input_source_indices,
 			    aggregate_op.AggregateUpdate().filtered_update.input_source_not_null,
 			    aggregate_op.AggregateUpdate().filtered_update.source_facts, *bound.reduction_lanes,

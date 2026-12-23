@@ -273,7 +273,6 @@ struct SljitExecutableFilteredAggregateUpdate {
 	SljitCompiledFunction<SljitNativeAggregateUpdateFunction> compiled;
 	//! A perfect-hash kernel that leaves the groups it touches unmarked
 	SljitPerfectHashGroupWitness group_witness;
-	SljitAggregatePayloadSourceLayout payload_source_layout = SljitAggregatePayloadSourceLayout::DIRECT_PER_LANE;
 
 	bool IsExecutable() const {
 		return compiled.IsExecutable();

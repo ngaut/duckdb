@@ -109,8 +109,7 @@ bool SljitTryReadPerfectHashGroupColumn(const SljitNativeRegionExpressionPlan &e
 bool TryBuildSljitPerfectHashGroupPlans(const vector<ExecutionRegionGroupInput> &groups,
                                         const vector<SljitNativeRegionExpressionPlan> &group_expressions,
                                         const ExecutionRegionAggregateContract &contract,
-                                        vector<SljitPerfectHashGroupPlan> &result,
-                                        bool allow_typed_expression_tree = false);
+                                        vector<SljitPerfectHashGroupPlan> &result);
 bool SljitCanPrecomputePerfectHashStringGroupOffset(const vector<SljitPerfectHashGroupPlan> &groups);
 //! The row loop's expressions besides its payloads: the typed group keys and the predicate
 vector<reference<const ExecutionExpressionIR>>
@@ -147,7 +146,7 @@ void EmitLoadFusedAggregateGroupData(struct sljit_compiler *compiler, idx_t grou
 vector<bool> BuildSljitAggregatePayloadNotNull(const vector<SljitNativeRegionExpressionPlan> &payloads,
                                                const vector<ExecutionRegionAggregateInput> &aggregates,
                                                const vector<bool> &source_not_null);
-bool TryBuildSljitDensePerfectHashAggregateReductionPlan(const vector<ExecutionRegionAggregateInput> &aggregates,
+bool TryBuildSljitDensePerfectHashAggregateReductionPlan(const vector<SljitAggregatePayloadDescriptor> &descriptors,
                                                          const ExecutionRegionAggregateContract &contract,
                                                          const vector<bool> &payloads_not_null,
                                                          const vector<bool> &batch_lower_never_overflows,

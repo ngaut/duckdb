@@ -388,7 +388,6 @@ bool SljitTryBuildFilteredAggregateUpdate(SljitExecutableRegionOp &filter_op, Sl
 			filtered_update.group_witness = group_witness;
 			filtered_update.source_facts.string_matches = std::move(string_match_facts.string_matches);
 			filtered_update.source_facts.match_only_sources = std::move(string_match_facts.match_only_sources);
-			filtered_update.payload_source_layout = SljitAggregatePayloadSourceLayout::FUSED_COMBINED;
 			aggregate_update.filtered_update = std::move(filtered_update);
 			return true;
 		}

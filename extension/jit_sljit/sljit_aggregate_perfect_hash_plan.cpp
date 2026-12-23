@@ -101,7 +101,7 @@ static sljit_sw SljitLocalPerfectHashReductionRowStride(sljit_sw row_size, sljit
 }
 
 static bool TryBuildSljitDensePerfectHashAggregateReductionPlanInternal(
-    const vector<ExecutionRegionAggregateInput> &aggregates, const ExecutionRegionAggregateContract &contract,
+    const vector<SljitAggregatePayloadDescriptor> &descriptors, const ExecutionRegionAggregateContract &contract,
     const vector<bool> &payloads_not_null, const vector<bool> &batch_lower_never_overflows, sljit_sw &local_size,
     SljitDensePerfectHashAggregateReductionPlan &result) {
 	if (contract.perfect_required_bits_total >= 8 * sizeof(idx_t)) {
@@ -117,8 +117,8 @@ static bool TryBuildSljitDensePerfectHashAggregateReductionPlanInternal(
 	result.group_count = group_count;
 	idx_t count_star_count = 0;
 	idx_t count_star_lane = DConstants::INVALID_INDEX;
-	for (idx_t aggregate_idx = 0; aggregate_idx < aggregates.size(); aggregate_idx++) {
-		if (aggregates[aggregate_idx].primitive_update_kind == AggregatePrimitiveUpdateKind::COUNT_STAR) {
+	for (idx_t aggregate_idx = 0; aggregate_idx < descriptors.size(); aggregate_idx++) {
+		if (descriptors[aggregate_idx].primitive_kind == AggregatePrimitiveUpdateKind::COUNT_STAR) {
 			count_star_count++;
 			count_star_lane = aggregate_idx;
 		}
@@ -127,13 +127,13 @@ static bool TryBuildSljitDensePerfectHashAggregateReductionPlanInternal(
 		result.count_seen_lane = count_star_lane;
 	}
 	sljit_sw row_size = 0;
-	result.lanes.resize(aggregates.size());
-	for (idx_t aggregate_idx = 0; aggregate_idx < aggregates.size(); aggregate_idx++) {
+	result.lanes.resize(descriptors.size());
+	for (idx_t aggregate_idx = 0; aggregate_idx < descriptors.size(); aggregate_idx++) {
 		auto &lane = result.lanes[aggregate_idx];
 		lane.value_always_seen = aggregate_idx < payloads_not_null.size() && payloads_not_null[aggregate_idx];
 		lane.batch_lower_never_overflows =
 		    aggregate_idx < batch_lower_never_overflows.size() && batch_lower_never_overflows[aggregate_idx];
-		switch (aggregates[aggregate_idx].primitive_update_kind) {
+		switch (descriptors[aggregate_idx].primitive_kind) {
 		case AggregatePrimitiveUpdateKind::COUNT_STAR:
 		case AggregatePrimitiveUpdateKind::COUNT:
 			lane.count_offset = AllocateSljitLocalPerfectHashReductionField(row_size);
@@ -145,6 +145,9 @@ static bool TryBuildSljitDensePerfectHashAggregateReductionPlanInternal(
 			}
 			break;
 		case AggregatePrimitiveUpdateKind::SUM_HUGEINT:
+			if (descriptors[aggregate_idx].IsDoubleWord()) {
+				return false;
+			}
 			lane.lower_offset = AllocateSljitLocalPerfectHashReductionField(row_size);
 			if (!lane.batch_lower_never_overflows) {
 				lane.upper_offset = AllocateSljitLocalPerfectHashReductionField(row_size);
@@ -167,8 +170,9 @@ static bool TryBuildSljitDensePerfectHashAggregateReductionPlanInternal(
 }
 
 //! The plan and its local space take effect only for a shape the reduction covers: a DOUBLE sum, whose rows must
-//! add to the state in source order, has no zero-based local partial
-bool TryBuildSljitDensePerfectHashAggregateReductionPlan(const vector<ExecutionRegionAggregateInput> &aggregates,
+//! add to the state in source order, has no zero-based local partial, and
+//! a 128-bit value does not fit its lanes
+bool TryBuildSljitDensePerfectHashAggregateReductionPlan(const vector<SljitAggregatePayloadDescriptor> &descriptors,
                                                          const ExecutionRegionAggregateContract &contract,
                                                          const vector<bool> &payloads_not_null,
                                                          const vector<bool> &batch_lower_never_overflows,
@@ -177,7 +181,7 @@ bool TryBuildSljitDensePerfectHashAggregateReductionPlan(const vector<ExecutionR
 	SljitDensePerfectHashAggregateReductionPlan plan;
 	auto plan_local_size = local_size;
 	if (!TryBuildSljitDensePerfectHashAggregateReductionPlanInternal(
-	        aggregates, contract, payloads_not_null, batch_lower_never_overflows, plan_local_size, plan)) {
+	        descriptors, contract, payloads_not_null, batch_lower_never_overflows, plan_local_size, plan)) {
 		return false;
 	}
 	result = std::move(plan);

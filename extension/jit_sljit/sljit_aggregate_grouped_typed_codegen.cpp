@@ -132,8 +132,8 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeGroupedFusedTypedExpressio
 				EmitSljitSharedBinaryPayloadLane(compiler, codegen_plan.shared_binary.lanes[payload_idx], 0,
 				                                 shared_value_offset, index_mode, overflows);
 			} else if (payload.kind == SljitNativeRegionExpressionKind::REFERENCE) {
-				auto source_is_null = EmitLoadFusedAggregateReferenceValue(compiler, payload, !flat, row.nullable,
-				                                                           flat ? SLJIT_S1 : SLJIT_S3);
+				auto source_is_null = EmitLoadFusedAggregateReferenceValue(compiler, descriptor, payload, !flat,
+				                                                           row.nullable, flat ? SLJIT_S1 : SLJIT_S3);
 				if (source_is_null) {
 					payload_null.push_back(source_is_null);
 				}
