@@ -51,36 +51,10 @@ SljitTypedExpressionTreeSelectFacts GetSljitTypedExpressionTreeSelectFacts(const
 unique_ptr<ExecutionRegionCodeHandle>
 BuildSljitNativeTypedExpressionTreeSelect(const ExecutionExpressionIR &root, SljitNativeVectorFunction &function,
                                           string &error, bool emit_flat_nullable_fast_path = true);
-unique_ptr<ExecutionRegionCodeHandle>
-BuildSljitNativeUngroupedSumInt64TypedExpressionTree(const ExecutionExpressionIR &root,
-                                                     SljitNativeAggregateUpdateFunction &function, string &error,
-                                                     bool emit_flat_nullable_fast_path = true);
-unique_ptr<ExecutionRegionCodeHandle>
-BuildSljitNativeUngroupedSumDoubleTypedExpressionTree(const ExecutionExpressionIR &root,
-                                                      SljitNativeAggregateUpdateFunction &function, string &error,
-                                                      bool emit_flat_nullable_fast_path);
-unique_ptr<ExecutionRegionCodeHandle>
-BuildSljitNativeUngroupedSumHugeintTypedExpressionTree(const ExecutionExpressionIR &root,
-                                                       SljitNativeAggregateUpdateFunction &function, string &error,
-                                                       bool emit_flat_nullable_fast_path = true);
 unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrimitiveAggregateUpdate(
     const ExecutionExpressionIR &predicate, const vector<SljitNativeRegionExpressionPlan> &payloads,
     const vector<ExecutionRegionAggregateInput> &aggregates, SljitNativeAggregateUpdateFunction &function,
     bool &fast_null_rows, string &error);
-unique_ptr<ExecutionRegionCodeHandle>
-BuildSljitNativeUngroupedSumInt64Reference(SljitNativeIntegerKind kind, SljitNativeAggregateUpdateFunction &function,
-                                           string &error);
-unique_ptr<ExecutionRegionCodeHandle>
-BuildSljitNativeUngroupedSumHugeint128Reference(SljitNativeAggregateUpdateFunction &function, string &error);
-unique_ptr<ExecutionRegionCodeHandle>
-BuildSljitNativeUngroupedSumHugeintReference(SljitNativeIntegerKind kind, SljitNativeAggregateUpdateFunction &function,
-                                             string &error);
-unique_ptr<ExecutionRegionCodeHandle>
-BuildSljitNativeUngroupedSumDoubleReference(SljitNativeAggregateUpdateFunction &function, string &error);
-unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeUngroupedCountStar(SljitNativeAggregateUpdateFunction &function,
-                                                                         string &error);
-unique_ptr<ExecutionRegionCodeHandle>
-BuildSljitNativeUngroupedCountReference(SljitNativeAggregateUpdateFunction &function, string &error);
 bool SljitPrimitiveRunGroupCastSupported(PhysicalType source_type, PhysicalType target_type,
                                          ExecutionRowPointerGroupKeyCastKind cast_kind);
 bool SljitPrimitiveRunPayloadSupported(PhysicalType payload_type, AggregatePrimitiveUpdateKind primitive_kind,

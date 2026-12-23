@@ -26,6 +26,32 @@ TEST_CASE("JIT preaggregation requires a bounded payload value ABI", "[api][jit]
 	REQUIRE(SljitPreaggregatedPrimitivePayloadSupported(descriptor.primitive_kind, PhysicalType::INT64));
 }
 
+//! The kernel a region compiles for an ungrouped sum of one column
+static void BuildUngroupedSumKernel(const LogicalType &type, AggregatePrimitiveUpdateKind kind,
+                                    SljitExecutableAggregateUpdate &executable) {
+	SljitNativeAggregateUpdatePlan semantic;
+	semantic.InitializeDirectPrimitivePayloads();
+	semantic.sink_info.contract.kind = ExecutionRegionAggregateOperatorKind::UNGROUPED;
+	SljitNativeRegionExpressionPlan payload;
+	payload.kind = SljitNativeRegionExpressionKind::REFERENCE;
+	payload.return_type = type;
+	payload.source_index = 0;
+	semantic.payloads.push_back(std::move(payload));
+	ExecutionRegionAggregateInput aggregate;
+	aggregate.child_count = 1;
+	aggregate.child_types = {type};
+	aggregate.primitive_update_ready = true;
+	aggregate.primitive_update_kind = kind;
+	aggregate.primitive_update_input_type = type.InternalType();
+	semantic.sink_info.aggregates.push_back(std::move(aggregate));
+	SljitBuildExecutableAggregateUpdateMetadata(semantic, executable, {false});
+	string error;
+	const auto built = SljitBuildExecutableAggregateUpdatePayloadCode(semantic, executable, error, {false}, {}, {});
+	INFO(error);
+	REQUIRE(built);
+	REQUIRE(executable.ungrouped_kernel.IsExecutable());
+}
+
 TEST_CASE("JIT full-width sum kernels match checked HUGEINT addition", "[api][jit]") {
 	if (!SljitPrimitiveRunCodegenSupported()) {
 		return;
@@ -65,11 +91,16 @@ TEST_CASE("JIT full-width sum kernels match checked HUGEINT addition", "[api][ji
 	for (bool grouped : {false, true}) {
 		SljitNativeAggregateUpdateFunction update = nullptr;
 		string error;
-		auto code = grouped ? BuildSljitNativeGroupedFusedPrimitiveAggregateUpdate(payloads, aggregates, contract,
-		                                                                           update, error)
-		                    : BuildSljitNativeUngroupedSumHugeint128Reference(update, error);
-		INFO(error);
-		REQUIRE(code);
+		unique_ptr<ExecutionRegionCodeHandle> code;
+		SljitExecutableAggregateUpdate ungrouped;
+		if (grouped) {
+			code = BuildSljitNativeGroupedFusedPrimitiveAggregateUpdate(payloads, aggregates, contract, update, error);
+			INFO(error);
+			REQUIRE(code);
+		} else {
+			BuildUngroupedSumKernel(LogicalType::HUGEINT, AggregatePrimitiveUpdateKind::SUM_HUGEINT, ungrouped);
+			update = ungrouped.ungrouped_kernel.compiled.Function();
+		}
 		REQUIRE(update);
 		for (auto left : values) {
 			for (auto right : values) {
@@ -78,10 +109,16 @@ TEST_CASE("JIT full-width sum kernels match checked HUGEINT addition", "[api][ji
 				const uintptr_t address = reinterpret_cast<uintptr_t>(&state);
 				SljitNativeVectorInput input;
 				input.count = 1;
-				input.source_data = reinterpret_cast<const_data_ptr_t>(&right);
-				input.source_data_array = &input.source_data;
-				input.aggregate_hugeint_value = &state.value;
-				input.aggregate_state_is_set = &state.is_set;
+				auto source_data = reinterpret_cast<const_data_ptr_t>(&right);
+				const validity_t *source_validity = nullptr;
+				auto state_value = &state.value;
+				auto state_is_set = &state.is_set;
+				idx_t *row_count = nullptr;
+				input.source_data_array = &source_data;
+				input.source_validity_array = &source_validity;
+				input.aggregate_hugeint_values = &state_value;
+				input.aggregate_state_is_sets = &state_is_set;
+				input.aggregate_row_counts = &row_count;
 				input.aggregate_state_addresses = &address;
 				input.aggregate_state_value_offset = offsetof(State, value);
 				input.aggregate_state_is_set_offset = offsetof(State, is_set);
@@ -109,11 +146,9 @@ TEST_CASE("JIT ungrouped single sums read rows through every selection a vector 
 	// source row 5 is NULL
 	const validity_t validity[] = {~(validity_t(1) << 5)};
 
-	string error;
-	SljitNativeAggregateUpdateFunction reference_update = nullptr;
-	auto reference_code =
-	    BuildSljitNativeUngroupedSumInt64Reference(SljitNativeIntegerKind::INT64, reference_update, error);
-	REQUIRE(reference_code);
+	SljitExecutableAggregateUpdate executable;
+	BuildUngroupedSumKernel(LogicalType::BIGINT, AggregatePrimitiveUpdateKind::SUM_INT64, executable);
+	auto update = executable.ungrouped_kernel.compiled.Function();
 
 	for (bool has_execute_sel : {false, true}) {
 		for (bool has_source_sel : {false, true}) {
@@ -134,20 +169,27 @@ TEST_CASE("JIT ungrouped single sums read rows through every selection a vector 
 				int64_t sum = 0;
 				bool is_set = false;
 				idx_t row_count = 0;
+				auto source_data = const_data_ptr_cast(values);
+				const validity_t *source_validity = has_validity ? validity : nullptr;
+				const sel_t *source_selection = has_source_sel ? source_sel : nullptr;
+				auto sum_value = &sum;
+				auto state_is_set = &is_set;
+				auto state_row_count = &row_count;
 				SljitNativeVectorInput input;
 				input.count = count;
 				input.execute_sel = has_execute_sel ? execute_sel : nullptr;
-				input.source_sel = has_source_sel ? source_sel : nullptr;
-				input.source_validity = has_validity ? validity : nullptr;
-				input.source_data = const_data_ptr_cast(values);
-				input.aggregate_int64_value = &sum;
-				input.aggregate_state_is_set = &is_set;
-				input.aggregate_row_count = &row_count;
-				reference_update(&input);
+				input.source_sel_array = &source_selection;
+				input.source_validity_array = &source_validity;
+				input.source_data_array = &source_data;
+				input.aggregate_int64_values = &sum_value;
+				input.aggregate_state_is_sets = &state_is_set;
+				input.aggregate_row_counts = &state_row_count;
+				update(&input);
 				REQUIRE_FALSE(input.has_error);
 				REQUIRE(sum == expected);
 				REQUIRE(is_set == expected_is_set);
-				REQUIRE(row_count == count);
+				// DuckDB asks the count only whether the aggregate has seen a value
+				REQUIRE((row_count != 0) == expected_is_set);
 			}
 		}
 	}
@@ -971,8 +1013,6 @@ TEST_CASE("JIT fuses projection payloads into primitive ungrouped aggregate redu
 		REQUIRE(event.kernel_code_size > 0);
 		REQUIRE(event.invocation_count > 0);
 		REQUIRE(StringUtil::Contains(EventGeneratedStageRuntimeBreakdown(event), "aggregate_update"));
-		REQUIRE_FALSE(StringUtil::Contains(EventGeneratedStageRuntimeBreakdown(event),
-		                                   "aggregate_update.primitive_payload_update="));
 		REQUIRE_FALSE(StringUtil::Contains(EventGeneratedStageRuntimeBreakdown(event), "projection"));
 	}
 	REQUIRE(found_runtime);
@@ -1097,7 +1137,6 @@ TEST_CASE("JIT fuses generated filters into primitive ungrouped aggregate reduce
 		REQUIRE(ExecutionRegionEventProfileCodeSize(event) > 0);
 		REQUIRE_FALSE(StringUtil::Contains(stage_counts, "filter.selection="));
 		REQUIRE_FALSE(StringUtil::Contains(stage_counts, "filter="));
-		REQUIRE_FALSE(StringUtil::Contains(stage_counts, "aggregate_update.primitive_payload_update="));
 	}
 	REQUIRE(found_filtered_aggregate);
 }
@@ -1185,7 +1224,6 @@ TEST_CASE("JIT fuses generated filters into primitive count-star aggregate reduc
 		REQUIRE(ExecutionRegionEventProfileCodeSize(event) > 0);
 		REQUIRE_FALSE(StringUtil::Contains(stage_counts, "filter.selection="));
 		REQUIRE_FALSE(StringUtil::Contains(stage_counts, "filter="));
-		REQUIRE_FALSE(StringUtil::Contains(stage_counts, "aggregate_update.primitive_payload_update="));
 	}
 	REQUIRE(found_filtered_count);
 }
@@ -1229,7 +1267,6 @@ TEST_CASE("JIT fuses generated filters into multiple primitive aggregate reducer
 		REQUIRE(ExecutionRegionEventProfileCodeSize(event) > 0);
 		REQUIRE_FALSE(StringUtil::Contains(stage_counts, "filter.selection="));
 		REQUIRE_FALSE(StringUtil::Contains(stage_counts, "filter="));
-		REQUIRE_FALSE(StringUtil::Contains(stage_counts, "aggregate_update.primitive_payload_update="));
 		REQUIRE_FALSE(StringUtil::Contains(stage_counts, "aggregate_update.primitive_payload_update_fused="));
 	}
 	REQUIRE(found_filtered_multi);
@@ -1321,8 +1358,6 @@ TEST_CASE("JIT fuses multiple primitive ungrouped aggregate payload lanes into o
 		REQUIRE(event.kernel_code_size > 0);
 		REQUIRE(StringUtil::Contains(EventGeneratedStageCountBreakdown(event),
 		                             "aggregate_update.primitive_payload_update_fused="));
-		REQUIRE_FALSE(StringUtil::Contains(EventGeneratedStageCountBreakdown(event),
-		                                   "aggregate_update.primitive_payload_update="));
 	}
 	REQUIRE(found_fused_runtime);
 }
@@ -1341,7 +1376,7 @@ TEST_CASE("JIT sums exact-width ungrouped hugeint lanes beside a computed lane",
 	                          "       i::BIGINT AS c "
 	                          "FROM range(10000) tbl(i)"));
 
-	// the computed lane is the generated work; the hugeint lanes update in input order
+	// one kernel updates every lane, a row at a time in input order
 	const string query = "SELECT sum(a), sum(b), count(*), sum(c * 3) FROM jit_multi_hugeint_payload";
 	REQUIRE_NO_FAIL(con.Query("SET jit_policy='off'"));
 	auto reference = con.Query(query);
@@ -1360,7 +1395,8 @@ TEST_CASE("JIT sums exact-width ungrouped hugeint lanes beside a computed lane",
 	    manager,
 	    [](const ExecutionRegionEvent &event) {
 		    return EventPhase(event) == "runtime" && event.backend_name == "sljit" &&
-		           StringUtil::Contains(EventJitRuntimePathCounts(event), "aggregate_update.primitive_payload_update=");
+		           StringUtil::Contains(EventGeneratedStageRuntimeBreakdown(event),
+		                                "aggregate_update.primitive_payload_update_fused=");
 	    },
 	    NoExtraJitEventCheck());
 }
@@ -4213,8 +4249,6 @@ TEST_CASE("JIT combines grouped aggregate states without finalizing payload vect
 		REQUIRE(found_primitive_batch_scan);
 		REQUIRE(StringUtil::Contains(EventGeneratedStageCountBreakdown(event),
 		                             "aggregate_update.primitive_state_source_combine="));
-		REQUIRE_FALSE(StringUtil::Contains(EventGeneratedStageCountBreakdown(event),
-		                                   "aggregate_update.primitive_payload_update="));
 	}
 	INFO(observed_state_source_events);
 	REQUIRE(found_state_source_contract);

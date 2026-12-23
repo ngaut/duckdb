@@ -62,13 +62,16 @@ static bool BuildSljitFilteredFusedPrimitiveAggregatePayloadPlan(const SljitNati
 		}
 		return payload_plan.supported;
 	}
-	const bool integer_sum =
-	    AggregatePrimitiveFacts(descriptor.primitive_kind).IsIntegerSum() && descriptor.IsMachineWord();
-	if (!integer_sum && descriptor.primitive_kind != AggregatePrimitiveUpdateKind::SUM_DOUBLE) {
+	const bool integer_sum = AggregatePrimitiveFacts(descriptor.primitive_kind).IsIntegerSum();
+	if ((!integer_sum && descriptor.primitive_kind != AggregatePrimitiveUpdateKind::SUM_DOUBLE) ||
+	    !payload.expression_tree) {
 		return false;
 	}
-	if (!payload.expression_tree) {
-		return false;
+	if (integer_sum && descriptor.IsDoubleWord()) {
+		// a 128-bit column: no tree evaluates it, and every loop loads its two words
+		payload_plan.supported = payload.expression_tree->kind == ExecutionExpressionIRKind::REFERENCE;
+		payload_plan.fast_path.fast_path_supported = payload_plan.supported;
+		return payload_plan.supported;
 	}
 	payload_plan = BuildSljitTypedExpressionTreePlan(*payload.expression_tree);
 	return SljitAggregateTypedPayloadPlanSupported(payload_plan, descriptor);
@@ -143,8 +146,12 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 		if (AggregatePrimitiveFacts(kind).IsCount()) {
 			continue;
 		}
+		// a sum of 128-bit values adds its rows into the state, whose address the slot holds
 		local_sum_offsets[payload_idx] = local_size;
 		local_size += NumericCast<sljit_sw>(sizeof(sljit_sw));
+		if (codegen_plan.payload_descriptors[payload_idx].IsDoubleWord()) {
+			continue;
+		}
 		if (kind == AggregatePrimitiveUpdateKind::SUM_HUGEINT) {
 			local_sum_upper_offsets[payload_idx] = local_size;
 			local_size += NumericCast<sljit_sw>(sizeof(sljit_sw));
@@ -165,8 +172,10 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 			continue;
 		}
 		auto &tree = payloads[payload_idx].expression_tree;
+		// a 128-bit sum loads and stores its state, which costs more than the branch
 		guard_predicate =
 		    (AggregatePrimitiveFacts(kind).IsAccumulation() && AggregatePrimitiveFacts(kind).ReadsPayload()) &&
+		    !codegen_plan.payload_descriptors[payload_idx].IsDoubleWord() &&
 		    codegen_plan.payloads[payload_idx].fast_path.fast_path_supported && tree &&
 		    SljitExpressionIRCannotThrow(*tree);
 	}
@@ -468,11 +477,12 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 			}
 			if (kind == AggregatePrimitiveUpdateKind::SUM_DOUBLE) {
 				accumulator.double_lower = SLJIT_FR(next_float_register++);
-			} else if (!AggregatePrimitiveFacts(kind).IsCount()) {
+			} else if (!AggregatePrimitiveFacts(kind).IsCount() &&
+			           !codegen_plan.payload_descriptors[payload_idx].IsDoubleWord()) {
 				accumulator.lower = frame.AllocateCarried();
-			}
-			if (kind == AggregatePrimitiveUpdateKind::SUM_HUGEINT) {
-				accumulator.upper = frame.AllocateCarried();
+				if (kind == AggregatePrimitiveUpdateKind::SUM_HUGEINT) {
+					accumulator.upper = frame.AllocateCarried();
+				}
 			}
 			accumulator.guarded = guard_rows && may_skip(payload_idx);
 			guarded_presence = guarded_presence || (accumulator.guarded && accumulator.presence.operand);
@@ -513,6 +523,8 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 		if (codegen_plan.payload_descriptors[payload_idx].primitive_kind == AggregatePrimitiveUpdateKind::SUM_DOUBLE) {
 			EmitUngroupedAggregateLoadDoubleSum(compiler, payload_idx, local_sum_offsets[payload_idx]);
 			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), saw_value_offsets[payload_idx], SLJIT_IMM, 0);
+		} else if (codegen_plan.payload_descriptors[payload_idx].IsDoubleWord()) {
+			EmitUngroupedAggregateLoadHugeintState(compiler, payload_idx, local_sum_offsets[payload_idx]);
 		} else if (local_sum_offsets[payload_idx] >= 0) {
 			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), local_sum_offsets[payload_idx], SLJIT_IMM, 0);
 			if (local_sum_upper_offsets[payload_idx] >= 0) {
@@ -559,10 +571,24 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 			               SLJIT_IMM, 1);
 		}
 	};
-	// adds the value in R2 to the payload's sum
+	// a payload's value at a row: a machine word in R2, or a 128-bit column's words in R2 and R3
+	auto emit_value = [&](idx_t payload_idx, const SljitTreeRowAccess &row, vector<sljit_jump *> &null_exits) {
+		auto &tree = *payloads[payload_idx].expression_tree;
+		if (codegen_plan.payload_descriptors[payload_idx].IsDoubleWord()) {
+			EmitSljitTypedExpressionTreeHugeintReferenceRegs(compiler, tree.ref_index, row, null_exits);
+			return;
+		}
+		idx_t spill_index = 0;
+		EmitSljitTypedExpressionTreeValueReg(compiler, tree, spill_index, overflows, row, null_exits);
+	};
+	// adds the value emit_value loaded to the payload's sum
 	auto emit_add_value = [&](idx_t payload_idx) {
 		auto kind = codegen_plan.payload_descriptors[payload_idx].primitive_kind;
-		if (!accumulators) {
+		if (codegen_plan.payload_descriptors[payload_idx].IsDoubleWord()) {
+			sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_SP), local_sum_offsets[payload_idx]);
+			EmitSljitAccumulateHugeintWords(compiler, SLJIT_R0, offsetof(hugeint_t, lower), offsetof(hugeint_t, upper),
+			                                SLJIT_R2, SLJIT_R3);
+		} else if (!accumulators) {
 			EmitUngroupedAggregateAccumulate(compiler, kind, local_sum_offsets[payload_idx],
 			                                 local_sum_upper_offsets[payload_idx], saw_value_offsets[payload_idx],
 			                                 SLJIT_R2);
@@ -600,7 +626,7 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 		sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R2, 0, SLJIT_R2, 0, guard.operand, guard.operand_w);
 		sljit_emit_op2(compiler, SLJIT_XOR, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_IMM, sign);
 	};
-	// a payload's value in R2 updates its aggregate: a sum adds and counts it, a COUNT only counts it
+	// the value emit_value loaded updates its aggregate: a sum adds and counts it, a COUNT only counts it
 	auto emit_accumulate = [&](idx_t payload_idx) {
 		if (codegen_plan.payload_descriptors[payload_idx].primitive_kind != AggregatePrimitiveUpdateKind::COUNT) {
 			emit_add_value(payload_idx);
@@ -779,9 +805,7 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 				SetSljitJumpLabels(payload_null, sljit_emit_label(compiler));
 				continue;
 			}
-			idx_t spill_index = 0;
-			EmitSljitTypedExpressionTreeValueReg(compiler, *payloads[payload_idx].expression_tree, spill_index,
-			                                     overflows, row, payload_null);
+			emit_value(payload_idx, row, payload_null);
 			emit_accumulate(payload_idx);
 			SetSljitJumpLabels(payload_null, sljit_emit_label(compiler));
 		}
@@ -821,10 +845,8 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 				if (AggregatePrimitiveFacts(kind).IsCount()) {
 					continue;
 				}
-				idx_t spill_index = 0;
 				vector<sljit_jump *> null_exits;
-				EmitSljitTypedExpressionTreeValueReg(compiler, *payloads[payload_idx].expression_tree, spill_index,
-				                                     overflows, row, null_exits);
+				emit_value(payload_idx, row, null_exits);
 				D_ASSERT(null_exits.empty());
 				emit_mask_value(payload_idx, guard);
 				emit_add_value(payload_idx);
@@ -969,6 +991,8 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 		}
 		if (AggregatePrimitiveFacts(kind).IsCount()) {
 			EmitUngroupedAggregateCommitCount(compiler, payload_idx, SLJIT_R2);
+		} else if (codegen_plan.payload_descriptors[payload_idx].IsDoubleWord()) {
+			EmitUngroupedAggregateCommitHugeintState(compiler, payload_idx, SLJIT_R2);
 		} else if (kind == AggregatePrimitiveUpdateKind::SUM_HUGEINT) {
 			EmitUngroupedAggregateCommitSumHugeint(compiler, payload_idx, local_sum_offsets[payload_idx],
 			                                       local_sum_upper_offsets[payload_idx], saw_value_offsets[payload_idx],

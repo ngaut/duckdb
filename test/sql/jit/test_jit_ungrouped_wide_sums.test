@@ -1,0 +1,137 @@
+# name: test/sql/jit/test_jit_ungrouped_wide_sums.test
+# description: Ungrouped sums of 128-bit columns beside other aggregates match DuckDB's, errors included
+# group: [jit]
+
+statement ok
+LOAD jit_sljit
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_generated_stage_benefit=4096
+
+statement ok
+SET jit_cbo_materialization_elision_benefit=4096
+
+statement ok
+SET jit_cbo_native_operator_stage_benefit=4096
+
+statement ok
+SET jit_cbo_full_pipeline_benefit=4096
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+SET jit_event_log_size=1000
+
+# h crosses the lower word both ways; hn has NULLs; d repeats a few wide values in runs, a dictionary when joined
+statement ok
+CREATE TABLE t AS
+SELECT i, (i * 7919) % 1000 AS r, (i % 97)::INTEGER AS v,
+       ((i % 2001) - 1000)::HUGEINT * 9223372036854775807 * 5 AS h,
+       CASE WHEN i % 7 <> 0 THEN ((i % 501) - 250)::HUGEINT * 18446744073709551615 END AS hn,
+       ((i % 5000) * 1000003)::DECIMAL(30,4) AS d, i % 500 AS k, i % 11 = 0 AS b
+FROM range(60000) tbl(i)
+
+statement ok
+CREATE TABLE dim AS SELECT i AS k, i::HUGEINT * 36893488147419103232 AS w, i % 5 AS c FROM range(400) tbl(i)
+
+statement ok
+CREATE TABLE empty_t AS FROM t LIMIT 0
+
+statement ok
+CREATE TABLE near_max AS
+SELECT i, 3 AS v, CASE WHEN i = 0 THEN 170141183460469231731687303715884105000 ELSE 1 END::HUGEINT AS h
+FROM range(5000) tbl(i)
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+query IIIIII nosort mixed
+SELECT sum(h), sum(hn), sum(d), sum(v * 3 + r), count(hn), count(*) FROM t
+----
+
+query III nosort filter_selective
+SELECT sum(h), sum(hn), sum(v * 3 + r) FROM t WHERE r < 50
+----
+
+query III nosort filter_two_columns
+SELECT sum(h), sum(hn), sum(v * 3 + r) FROM t WHERE r < 50 AND v + r > 30
+----
+
+query III nosort filter_most
+SELECT sum(h), sum(d), sum(v * 3 + r) FROM t WHERE r < 950 AND v + r > 3
+----
+
+query III nosort filter_wide
+SELECT sum(h), sum(hn), count(*) FROM t WHERE hn IS NOT NULL AND r < 500
+----
+
+query III nosort filter_clause
+SELECT sum(h) FILTER (WHERE r < 100), sum(hn) FILTER (WHERE b), sum(v * 2) FILTER (WHERE v > 50) FROM t
+----
+
+query III nosort join
+SELECT sum(t.h), sum(dim.w), sum(t.v * dim.c) FROM t JOIN dim USING (k)
+----
+
+query III nosort join_filter
+SELECT sum(t.hn), sum(dim.w), count(*) FROM t JOIN dim USING (k) WHERE t.r < 300 AND dim.c < 3
+----
+
+query II nosort no_rows
+SELECT sum(h), sum(v * 3 + r) FROM t WHERE r + v < -1
+----
+
+query II nosort empty
+SELECT sum(h), sum(v * 3 + r) FROM empty_t
+----
+
+query II nosort all_null
+SELECT sum(hn), sum(v * 3 + r) FROM t WHERE i % 7 = 0
+----
+
+query I
+SELECT '{policy}' = 'off' OR count(*) > 0 FROM duckdb_jit_events() WHERE phase = 'compile' AND status = 'compiled'
+----
+true
+
+query I
+SELECT count(*) FROM duckdb_jit_events() WHERE status IN ('error', 'failed')
+----
+0
+
+endloop
+
+endloop
+
+# the error names the row that overflows and the sum before it
+statement ok
+SET threads=1
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+statement error
+SELECT sum(h), sum(v * 3 + i) FROM near_max
+----
+Overflow in HUGEINT addition: 170141183460469231731687303715884105727 + 1
+
+endloop

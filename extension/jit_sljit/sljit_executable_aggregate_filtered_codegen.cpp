@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "sljit_executable_aggregate_codegen.hpp"
+#include "sljit_aggregate_payload_descriptor.hpp"
 
 #include "sljit_aggregate_dictionary_entry_codegen.hpp"
 #include "sljit_executable_aggregate_payload_sources.hpp"
@@ -290,6 +291,12 @@ bool SljitTryBuildFilteredAggregateUpdate(SljitExecutableRegionOp &filter_op, Sl
 	// and the scan reads the other columns only for the rows it keeps (the fused kernel reads every row)
 	if (!filter.plan.expression_tree || SljitStringFilterHasPackedPrefix(filter.plan)) {
 		return true;
+	}
+	auto &aggregates = aggregate_update.plan.sink_info.aggregates;
+	for (idx_t payload_idx = 0; payload_idx < aggregates.size(); payload_idx++) {
+		if (SljitAggregateReadsHugeintColumn(aggregates[payload_idx], aggregate_update.payloads[payload_idx].plan)) {
+			return true;
+		}
 	}
 
 	if (aggregate_update.plan.use_perfect_hash_group_lookup &&

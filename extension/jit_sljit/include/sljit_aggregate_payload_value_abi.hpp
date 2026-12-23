@@ -36,8 +36,4 @@ static inline SljitAggregatePayloadValueABI SljitGetAggregatePayloadValueABI(Phy
 	}
 }
 
-static inline bool SljitAggregatePayloadUsesRawVectorData(SljitAggregatePayloadValueABI abi) {
-	return abi == SljitAggregatePayloadValueABI::SIGNED_DOUBLE_WORD || abi == SljitAggregatePayloadValueABI::DOUBLE;
-}
-
 } // namespace duckdb

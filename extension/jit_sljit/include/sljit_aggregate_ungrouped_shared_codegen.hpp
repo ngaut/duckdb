@@ -29,6 +29,11 @@ void EmitUngroupedAggregateLoadDoubleSum(struct sljit_compiler *compiler, idx_t 
 void EmitUngroupedAggregateCommitSumDouble(struct sljit_compiler *compiler, idx_t lane_idx, sljit_sw local_sum_offset,
                                            sljit_sw saw_value_offset, sljit_s32 count_reg);
 //! Adds the value in value_reg (a DOUBLE's bits for a DOUBLE sum) to the running sum and marks it seen
+//! A sum of 128-bit values adds each row into its state, whose address the stack slot holds: DuckDB raises the overflow
+//! at the row whose running total passes the range
+void EmitUngroupedAggregateLoadHugeintState(struct sljit_compiler *compiler, idx_t lane_idx, sljit_sw state_offset);
+//! Marks the state of a sum that added its rows into it
+void EmitUngroupedAggregateCommitHugeintState(struct sljit_compiler *compiler, idx_t lane_idx, sljit_s32 count_reg);
 void EmitUngroupedAggregateAccumulate(struct sljit_compiler *compiler, AggregatePrimitiveUpdateKind kind,
                                       sljit_sw local_lower_offset, sljit_sw local_upper_offset,
                                       sljit_sw saw_value_offset, sljit_s32 value_reg);

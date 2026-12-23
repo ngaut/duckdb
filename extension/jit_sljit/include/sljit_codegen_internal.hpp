@@ -214,7 +214,6 @@ sljit_jump *EmitSljitTypedExpressionTreeFloatCompareJump(struct sljit_compiler *
                                                          const vector<SljitTypedExpressionTreeLoopHoist> *hoists);
 
 //! DOUBLE adds each row to the state's running value in source order
-enum class SljitNativeAggregateSumStateKind : uint8_t { INT64, HUGEINT, DOUBLE };
 
 //! The scratch register argument of sljit_emit_enter for a kernel that evaluates typed expression trees: a comparison
 //! of a DOUBLE/FLOAT column with a constant takes the floating-point scratch registers FR0 and FR1
@@ -300,19 +299,9 @@ vector<sljit_jump *> EmitSljitArithmeticOverflowStubs(struct sljit_compiler *com
 
 void EmitSljitAggregateAccumulateInt64(struct sljit_compiler *compiler, const SljitOperand &sum,
                                        const SljitOperand &saw_value, sljit_s32 value_reg);
-void EmitSljitAggregateCommitInt64(struct sljit_compiler *compiler, const SljitOperand &sum,
-                                   const SljitOperand &saw_value);
 void EmitSljitAggregateAccumulateHugeintInt64(struct sljit_compiler *compiler, sljit_sw local_lower_offset,
                                               sljit_sw local_upper_offset, sljit_sw saw_value_offset,
                                               sljit_s32 value_reg);
-void EmitSljitAggregateCommitHugeint(struct sljit_compiler *compiler, sljit_sw local_lower_offset,
-                                     sljit_sw local_upper_offset, sljit_sw saw_value_offset);
-void EmitSljitAggregateAccumulateSumState(struct sljit_compiler *compiler, SljitNativeAggregateSumStateKind state_kind,
-                                          sljit_sw local_lower_offset, sljit_sw local_upper_offset,
-                                          sljit_sw saw_value_offset, sljit_s32 value_reg);
-void EmitSljitAggregateCommitSumState(struct sljit_compiler *compiler, SljitNativeAggregateSumStateKind state_kind,
-                                      sljit_sw local_lower_offset, sljit_sw local_upper_offset,
-                                      sljit_sw saw_value_offset);
 
 void SLJIT_FUNC SljitNativeAggregateHugeintCommit(SljitNativeVectorInput *input);
 void SLJIT_FUNC SljitNativeRuntimeError(SljitNativeVectorInput *input);
@@ -325,6 +314,10 @@ void SLJIT_FUNC SljitNativePerfectHashGroupOutOfRange(SljitNativeVectorInput *in
 void EmitSljitTypedExpressionTreeValueReg(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
                                           idx_t &spill_index, vector<SljitArithmeticOverflowSite> &overflows,
                                           const SljitTreeRowAccess &row, vector<sljit_jump *> &null_exits);
+//! A 128-bit column's value at a row read as `row` says: its lower word into R2, its upper into R3. A NULL takes a jump
+//! added to null_exits. Clobbers R0 and R1
+void EmitSljitTypedExpressionTreeHugeintReferenceRegs(struct sljit_compiler *compiler, idx_t source_index,
+                                                      const SljitTreeRowAccess &row, vector<sljit_jump *> &null_exits);
 //! Jumps taken where the boolean tree's outcome is `when` at a row read as `row` says, NULL counting as FALSE; the
 //! other outcome falls through. A comparison jumps on its own flags and a conjunction short-circuits on the child that
 //! decides it, so no boolean is materialized. Clobbers R0-R4 and the spill slots from spill_index

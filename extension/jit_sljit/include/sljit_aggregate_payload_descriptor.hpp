@@ -148,4 +148,14 @@ static inline bool SljitTryBindAggregatePayloadDescriptor(const SljitNativeRegio
 	}
 }
 
+//! Whether the aggregate adds up a 128-bit column: `input` computes its input, or none reads a column. Decoding the
+//! column costs more than a filter's selection: a filter before the aggregate stays apart, so that the scan reads the
+//! column for the rows the filter keeps, where a filter compiled into the update needs every row of it
+static bool SljitAggregateReadsHugeintColumn(const ExecutionRegionAggregateInput &aggregate,
+                                             optional_ptr<const SljitNativeRegionExpressionPlan> input) {
+	return AggregatePrimitiveFacts(aggregate.primitive_update_kind).ReadsValue() &&
+	       aggregate.primitive_update_input_type == PhysicalType::INT128 &&
+	       (!input || input->kind == SljitNativeRegionExpressionKind::REFERENCE);
+}
+
 } // namespace duckdb

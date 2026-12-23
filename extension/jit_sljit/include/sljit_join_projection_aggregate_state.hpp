@@ -68,7 +68,6 @@ struct SljitJoinProjectionAggregateDescriptor {
 	vector<idx_t> payload_source_indices;
 	vector<bool> payload_source_not_null;
 	SljitAggregatePayloadSourceLayout payload_source_layout = SljitAggregatePayloadSourceLayout::DIRECT_PER_LANE;
-	vector<SljitExecutableRegionExpression> remapped_payloads;
 	SljitHashJoinDirectUngroupedAggregateDescriptor direct_ungrouped_aggregate;
 	//! Borrowed from the immutable recipe, whose lifetime covers this local state.
 	optional_ptr<const SljitBatchLayout> producer_layout;
@@ -98,7 +97,6 @@ struct SljitJoinProjectionAggregateDescriptor {
 		payload_source_indices.clear();
 		payload_source_not_null.clear();
 		payload_source_layout = SljitAggregatePayloadSourceLayout::DIRECT_PER_LANE;
-		remapped_payloads.clear();
 		direct_ungrouped_aggregate = SljitHashJoinDirectUngroupedAggregateDescriptor();
 	}
 

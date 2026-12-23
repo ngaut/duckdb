@@ -130,9 +130,8 @@ static void SljitBindUngroupedPrimitiveAggregateUpdate(ExecutionOperatorRuntime 
 	if (aggregates.size() != op.AggregateUpdate().payloads.size()) {
 		throw InternalException("SLJIT ungrouped aggregate primitive payload count mismatch");
 	}
-	if (!op.AggregateUpdate().ungrouped_kernel.IsExecutable() &&
-	    aggregates.size() != op.AggregateUpdate().payload_updates.size()) {
-		throw InternalException("SLJIT ungrouped aggregate primitive payload function count mismatch");
+	if (!op.AggregateUpdate().ungrouped_kernel.IsExecutable()) {
+		throw InternalException("SLJIT ungrouped aggregate primitive update has no kernel");
 	}
 	auto &payload_lanes = scratch.AggregatePayloadLanes(op_idx, op.AggregateUpdate().payload_descriptors, primitive);
 	auto &payload_scratch = scratch.AggregatePayloadScratch(op_idx);
@@ -167,46 +166,20 @@ SljitExecuteBoundUngroupedPrimitiveAggregateUpdate(ExecutionRegionRuntime &runti
 		throw InternalException("SLJIT ungrouped primitive aggregate update executed before binding");
 	}
 	auto &op = *bound.op;
-	auto &aggregates = *bound.aggregates;
 	auto &payload_lanes = *bound.payload_lanes;
 	auto &payload_scratch = *bound.payload_scratch;
 	const auto trace_runtime = runtime.TraceRuntime();
 	auto &kernel = op.AggregateUpdate().ungrouped_kernel;
-	if (kernel.IsExecutable()) {
-		auto payload_stage_start =
-		    trace_runtime ? SljitRegionStageStart(runtime) : std::chrono::steady_clock::time_point();
-		SljitExecuteUngroupedUpdateKernel(kernel, kernel.source_indices, op.AggregateUpdate().payload_descriptors,
-		                                  payload_lanes, input, execute_sel, count, payload_scratch);
-		if (trace_runtime) {
-			if (payload_scratch.dictionary_entry_batch) {
-				RecordSljitRegionRuntimePath(runtime, op.Kind(), "dictionary_entry_update", count);
-			}
-			RecordSljitRegionMaterializationElision(runtime, op.Kind(), "fused_payload_update");
-			RecordSljitRegionStageRuntime(runtime, bound.op_idx, op.Kind(), "primitive_payload_update_fused",
-			                              payload_stage_start);
-		}
-		return SinkResultType::NEED_MORE_INPUT;
-	}
-	for (idx_t payload_idx = 0; payload_idx < aggregates.size(); payload_idx++) {
-		auto &aggregate = aggregates[payload_idx];
-		auto lane = payload_lanes[payload_idx];
-		if (!lane) {
-			throw InternalException("SLJIT ungrouped aggregate primitive lane missing for aggregate %llu",
-			                        static_cast<unsigned long long>(aggregate.aggregate_index));
-		}
-		auto payload_stage_start =
-		    trace_runtime ? SljitRegionStageStart(runtime) : std::chrono::steady_clock::time_point();
-		SljitExecutePrimitiveAggregatePayloadUpdate(
-		    op.AggregateUpdate().payloads[payload_idx], op.AggregateUpdate().payload_updates[payload_idx].Function(),
-		    *lane, op.AggregateUpdate().payload_descriptors[payload_idx], input, execute_sel, count,
-		    scratch.ExpressionAdapterScratch(bound.op_idx, payload_idx));
-		if (trace_runtime) {
-			RecordSljitRegionStageRuntime(runtime, bound.op_idx, op.Kind(), "primitive_payload_update",
-			                              payload_stage_start);
-		}
-	}
+	auto payload_stage_start = trace_runtime ? SljitRegionStageStart(runtime) : std::chrono::steady_clock::time_point();
+	SljitExecuteUngroupedUpdateKernel(kernel, kernel.source_indices, op.AggregateUpdate().payload_descriptors,
+	                                  payload_lanes, input, execute_sel, count, payload_scratch);
 	if (trace_runtime) {
-		RecordSljitRegionMaterializationElision(runtime, op.Kind(), "primitive_payload_update", aggregates.size());
+		if (payload_scratch.dictionary_entry_batch) {
+			RecordSljitRegionRuntimePath(runtime, op.Kind(), "dictionary_entry_update", count);
+		}
+		RecordSljitRegionMaterializationElision(runtime, op.Kind(), "fused_payload_update");
+		RecordSljitRegionStageRuntime(runtime, bound.op_idx, op.Kind(), "primitive_payload_update_fused",
+		                              payload_stage_start);
 	}
 	return SinkResultType::NEED_MORE_INPUT;
 }

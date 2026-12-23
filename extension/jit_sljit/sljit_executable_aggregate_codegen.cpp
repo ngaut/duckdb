@@ -308,7 +308,11 @@ bool SljitBuildExecutableAggregateUpdatePayloadCode(const SljitNativeAggregateUp
 		error = fused_error.empty() ? "SLJIT grouped aggregate update has no fused payload backend" : fused_error;
 		return false;
 	}
-	return SljitBuildExecutableAggregateUpdateFallbackPayloadCode(op, executable, error);
+	if (op.UsesPrimitivePayloads() && !op.payloads.empty()) {
+		error = "SLJIT ungrouped aggregate update has no kernel";
+		return false;
+	}
+	return true;
 }
 
 struct SljitPrimitiveRunGroupCodegenSpecialization {

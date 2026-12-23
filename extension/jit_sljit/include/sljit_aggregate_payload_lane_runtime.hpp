@@ -128,21 +128,6 @@ static void SljitValidateReferenceAggregatePayloadPlan(const SljitNativeRegionEx
 	}
 }
 
-static void SljitValidateUngroupedPrimitiveLaneState(const ExecutionPrimitiveAggregateUpdateLane &lane,
-                                                     const char *message, const char *default_blocker) {
-	const auto has_sum_state =
-	    (AggregatePrimitiveFacts(lane.kind).AccumulatesInto(AggregatePrimitiveStateType::INT64) &&
-	     lane.sum_int64_value) ||
-	    (AggregatePrimitiveFacts(lane.kind).AccumulatesInto(AggregatePrimitiveStateType::HUGEINT) &&
-	     lane.sum_hugeint_value) ||
-	    (AggregatePrimitiveFacts(lane.kind).AccumulatesInto(AggregatePrimitiveStateType::DOUBLE) &&
-	     lane.sum_double_value);
-	const auto needs_state_is_set = AggregatePrimitiveFacts(lane.kind).HasSetFlag();
-	if (!lane.ready || !has_sum_state || (needs_state_is_set && !lane.state_is_set) || !lane.row_count) {
-		SljitThrowIncompletePrimitiveLane(lane, message, default_blocker);
-	}
-}
-
 static void SljitPrepareFusedAggregatePayloadSources(DataChunk &input, const vector<idx_t> &source_indices,
                                                      const SelectionVector *execute_sel, idx_t count,
                                                      SljitSourceVectorScratch &payload_sources,

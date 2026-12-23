@@ -1405,6 +1405,21 @@ void EmitSljitTypedExpressionTreeValueReg(struct sljit_compiler *compiler, const
 	EmitSljitTypedExpressionTreeNullableValueRegInternal(compiler, node, spill_index, overflows, row, null_exits);
 }
 
+void EmitSljitTypedExpressionTreeHugeintReferenceRegs(struct sljit_compiler *compiler, idx_t source_index,
+                                                      const SljitTreeRowAccess &row, vector<sljit_jump *> &null_exits) {
+	if (row.nullable) {
+		null_exits.push_back(
+		    EmitJumpIfSljitTypedExpressionTreeFastSourceNull(compiler, source_index, row.index_mode, row.hoists));
+	}
+	sljit_s32 data_reg;
+	sljit_s32 index_reg;
+	EmitSljitTypedExpressionTreeFastSourceRow(compiler, source_index, row.index_mode, row.hoists, data_reg, index_reg);
+	sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R1, 0, index_reg, 0, SLJIT_IMM, 4);
+	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, data_reg, 0, SLJIT_R1, 0);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_R0), offsetof(hugeint_t, lower));
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R3, 0, SLJIT_MEM1(SLJIT_R0), offsetof(hugeint_t, upper));
+}
+
 vector<sljit_jump *> EmitSljitTypedExpressionTreeJumps(struct sljit_compiler *compiler,
                                                        const ExecutionExpressionIR &node, bool when, idx_t &spill_index,
                                                        vector<SljitArithmeticOverflowSite> &overflows,

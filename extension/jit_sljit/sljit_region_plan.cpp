@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "sljit_region_plan.hpp"
+#include "sljit_aggregate_payload_descriptor.hpp"
 #include "sljit_dense_group_domain.hpp"
 #include "sljit_executable_stats.hpp"
 #include "sljit_region_plan_internal.hpp"
@@ -569,8 +570,9 @@ static void SljitRestoreTreeInputReferences(ExecutionExpressionIR &node, const v
 }
 
 //! Whether the aggregate's update kernel can take the filter before it: an ungrouped or perfect-hash aggregate whose
-//! every aggregate has a filtered kernel
-static bool SljitAggregateTakesFilterInKernel(const SljitNativeAggregateUpdatePlan &aggregate) {
+//! every aggregate has a filtered kernel and reads no 128-bit column
+static bool SljitAggregateTakesFilterInKernel(const SljitNativeAggregateUpdatePlan &aggregate,
+                                              optional_ptr<const vector<SljitNativeRegionExpressionPlan>> projections) {
 	auto sink_kind = aggregate.sink_info.Kind();
 	if (sink_kind != ExecutionRegionSinkKind::UNGROUPED_AGGREGATE_UPDATE &&
 	    sink_kind != ExecutionRegionSinkKind::PERFECT_HASH_AGGREGATE_UPDATE) {
@@ -578,6 +580,13 @@ static bool SljitAggregateTakesFilterInKernel(const SljitNativeAggregateUpdatePl
 	}
 	for (auto &update : aggregate.sink_info.aggregates) {
 		if (!AggregatePrimitiveFacts(update.primitive_update_kind).IsAccumulation()) {
+			return false;
+		}
+		optional_ptr<const SljitNativeRegionExpressionPlan> input;
+		if (projections && update.payload_index < projections->size()) {
+			input = (*projections)[update.payload_index];
+		}
+		if (SljitAggregateReadsHugeintColumn(update, input)) {
 			return false;
 		}
 	}
@@ -616,11 +625,13 @@ static void SljitJoinSourceFilterWithNextFilter(SljitNativeRegionPlan &region, b
 	}
 	// the aggregate composes a projection before it into its payloads
 	auto aggregate_idx = next_idx + 1;
+	optional_ptr<const vector<SljitNativeRegionExpressionPlan>> projections;
 	if (ops[aggregate_idx].Kind() == SljitNativeRegionOpKind::PROJECTION) {
+		projections = ops[aggregate_idx].Projections();
 		aggregate_idx++;
 	}
 	if (aggregate_idx + 1 != ops.size() || ops[aggregate_idx].Kind() != SljitNativeRegionOpKind::AGGREGATE_UPDATE ||
-	    !SljitAggregateTakesFilterInKernel(ops[aggregate_idx].AggregateUpdate())) {
+	    !SljitAggregateTakesFilterInKernel(ops[aggregate_idx].AggregateUpdate(), projections)) {
 		return;
 	}
 	// a string table filter that runs behind a packed prefix stays apart: joined, it would run in the aggregate's

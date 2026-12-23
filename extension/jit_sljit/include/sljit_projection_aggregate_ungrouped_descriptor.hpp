@@ -38,36 +38,14 @@ static bool SljitTryBuildUngroupedAggregateRequiredProjectionOutputs(const Sljit
 	    aggregate_update.payloads.size() != sink_info.aggregates.size()) {
 		return false;
 	}
-	if (!aggregate_update.ungrouped_kernel.IsExecutable() &&
-	    aggregate_update.payload_updates.size() != sink_info.aggregates.size()) {
+	if (!aggregate_update.ungrouped_kernel.IsExecutable()) {
 		return false;
 	}
 
 	required_projection_outputs.assign(projection_op.Projections().size(), 0);
 	// the kernel reads its own sources, which need not be the payloads' (it may read a hoisted FILTER's)
-	if (aggregate_update.ungrouped_kernel.IsExecutable()) {
-		for (auto source_idx : aggregate_update.ungrouped_kernel.source_indices) {
-			if (!SljitTryMarkProjectionAggregateRequiredOutput(projection_op, source_idx,
-			                                                   required_projection_outputs)) {
-				return false;
-			}
-		}
-		return true;
-	}
-
-	for (idx_t payload_idx = 0; payload_idx < sink_info.aggregates.size(); payload_idx++) {
-		auto &aggregate = sink_info.aggregates[payload_idx];
-		if (aggregate.primitive_update_kind == AggregatePrimitiveUpdateKind::COUNT_STAR) {
-			if (aggregate.child_count != 0) {
-				return false;
-			}
-			continue;
-		}
-		if (aggregate.child_count != 1 || aggregate.child_types.size() != 1) {
-			return false;
-		}
-		if (!SljitAddProjectionSourceColumns(aggregate_update.payloads[payload_idx].input_source_indices,
-		                                     projection_op.Projections().size(), required_projection_outputs)) {
+	for (auto source_idx : aggregate_update.ungrouped_kernel.source_indices) {
+		if (!SljitTryMarkProjectionAggregateRequiredOutput(projection_op, source_idx, required_projection_outputs)) {
 			return false;
 		}
 	}
@@ -95,28 +73,9 @@ static bool SljitTryAddJoinProjectionAggregateRequiredInput(
 	return true;
 }
 
-static bool
-SljitTryBuildRemappedUngroupedAggregatePayloads(const SljitExecutableAggregateUpdate &aggregate_update,
-                                                const vector<idx_t> &projection_to_input,
-                                                vector<SljitExecutableRegionExpression> &remapped_payloads) {
-	remapped_payloads.clear();
-	remapped_payloads.reserve(aggregate_update.payloads.size());
-	for (auto &source : aggregate_update.payloads) {
-		remapped_payloads.emplace_back();
-		auto &payload = remapped_payloads.back();
-		SljitBuildBorrowedProjectionExpression(source, payload);
-		if (!SljitTryRemapSourceIndices(projection_to_input, payload.input_source_indices)) {
-			return false;
-		}
-		if (!payload.plan.expression_tree_source_indices.empty()) {
-			payload.plan.expression_tree_source_indices = payload.input_source_indices;
-		}
-	}
-	return true;
-}
-
 static void SljitBindHashJoinDirectUngroupedAggregateDescriptor(const ExecutionHashJoinProbeBinding &binding,
                                                                 SljitExecutableRegionOp &aggregate_op,
+                                                                const vector<idx_t> &projection_to_input,
                                                                 SljitJoinProjectionAggregateDescriptor &descriptor) {
 	auto &direct = descriptor.direct_ungrouped_aggregate;
 	direct = SljitHashJoinDirectUngroupedAggregateDescriptor();
@@ -126,7 +85,7 @@ static void SljitBindHashJoinDirectUngroupedAggregateDescriptor(const ExecutionH
 	    sink_info.Kind() != ExecutionRegionSinkKind::UNGROUPED_AGGREGATE_UPDATE || !sink_info.groups.empty() ||
 	    !aggregate_update.plan.UsesPrimitivePayloads() || aggregate_update.plan.use_grouped_state_addresses ||
 	    sink_info.aggregates.size() != 1 || aggregate_update.payload_descriptors.size() != 1 ||
-	    descriptor.remapped_payloads.size() != 1) {
+	    aggregate_update.payloads.size() != 1) {
 		return;
 	}
 	auto &payload_descriptor = aggregate_update.payload_descriptors[0];
@@ -140,9 +99,13 @@ static void SljitBindHashJoinDirectUngroupedAggregateDescriptor(const ExecutionH
 	    payload_descriptor.primitive_kind != AggregatePrimitiveUpdateKind::SUM_HUGEINT) {
 		return;
 	}
-	idx_t aggregate_input_idx;
-	if (!SljitTryGetAggregatePayloadReferenceInputIndex(descriptor.remapped_payloads[0], aggregate_input_idx) ||
-	    aggregate_input_idx >= descriptor.input_sources.size()) {
+	idx_t payload_projection_idx;
+	if (!SljitTryGetAggregatePayloadReferenceInputIndex(aggregate_update.payloads[0], payload_projection_idx) ||
+	    payload_projection_idx >= projection_to_input.size()) {
+		return;
+	}
+	const auto aggregate_input_idx = projection_to_input[payload_projection_idx];
+	if (aggregate_input_idx >= descriptor.input_sources.size()) {
 		return;
 	}
 	auto &input_source = descriptor.input_sources[aggregate_input_idx];
@@ -196,20 +159,14 @@ static bool SljitTryBuildProjectionUngroupedAggregateDescriptor(
 			return descriptor.Block("ungrouped_input_source");
 		}
 	}
-	if (!SljitTryBuildRemappedUngroupedAggregatePayloads(aggregate_op.AggregateUpdate(), projection_to_input,
-	                                                     descriptor.remapped_payloads)) {
-		return descriptor.Block("ungrouped_payload_remap");
-	}
 	descriptor.payload_source_layout = SljitAggregatePayloadSourceLayout::DIRECT_PER_LANE;
 	auto &kernel = aggregate_op.AggregateUpdate().ungrouped_kernel;
-	if (kernel.IsExecutable()) {
-		descriptor.payload_source_indices = kernel.source_indices;
-		descriptor.payload_source_not_null = kernel.source_not_null;
-		if (!SljitTryRemapSourceIndices(projection_to_input, descriptor.payload_source_indices)) {
-			return descriptor.Block("ungrouped_kernel_sources");
-		}
+	descriptor.payload_source_indices = kernel.source_indices;
+	descriptor.payload_source_not_null = kernel.source_not_null;
+	if (!SljitTryRemapSourceIndices(projection_to_input, descriptor.payload_source_indices)) {
+		return descriptor.Block("ungrouped_kernel_sources");
 	}
-	SljitBindHashJoinDirectUngroupedAggregateDescriptor(binding, aggregate_op, descriptor);
+	SljitBindHashJoinDirectUngroupedAggregateDescriptor(binding, aggregate_op, projection_to_input, descriptor);
 	return true;
 }
 

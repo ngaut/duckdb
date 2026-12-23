@@ -89,6 +89,21 @@ void EmitUngroupedAggregateCommitSumDouble(struct sljit_compiler *compiler, idx_
 	sljit_set_label(no_value, sljit_emit_label(compiler));
 }
 
+void EmitUngroupedAggregateLoadHugeintState(struct sljit_compiler *compiler, idx_t lane_idx, sljit_sw state_offset) {
+	EmitLoadUngroupedAggregatePointer(compiler, offsetof(SljitNativeVectorInput, aggregate_hugeint_values), lane_idx,
+	                                  SLJIT_R0);
+	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_MEM1(SLJIT_SP), state_offset, SLJIT_R0, 0);
+}
+
+void EmitUngroupedAggregateCommitHugeintState(struct sljit_compiler *compiler, idx_t lane_idx, sljit_s32 count_reg) {
+	EmitUngroupedAggregateAddRowCount(compiler, lane_idx, count_reg);
+	auto no_value = sljit_emit_cmp(compiler, SLJIT_EQUAL, count_reg, 0, SLJIT_IMM, 0);
+	EmitLoadUngroupedAggregatePointer(compiler, offsetof(SljitNativeVectorInput, aggregate_state_is_sets), lane_idx,
+	                                  SLJIT_R0);
+	sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_MEM1(SLJIT_R0), 0, SLJIT_IMM, 1);
+	sljit_set_label(no_value, sljit_emit_label(compiler));
+}
+
 void EmitUngroupedAggregateAccumulate(struct sljit_compiler *compiler, AggregatePrimitiveUpdateKind kind,
                                       sljit_sw local_lower_offset, sljit_sw local_upper_offset,
                                       sljit_sw saw_value_offset, sljit_s32 value_reg) {

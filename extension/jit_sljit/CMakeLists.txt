@@ -26,7 +26,6 @@ set(JIT_SLJIT_EXTENSION_FILES
     sljit_aggregate_perfect_hash_update_emitters.cpp
     sljit_aggregate_perfect_hash_update_loops.cpp
     sljit_aggregate_primitive_codegen.cpp
-    sljit_aggregate_reference_codegen.cpp
     sljit_aggregate_run_codegen.cpp
     sljit_aggregate_source_hoist_codegen.cpp
     sljit_aggregate_typed_payload_codegen.cpp
@@ -42,7 +41,6 @@ set(JIT_SLJIT_EXTENSION_FILES
     sljit_direct_join_output_aggregate_runtime.cpp
     sljit_executable_aggregate_codegen.cpp
     sljit_executable_aggregate_filtered_codegen.cpp
-    sljit_executable_aggregate_payload_codegen.cpp
     sljit_executable_expression_codegen.cpp
     sljit_executable_expression_inputs.cpp
     sljit_executable_projection_codegen.cpp
@@ -103,7 +101,6 @@ set(JIT_SLJIT_EXTENSION_FILES
     sljit_typed_expression_facts_plan.cpp
     sljit_typed_expression_fast_codegen.cpp
     sljit_typed_expression_string_codegen.cpp
-    sljit_typed_expression_aggregate_codegen.cpp
     sljit_row_shape_loops.cpp
     sljit_typed_expression_select_codegen.cpp
     sljit_typed_expression_simd_codegen.cpp

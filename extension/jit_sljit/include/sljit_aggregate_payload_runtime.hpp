@@ -11,7 +11,7 @@
 #include "sljit_aggregate_filtered_payload_runtime.hpp"
 #include "sljit_aggregate_payload_lane_runtime.hpp"
 #include "sljit_aggregate_perfect_hash_payload_runtime.hpp"
-#include "sljit_aggregate_primitive_payload_runtime.hpp"
+#include "sljit_aggregate_payload_value_abi.hpp"
 #include "sljit_grouped_reduction_lane.hpp"
 #include "sljit_region_runtime_state.hpp"
 

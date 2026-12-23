@@ -351,16 +351,13 @@ struct SljitNativeVectorInput {
 	bool perfect_hash_inputs_flat_no_selection = false;
 	bool perfect_hash_inputs_all_valid = false;
 	bool group_selection_all_present = false;
-	int64_t *aggregate_int64_value = nullptr;
 	hugeint_t *aggregate_hugeint_value = nullptr;
-	double *aggregate_double_value = nullptr;
 	int64_t **aggregate_int64_values = nullptr;
 	hugeint_t **aggregate_hugeint_values = nullptr;
 	double **aggregate_double_values = nullptr;
 	hugeint_t aggregate_local_hugeint;
 	bool *aggregate_state_is_set = nullptr;
 	bool **aggregate_state_is_sets = nullptr;
-	idx_t *aggregate_row_count = nullptr;
 	idx_t **aggregate_row_counts = nullptr;
 	const uintptr_t *aggregate_state_addresses = nullptr;
 	const sel_t *aggregate_state_address_sel = nullptr;

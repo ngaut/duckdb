@@ -460,7 +460,6 @@ struct SljitExecutableAggregateUpdate {
 	bool fused_payload_update_owns_group_lookup = false;
 	//! A perfect-hash fused update that leaves the groups it touches unmarked
 	SljitPerfectHashGroupWitness fused_payload_group_witness;
-	vector<SljitCompiledFunction<SljitNativeAggregateUpdateFunction>> payload_updates;
 
 	idx_t CodeSize() const {
 		idx_t result = 0;
@@ -473,9 +472,6 @@ struct SljitExecutableAggregateUpdate {
 		result += primitive_run_update.CodeSize();
 		result += payload_stage.CodeSize();
 		result += fused_payload_update.CodeSize();
-		for (auto &payload_update : payload_updates) {
-			result += payload_update.CodeSize();
-		}
 		return result;
 	}
 };

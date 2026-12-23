@@ -199,15 +199,9 @@ static bool SljitTryExecuteDirectJoinOutputAggregate(
 	}
 	auto &sink_info = aggregate_op.AggregateUpdate().plan.sink_info;
 	if (sink_info.Kind() == ExecutionRegionSinkKind::UNGROUPED_AGGREGATE_UPDATE) {
-		if (descriptor.remapped_payloads.size() != sink_info.aggregates.size()) {
-			SljitRecordDirectJoinOutputAggregateProjectionUnsupported(runtime, ops, post_join_projection,
-			                                                          "ungrouped_payloads", join_output.size());
-			strategy.last_failure = "ungrouped_payloads";
-			return false;
-		}
-		SljitExecuteNativeUngroupedAggregateUpdateWithPayloads(
+		SljitExecuteNativeUngroupedAggregateUpdateFromInput(
 		    runtime, runtime.ExecutionOperators(), scratch, strategy.aggregate_idx, aggregate_op, aggregate_input,
-		    descriptor.remapped_payloads, descriptor.payload_source_indices, "join_output_ungrouped_payload_update",
+		    descriptor.payload_source_indices, "join_output_ungrouped_payload_update",
 		    "join_output_ungrouped_payload_update");
 		RecordSljitRegionMaterializationElision(runtime, aggregate_op.Kind(), "join_output_ungrouped_update",
 		                                        aggregate_input.size());
