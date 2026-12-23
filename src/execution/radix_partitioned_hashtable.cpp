@@ -1291,26 +1291,20 @@ void RadixPartitionedHashTable::Sink(ExecutionContext &context, DataChunk &chunk
 void RadixPartitionedHashTable::ResolveStateAddresses(ExecutionContext &context, DataChunk &chunk,
                                                       OperatorSinkInput &input, Vector &addresses_out,
                                                       optional_ptr<ExecutionOperatorStageRecorder> recorder) const {
-	auto &lstate = input.local_state.Cast<RadixHTLocalSinkState>();
-	auto prepare_start = RadixTraceStart(recorder);
-	auto &ht = PrepareRadixHTSinkState(context, *this, input);
-	RecordRadixTraceStage(recorder, "prepare_sink_state", prepare_start);
-
-	auto &group_chunk = lstate.group_chunk;
+	auto &group_chunk = input.local_state.Cast<RadixHTLocalSinkState>().group_chunk;
 	auto populate_start = RadixTraceStart(recorder);
 	PopulateGroupChunk(group_chunk, chunk);
 	RecordRadixTraceStage(recorder, "populate_group_chunk", populate_start);
 
-	ht.FindOrCreateGroupRows(group_chunk, addresses_out, nullptr, GroupRowAddresses::PER_DISTINCT_VALUE);
+	ResolveGroupRows(context, group_chunk, input, addresses_out, GroupRowAddresses::PER_DISTINCT_VALUE, recorder);
 }
 
 void RadixPartitionedHashTable::ResolveGroupRows(ExecutionContext &context, DataChunk &groups, OperatorSinkInput &input,
                                                  Vector &addresses_out, GroupRowAddresses mode,
                                                  optional_ptr<ExecutionOperatorStageRecorder> recorder) const {
-	auto prepare_start = RadixTraceStart(recorder);
-	auto &ht = PrepareRadixHTSinkState(context, *this, input);
-	RecordRadixTraceStage(recorder, "prepare_sink_state", prepare_start);
-	ht.FindOrCreateGroupRows(groups, addresses_out, nullptr, mode);
+	RadixSinkEntryScope scope(context, *this, input, recorder, "prepare_sink_state", "finish_sink_state");
+	scope.GovernNow();
+	scope.HT().FindOrCreateGroupRows(groups, addresses_out, nullptr, mode);
 }
 
 bool RadixPartitionedHashTable::ReserveGroups(ExecutionContext &context, OperatorSinkInput &input, idx_t group_count,
