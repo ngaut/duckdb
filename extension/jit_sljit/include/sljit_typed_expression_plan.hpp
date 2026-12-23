@@ -263,7 +263,6 @@ bool SljitTypedExpressionTreeEvaluatesAnyBits(const ExecutionExpressionIR &node)
 bool SljitTypedExpressionTreeNullDecidesFalse(const ExecutionExpressionIR &predicate);
 SljitNativeIntegerCompareOp SljitTypedExpressionTreeCompareOp(ExecutionExpressionBinaryOp op);
 idx_t CountSljitTypedExpressionTreeNodes(const ExecutionExpressionIR &node);
-bool SljitTypedExpressionTreeSourceKnownValid(const vector<idx_t> *known_valid_sources, idx_t source_index);
 void AddSljitTypedKnownValidSource(vector<idx_t> &known_valid_sources, idx_t source_index);
 void CollectSljitTypedExpressionTreeReferences(const ExecutionExpressionIR &node, vector<idx_t> &known_valid_sources);
 SljitTypedExpressionTreeFastPathPlan BuildSljitTypedExpressionTreeFastPathPlan(const ExecutionExpressionIR &root);

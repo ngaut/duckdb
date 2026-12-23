@@ -145,60 +145,9 @@ static bool SljitPreaggregationInputVectorGroupCastSupported(const ExecutionRowP
 	}
 }
 
-static bool SljitPreaggregationInputVectorGroupSourceSupported(DataChunk &payload_input,
-                                                               const ExecutionRowPointerGroupKeySource &source) {
-	return source.ready && source.source_kind == ExecutionRowPointerGroupKeySourceKind::INPUT_VECTOR &&
-	       source.input_vector_index < payload_input.ColumnCount() &&
-	       payload_input.data[source.input_vector_index].GetType().InternalType() == source.source_physical_type &&
-	       SljitPreaggregationInputVectorGroupCastSupported(source);
-}
-
-static bool SljitLoadPreaggregatedInt64Payload(SljitPreaggregatedPrimitivePayloadSource &source, idx_t row_idx,
-                                               int64_t &result) {
-	auto source_idx = source.format.sel->get_index(row_idx);
-	if (!source.rows_all_valid && !source.format.validity.RowIsValid(source_idx)) {
-		return false;
-	}
-	switch (source.type) {
-	case PhysicalType::INT8:
-		result = UnifiedVectorFormat::GetData<int8_t>(source.format)[source_idx];
-		return true;
-	case PhysicalType::INT16:
-		result = UnifiedVectorFormat::GetData<int16_t>(source.format)[source_idx];
-		return true;
-	case PhysicalType::INT32:
-		result = UnifiedVectorFormat::GetData<int32_t>(source.format)[source_idx];
-		return true;
-	case PhysicalType::INT64:
-		result = UnifiedVectorFormat::GetData<int64_t>(source.format)[source_idx];
-		return true;
-	case PhysicalType::UINT8:
-		result = NumericCast<int64_t>(UnifiedVectorFormat::GetData<uint8_t>(source.format)[source_idx]);
-		return true;
-	case PhysicalType::UINT16:
-		result = NumericCast<int64_t>(UnifiedVectorFormat::GetData<uint16_t>(source.format)[source_idx]);
-		return true;
-	case PhysicalType::UINT32:
-		result = NumericCast<int64_t>(UnifiedVectorFormat::GetData<uint32_t>(source.format)[source_idx]);
-		return true;
-	default:
-		return false;
-	}
-}
-
-static bool SljitLoadPreaggregatedHugeintPayload(SljitPreaggregatedPrimitivePayloadSource &source, idx_t row_idx,
-                                                 hugeint_t &result) {
-	int64_t value;
-	if (!SljitLoadPreaggregatedInt64Payload(source, row_idx, value)) {
-		return false;
-	}
-	result = hugeint_t(value);
-	return true;
-}
-
 static bool PrepareSljitPreaggregatedPrimitivePayloadSource(DataChunk &input,
                                                             const ExecutionPrimitiveAggregateUpdateLane *lane,
-                                                            idx_t source_idx, bool require_lane_payload_type,
+                                                            idx_t source_idx,
                                                             SljitPreaggregatedPrimitivePayloadSource &source) {
 	source = SljitPreaggregatedPrimitivePayloadSource();
 	if (!lane) {
@@ -222,8 +171,7 @@ static bool PrepareSljitPreaggregatedPrimitivePayloadSource(DataChunk &input,
 	}
 	auto &source_vector = input.data[source_idx];
 	source.type = source_vector.GetType().InternalType();
-	if ((require_lane_payload_type && source.type != lane->payload_type) ||
-	    !SljitPreaggregatedPrimitivePayloadSupported(lane->kind, source.type)) {
+	if (source.type != lane->payload_type || !SljitPreaggregatedPrimitivePayloadSupported(lane->kind, source.type)) {
 		return false;
 	}
 	source_vector.ToUnifiedFormat(source.format);
@@ -233,7 +181,7 @@ static bool PrepareSljitPreaggregatedPrimitivePayloadSource(DataChunk &input,
 
 static bool SljitPreparedPrimitivePayloadSourceSupportsLane(DataChunk &input,
                                                             const ExecutionPrimitiveAggregateUpdateLane *lane,
-                                                            idx_t source_idx, bool require_lane_payload_type,
+                                                            idx_t source_idx,
                                                             const SljitPreaggregatedPrimitivePayloadSource &source) {
 	if (!lane) {
 		return false;
@@ -248,35 +196,11 @@ static bool SljitPreparedPrimitivePayloadSourceSupportsLane(DataChunk &input,
 		return false;
 	}
 	const auto input_type = input.data[source_idx].GetType().InternalType();
-	return source.type == input_type && (!require_lane_payload_type || input_type == lane->payload_type) &&
+	return source.type == input_type && input_type == lane->payload_type &&
 	       SljitPreaggregatedPrimitivePayloadSupported(lane->kind, input_type);
 }
 
 struct SljitPreaggregatedPrimitivePayloadSources {
-	bool Prepare(SljitExecutableRegionOp &op, DataChunk &input,
-	             const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes) {
-		auto &aggregates = op.AggregateUpdate().plan.sink_info.aggregates;
-		if (payload_lanes.size() != aggregates.size()) {
-			return false;
-		}
-		Reset(payload_lanes.size());
-		for (idx_t payload_idx = 0; payload_idx < aggregates.size(); payload_idx++) {
-			auto lane = payload_lanes[payload_idx];
-			idx_t source_idx = DConstants::INVALID_INDEX;
-			if (lane && lane->kind != AggregatePrimitiveUpdateKind::COUNT_STAR) {
-				auto &aggregate = aggregates[payload_idx];
-				if (aggregate.child_indices.size() != 1) {
-					return false;
-				}
-				source_idx = aggregate.child_indices[0];
-			}
-			if (!Bind(input, lane, source_idx, false)) {
-				return false;
-			}
-		}
-		return true;
-	}
-
 	bool Prepare(DataChunk &input, const vector<idx_t> &payload_source_indices,
 	             const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes) {
 		if (payload_source_indices.size() != payload_lanes.size()) {
@@ -284,41 +208,11 @@ struct SljitPreaggregatedPrimitivePayloadSources {
 		}
 		Reset(payload_lanes.size());
 		for (idx_t payload_idx = 0; payload_idx < payload_lanes.size(); payload_idx++) {
-			if (!Bind(input, payload_lanes[payload_idx], payload_source_indices[payload_idx], true)) {
+			if (!Bind(input, payload_lanes[payload_idx], payload_source_indices[payload_idx])) {
 				return false;
 			}
 		}
 		return true;
-	}
-
-	bool RowIsValid(idx_t payload_idx, idx_t row_idx) {
-		auto source = GetMutableSource(payload_idx);
-		if (!source) {
-			return false;
-		}
-		if (source->type == PhysicalType::INVALID) {
-			return true;
-		}
-		auto source_idx = source->format.sel->get_index(row_idx);
-		return source->rows_all_valid || source->format.validity.RowIsValid(source_idx);
-	}
-
-	bool LoadInt64(idx_t payload_idx, idx_t row_idx, int64_t &result) {
-		auto source = GetMutableSource(payload_idx);
-		return source && SljitLoadPreaggregatedInt64Payload(*source, row_idx, result);
-	}
-
-	bool LoadHugeint(idx_t payload_idx, idx_t row_idx, hugeint_t &result) {
-		auto source = GetMutableSource(payload_idx);
-		return source && SljitLoadPreaggregatedHugeintPayload(*source, row_idx, result);
-	}
-
-	bool SourceCanHaveNull(idx_t payload_idx) const {
-		auto source = GetSourceInternal(payload_idx);
-		if (!source) {
-			return true;
-		}
-		return source->type != PhysicalType::INVALID && source->format.validity.CanHaveNull();
 	}
 
 	optional_ptr<const SljitPreaggregatedPrimitivePayloadSource> GetSource(idx_t payload_idx) const {
@@ -335,35 +229,25 @@ private:
 		lane_source_bindings.reserve(lane_count);
 	}
 
-	bool Bind(DataChunk &input, const ExecutionPrimitiveAggregateUpdateLane *lane, idx_t source_idx,
-	          bool require_lane_payload_type) {
+	bool Bind(DataChunk &input, const ExecutionPrimitiveAggregateUpdateLane *lane, idx_t source_idx) {
 		for (idx_t unique_idx = 0; unique_idx < input_source_indices.size(); unique_idx++) {
 			if (input_source_indices[unique_idx] != source_idx) {
 				continue;
 			}
-			if (!SljitPreparedPrimitivePayloadSourceSupportsLane(input, lane, source_idx, require_lane_payload_type,
-			                                                     sources[unique_idx])) {
+			if (!SljitPreparedPrimitivePayloadSourceSupportsLane(input, lane, source_idx, sources[unique_idx])) {
 				return false;
 			}
 			lane_source_bindings.push_back(unique_idx);
 			return true;
 		}
 		sources.emplace_back();
-		if (!PrepareSljitPreaggregatedPrimitivePayloadSource(input, lane, source_idx, require_lane_payload_type,
-		                                                     sources.back())) {
+		if (!PrepareSljitPreaggregatedPrimitivePayloadSource(input, lane, source_idx, sources.back())) {
 			sources.pop_back();
 			return false;
 		}
 		input_source_indices.push_back(source_idx);
 		lane_source_bindings.push_back(sources.size() - 1);
 		return true;
-	}
-
-	SljitPreaggregatedPrimitivePayloadSource *GetMutableSource(idx_t payload_idx) {
-		if (payload_idx >= lane_source_bindings.size() || lane_source_bindings[payload_idx] >= sources.size()) {
-			return nullptr;
-		}
-		return &sources[lane_source_bindings[payload_idx]];
 	}
 
 	const SljitPreaggregatedPrimitivePayloadSource *GetSourceInternal(idx_t payload_idx) const {
@@ -400,57 +284,6 @@ static bool SljitStartPreaggregatedPrimitivePayloadGroup(
 			payload.value_is_set.push_back(0);
 		}
 	}
-	return true;
-}
-
-static bool SljitAccumulatePreaggregatedPrimitivePayloadGroup(
-    SljitPreaggregatedPrimitivePayloadSources &payload_sources, SljitPreaggregatedPrimitiveAggregateScratch &scratch,
-    const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes, idx_t row_idx, idx_t group_idx) {
-	if (group_idx >= scratch.group_row_counts.size()) {
-		return false;
-	}
-	for (idx_t payload_idx = 0; payload_idx < payload_lanes.size(); payload_idx++) {
-		auto lane = payload_lanes[payload_idx];
-		auto &payload = scratch.payloads[payload_idx];
-		switch (lane->kind) {
-		case AggregatePrimitiveUpdateKind::COUNT_STAR:
-			payload.int64_values[group_idx]++;
-			break;
-		case AggregatePrimitiveUpdateKind::COUNT: {
-			if (payload_sources.RowIsValid(payload_idx, row_idx)) {
-				payload.int64_values[group_idx]++;
-			}
-			break;
-		}
-		case AggregatePrimitiveUpdateKind::SUM_INT64: {
-			if (!payload_sources.RowIsValid(payload_idx, row_idx)) {
-				break;
-			}
-			int64_t value;
-			if (!payload_sources.LoadInt64(payload_idx, row_idx, value)) {
-				return false;
-			}
-			payload.int64_values[group_idx] += value;
-			payload.value_is_set[group_idx] = 1;
-			break;
-		}
-		case AggregatePrimitiveUpdateKind::SUM_HUGEINT: {
-			if (!payload_sources.RowIsValid(payload_idx, row_idx)) {
-				break;
-			}
-			hugeint_t value;
-			if (!payload_sources.LoadHugeint(payload_idx, row_idx, value)) {
-				return false;
-			}
-			payload.hugeint_values[group_idx] += value;
-			payload.value_is_set[group_idx] = 1;
-			break;
-		}
-		default:
-			return false;
-		}
-	}
-	scratch.group_row_counts[group_idx]++;
 	return true;
 }
 

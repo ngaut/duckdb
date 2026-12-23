@@ -30,8 +30,7 @@ static bool SljitExecutePendingRowPointerBatchUpdate(ExecutionRegionRuntime &run
                                                      const vector<ExecutionRowPointerGroupKeySource> &group_sources) {
 	return SljitTryExecuteNativeRowPointerGroupedAggregateUpdate(
 	    runtime, runtime.ExecutionOperators(), *batch.scratch, aggregate_idx, aggregate_op, batch.columns,
-	    batch.row_pointers, group_sources, descriptor.payload_source_indices, descriptor.payload_source_layout,
-	    batch.source_key0_int64_to_int32_unchecked);
+	    batch.row_pointers, group_sources, descriptor.payload_source_indices, descriptor.payload_source_layout);
 }
 
 static bool SljitExecutePendingRowPointerBatchUpdate(ExecutionRegionRuntime &runtime, idx_t aggregate_idx,
@@ -141,12 +140,10 @@ static void SljitConsumeDirectInputVectorAggregateBatch(ExecutionRegionRuntime &
                                                         SljitExecutableRegionOp &aggregate_op,
                                                         SljitDirectJoinOutputAggregateStrategy &strategy,
                                                         SljitRegionExecutionScratch &scratch,
-                                                        DataChunk &aggregate_input,
-                                                        bool source_key0_int64_to_int32_unchecked) {
+                                                        DataChunk &aggregate_input) {
 	string failure;
-	if (!SljitDirectJoinOutputGroupedUpdate(strategy).Consume(runtime, scratch, aggregate_idx, aggregate_op,
-	                                                          aggregate_input, strategy.grouped_update_sources,
-	                                                          source_key0_int64_to_int32_unchecked, failure)) {
+	if (!SljitDirectJoinOutputGroupedUpdate(strategy).Consume(
+	        runtime, scratch, aggregate_idx, aggregate_op, aggregate_input, strategy.grouped_update_sources, failure)) {
 		throw InternalException("SLJIT batched direct input-vector aggregate update failed: %s", failure.c_str());
 	}
 }

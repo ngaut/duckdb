@@ -1400,7 +1400,7 @@ TEST_CASE("JIT hash join grouped aggregate proves probe-key casts from matched b
 
 	const string query =
 	    "SELECT CAST(l.k AS INTEGER) AS orderkey, r.orderdate, r.shippriority::TINYINT AS shippriority, "
-	    "       sum(l.p * (1.00::DECIMAL(15,2) - l.d))::HUGEINT AS revenue "
+	    "       sum(l.p * (1.00::DECIMAL(15,2) - l.d) - l.d * l.d)::HUGEINT AS revenue "
 	    "FROM jit_matched_key_proof_l l "
 	    "JOIN jit_matched_key_proof_r r ON l.k = r.join_k "
 	    "WHERE l.shipdate > DATE '1994-01-01' "
@@ -1449,7 +1449,7 @@ TEST_CASE("JIT row-pointer aggregate accepts identity-cast build-side group keys
 	                          "partial_aggregate_pushdown,compressed_materialization'"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_identity_group_l AS "
 	                          "SELECT (((i // 8) % 8192) * 100003)::BIGINT AS k, "
-	                          "       (i % 13)::BIGINT AS v "
+	                          "       (i % 13)::DECIMAL(15,2) AS v "
 	                          "FROM range(65536) tbl(i)"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_identity_group_r AS "
 	                          "SELECT (i * 100003)::INTEGER AS k, "
@@ -1457,7 +1457,8 @@ TEST_CASE("JIT row-pointer aggregate accepts identity-cast build-side group keys
 	                          "       'bucket_' || CAST(i % 17 AS VARCHAR) AS label "
 	                          "FROM range(8192) tbl(i)"));
 
-	const string query = "SELECT CAST(r.g AS INTEGER) AS g, r.label, sum(l.v) AS total "
+	const string query = "SELECT CAST(r.g AS INTEGER) AS g, r.label, "
+	                     "       sum(l.v * (1.00::DECIMAL(15,2) - l.v) - l.v * l.v) AS total "
 	                     "FROM jit_identity_group_l l "
 	                     "JOIN jit_identity_group_r r ON l.k = r.k "
 	                     "GROUP BY 1, 2 "
@@ -1587,7 +1588,7 @@ TEST_CASE("JIT join grouped aggregate direct-projects RHS keys", "[api][jit]") {
 
 	const string query =
 	    "SELECT r.orderkey::INTEGER AS orderkey, r.orderdate, r.shippriority::TINYINT AS shippriority, "
-	    "       sum(l.p * (1.00::DECIMAL(15,2) - l.d))::HUGEINT AS revenue "
+	    "       sum(l.p * (1.00::DECIMAL(15,2) - l.d) - l.d * l.d)::HUGEINT AS revenue "
 	    "FROM jit_row_pointer_group_l l "
 	    "JOIN jit_row_pointer_group_r r ON l.k = r.join_k "
 	    "WHERE l.shipdate > DATE '1994-01-01' "
@@ -1640,11 +1641,13 @@ TEST_CASE("JIT row-pointer grouped aggregate separates groups sharing a constant
 	                          "       ((i // 16) % 4)::BIGINT AS g3 "
 	                          "FROM range(512) tbl(i)"));
 
-	const string query = "SELECT r.g0, r.g1, r.g2, r.g3, sum(l.amount)::HUGEINT AS total_amount "
-	                     "FROM jit_leading_key_hash_l l "
-	                     "JOIN jit_leading_key_hash_r r ON l.k = r.join_k "
-	                     "GROUP BY r.g0, r.g1, r.g2, r.g3 "
-	                     "ORDER BY r.g0, r.g1, r.g2, r.g3";
+	const string query =
+	    "SELECT r.g0, r.g1, r.g2, r.g3, "
+	    "       sum(l.amount * (1.00::DECIMAL(15,2) - l.amount) - l.amount * l.amount)::HUGEINT AS total_amount "
+	    "FROM jit_leading_key_hash_l l "
+	    "JOIN jit_leading_key_hash_r r ON l.k = r.join_k "
+	    "GROUP BY r.g0, r.g1, r.g2, r.g3 "
+	    "ORDER BY r.g0, r.g1, r.g2, r.g3";
 	REQUIRE_NO_FAIL(con.Query("SET jit_policy='off'"));
 	auto reference = con.Query(query);
 	REQUIRE_NO_FAIL(*reference);
@@ -1669,7 +1672,7 @@ TEST_CASE("JIT row-pointer grouped aggregate separates groups sharing a constant
 	    });
 }
 
-TEST_CASE("JIT row-pointer grouped aggregate preaggregates consecutive descriptor runs", "[api][jit]") {
+TEST_CASE("JIT row-pointer grouped aggregate reads string and integer build-side keys", "[api][jit]") {
 	DuckDB db;
 	Connection con(db);
 	auto &manager = ExecutionRegionManager::Get(*con.context);
@@ -1689,11 +1692,13 @@ TEST_CASE("JIT row-pointer grouped aggregate preaggregates consecutive descripto
 	                          "       ('cust-' || CAST(i AS VARCHAR))::VARCHAR AS cname "
 	                          "FROM range(2048) tbl(i)"));
 
-	const string query = "SELECT r.custkey, r.cname, sum(l.amount)::HUGEINT AS total_amount "
-	                     "FROM jit_row_pointer_preagg_l l "
-	                     "JOIN jit_row_pointer_preagg_r r ON l.k = r.join_k "
-	                     "GROUP BY r.custkey, r.cname "
-	                     "ORDER BY r.custkey";
+	const string query =
+	    "SELECT r.custkey, r.cname, "
+	    "       sum(l.amount * (1.00::DECIMAL(15,2) - l.amount) - l.amount * l.amount)::HUGEINT AS total_amount "
+	    "FROM jit_row_pointer_preagg_l l "
+	    "JOIN jit_row_pointer_preagg_r r ON l.k = r.join_k "
+	    "GROUP BY r.custkey, r.cname "
+	    "ORDER BY r.custkey";
 	REQUIRE_NO_FAIL(con.Query("SET jit_policy='off'"));
 	auto reference = con.Query(query);
 	REQUIRE_NO_FAIL(*reference);
@@ -1719,7 +1724,7 @@ TEST_CASE("JIT row-pointer grouped aggregate preaggregates consecutive descripto
 	    });
 }
 
-TEST_CASE("JIT row-pointer grouped aggregate preaggregates mixed input-vector descriptor runs", "[api][jit]") {
+TEST_CASE("JIT row-pointer grouped aggregate mixes probe-side and build-side keys", "[api][jit]") {
 	DuckDB db;
 	Connection con(db);
 	auto &manager = ExecutionRegionManager::Get(*con.context);
@@ -1731,7 +1736,7 @@ TEST_CASE("JIT row-pointer grouped aggregate preaggregates mixed input-vector de
 	                          "compressed_materialization'"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_mixed_row_pointer_preagg_l AS "
 	                          "SELECT (((i // 4) % 2048) * 100003)::BIGINT AS k, "
-	                          "       (i % 17)::BIGINT AS amount "
+	                          "       (i % 17)::DECIMAL(15,2) AS amount "
 	                          "FROM range(32768) tbl(i)"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_mixed_row_pointer_preagg_r AS "
 	                          "SELECT (i * 100003)::INTEGER AS join_k, "
@@ -1739,12 +1744,13 @@ TEST_CASE("JIT row-pointer grouped aggregate preaggregates mixed input-vector de
 	                          "       (i % 32)::INTEGER AS priority "
 	                          "FROM range(2048) tbl(i)"));
 
-	const string query = "SELECT CAST(l.k AS INTEGER) AS orderkey, r.orderdate, r.priority::TINYINT AS priority, "
-	                     "       sum(l.amount) AS total_amount "
-	                     "FROM jit_mixed_row_pointer_preagg_l l "
-	                     "JOIN jit_mixed_row_pointer_preagg_r r ON l.k = r.join_k "
-	                     "GROUP BY orderkey, r.orderdate, priority "
-	                     "ORDER BY orderkey, r.orderdate, priority";
+	const string query =
+	    "SELECT CAST(l.k AS INTEGER) AS orderkey, r.orderdate, r.priority::TINYINT AS priority, "
+	    "       sum(l.amount * (1.00::DECIMAL(15,2) - l.amount) - l.amount * l.amount) AS total_amount "
+	    "FROM jit_mixed_row_pointer_preagg_l l "
+	    "JOIN jit_mixed_row_pointer_preagg_r r ON l.k = r.join_k "
+	    "GROUP BY orderkey, r.orderdate, priority "
+	    "ORDER BY orderkey, r.orderdate, priority";
 	REQUIRE_NO_FAIL(con.Query("SET jit_policy='off'"));
 	auto reference = con.Query(query);
 	REQUIRE_NO_FAIL(*reference);

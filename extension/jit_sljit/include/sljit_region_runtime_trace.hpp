@@ -46,9 +46,6 @@ void RecordSljitRegionRuntimeDelegation(ExecutionRegionRuntime &runtime, SljitNa
                                         const char *delegation, idx_t row_count);
 void RecordSljitRegionStageRuntimePath(ExecutionRegionRuntime &runtime, idx_t op_idx, SljitNativeRegionOpKind kind,
                                        const char *phase, std::chrono::steady_clock::time_point start);
-void RecordSljitRegionStageRuntimeWithSuffix(ExecutionRegionRuntime &runtime, idx_t op_idx,
-                                             SljitNativeRegionOpKind kind, const char *suffix,
-                                             std::chrono::steady_clock::time_point start);
 
 class SljitRegionStageRecorder : public ExecutionOperatorStageRecorder {
 public:

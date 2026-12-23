@@ -81,20 +81,6 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeUngroupedCountStar(SljitNa
                                                                          string &error);
 unique_ptr<ExecutionRegionCodeHandle>
 BuildSljitNativeUngroupedCountReference(SljitNativeAggregateUpdateFunction &function, string &error);
-unique_ptr<ExecutionRegionCodeHandle>
-BuildSljitNativeGroupedSumInt64Reference(SljitNativeIntegerKind kind, SljitNativeAggregateUpdateFunction &function,
-                                         string &error);
-unique_ptr<ExecutionRegionCodeHandle>
-BuildSljitNativeGroupedSumHugeintReference(SljitNativeIntegerKind kind, SljitNativeAggregateUpdateFunction &function,
-                                           string &error);
-unique_ptr<ExecutionRegionCodeHandle>
-BuildSljitNativeGroupedSumHugeint128Reference(SljitNativeAggregateUpdateFunction &function, string &error);
-unique_ptr<ExecutionRegionCodeHandle>
-BuildSljitNativeGroupedSumDoubleReference(SljitNativeAggregateUpdateFunction &function, string &error);
-unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeGroupedCountStar(SljitNativeAggregateUpdateFunction &function,
-                                                                       string &error);
-unique_ptr<ExecutionRegionCodeHandle>
-BuildSljitNativeGroupedCountReference(SljitNativeAggregateUpdateFunction &function, string &error);
 bool SljitPrimitiveRunGroupCastSupported(PhysicalType source_type, PhysicalType target_type,
                                          ExecutionRowPointerGroupKeyCastKind cast_kind);
 bool SljitPrimitiveRunPayloadSupported(PhysicalType payload_type, AggregatePrimitiveUpdateKind primitive_kind,

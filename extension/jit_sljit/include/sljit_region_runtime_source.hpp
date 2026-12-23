@@ -67,7 +67,6 @@ public:
 	//! Sources whose NULLs the shape tests skip: the kernel reads only their validity bits (validity is kept)
 	void SetValidityOnly(const vector<bool> &sources);
 	bool AllValid() const;
-	bool SourceCanHaveNull() const;
 	bool FlatNoSelection(const SelectionVector *execute_sel) const;
 	bool FlatAllValid(const SelectionVector *execute_sel) const;
 	bool FlatNoSelection(const sel_t *native_execute_sel, const sel_t *source_common_sel = nullptr) const;

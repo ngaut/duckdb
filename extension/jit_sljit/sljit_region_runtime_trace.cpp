@@ -138,15 +138,6 @@ void RecordSljitRegionStageRuntimePath(ExecutionRegionRuntime &runtime, idx_t op
 	RecordSljitRegionRuntimePath(runtime, kind, phase);
 }
 
-void RecordSljitRegionStageRuntimeWithSuffix(ExecutionRegionRuntime &runtime, idx_t op_idx,
-                                             SljitNativeRegionOpKind kind, const char *suffix,
-                                             std::chrono::steady_clock::time_point start) {
-	if (!runtime.TraceRuntime()) {
-		return;
-	}
-	runtime.RecordGeneratedStageRuntime(SljitRegionStageName(op_idx, kind) + suffix, SljitRegionElapsedMicros(start));
-}
-
 SljitRegionStageRecorder::SljitRegionStageRecorder(ExecutionRegionRuntime &runtime_p, string stage_prefix_p)
     : runtime(runtime_p), stage_prefix(std::move(stage_prefix_p)) {
 }

@@ -327,7 +327,7 @@ static bool SljitTryPreaggregateJoinInputRowPointerComplementarySums(
 	auto row_pointer_data = FlatVector::GetData<data_ptr_t>(row_pointers);
 	auto compact_group_data = PrepareFlatPreaggregatedGroupTarget<GROUP_TYPE>(compact_groups);
 
-	static constexpr idx_t GROUP_LIMIT = SLJIT_ROW_POINTER_LOCAL_PREAGGREGATION_MAX_GROUPS;
+	static constexpr idx_t GROUP_LIMIT = SLJIT_LOCAL_SUM_GROUP_LIMIT;
 	// This path already has a fixed-width group key, so direct hash lookup is
 	// cheaper than a branchy linear tier. Row-pointer reducers keep the hot tier
 	// because extracting their build-side key is more expensive.

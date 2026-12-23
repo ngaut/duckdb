@@ -15,6 +15,9 @@
 
 namespace duckdb {
 
+//! Groups a batch may hold for its sums to add up locally before they reach the table
+static constexpr idx_t SLJIT_LOCAL_SUM_GROUP_LIMIT = 128;
+
 template <class T>
 struct SljitLocalGroupKeyOperations {
 	static hash_t HashKey(const T &key) {

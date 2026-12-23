@@ -204,14 +204,6 @@ static bool SljitTryLoadSharedAffineInt64(const hugeint_t &value, int64_t &resul
 	return false;
 }
 
-static bool SljitTryAddSharedAffineInt64(int64_t left, int64_t right, int64_t &result) {
-#if defined(__GNUC__) || defined(__clang__)
-	return !__builtin_add_overflow(left, right, &result);
-#else
-	return TryAddOperator::Operation(left, right, result);
-#endif
-}
-
 static hugeint_t SljitLoadSharedAffineValue(const SljitPreaggregatedPrimitiveAggregateScratch &scratch,
                                             idx_t group_idx) {
 	D_ASSERT(group_idx < scratch.shared_int64_values.size());
@@ -236,25 +228,6 @@ static bool SljitStoreSharedAffineValue(SljitPreaggregatedPrimitiveAggregateScra
 		scratch.shared_value_is_wide[group_idx] = 1;
 	}
 	return true;
-}
-
-static bool SljitAddSharedAffineInt64(SljitPreaggregatedPrimitiveAggregateScratch &scratch, idx_t group_idx,
-                                      int64_t delta) {
-	if (group_idx >= scratch.shared_int64_values.size() || group_idx >= scratch.shared_hugeint_values.size() ||
-	    group_idx >= scratch.shared_value_is_wide.size()) {
-		return false;
-	}
-	if (scratch.shared_value_is_wide[group_idx]) {
-		scratch.shared_hugeint_values[group_idx] += hugeint_t(delta);
-		return true;
-	}
-	int64_t result;
-	if (SljitTryAddSharedAffineInt64(scratch.shared_int64_values[group_idx], delta, result)) {
-		scratch.shared_int64_values[group_idx] = result;
-		return true;
-	}
-	return SljitStoreSharedAffineValue(scratch, group_idx,
-	                                   hugeint_t(scratch.shared_int64_values[group_idx]) + hugeint_t(delta));
 }
 
 static void SljitAppendSharedAffineValue(SljitPreaggregatedPrimitiveAggregateScratch &scratch, const hugeint_t &value) {
@@ -287,46 +260,6 @@ static bool SljitMaterializeSharedAffineValidCounts(SljitPreaggregatedPrimitiveA
 	}
 	std::copy(scratch.group_row_counts.begin(), scratch.group_row_counts.end(), scratch.shared_valid_counts.begin());
 	scratch.shared_valid_counts_are_row_counts = false;
-	return true;
-}
-
-static bool
-ResetFixedPreaggregatedPrimitiveScratchGroup(SljitPreaggregatedPrimitiveAggregateScratch &scratch,
-                                             const vector<const ExecutionPrimitiveAggregateUpdateLane *> &lanes,
-                                             idx_t group_idx) {
-	if (scratch.payloads.size() != lanes.size() || group_idx >= scratch.group_row_counts.size()) {
-		return false;
-	}
-	scratch.group_row_counts[group_idx] = 0;
-	for (idx_t payload_idx = 0; payload_idx < lanes.size(); payload_idx++) {
-		auto lane = lanes[payload_idx];
-		auto &payload = scratch.payloads[payload_idx];
-		if (!lane || payload.kind != lane->kind) {
-			return false;
-		}
-		const SljitPreaggregatedPayloadShape shape(payload.kind);
-		if (!shape.supported) {
-			return false;
-		}
-		if (shape.uses_int64_values) {
-			if (group_idx >= payload.int64_values.size()) {
-				return false;
-			}
-			payload.int64_values[group_idx] = 0;
-		}
-		if (shape.uses_hugeint_values) {
-			if (group_idx >= payload.hugeint_values.size()) {
-				return false;
-			}
-			payload.hugeint_values[group_idx] = 0;
-		}
-		if (shape.uses_value_is_set) {
-			if (group_idx >= payload.value_is_set.size()) {
-				return false;
-			}
-			payload.value_is_set[group_idx] = 0;
-		}
-	}
 	return true;
 }
 
@@ -642,107 +575,6 @@ static bool PreaggregatedPrimitiveRepresentedRowCount(const SljitPreaggregatedPr
 	row_count = 0;
 	for (idx_t group_idx = offset; group_idx < offset + count; group_idx++) {
 		row_count += scratch.group_row_counts[group_idx];
-	}
-	return true;
-}
-
-static bool
-SljitPrepareFusedPreaggregatedPrimitiveScratch(SljitPreaggregatedPrimitiveAggregateScratch &scratch,
-                                               const vector<const ExecutionPrimitiveAggregateUpdateLane *> &lanes,
-                                               idx_t group_capacity, idx_t row_capacity) {
-	idx_t state_stride = 0;
-	for (auto lane : lanes) {
-		if (!lane || !lane->ready || lane->state_size == 0) {
-			return false;
-		}
-		state_stride = MaxValue<idx_t>(state_stride, lane->state_offset + lane->state_size);
-	}
-	if (state_stride == 0) {
-		return false;
-	}
-	state_stride = AlignValue<idx_t>(state_stride);
-	scratch.Prepare(lanes, group_capacity);
-	scratch.fused_state_stride = state_stride;
-	scratch.fused_state_storage.assign(group_capacity * state_stride, 0);
-	scratch.fused_row_state_addresses.resize(row_capacity);
-	return true;
-}
-
-static uintptr_t SljitFusedPreaggregatedPrimitiveStateAddress(SljitPreaggregatedPrimitiveAggregateScratch &scratch,
-                                                              idx_t group_idx) {
-	D_ASSERT(scratch.fused_state_stride > 0);
-	D_ASSERT(group_idx * scratch.fused_state_stride < scratch.fused_state_storage.size());
-	return reinterpret_cast<uintptr_t>(scratch.fused_state_storage.data() + group_idx * scratch.fused_state_stride);
-}
-
-static bool SljitFusedPreaggregatedPrimitiveStateBoundsValid(const SljitPreaggregatedPrimitiveAggregateScratch &scratch,
-                                                             const ExecutionPrimitiveAggregateUpdateLane &lane,
-                                                             idx_t value_size, bool needs_state_is_set) {
-	if (scratch.fused_state_stride == 0 || lane.state_offset > scratch.fused_state_stride ||
-	    lane.state_value_offset > scratch.fused_state_stride - lane.state_offset ||
-	    value_size > scratch.fused_state_stride - lane.state_offset - lane.state_value_offset) {
-		return false;
-	}
-	if (!needs_state_is_set) {
-		return true;
-	}
-	return lane.state_is_set_offset <= scratch.fused_state_stride - lane.state_offset &&
-	       sizeof(bool) <= scratch.fused_state_stride - lane.state_offset - lane.state_is_set_offset;
-}
-
-static bool
-SljitExtractFusedPreaggregatedPrimitiveDeltas(SljitPreaggregatedPrimitiveAggregateScratch &scratch,
-                                              const vector<const ExecutionPrimitiveAggregateUpdateLane *> &lanes,
-                                              idx_t group_count) {
-	if (scratch.payloads.size() != lanes.size() || scratch.group_row_counts.size() != group_count ||
-	    scratch.fused_state_stride == 0 ||
-	    scratch.fused_state_storage.size() < group_count * scratch.fused_state_stride) {
-		return false;
-	}
-	auto state_base = scratch.fused_state_storage.data();
-	for (idx_t payload_idx = 0; payload_idx < lanes.size(); payload_idx++) {
-		auto lane = lanes[payload_idx];
-		if (!lane || !lane->ready || lane->state_size == 0) {
-			return false;
-		}
-		auto &payload = scratch.payloads[payload_idx];
-		if (payload.kind != lane->kind) {
-			return false;
-		}
-		for (idx_t group_idx = 0; group_idx < group_count; group_idx++) {
-			auto group_state = state_base + group_idx * scratch.fused_state_stride + lane->state_offset;
-			auto value_ptr = group_state + lane->state_value_offset;
-			switch (lane->kind) {
-			case AggregatePrimitiveUpdateKind::COUNT_STAR:
-			case AggregatePrimitiveUpdateKind::COUNT:
-				if (!SljitFusedPreaggregatedPrimitiveStateBoundsValid(scratch, *lane, sizeof(int64_t), false)) {
-					return false;
-				}
-				payload.int64_values.push_back(*reinterpret_cast<int64_t *>(value_ptr));
-				break;
-			case AggregatePrimitiveUpdateKind::SUM_INT64: {
-				if (!SljitFusedPreaggregatedPrimitiveStateBoundsValid(scratch, *lane, sizeof(int64_t), true)) {
-					return false;
-				}
-				auto state_is_set = *reinterpret_cast<bool *>(group_state + lane->state_is_set_offset);
-				payload.int64_values.push_back(state_is_set ? *reinterpret_cast<int64_t *>(value_ptr) : 0);
-				payload.value_is_set.push_back(state_is_set ? 1 : 0);
-				break;
-			}
-			case AggregatePrimitiveUpdateKind::SUM_HUGEINT: {
-				if (!SljitFusedPreaggregatedPrimitiveStateBoundsValid(scratch, *lane, sizeof(hugeint_t), true)) {
-					return false;
-				}
-				auto state_is_set = *reinterpret_cast<bool *>(group_state + lane->state_is_set_offset);
-				payload.hugeint_values.push_back(state_is_set ? *reinterpret_cast<hugeint_t *>(value_ptr)
-				                                              : hugeint_t(0));
-				payload.value_is_set.push_back(state_is_set ? 1 : 0);
-				break;
-			}
-			default:
-				return false;
-			}
-		}
 	}
 	return true;
 }

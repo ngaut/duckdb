@@ -44,6 +44,19 @@ SELECT count(*), sum(s), sum(p) FROM (SELECT k, sum(1::BIGINT) AS s, sum(x * 2) 
 
 query I
 SELECT count(*) > 0 FROM duckdb_jit_events()
-WHERE status = 'error' AND reason LIKE '%no generated typed payload backend%'
+WHERE status = 'error' AND reason LIKE '%unsupported fused perfect-hash aggregate payload shape%'
+----
+true
+
+# sparse keys group in a hash table instead of a perfect one
+query III
+SELECT count(*), sum(s), sum(p)
+FROM (SELECT k * 1000000007 AS g, sum(1::BIGINT) AS s, sum(x * 2) AS p FROM d GROUP BY g)
+----
+1000	1000	5994
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE status = 'error' AND reason LIKE '%unsupported fused grouped%aggregate payload shape%'
 ----
 true

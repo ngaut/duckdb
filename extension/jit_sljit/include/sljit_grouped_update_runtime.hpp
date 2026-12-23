@@ -29,15 +29,11 @@ public:
 	//! of another dictionary, or none, flush what waits first. False, with a reason, when the update cannot take it
 	bool Consume(ExecutionRegionRuntime &runtime, SljitRegionExecutionScratch &scratch, idx_t op_idx,
 	             SljitExecutableRegionOp &op, DataChunk &input, const SljitGroupedUpdateSources &sources,
-	             bool source_key0_int64_to_int32_unchecked, string &failure) {
+	             string &failure) {
 		scratch_ptr = &scratch;
 		const auto count = input.size();
-		if (gathered_count != 0 && gathered_unchecked != source_key0_int64_to_int32_unchecked &&
-		    !FlushGathered(runtime, op_idx, op, sources, failure)) {
-			return false;
-		}
 		if (gathered_count == 0 && count * 2 >= STANDARD_VECTOR_SIZE) {
-			return Execute(runtime, scratch, op_idx, op, input, sources, source_key0_int64_to_int32_unchecked, failure);
+			return Execute(runtime, scratch, op_idx, op, input, sources, failure);
 		}
 		const bool dictionary_key = SljitInputVectorGroupKeyResolvesPerEntry(input, *sources.group_sources);
 		buffer_ptr<DictionaryEntry> key_dictionary;
@@ -65,7 +61,6 @@ public:
 			}
 		}
 		gathered_key_dictionary = std::move(key_dictionary);
-		gathered_unchecked = source_key0_int64_to_int32_unchecked;
 		gathered_count += count;
 		gathered.chunk.SetChildCardinality(gathered_count);
 		if (gathered_count == STANDARD_VECTOR_SIZE) {
@@ -165,23 +160,21 @@ private:
 		if (gathered_key_dictionary) {
 			batch.data[KeyColumn(sources)].Dictionary(gathered_key_dictionary, key_selection, gathered_count);
 		}
-		const auto updated = Execute(runtime, *scratch_ptr, op_idx, op, batch, sources, gathered_unchecked, failure);
+		const auto updated = Execute(runtime, *scratch_ptr, op_idx, op, batch, sources, failure);
 		batch.Reset();
 		gathered_count = 0;
-		gathered_unchecked = false;
 		gathered_key_dictionary.reset();
 		return updated;
 	}
 
 	bool Execute(ExecutionRegionRuntime &runtime, SljitRegionExecutionScratch &scratch, idx_t op_idx,
 	             SljitExecutableRegionOp &op, DataChunk &input, const SljitGroupedUpdateSources &sources,
-	             bool source_key0_int64_to_int32_unchecked, string &failure) {
+	             string &failure) {
 		batch_group_sources = *sources.group_sources;
 		SljitApplyInputVectorGroupBatchCastProofs(input, batch_group_sources, input.size());
 		if (!SljitTryExecuteNativeInputVectorGroupedAggregateUpdate(
 		        runtime, runtime.ExecutionOperators(), scratch, op_idx, op, input, batch_group_sources,
-		        *sources.payload_source_indices, sources.payload_source_layout, source_key0_int64_to_int32_unchecked,
-		        optional_ptr<string>(&failure), optional_ptr<SljitPendingPreaggregatedPrimitiveGroupBatch>(&pending),
+		        *sources.payload_source_indices, sources.payload_source_layout, failure, pending,
 		        sources.payload_source_not_null)) {
 			if (failure.empty()) {
 				failure = "unknown";
@@ -197,7 +190,6 @@ private:
 	SljitPendingPreaggregatedPrimitiveGroupBatch pending;
 	SljitDataChunkBatch gathered;
 	idx_t gathered_count = 0;
-	bool gathered_unchecked = false;
 	buffer_ptr<DictionaryEntry> gathered_key_dictionary;
 	SelectionVector key_selection {STANDARD_VECTOR_SIZE};
 	vector<ExecutionRowPointerGroupKeySource> batch_group_sources;

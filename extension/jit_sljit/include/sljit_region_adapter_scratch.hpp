@@ -103,15 +103,6 @@ struct SljitExpressionAdapterScratch {
 };
 
 struct SljitAggregatePayloadAdapterScratch {
-	void PrepareUngrouped(idx_t payload_count) {
-		payload_sources.Resize(payload_count);
-		aggregate_int64_values.assign(payload_count, nullptr);
-		aggregate_hugeint_values.assign(payload_count, nullptr);
-		aggregate_double_values.assign(payload_count, nullptr);
-		aggregate_state_is_sets.assign(payload_count, nullptr);
-		aggregate_row_counts.assign(payload_count, nullptr);
-	}
-
 	void PrepareExpressionSources(idx_t source_count) {
 		payload_sources.Resize(source_count);
 	}

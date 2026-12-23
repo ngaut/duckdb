@@ -42,10 +42,31 @@ TEST_CASE("JIT full-width sum kernels match checked HUGEINT addition", "[api][ji
 	                                hugeint_t(1, 0),
 	                                Hugeint::Add(maximum, -1),
 	                                maximum};
+	struct State {
+		hugeint_t value;
+		bool is_set;
+	};
+	vector<SljitNativeRegionExpressionPlan> payloads(1);
+	payloads[0].kind = SljitNativeRegionExpressionKind::REFERENCE;
+	payloads[0].return_type = LogicalType::HUGEINT;
+	payloads[0].source_index = 0;
+	vector<ExecutionRegionAggregateInput> aggregates(1);
+	aggregates[0].child_count = 1;
+	aggregates[0].child_types = {LogicalType::HUGEINT};
+	aggregates[0].primitive_update_ready = true;
+	aggregates[0].primitive_update_kind = AggregatePrimitiveUpdateKind::SUM_HUGEINT;
+	aggregates[0].primitive_update_input_type = PhysicalType::INT128;
+	aggregates[0].primitive_update_state_size = sizeof(State);
+	aggregates[0].primitive_update_state_value_offset = offsetof(State, value);
+	aggregates[0].primitive_update_state_is_set_offset = offsetof(State, is_set);
+	ExecutionRegionAggregateContract contract;
+	contract.grouped_state_layout_ready = true;
+	contract.grouped_state_offsets = {0};
 	for (bool grouped : {false, true}) {
 		SljitNativeAggregateUpdateFunction update = nullptr;
 		string error;
-		auto code = grouped ? BuildSljitNativeGroupedSumHugeint128Reference(update, error)
+		auto code = grouped ? BuildSljitNativeGroupedFusedPrimitiveAggregateUpdate(payloads, aggregates, contract,
+		                                                                           update, error)
 		                    : BuildSljitNativeUngroupedSumHugeint128Reference(update, error);
 		INFO(error);
 		REQUIRE(code);
@@ -53,14 +74,12 @@ TEST_CASE("JIT full-width sum kernels match checked HUGEINT addition", "[api][ji
 		for (auto left : values) {
 			for (auto right : values) {
 				CAPTURE(grouped, left.ToString(), right.ToString());
-				struct State {
-					hugeint_t value;
-					bool is_set;
-				} state {left, true};
+				State state {left, true};
 				const uintptr_t address = reinterpret_cast<uintptr_t>(&state);
 				SljitNativeVectorInput input;
 				input.count = 1;
 				input.source_data = reinterpret_cast<const_data_ptr_t>(&right);
+				input.source_data_array = &input.source_data;
 				input.aggregate_hugeint_value = &state.value;
 				input.aggregate_state_is_set = &state.is_set;
 				input.aggregate_state_addresses = &address;

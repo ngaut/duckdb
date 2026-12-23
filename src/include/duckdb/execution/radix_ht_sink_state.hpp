@@ -20,12 +20,6 @@ class RadixHTGlobalSinkState;
 //! How the finalize phase obtains duplicate-free partitions
 enum class RadixHTFinalizeStrategy : uint8_t { EMPTY, SINGLE_HT, DISJOINT_PROVEN_RANGES, REHASH };
 
-//! Flat payload of a primitive aggregate lane, resolved once per sink chunk
-struct RadixPrimitiveAggregatePayload {
-	const_data_ptr_t data = nullptr;
-	PhysicalType type = PhysicalType::INVALID;
-};
-
 //! How aggregate state spilling and native row combining are allowed to interleave
 enum class SpillPhase {
 	//! Rows may still be combined natively, and the exported width may still grow beyond it
@@ -202,7 +196,6 @@ public:
 	//! Scratch addresses for existing-group fast updates
 	Vector existing_group_addresses;
 	//! Scratch primitive aggregate payload metadata for direct fast updates
-	vector<RadixPrimitiveAggregatePayload> primitive_payloads;
 
 	//! Direct append receives exact all-new feedback for every compact group batch, so it can
 	//! identify high-uniqueness streams without an HLL (the grow strategy never enables one).

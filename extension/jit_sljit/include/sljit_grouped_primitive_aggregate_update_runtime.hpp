@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "sljit_grouped_aggregate_direct_update_runtime.hpp"
+#include "sljit_grouped_aggregate_state_address_update_runtime.hpp"
 #include "sljit_native_binding_runtime.hpp"
 #include "sljit_region_runtime_trace.hpp"
 
@@ -29,9 +29,10 @@ static SljitBoundGroupedAggregateStrategy SljitBindGroupedAggregateStrategy(cons
 	if (!op.AggregateUpdate().plan.use_grouped_state_addresses) {
 		throw InternalException("SLJIT grouped aggregate strategy has no grouped-state ownership");
 	}
-	return op.AggregateUpdate().fused_payload_update.Function()
-	           ? SljitBoundGroupedAggregateStrategy::GROUPED_STATE_FUSED
-	           : SljitBoundGroupedAggregateStrategy::GROUPED_STATE_PER_PAYLOAD;
+	if (!op.AggregateUpdate().fused_payload_update.Function()) {
+		throw InternalException("SLJIT grouped aggregate strategy has no fused payload function");
+	}
+	return SljitBoundGroupedAggregateStrategy::GROUPED_STATE_FUSED;
 }
 
 static void SljitBindGroupedPrimitiveAggregateUpdate(ExecutionOperatorRuntime &native_runtime,
@@ -64,10 +65,6 @@ static void SljitBindGroupedPrimitiveAggregateUpdate(ExecutionOperatorRuntime &n
 	auto &aggregates = sink_info.aggregates;
 	if (aggregates.size() != op.AggregateUpdate().payloads.size()) {
 		throw InternalException("SLJIT grouped aggregate primitive payload count mismatch");
-	}
-	if (!op.AggregateUpdate().fused_payload_update.Function() &&
-	    aggregates.size() != op.AggregateUpdate().payload_updates.size()) {
-		throw InternalException("SLJIT grouped aggregate primitive payload function count mismatch");
 	}
 	auto &payload_lanes = scratch.AggregatePayloadLanes(op_idx, op.AggregateUpdate().payload_descriptors, primitive);
 	bound.reduction_lanes = &scratch.GroupedReductionLanes(op_idx, sink_info.contract,
@@ -145,8 +142,6 @@ SljitExecuteBoundGroupedPrimitiveAggregateUpdate(ExecutionRegionRuntime &runtime
 		throw InternalException("SLJIT grouped primitive aggregate update executed before binding");
 	}
 	auto &op = *bound.op;
-	auto &payload_descriptors = *bound.payload_descriptors;
-	auto &payload_lanes = *bound.payload_lanes;
 	auto &reduction_lanes = *bound.reduction_lanes;
 	auto &payload_scratch = *bound.payload_scratch;
 	optional_ptr<Vector> grouped_state_addresses;
@@ -160,11 +155,6 @@ SljitExecuteBoundGroupedPrimitiveAggregateUpdate(ExecutionRegionRuntime &runtime
 		run_state_addresses = !execute_sel && SljitResolveRunStateAddresses(runtime, scratch, bound, input,
 		                                                                    *grouped_state_addresses, run_strategy);
 		if (!run_state_addresses) {
-			if (TryExecuteDirectGroupedAggregateUpdate(runtime, scratch, bound.op_idx, op, input, payload_lanes,
-			                                           reduction_lanes, execute_sel, count, grouped_state,
-			                                           payload_scratch)) {
-				return SinkResultType::NEED_MORE_INPUT;
-			}
 			if (execute_sel) {
 				// Resolving group addresses finds or creates a group for every row of the chunk it reads: the
 				// selected rows go on as a chunk of their own, or every rejected row would leave an empty group
@@ -175,6 +165,7 @@ SljitExecuteBoundGroupedPrimitiveAggregateUpdate(ExecutionRegionRuntime &runtime
 				return SljitExecuteBoundGroupedPrimitiveAggregateUpdate(runtime, scratch, bound, selected_input,
 				                                                        nullptr, count, run_strategy);
 			}
+			SljitTryReserveGroupedAggregateGroups(runtime, scratch, bound.op_idx, op, grouped_state, count);
 			auto resolve_stage_start = SljitRegionStageStart(runtime);
 			ExecuteSljitRegionRecordedOperation(
 			    runtime, bound.op_idx, op.Kind(), "resolve_grouped_state_addresses", resolve_stage_start,
@@ -225,23 +216,6 @@ SljitExecuteBoundGroupedPrimitiveAggregateUpdate(ExecutionRegionRuntime &runtime
 		                              payload_stage_start);
 		break;
 	}
-	case SljitBoundGroupedAggregateStrategy::GROUPED_STATE_PER_PAYLOAD:
-		for (idx_t payload_idx = 0; payload_idx < payload_descriptors.size(); payload_idx++) {
-			auto &lane =
-			    SljitRequireAggregatePayloadLane(payload_lanes, payload_descriptors, payload_idx,
-			                                     "SLJIT grouped aggregate primitive lane invalid for aggregate %llu");
-			auto payload_stage_start = SljitRegionStageStart(runtime);
-			SljitExecutePrimitiveAggregatePayloadUpdate(
-			    op.AggregateUpdate().payloads[payload_idx],
-			    op.AggregateUpdate().payload_updates[payload_idx].Function(), lane, payload_descriptors[payload_idx],
-			    input, execute_sel, count, scratch.ExpressionAdapterScratch(bound.op_idx, payload_idx),
-			    grouped_state_addresses, run_state_addresses && SljitRunsSeparateInStreams(runs));
-			RecordSljitRegionStageRuntime(runtime, bound.op_idx, op.Kind(), "primitive_payload_update",
-			                              payload_stage_start);
-		}
-		RecordSljitRegionMaterializationElision(runtime, op.Kind(), "primitive_payload_update",
-		                                        payload_descriptors.size());
-		break;
 	default:
 		throw InternalException("SLJIT grouped primitive aggregate update has an invalid bound strategy");
 	}

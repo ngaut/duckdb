@@ -32,11 +32,7 @@ bool SljitBuildExecutableAggregateUpdateFallbackPayloadCode(const SljitNativeAgg
 		SljitNativeAggregateUpdateFunction function = nullptr;
 		unique_ptr<ExecutionRegionCodeHandle> code;
 		if (primitive_kind == AggregatePrimitiveUpdateKind::COUNT_STAR) {
-			if (op.use_grouped_state_addresses) {
-				code = BuildSljitNativeGroupedCountStar(function, error);
-			} else {
-				code = BuildSljitNativeUngroupedCountStar(function, error);
-			}
+			code = BuildSljitNativeUngroupedCountStar(function, error);
 			if (!code || !function) {
 				if (error.empty()) {
 					error = "SLJIT count-star aggregate update has no native primitive reducer";
@@ -48,47 +44,22 @@ bool SljitBuildExecutableAggregateUpdateFallbackPayloadCode(const SljitNativeAgg
 		}
 		switch (payload.kind) {
 		case SljitNativeRegionExpressionKind::REFERENCE:
-			if (op.use_grouped_state_addresses) {
-				if (primitive_kind == AggregatePrimitiveUpdateKind::SUM_INT64) {
-					code = BuildSljitNativeGroupedSumInt64Reference(payload.integer_kind, function, error);
-				} else if (primitive_kind == AggregatePrimitiveUpdateKind::SUM_HUGEINT) {
-					code = descriptor.IsDoubleWord()
-					           ? BuildSljitNativeGroupedSumHugeint128Reference(function, error)
-					           : BuildSljitNativeGroupedSumHugeintReference(payload.integer_kind, function, error);
-				} else if (primitive_kind == AggregatePrimitiveUpdateKind::SUM_DOUBLE) {
-					code = BuildSljitNativeGroupedSumDoubleReference(function, error);
-				} else if (primitive_kind == AggregatePrimitiveUpdateKind::COUNT) {
-					code = BuildSljitNativeGroupedCountReference(function, error);
-				} else if (AggregatePrimitiveFacts(primitive_kind).IsExtremum() ||
-				           primitive_kind == AggregatePrimitiveUpdateKind::AVG_HUGEINT ||
-				           primitive_kind == AggregatePrimitiveUpdateKind::AVG_DOUBLE) {
-					code = BuildSljitNativeGroupedPrimitiveReference(descriptor, payload.integer_kind, function, error);
-				} else {
-					error = "SLJIT grouped aggregate reference reducer has no primitive state kind";
-					return false;
-				}
+			if (primitive_kind == AggregatePrimitiveUpdateKind::SUM_INT64) {
+				code = BuildSljitNativeUngroupedSumInt64Reference(payload.integer_kind, function, error);
+			} else if (primitive_kind == AggregatePrimitiveUpdateKind::SUM_HUGEINT) {
+				code = descriptor.IsDoubleWord()
+				           ? BuildSljitNativeUngroupedSumHugeint128Reference(function, error)
+				           : BuildSljitNativeUngroupedSumHugeintReference(payload.integer_kind, function, error);
+			} else if (primitive_kind == AggregatePrimitiveUpdateKind::SUM_DOUBLE) {
+				code = BuildSljitNativeUngroupedSumDoubleReference(function, error);
+			} else if (primitive_kind == AggregatePrimitiveUpdateKind::COUNT) {
+				code = BuildSljitNativeUngroupedCountReference(function, error);
 			} else {
-				if (primitive_kind == AggregatePrimitiveUpdateKind::SUM_INT64) {
-					code = BuildSljitNativeUngroupedSumInt64Reference(payload.integer_kind, function, error);
-				} else if (primitive_kind == AggregatePrimitiveUpdateKind::SUM_HUGEINT) {
-					code = descriptor.IsDoubleWord()
-					           ? BuildSljitNativeUngroupedSumHugeint128Reference(function, error)
-					           : BuildSljitNativeUngroupedSumHugeintReference(payload.integer_kind, function, error);
-				} else if (primitive_kind == AggregatePrimitiveUpdateKind::SUM_DOUBLE) {
-					code = BuildSljitNativeUngroupedSumDoubleReference(function, error);
-				} else if (primitive_kind == AggregatePrimitiveUpdateKind::COUNT) {
-					code = BuildSljitNativeUngroupedCountReference(function, error);
-				} else {
-					error = "SLJIT aggregate reference reducer has no primitive state kind";
-					return false;
-				}
+				error = "SLJIT aggregate reference reducer has no primitive state kind";
+				return false;
 			}
 			break;
 		case SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE:
-			if (op.use_grouped_state_addresses) {
-				error = "SLJIT grouped aggregate typed expression-tree reducer is not supported";
-				return false;
-			}
 			if (payload.expression_tree) {
 				if (primitive_kind == AggregatePrimitiveUpdateKind::SUM_INT64) {
 					code = BuildSljitNativeUngroupedSumInt64TypedExpressionTree(

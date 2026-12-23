@@ -178,7 +178,6 @@ enum class SljitBoundGroupedAggregateStrategy : uint8_t {
 	UNBOUND,
 	PERFECT_HASH_FUSED,
 	GROUPED_STATE_FUSED,
-	GROUPED_STATE_PER_PAYLOAD
 };
 
 struct SljitBoundGroupedPrimitiveAggregateUpdate {

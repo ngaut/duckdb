@@ -204,8 +204,7 @@ static bool SljitTryBindGeneratedFusedAffinePrimitiveRunSource(
 		return false;
 	}
 	const auto payload_source_idx = payload_source_indices[affine_run_update.source_position];
-	if (!PrepareSljitPreaggregatedPrimitivePayloadSource(input, payload_lanes[0], payload_source_idx, true,
-	                                                     payload_source) ||
+	if (!PrepareSljitPreaggregatedPrimitivePayloadSource(input, payload_lanes[0], payload_source_idx, payload_source) ||
 	    payload_source.type != affine_run_update.source_type) {
 		blocker = "payload_source";
 		return false;
@@ -460,111 +459,6 @@ static bool SljitInputVectorGroupKeysHaveProfitableRuns(const SljitExecutableReg
 		keys.push_back(input.data[source.input_vector_index]);
 	}
 	return SljitVectorsRepeatInRuns(keys, input.size());
-}
-
-static bool SljitPrepareReplayablePreaggregatedInputVectorGroupKeySource(
-    DataChunk &input, const ExecutionRowPointerGroupKeySource &source,
-    SljitPreaggregatedInputVectorGroupKeySource &group_source) {
-	return SljitPreaggregatedInputVectorGroupKeyCastReplayable(source) &&
-	       SljitPreparePreaggregatedInputVectorGroupKeySource(input, source, group_source) &&
-	       SljitPreaggregatedInputVectorGroupRowsAllValid(group_source);
-}
-
-template <class PAYLOAD_DISPATCH>
-static bool SljitDispatchPreaggregatedInt64PayloadType(PhysicalType payload_type, PAYLOAD_DISPATCH &dispatch) {
-	switch (payload_type) {
-	case PhysicalType::INT8:
-		return dispatch.template Execute<int8_t>();
-	case PhysicalType::INT16:
-		return dispatch.template Execute<int16_t>();
-	case PhysicalType::INT32:
-		return dispatch.template Execute<int32_t>();
-	case PhysicalType::INT64:
-		return dispatch.template Execute<int64_t>();
-	case PhysicalType::UINT8:
-		return dispatch.template Execute<uint8_t>();
-	case PhysicalType::UINT16:
-		return dispatch.template Execute<uint16_t>();
-	case PhysicalType::UINT32:
-		return dispatch.template Execute<uint32_t>();
-	default:
-		return false;
-	}
-}
-
-template <template <class, bool> class SUM_ACCUMULATOR, class SINK>
-struct SljitPreaggregatedSingleLanePayloadAccumulatorDispatch {
-	const SljitPreaggregatedPrimitivePayloadSource &source;
-	SINK &sink;
-
-	template <class PAYLOAD_TYPE>
-	bool Execute() {
-		auto data = UnifiedVectorFormat::GetData<PAYLOAD_TYPE>(source.format);
-		auto selection = source.format.sel;
-		if (selection->IsSet()) {
-			SUM_ACCUMULATOR<PAYLOAD_TYPE, true> accumulator {data, selection};
-			return sink(accumulator);
-		}
-		SUM_ACCUMULATOR<PAYLOAD_TYPE, false> accumulator {data, selection};
-		return sink(accumulator);
-	}
-};
-
-// One authority for typed single-lane accumulator selection, shared by the run and
-// pending preaggregation paths: (lane kind, payload physical type, payload selection)
-// choose the accumulator; the sink owns the continuation it feeds.
-template <template <class, bool> class INT64_SUM_ACCUMULATOR, template <class, bool> class HUGEINT_SUM_ACCUMULATOR,
-          class COUNT_ACCUMULATOR, class SINK>
-static bool SljitSelectPreaggregatedSingleLaneAccumulator(
-    SljitPreaggregatedPrimitivePayloadSources &payload_sources,
-    const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes, SINK sink) {
-	if (payload_lanes.size() != 1 || !payload_lanes[0]) {
-		return false;
-	}
-	auto &lane = *payload_lanes[0];
-	if (lane.kind == AggregatePrimitiveUpdateKind::COUNT_STAR ||
-	    (lane.kind == AggregatePrimitiveUpdateKind::COUNT && !payload_sources.SourceCanHaveNull(0))) {
-		COUNT_ACCUMULATOR accumulator;
-		return sink(accumulator);
-	}
-	auto source = payload_sources.GetSource(0);
-	if (!source || payload_sources.SourceCanHaveNull(0)) {
-		return false;
-	}
-	switch (lane.kind) {
-	case AggregatePrimitiveUpdateKind::SUM_INT64: {
-		SljitPreaggregatedSingleLanePayloadAccumulatorDispatch<INT64_SUM_ACCUMULATOR, SINK> dispatch {*source, sink};
-		return SljitDispatchPreaggregatedInt64PayloadType(source->type, dispatch);
-	}
-	case AggregatePrimitiveUpdateKind::SUM_HUGEINT: {
-		SljitPreaggregatedSingleLanePayloadAccumulatorDispatch<HUGEINT_SUM_ACCUMULATOR, SINK> dispatch {*source, sink};
-		return SljitDispatchPreaggregatedInt64PayloadType(source->type, dispatch);
-	}
-	default:
-		return false;
-	}
-}
-
-template <class LOAD_KEY>
-static bool SljitInputVectorHasConsecutiveRepeat(idx_t count, LOAD_KEY &&load_key) {
-	if (count < 2) {
-		return false;
-	}
-	auto previous_key = load_key(0);
-	const auto sample_count = MinValue<idx_t>(count, 64);
-	for (idx_t row_idx = 1; row_idx < sample_count; row_idx++) {
-		auto key = load_key(row_idx);
-		if (key == previous_key) {
-			return true;
-		}
-		previous_key = key;
-	}
-	return false;
-}
-
-template <class PAYLOAD_TYPE>
-static int64_t SljitPreaggregatedPayloadAsInt64(PAYLOAD_TYPE value) {
-	return NumericCast<int64_t>(value);
 }
 
 static hugeint_t SljitPreaggregatedPayloadAsHugeint(hugeint_t value) {

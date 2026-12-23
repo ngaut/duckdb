@@ -369,7 +369,7 @@ private:
 		auto &aggregate_op = ops[primitive.aggregate_idx];
 		string failure;
 		if (!grouped_update.Consume(runtime, scratch, primitive.aggregate_idx, aggregate_op, *source_input,
-		                            grouped_update_sources, false, failure)) {
+		                            grouped_update_sources, failure)) {
 			RecordSljitRegionStageRuntime(runtime, primitive.aggregate_idx, aggregate_op.Kind(),
 			                              "projected_source_input_grouped_update_miss", stage_start);
 			throw InternalException(

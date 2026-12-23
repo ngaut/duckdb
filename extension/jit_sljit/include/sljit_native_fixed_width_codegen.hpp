@@ -184,13 +184,6 @@ static inline sljit_jump *EmitSljitSelectedSourceInvalidResultBranchLoop(struct 
 }
 
 template <class EMIT_VALID_ROW>
-static inline sljit_jump *EmitSljitSelectedSourceInvalidResultLoop(struct sljit_compiler *compiler,
-                                                                   EMIT_VALID_ROW &&emit_valid_row) {
-	return EmitSljitSelectedSourceInvalidResultBranchLoop(
-	    compiler, [&](vector<sljit_jump *> &invalid_jumps, vector<sljit_jump *> &) { emit_valid_row(invalid_jumps); });
-}
-
-template <class EMIT_VALID_ROW>
 static inline sljit_jump *EmitSljitTwoSourceInvalidResultBranchLoop(struct sljit_compiler *compiler,
                                                                     EMIT_VALID_ROW &&emit_valid_row) {
 	return EmitSljitFlatVersionedLoop(

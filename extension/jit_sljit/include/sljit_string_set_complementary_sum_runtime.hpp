@@ -11,7 +11,7 @@
 #include "sljit_typed_local_group_index.hpp"
 
 #include "sljit_aggregate_preaggregated_update_runtime.hpp"
-#include "sljit_aggregate_row_pointer_preaggregation.hpp"
+#include "sljit_aggregate_primitive_preaggregation_runtime.hpp"
 #include "sljit_grouped_aggregate_state_runtime.hpp"
 #include "sljit_grouped_aggregate_input_vector_groups.hpp"
 #include "sljit_grouped_reduction_lane.hpp"
@@ -207,9 +207,9 @@ static bool SljitTryPreaggregateTypedRowPointerComplementarySums(
 	auto predicate_sel = predicate_format.sel;
 	auto &predicate_validity = predicate_format.validity;
 
-	SljitTypedLocalGroupIndex<T, SLJIT_ROW_POINTER_LOCAL_PREAGGREGATION_MAX_GROUPS> group_index;
-	std::array<int64_t, SLJIT_ROW_POINTER_LOCAL_PREAGGREGATION_MAX_GROUPS> matching_counts {};
-	std::array<int64_t, SLJIT_ROW_POINTER_LOCAL_PREAGGREGATION_MAX_GROUPS> valid_counts {};
+	SljitTypedLocalGroupIndex<T, SLJIT_LOCAL_SUM_GROUP_LIMIT> group_index;
+	std::array<int64_t, SLJIT_LOCAL_SUM_GROUP_LIMIT> matching_counts {};
+	std::array<int64_t, SLJIT_LOCAL_SUM_GROUP_LIMIT> valid_counts {};
 	for (idx_t row_idx = 0; row_idx < count; row_idx++) {
 		auto row_pointer = row_pointer_data[row_idx];
 		bool source_is_valid;

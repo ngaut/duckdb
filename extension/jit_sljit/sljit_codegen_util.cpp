@@ -346,12 +346,6 @@ int64_t NativeSignedIntegerMax(SljitNativeSignedIntegerWidth width) {
 	}
 }
 
-bool NativeSignedIntegerCastNeedsRangeCheck(SljitNativeSignedIntegerWidth source_width,
-                                            SljitNativeSignedIntegerWidth target_width) {
-	return NativeSignedIntegerMin(target_width) > NativeSignedIntegerMin(source_width) ||
-	       NativeSignedIntegerMax(target_width) < NativeSignedIntegerMax(source_width);
-}
-
 void EmitSljitAddDoubleWord(struct sljit_compiler *compiler, sljit_s32 lower_reg, sljit_s32 upper_reg,
                             sljit_s32 value_lower_reg, sljit_s32 value_upper_reg) {
 	sljit_emit_op2(compiler, SLJIT_ADD | SLJIT_SET_CARRY, lower_reg, 0, lower_reg, 0, value_lower_reg, 0);

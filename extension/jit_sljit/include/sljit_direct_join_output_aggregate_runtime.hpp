@@ -247,7 +247,7 @@ static bool SljitTryExecuteDirectJoinOutputAggregate(
 		SljitFlushPendingRowPointerAggregateBatch(runtime, strategy.aggregate_idx, aggregate_op, descriptor,
 		                                          strategy.pending_batch);
 		SljitConsumeDirectInputVectorAggregateBatch(runtime, strategy.aggregate_idx, aggregate_op, strategy, scratch,
-		                                            aggregate_input, output_proof.source_key0_int64_to_int32);
+		                                            aggregate_input);
 		return true;
 	}
 

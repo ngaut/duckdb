@@ -9,7 +9,6 @@
 #pragma once
 
 #include "duckdb/execution/aggregate_hashtable.hpp"
-#include "sljit_grouped_aggregate_direct_update_runtime.hpp"
 #include "sljit_grouped_aggregate_direct_update_capability_runtime.hpp"
 #include "sljit_grouped_aggregate_input_vector_groups.hpp"
 #include "sljit_grouped_aggregate_preaggregation_api.hpp"
@@ -29,12 +28,7 @@ static bool TryExecuteDirectInputVectorGroupedTargetPayloadUpdate(
     const vector<idx_t> &payload_source_indices, optional_ptr<const vector<bool>> payload_source_not_null,
     const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
     const vector<SljitGroupedReductionLaneBinding> &reduction_lanes,
-    ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitAggregatePayloadAdapterScratch &payload_scratch,
-    bool reserve_from_input_count = true) {
-	if (reserve_from_input_count) {
-		SljitTryReserveGroupedAggregateGroups(runtime, scratch, op_idx, op, grouped_state, payload_input.size());
-	}
-
+    ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitAggregatePayloadAdapterScratch &payload_scratch) {
 	auto lookup_start = SljitRegionStageStart(runtime);
 	const char *lookup_stage_name = "direct_input_vector_group_payload_update";
 	const char *lookup_miss_stage_name = "direct_input_vector_group_payload_update_miss";
@@ -86,7 +80,7 @@ static bool SljitTryExecuteDictionaryGroupedAggregateUpdate(
     const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
     const vector<SljitGroupedReductionLaneBinding> &reduction_lanes,
     ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitAggregatePayloadAdapterScratch &payload_scratch,
-    optional_ptr<SljitPendingPreaggregatedPrimitiveGroupBatch> pending_preaggregated_groups) {
+    SljitPendingPreaggregatedPrimitiveGroupBatch &pending_preaggregated_groups) {
 	if (!op.AggregateUpdate().fused_payload_update.Function() ||
 	    !SljitInputVectorGroupKeyResolvesPerEntry(payload_input, group_sources)) {
 		return false;
@@ -114,14 +108,12 @@ static bool SljitTryExecuteDictionaryGroupedAggregateUpdate(
 		payload_scratch.dictionary_group_keys = std::move(keys);
 		payload_scratch.dictionary_group_keys_id = dictionary_id;
 	}
-	if (pending_preaggregated_groups) {
-		if (pending_preaggregated_groups->HasPending() &&
-		    !SljitFlushPendingPreaggregatedPrimitiveGroups(runtime, scratch, op_idx, op, *pending_preaggregated_groups,
-		                                                   grouped_state)) {
-			return false;
-		}
-		SljitInvalidateProvenUniqueAppendContract(runtime, op, *pending_preaggregated_groups, grouped_state);
+	if (pending_preaggregated_groups.HasPending() &&
+	    !SljitFlushPendingPreaggregatedPrimitiveGroups(runtime, scratch, op_idx, op, pending_preaggregated_groups,
+	                                                   grouped_state)) {
+		return false;
 	}
+	SljitInvalidateProvenUniqueAppendContract(runtime, op, pending_preaggregated_groups, grouped_state);
 	const auto count = payload_input.size();
 	auto &groups = payload_scratch.PrepareInputVectorGroups(runtime.GetAllocator(), group_sources);
 	groups.data[0].Dictionary(payload_scratch.dictionary_group_keys, DictionaryVector::SelVector(key), count);
@@ -178,7 +170,7 @@ static bool SljitTryExecuteRunGroupedAggregateUpdate(
     const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
     const vector<SljitGroupedReductionLaneBinding> &reduction_lanes,
     ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitAggregatePayloadAdapterScratch &payload_scratch,
-    optional_ptr<SljitPendingPreaggregatedPrimitiveGroupBatch> pending_preaggregated_groups) {
+    SljitPendingPreaggregatedPrimitiveGroupBatch &pending_preaggregated_groups) {
 	if (!SljitGroupKeyRunsResolveOnce(op, group_sources) ||
 	    !SljitCanExecuteDirectGroupedStateAddressPayloadUpdate(scratch, op_idx, op, payload_input, reduction_lanes,
 	                                                           nullptr, payload_input.size())) {
@@ -192,7 +184,7 @@ static bool SljitTryExecuteRunGroupedAggregateUpdate(
 		keys.push_back(payload_input.data[source.input_vector_index]);
 	}
 	auto &runs = scratch.AggregateGroupKeyRuns(op_idx);
-	auto &run_strategy = pending_preaggregated_groups ? pending_preaggregated_groups->run_strategy : runs.run_strategy;
+	auto &run_strategy = pending_preaggregated_groups.run_strategy;
 	if (!SljitPrepareGroupKeyRunStarts(payload_input, keys, run_strategy, runs)) {
 		return false;
 	}
@@ -201,14 +193,12 @@ static bool SljitTryExecuteRunGroupedAggregateUpdate(
 	    !groups || groups->size() != runs.count) {
 		return false;
 	}
-	if (pending_preaggregated_groups) {
-		if (pending_preaggregated_groups->HasPending() &&
-		    !SljitFlushPendingPreaggregatedPrimitiveGroups(runtime, scratch, op_idx, op, *pending_preaggregated_groups,
-		                                                   grouped_state)) {
-			return false;
-		}
-		SljitInvalidateProvenUniqueAppendContract(runtime, op, *pending_preaggregated_groups, grouped_state);
+	if (pending_preaggregated_groups.HasPending() &&
+	    !SljitFlushPendingPreaggregatedPrimitiveGroups(runtime, scratch, op_idx, op, pending_preaggregated_groups,
+	                                                   grouped_state)) {
+		return false;
 	}
+	SljitInvalidateProvenUniqueAppendContract(runtime, op, pending_preaggregated_groups, grouped_state);
 	auto lookup_start = SljitRegionStageStart(runtime);
 	const auto resolved = ExecuteSljitRegionRecordedOperation(
 	    runtime, op_idx, op.Kind(), "run_group_rows", lookup_start,
@@ -308,12 +298,9 @@ static bool SljitTryExecuteInputVectorGroupedAggregateUpdate(
     SljitAggregatePayloadSourceLayout payload_source_layout,
     const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
     ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitAggregatePayloadAdapterScratch &payload_scratch,
-    bool source_key0_int64_to_int32_unchecked, optional_ptr<string> failure_reason = nullptr,
-    optional_ptr<SljitPendingPreaggregatedPrimitiveGroupBatch> pending_preaggregated_groups = nullptr) {
+    string &failure_reason, SljitPendingPreaggregatedPrimitiveGroupBatch &pending_preaggregated_groups) {
 	auto record_unsupported = [&](const char *reason) {
-		if (failure_reason) {
-			*failure_reason = reason;
-		}
+		failure_reason = reason;
 		RecordSljitRegionRuntimePath(runtime, op.Kind(), "direct_input_vector_grouped_update_unsupported.", reason,
 		                             payload_input.size());
 	};
@@ -329,24 +316,18 @@ static bool SljitTryExecuteInputVectorGroupedAggregateUpdate(
 	for (auto &source : group_sources) {
 		has_group_output_transform = has_group_output_transform || source.HasOutputTransform();
 	}
-	if (pending_preaggregated_groups && group_sources.size() == 1 &&
-	    !pending_preaggregated_groups->ConfigureGroupOutputTransform(group_sources[0])) {
+	if (group_sources.size() == 1 && !pending_preaggregated_groups.ConfigureGroupOutputTransform(group_sources[0])) {
 		record_unsupported("group_output_transform");
 		return false;
-	}
-	if (has_group_output_transform && !pending_preaggregated_groups) {
-		RecordSljitRegionRuntimePath(runtime, op.Kind(), "group_output_transform.materialized_fallback",
-		                             payload_input.size());
 	}
 	const bool direct_payload_sources = payload_source_layout == SljitAggregatePayloadSourceLayout::DIRECT_PER_LANE;
 	// keys whose runs are keyed by their ordinals or resolve once each take their runs, when a batch shows them,
 	// instead of resolving their groups per dictionary entry. Keys without runs may go to DuckDB, except a storage
 	// dictionary's, whose groups resolve once per entry
 	bool ordinal_runs = false;
-	if (pending_preaggregated_groups &&
-	    ((direct_payload_sources && SljitGroupKeyTupleRunsSupported(op, group_sources)) ||
-	     SljitGroupKeyRunsResolveOnce(op, group_sources))) {
-		auto &strategy = pending_preaggregated_groups->run_strategy;
+	if ((direct_payload_sources && SljitGroupKeyTupleRunsSupported(op, group_sources)) ||
+	    SljitGroupKeyRunsResolveOnce(op, group_sources)) {
+		auto &strategy = pending_preaggregated_groups.run_strategy;
 		if (strategy == SljitPendingRunStrategy::UNDECIDED) {
 			if (SljitInputVectorGroupKeysHaveProfitableRuns(op, payload_input, group_sources)) {
 				strategy = SljitPendingRunStrategy::STREAMING;
@@ -372,11 +353,11 @@ static bool SljitTryExecuteInputVectorGroupedAggregateUpdate(
 	SljitPrimitiveCountOneUpdateState count_one_update {scratch.AggregateCountOneLane(op_idx).get()};
 	// The lane shape is bound once; whether this batch actually supplies ones remains a data-dependent fact.
 	const bool count_one_update_ready = count_one_payload && count_one_update.lane;
-	if (pending_preaggregated_groups && payload_source_layout == SljitAggregatePayloadSourceLayout::FUSED_COMBINED) {
+	if (payload_source_layout == SljitAggregatePayloadSourceLayout::FUSED_COMBINED) {
 		auto pending_preaggregate_start = SljitRegionStageStart(runtime);
 		if (SljitTryPreaggregateInputVectorFusedAffinePrimitiveGroupsIntoPending(
 		        runtime, scratch, op_idx, op, payload_input, group_sources, payload_source_indices, payload_lanes,
-		        grouped_state, *pending_preaggregated_groups)) {
+		        grouped_state, pending_preaggregated_groups)) {
 			RecordSljitRegionStageRuntime(runtime, op_idx, op.Kind(),
 			                              "local_preaggregate_input_vector_pending_fused_affine_primitive_group_runs",
 			                              pending_preaggregate_start);
@@ -386,11 +367,11 @@ static bool SljitTryExecuteInputVectorGroupedAggregateUpdate(
 			return true;
 		}
 	}
-	if (pending_preaggregated_groups && direct_payload_sources) {
+	if (direct_payload_sources) {
 		auto pending_preaggregate_start = SljitRegionStageStart(runtime);
 		if (SljitTryPreaggregateInputVectorPrimitiveGroupsIntoPending(
 		        runtime, scratch, op_idx, op, payload_input, group_sources, payload_source_indices, payload_lanes,
-		        grouped_state, *pending_preaggregated_groups)) {
+		        grouped_state, pending_preaggregated_groups)) {
 			RecordSljitRegionStageRuntime(runtime, op_idx, op.Kind(),
 			                              "local_preaggregate_input_vector_pending_primitive_group_runs",
 			                              pending_preaggregate_start);
@@ -400,8 +381,7 @@ static bool SljitTryExecuteInputVectorGroupedAggregateUpdate(
 		}
 	}
 	auto &payload_stage = op.AggregateUpdate().payload_stage;
-	if (pending_preaggregated_groups && payload_stage.Ready() &&
-	    payload_source_layout == SljitAggregatePayloadSourceLayout::FUSED_COMBINED &&
+	if (payload_stage.Ready() && payload_source_layout == SljitAggregatePayloadSourceLayout::FUSED_COMBINED &&
 	    payload_source_indices.size() == payload_stage.slot_count) {
 		auto stage_start = SljitRegionStageStart(runtime);
 		const vector<idx_t> *lane_columns = nullptr;
@@ -411,7 +391,7 @@ static bool SljitTryExecuteInputVectorGroupedAggregateUpdate(
 		auto pending_preaggregate_start = SljitRegionStageStart(runtime);
 		if (SljitTryPreaggregateInputVectorPrimitiveGroupsIntoPending(runtime, scratch, op_idx, op, staged,
 		                                                              group_sources, *lane_columns, payload_lanes,
-		                                                              grouped_state, *pending_preaggregated_groups)) {
+		                                                              grouped_state, pending_preaggregated_groups)) {
 			RecordSljitRegionStageRuntime(runtime, op_idx, op.Kind(),
 			                              "local_preaggregate_payload_stage_pending_primitive_group_runs",
 			                              pending_preaggregate_start);
@@ -426,45 +406,14 @@ static bool SljitTryExecuteInputVectorGroupedAggregateUpdate(
 		return true;
 	}
 
-	auto &preaggregated_groups = scratch.AggregatePreaggregatedGroups(op_idx);
-	auto &preaggregate_scratch = scratch.AggregatePreaggregateScratch(op_idx);
-	auto preaggregate_stage_start = SljitRegionStageStart(runtime);
-	if (pending_preaggregated_groups && !has_group_output_transform) {
-		idx_t preaggregated_group_count = 0;
-		bool fused_run_payloads = false;
-		if (SljitTryPreaggregateInputVectorPrimitiveGroupRunsBest(
-		        op, payload_input, group_sources, payload_source_indices, payload_source_layout, payload_lanes,
-		        reduction_lanes, preaggregate_scratch, payload_scratch, optional_ptr<DataChunk>(&preaggregated_groups),
-		        preaggregated_group_count, fused_run_payloads)) {
-			RecordSljitRegionStageRuntime(runtime, op_idx, op.Kind(),
-			                              fused_run_payloads
-			                                  ? "local_preaggregate_input_vector_fused_primitive_group_runs"
-			                                  : "local_preaggregate_input_vector_primitive_group_runs",
-			                              preaggregate_stage_start);
-			if (SljitBufferPreaggregatedPrimitiveGroups(runtime, scratch, op_idx, op, preaggregated_groups,
-			                                            preaggregate_scratch, payload_lanes, grouped_state,
-			                                            *pending_preaggregated_groups)) {
-				RecordSljitRegionMaterializationElision(
-				    runtime, op.Kind(), "direct_input_vector_preaggregated_grouped_update", payload_input.size());
-				return true;
-			}
-		}
-	}
-
 	// The paths below look groups up in the table instead of appending them, which voids any proven-unique append
 	// the pending batch established; the batch must stop claiming it once one of them has updated the table.
-	auto end_proven_unique_append = [&]() {
-		if (pending_preaggregated_groups) {
-			SljitInvalidateProvenUniqueAppendContract(runtime, op, *pending_preaggregated_groups, grouped_state);
-		}
-	};
-	if (pending_preaggregated_groups &&
-	    !SljitFlushPendingPreaggregatedPrimitiveGroups(runtime, scratch, op_idx, op, *pending_preaggregated_groups,
+	if (!SljitFlushPendingPreaggregatedPrimitiveGroups(runtime, scratch, op_idx, op, pending_preaggregated_groups,
 	                                                   grouped_state)) {
 		record_unsupported("pending_preaggregated_flush");
 		return false;
 	}
-	end_proven_unique_append();
+	SljitInvalidateProvenUniqueAppendContract(runtime, op, pending_preaggregated_groups, grouped_state);
 
 	bool updated = false;
 	if (!has_group_output_transform && count_one_update_ready) {
@@ -491,9 +440,7 @@ static bool SljitTryExecuteInputVectorGroupedAggregateUpdate(
 			return true;
 		}
 		if (descriptor_count_one_payload) {
-			if (failure_reason) {
-				*failure_reason = "count_one_update";
-			}
+			failure_reason = "count_one_update";
 			return false;
 		}
 	} else if (!has_group_output_transform && descriptor_count_one_payload) {
@@ -508,61 +455,12 @@ static bool SljitTryExecuteInputVectorGroupedAggregateUpdate(
 		}
 		updated = TryExecuteDirectInputVectorGroupedTargetPayloadUpdate(
 		    runtime, scratch, op_idx, op, payload_input, group_sources, payload_source_indices, payload_source_not_null,
-		    payload_lanes, reduction_lanes, grouped_state, payload_scratch, !pending_preaggregated_groups);
+		    payload_lanes, reduction_lanes, grouped_state, payload_scratch);
 		if (updated) {
 			return true;
 		}
-		if (failure_reason) {
-			*failure_reason = "state_address_target_payload_update";
-		}
+		failure_reason = "state_address_target_payload_update";
 	}
-	DataChunk *groups = nullptr;
-	if (!SljitTryBuildInputVectorGroups(runtime, payload_scratch, payload_input, group_sources, groups,
-	                                    source_key0_int64_to_int32_unchecked)) {
-		record_unsupported("group_source");
-		return false;
-	}
-	if (!groups || groups->size() != payload_input.size()) {
-		record_unsupported("groups");
-		return false;
-	}
-
-	if (op.AggregateUpdate().fused_payload_update.Function() &&
-	    SljitCanExecuteDirectGroupedStateAddressPayloadUpdate(scratch, op_idx, op, payload_input, reduction_lanes,
-	                                                          nullptr, payload_input.size())) {
-		updated = TryExecuteDirectProjectedGroupedStateAddressPayloadUpdate(
-		    runtime, scratch, op_idx, op, *groups, payload_input, payload_source_indices, payload_lanes, grouped_state,
-		    payload_scratch);
-		if (updated) {
-			return true;
-		}
-		if (failure_reason) {
-			*failure_reason = "state_address_payload_update";
-		}
-	}
-
-	if (direct_payload_sources) {
-		auto stage_start = SljitRegionStageStart(runtime);
-		updated = ExecuteSljitRegionRecordedOperation(
-		    runtime, op_idx, op.Kind(), "direct_projected_group_payload_input_update", stage_start,
-		    [&](optional_ptr<ExecutionOperatorStageRecorder> recorder) {
-			    return grouped_state.state->TryUpdateNewGroupsWithPayloadInput(
-			        *groups, payload_input, payload_source_indices, sink_info, payload_lanes, recorder, nullptr);
-		    });
-		if (updated) {
-			RecordSljitRegionStageRuntime(runtime, op_idx, op.Kind(), "direct_projected_group_payload_input_update",
-			                              stage_start);
-			RecordSljitRegionMaterializationElision(runtime, op.Kind(), "direct_projected_group_payload_input_update",
-			                                        payload_input.size());
-			return true;
-		}
-		RecordSljitRegionStageRuntimePath(runtime, op_idx, op.Kind(),
-		                                  "direct_projected_group_payload_input_update_miss", stage_start);
-		if (failure_reason) {
-			*failure_reason = "payload_update";
-		}
-	}
-
 	scratch.RecordDirectNewAggregateUpdateResult(op_idx, false);
 	return false;
 }
@@ -571,39 +469,30 @@ static bool SljitTryExecuteNativeInputVectorGroupedAggregateUpdate(
     ExecutionRegionRuntime &runtime, ExecutionOperatorRuntime &native_runtime, SljitRegionExecutionScratch &scratch,
     idx_t op_idx, SljitExecutableRegionOp &op, DataChunk &payload_input,
     const vector<ExecutionRowPointerGroupKeySource> &group_sources, const vector<idx_t> &payload_source_indices,
-    SljitAggregatePayloadSourceLayout payload_source_layout, bool source_key0_int64_to_int32_unchecked = false,
-    optional_ptr<string> failure_reason = nullptr,
-    optional_ptr<SljitPendingPreaggregatedPrimitiveGroupBatch> pending_preaggregated_groups = nullptr,
-    optional_ptr<const vector<bool>> payload_source_not_null = nullptr) {
+    SljitAggregatePayloadSourceLayout payload_source_layout, string &failure_reason,
+    SljitPendingPreaggregatedPrimitiveGroupBatch &pending_preaggregated_groups,
+    optional_ptr<const vector<bool>> payload_source_not_null) {
 	auto &binding = SljitBindRecordedNativeSink(
 	    runtime, native_runtime, scratch, op_idx, op.Kind(), payload_input, op.AggregateUpdate().plan.sink_info,
 	    "aggregate-update-runtime-binding-failed", "SLJIT aggregate update sink");
 	if (!binding.ready || !binding.aggregate_update.ready || !binding.aggregate_update.primitive.ready ||
 	    !binding.aggregate_update.grouped_state.ready || !binding.aggregate_update.grouped_state.state ||
 	    !op.AggregateUpdate().plan.UsesPrimitivePayloads()) {
-		if (failure_reason) {
-			*failure_reason = "binding";
-		}
+		failure_reason = "binding";
 		return false;
 	}
 	auto &aggregates = op.AggregateUpdate().plan.sink_info.aggregates;
 	if (aggregates.size() != op.AggregateUpdate().payloads.size()) {
-		if (failure_reason) {
-			*failure_reason = "payload_count";
-		}
+		failure_reason = "payload_count";
 		return false;
 	}
 	auto &payload_lanes = scratch.AggregatePayloadLanes(op_idx, op.AggregateUpdate().payload_descriptors,
 	                                                    binding.aggregate_update.primitive);
 	auto &payload_scratch = scratch.AggregatePayloadScratch(op_idx);
-	if (!pending_preaggregated_groups) {
-		SljitTryReserveGroupedAggregateGroups(runtime, scratch, op_idx, op, binding.aggregate_update.grouped_state,
-		                                      payload_input.size());
-	}
 	if (!SljitTryExecuteInputVectorGroupedAggregateUpdate(
 	        runtime, scratch, op_idx, op, payload_input, group_sources, payload_source_indices, payload_source_not_null,
 	        payload_source_layout, payload_lanes, binding.aggregate_update.grouped_state, payload_scratch,
-	        source_key0_int64_to_int32_unchecked, failure_reason, pending_preaggregated_groups)) {
+	        failure_reason, pending_preaggregated_groups)) {
 		return false;
 	}
 	return true;

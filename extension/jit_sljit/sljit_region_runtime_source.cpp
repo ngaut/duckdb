@@ -408,10 +408,6 @@ bool SljitSourceVectorScratch::AllValid() const {
 	return true;
 }
 
-bool SljitSourceVectorScratch::SourceCanHaveNull() const {
-	return !AllValid();
-}
-
 bool SljitSourceVectorScratch::FlatNoSelection(const SelectionVector *execute_sel) const {
 	return execute_sel == nullptr && !HasAnySelection();
 }

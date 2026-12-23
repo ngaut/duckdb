@@ -9,7 +9,6 @@
 #pragma once
 
 #include "sljit_aggregate_preaggregated_update_runtime.hpp"
-#include "sljit_aggregate_row_pointer_preaggregation.hpp"
 #include "sljit_grouped_aggregate_input_vector_groups.hpp"
 #include "sljit_grouped_aggregate_input_vector_update_runtime.hpp"
 #include "sljit_grouped_aggregate_direct_update_capability_runtime.hpp"
@@ -20,11 +19,6 @@
 #include "sljit_string_set_complementary_sum_runtime.hpp"
 
 namespace duckdb {
-
-static bool
-SljitCanAttemptRowPointerCountOneTargetLookup(const vector<ExecutionRowPointerGroupKeySource> &group_sources) {
-	return ExecutionRowPointerGroupKeySourcesAreRowPointerFields(group_sources);
-}
 
 static bool TryExecuteDirectRowPointerGroupedTargetPayloadUpdate(
     ExecutionRegionRuntime &runtime, SljitRegionExecutionScratch &scratch, idx_t op_idx, SljitExecutableRegionOp &op,
@@ -62,84 +56,6 @@ static bool TryExecuteDirectRowPointerGroupedTargetPayloadUpdate(
 	return updated;
 }
 
-static bool TryExecuteDirectRowPointerPreaggregatedPrimitiveUpdate(
-    ExecutionRegionRuntime &runtime, SljitRegionExecutionScratch &scratch, idx_t op_idx, SljitExecutableRegionOp &op,
-    DataChunk &payload_input, Vector &row_pointers, idx_t count,
-    const vector<ExecutionRowPointerGroupKeySource> &group_sources, const vector<idx_t> &payload_source_indices,
-    const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
-    ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitAggregatePayloadAdapterScratch &payload_scratch,
-    bool uses_generated_payload_preaggregation) {
-	auto &compact_row_pointers = scratch.AggregatePreaggregatedRowPointers(op_idx);
-	auto &preaggregate_scratch = scratch.AggregatePreaggregateScratch(op_idx);
-	idx_t compact_count = 0;
-	const char *failure_reason = "unknown";
-	auto preaggregate_stage_start = SljitRegionStageStart(runtime);
-	auto &reduction_lanes = scratch.GroupedReductionLanes(op_idx, op.AggregateUpdate().plan.sink_info.contract,
-	                                                      op.AggregateUpdate().payload_descriptors, payload_lanes);
-	const bool preaggregated =
-	    uses_generated_payload_preaggregation
-	        ? SljitTryPreaggregateRowPointerFusedPrimitiveGroups(op, payload_input, row_pointers, group_sources,
-	                                                             payload_source_indices, payload_lanes, reduction_lanes,
-	                                                             compact_row_pointers, preaggregate_scratch,
-	                                                             payload_scratch, compact_count, failure_reason)
-	        : SljitTryPreaggregateRowPointerPrimitiveGroups(payload_input, row_pointers, group_sources,
-	                                                        payload_source_indices, payload_lanes, compact_row_pointers,
-	                                                        preaggregate_scratch, compact_count, failure_reason);
-	if (!preaggregated) {
-		scratch.RecordRowPointerPreaggregateResult(op_idx, false);
-		RecordSljitRegionRuntimePath(runtime, op.Kind(), "direct_row_pointer_preaggregated_groups_miss", count);
-		auto reason_path = string("direct_row_pointer_preaggregated_groups_miss.") + failure_reason;
-		RecordSljitRegionRuntimePath(runtime, op.Kind(), reason_path.c_str(), count);
-		return false;
-	}
-	scratch.RecordRowPointerPreaggregateResult(op_idx, true);
-	RecordSljitRegionStageRuntime(runtime, op_idx, op.Kind(), "local_preaggregate_row_pointer_primitive_groups",
-	                              preaggregate_stage_start);
-
-	DataChunk compact_lookup_input;
-	if (SljitRowPointerPreaggregationUsesInputVectorGroups(group_sources)) {
-		compact_lookup_input.InitializeEmpty(payload_input.GetTypes());
-		SelectionVector compact_group_rows(preaggregate_scratch.group_rows.data(), compact_count);
-		compact_lookup_input.Slice(payload_input, compact_group_rows, compact_count, 0);
-	} else {
-		vector<LogicalType> empty_types;
-		compact_lookup_input.InitializeEmpty(empty_types);
-		compact_lookup_input.SetChildCardinality(compact_count);
-	}
-
-	ExecutionGroupedAggregateStateTargetBatch targets;
-	auto stage_start = SljitRegionStageStart(runtime);
-	const char *stage_name = "row_pointer_preaggregated_grouped_primitive_update";
-	auto updated = ExecuteSljitRegionRecordedOperation(
-	    runtime, op_idx, op.Kind(), stage_name, stage_start,
-	    [&](optional_ptr<ExecutionOperatorStageRecorder> recorder) {
-		    return grouped_state.state->TryFindOrCreateRowPointerGroupStateTargets(
-		        compact_lookup_input, compact_row_pointers, compact_count, group_sources,
-		        op.AggregateUpdate().plan.sink_info, targets, recorder);
-	    });
-	if (!updated) {
-		scratch.RecordRowPointerPreaggregateResult(op_idx, false);
-		scratch.RecordDirectNewAggregateUpdateResult(op_idx, false);
-		RecordSljitRegionStageRuntimePath(runtime, op_idx, op.Kind(),
-		                                  "row_pointer_preaggregated_grouped_primitive_update_miss", stage_start);
-		return false;
-	}
-
-	auto update_start = SljitRegionStageStart(runtime);
-	SljitPreaggregatedPrimitiveUpdateState update_state;
-	update_state.lanes = &payload_lanes;
-	update_state.payloads = &preaggregate_scratch.payloads;
-	ExecuteSljitPreaggregatedPrimitiveTargetBatch(targets, update_state);
-	RecordSljitRegionStageRuntime(runtime, op_idx, op.Kind(), "row_pointer_preaggregated_primitive_payload_update",
-	                              update_start);
-	scratch.RecordDirectNewAggregateUpdateResult(op_idx, true);
-	RecordSljitRegionStageRuntimePath(runtime, op_idx, op.Kind(), "row_pointer_preaggregated_grouped_primitive_update",
-	                                  stage_start);
-	RecordSljitRegionMaterializationElision(runtime, op.Kind(), "row_pointer_preaggregated_grouped_primitive_update",
-	                                        count);
-	return true;
-}
-
 static bool SljitTryExecuteRowPointerCountOneGroupedAggregateUpdate(
     ExecutionRegionRuntime &runtime, SljitRegionExecutionScratch &scratch, idx_t op_idx, SljitExecutableRegionOp &op,
     DataChunk &payload_input, Vector &row_pointers, idx_t count,
@@ -174,65 +90,6 @@ static bool SljitTryExecuteRowPointerCountOneGroupedAggregateUpdate(
 	scratch.RecordDirectNewAggregateUpdateResult(op_idx, true);
 	RecordSljitRegionMaterializationElision(runtime, op.Kind(), "direct_row_pointer_group_count_one_update", count);
 	return true;
-}
-
-struct SljitRowPointerGroupedAggregateUpdateDecision {
-	bool try_preaggregated_primitive_groups = false;
-	bool try_count_one_targets = false;
-	bool try_input_vector_groups = false;
-	bool use_target_payload_update = false;
-	bool uses_generated_payload_preaggregation = false;
-	bool prefer_sparse_row_pointer_target_update = false;
-};
-
-static SljitRowPointerGroupedAggregateUpdateDecision SljitPlanRowPointerGroupedAggregateUpdate(
-    SljitRegionExecutionScratch &scratch, idx_t op_idx, SljitExecutableRegionOp &op, DataChunk &payload_input,
-    Vector &row_pointers, idx_t count, const vector<ExecutionRowPointerGroupKeySource> &group_sources,
-    const vector<idx_t> &payload_source_indices, SljitAggregatePayloadSourceLayout payload_source_layout,
-    const vector<SljitGroupedReductionLaneBinding> &reduction_lanes) {
-	SljitRowPointerGroupedAggregateUpdateDecision decision;
-	const bool can_execute_direct_grouped_state_address_payload_update =
-	    SljitCanExecuteDirectGroupedStateAddressPayloadUpdate(scratch, op_idx, op, payload_input, reduction_lanes,
-	                                                          nullptr, count);
-	decision.prefer_sparse_row_pointer_target_update =
-	    can_execute_direct_grouped_state_address_payload_update &&
-	    SljitShouldPreferDirectSparseRowPointerTargetUpdate(row_pointers, count, group_sources);
-
-	if (!decision.prefer_sparse_row_pointer_target_update && !scratch.RowPointerPreaggregateDisabled(op_idx) &&
-	    SljitCanExecuteDirectRowPointerPreaggregatedPrimitiveUpdate(
-	        scratch, op_idx, op, payload_input, row_pointers, group_sources, payload_source_indices,
-	        payload_source_layout, reduction_lanes, count, decision.uses_generated_payload_preaggregation)) {
-		decision.try_preaggregated_primitive_groups = true;
-	}
-	decision.try_count_one_targets = payload_source_layout == SljitAggregatePayloadSourceLayout::DIRECT_PER_LANE &&
-	                                 SljitCanAttemptRowPointerCountOneTargetLookup(group_sources);
-	decision.try_input_vector_groups = SljitGroupSourcesCanMaterializeFromInputVectors(payload_input, group_sources);
-	decision.use_target_payload_update = can_execute_direct_grouped_state_address_payload_update;
-	return decision;
-}
-
-static bool SljitTryExecuteRowPointerGroupedSplitPayloadUpdate(
-    ExecutionRegionRuntime &runtime, SljitRegionExecutionScratch &scratch, idx_t op_idx, SljitExecutableRegionOp &op,
-    DataChunk &payload_input, Vector &row_pointers, idx_t count,
-    const vector<ExecutionRowPointerGroupKeySource> &group_sources, const vector<idx_t> &payload_source_indices,
-    const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
-    ExecutionGroupedAggregateStateAddressBinding &grouped_state) {
-	auto stage_start = SljitRegionStageStart(runtime);
-	auto updated = ExecuteSljitRegionRecordedOperation(
-	    runtime, op_idx, op.Kind(), "row_pointer_grouped_lookup_update", stage_start,
-	    [&](optional_ptr<ExecutionOperatorStageRecorder> recorder) {
-		    return grouped_state.state->TryUpdateRowPointerGroupPayloads(
-		        payload_input, row_pointers, count, group_sources, payload_source_indices,
-		        op.AggregateUpdate().plan.sink_info, payload_lanes, recorder);
-	    });
-	scratch.RecordDirectNewAggregateUpdateResult(op_idx, updated);
-	RecordSljitRegionStageRuntimePath(
-	    runtime, op_idx, op.Kind(),
-	    updated ? "row_pointer_grouped_lookup_update" : "row_pointer_grouped_lookup_update_miss", stage_start);
-	if (updated) {
-		RecordSljitRegionMaterializationElision(runtime, op.Kind(), "row_pointer_grouped_lookup_update", count);
-	}
-	return updated;
 }
 
 //! The sink binding, lanes, and proven group sources every row-pointer grouped update reads
@@ -310,7 +167,7 @@ static bool SljitTryExecuteNativeRowPointerGroupedAggregateUpdate(
     ExecutionRegionRuntime &runtime, ExecutionOperatorRuntime &native_runtime, SljitRegionExecutionScratch &scratch,
     idx_t op_idx, SljitExecutableRegionOp &op, DataChunk &payload_input, Vector &row_pointers,
     const vector<ExecutionRowPointerGroupKeySource> &group_sources, const vector<idx_t> &payload_source_indices,
-    SljitAggregatePayloadSourceLayout payload_source_layout, bool source_key0_int64_to_int32_unchecked = false) {
+    SljitAggregatePayloadSourceLayout payload_source_layout) {
 	auto record_unsupported = [&](const char *reason) {
 		RecordSljitRegionRuntimePath(runtime, op.Kind(), "row_pointer_grouped_lookup_update_unsupported.", reason, 1);
 	};
@@ -326,44 +183,18 @@ static bool SljitTryExecuteNativeRowPointerGroupedAggregateUpdate(
 	auto &payload_lanes = *context.payload_lanes;
 	auto &payload_scratch = *context.payload_scratch;
 	auto &reduction_lanes = *context.reduction_lanes;
-	auto decision = SljitPlanRowPointerGroupedAggregateUpdate(scratch, op_idx, op, payload_input, row_pointers, count,
-	                                                          proven_group_sources, payload_source_indices,
-	                                                          payload_source_layout, reduction_lanes);
-	if (decision.prefer_sparse_row_pointer_target_update) {
-		RecordSljitRegionRuntimePath(runtime, op.Kind(), "direct_row_pointer_sparse_target_update_preferred", count);
-	}
-
-	if (decision.try_preaggregated_primitive_groups &&
-	    TryExecuteDirectRowPointerPreaggregatedPrimitiveUpdate(
-	        runtime, scratch, op_idx, op, payload_input, row_pointers, count, proven_group_sources,
-	        payload_source_indices, payload_lanes, grouped_state, payload_scratch,
-	        decision.uses_generated_payload_preaggregation)) {
-		return true;
-	}
-	if (decision.try_count_one_targets && SljitTryExecuteRowPointerCountOneGroupedAggregateUpdate(
-	                                          runtime, scratch, op_idx, op, payload_input, row_pointers, count,
-	                                          proven_group_sources, payload_source_indices, grouped_state)) {
-		return true;
-	}
-	if (decision.try_input_vector_groups && SljitTryExecuteInputVectorGroupedAggregateUpdate(
-	                                            runtime, scratch, op_idx, op, payload_input, proven_group_sources,
-	                                            payload_source_indices, nullptr, payload_source_layout, payload_lanes,
-	                                            grouped_state, payload_scratch, source_key0_int64_to_int32_unchecked)) {
-		return true;
-	}
-	if (decision.use_target_payload_update) {
-		if (TryExecuteDirectRowPointerGroupedTargetPayloadUpdate(
-		        runtime, scratch, op_idx, op, payload_input, row_pointers, count, proven_group_sources,
-		        payload_source_indices, payload_lanes, grouped_state, payload_scratch)) {
-			return true;
-		}
-		record_unsupported("grouped_lookup_update");
-		return false;
-	}
 	if (payload_source_layout == SljitAggregatePayloadSourceLayout::DIRECT_PER_LANE &&
-	    SljitTryExecuteRowPointerGroupedSplitPayloadUpdate(runtime, scratch, op_idx, op, payload_input, row_pointers,
-	                                                       count, proven_group_sources, payload_source_indices,
-	                                                       payload_lanes, grouped_state)) {
+	    ExecutionRowPointerGroupKeySourcesAreRowPointerFields(proven_group_sources) &&
+	    SljitTryExecuteRowPointerCountOneGroupedAggregateUpdate(runtime, scratch, op_idx, op, payload_input,
+	                                                            row_pointers, count, proven_group_sources,
+	                                                            payload_source_indices, grouped_state)) {
+		return true;
+	}
+	if (SljitCanExecuteDirectGroupedStateAddressPayloadUpdate(scratch, op_idx, op, payload_input, reduction_lanes,
+	                                                          nullptr, count) &&
+	    TryExecuteDirectRowPointerGroupedTargetPayloadUpdate(runtime, scratch, op_idx, op, payload_input, row_pointers,
+	                                                         count, proven_group_sources, payload_source_indices,
+	                                                         payload_lanes, grouped_state, payload_scratch)) {
 		return true;
 	}
 	record_unsupported("row_pointer_payload_update");

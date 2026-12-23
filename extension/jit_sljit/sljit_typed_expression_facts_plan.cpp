@@ -27,18 +27,6 @@ idx_t CountSljitTypedExpressionTreeNodes(const ExecutionExpressionIR &node) {
 	return result;
 }
 
-bool SljitTypedExpressionTreeSourceKnownValid(const vector<idx_t> *known_valid_sources, idx_t source_index) {
-	if (!known_valid_sources) {
-		return false;
-	}
-	for (auto known_source : *known_valid_sources) {
-		if (known_source == source_index) {
-			return true;
-		}
-	}
-	return false;
-}
-
 void AddSljitTypedKnownValidSource(vector<idx_t> &known_valid_sources, idx_t source_index) {
 	for (auto known_source : known_valid_sources) {
 		if (known_source == source_index) {

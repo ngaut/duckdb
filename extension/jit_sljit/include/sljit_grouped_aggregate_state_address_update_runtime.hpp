@@ -145,69 +145,6 @@ static bool SljitTryReserveGroupedAggregateGroups(ExecutionRegionRuntime &runtim
 	return reserved;
 }
 
-static bool TryExecuteDirectGroupedStateAddressPayloadUpdate(
-    ExecutionRegionRuntime &runtime, SljitRegionExecutionScratch &scratch, idx_t op_idx, SljitExecutableRegionOp &op,
-    DataChunk &input, const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
-    ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitAggregatePayloadAdapterScratch &payload_scratch) {
-	// Pushed sources can lack a cardinality estimate. Direct checked updates need
-	// the same observed-batch reservation as preaggregated updates.
-	SljitTryReserveGroupedAggregateGroups(runtime, scratch, op_idx, op, grouped_state, input.size());
-	auto stage_start = SljitRegionStageStart(runtime);
-	auto &reduction_lanes = scratch.GroupedReductionLanes(op_idx, op.AggregateUpdate().plan.sink_info.contract,
-	                                                      op.AggregateUpdate().payload_descriptors, payload_lanes);
-	auto update_state =
-	    SljitBuildGroupedStateAddressUpdateState(op, input, payload_lanes, reduction_lanes, payload_scratch);
-	const char *stage_name = "direct_new_grouped_primitive_payload_update";
-	const char *miss_stage_name = "direct_new_grouped_primitive_payload_update_miss";
-	auto updated = ExecuteSljitRegionRecordedOperation(
-	    runtime, op_idx, op.Kind(), stage_name, stage_start,
-	    [&](optional_ptr<ExecutionOperatorStageRecorder> recorder) {
-		    return grouped_state.state->TryUpdateNewGroupsWithSelectedStateAddresses(
-		        input, op.AggregateUpdate().plan.sink_info, SljitExecuteGroupedSelectedStateAddressUpdate,
-		        &update_state, recorder, nullptr);
-	    });
-	scratch.RecordDirectNewAggregateUpdateResult(op_idx, updated);
-	RecordSljitRegionStageRuntimePath(runtime, op_idx, op.Kind(), updated ? stage_name : miss_stage_name, stage_start);
-	if (updated) {
-		RecordSljitRegionMaterializationElision(runtime, op.Kind(), stage_name, input.size());
-	}
-	return updated;
-}
-
-static bool TryExecuteDirectProjectedGroupedStateAddressPayloadUpdate(
-    ExecutionRegionRuntime &runtime, SljitRegionExecutionScratch &scratch, idx_t op_idx, SljitExecutableRegionOp &op,
-    DataChunk &groups, DataChunk &payload_input, const vector<idx_t> &payload_source_indices,
-    const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
-    ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitAggregatePayloadAdapterScratch &payload_scratch,
-    optional_ptr<Vector> precomputed_hashes = nullptr) {
-	if (groups.size() != payload_input.size()) {
-		return false;
-	}
-	SljitTryReserveGroupedAggregateGroups(runtime, scratch, op_idx, op, grouped_state, groups.size());
-	auto stage_start = SljitRegionStageStart(runtime);
-	auto &reduction_lanes = scratch.GroupedReductionLanes(op_idx, op.AggregateUpdate().plan.sink_info.contract,
-	                                                      op.AggregateUpdate().payload_descriptors, payload_lanes);
-	auto update_state = SljitBuildGroupedStateAddressUpdateState(op, payload_input, payload_lanes, reduction_lanes,
-	                                                             payload_scratch, &payload_source_indices);
-	const char *stage_name = "direct_projected_group_payload_update";
-	const char *miss_stage_name = "direct_projected_group_payload_update_miss";
-	auto updated = ExecuteSljitRegionRecordedOperation(
-	    runtime, op_idx, op.Kind(), stage_name, stage_start,
-	    [&](optional_ptr<ExecutionOperatorStageRecorder> recorder) {
-		    return grouped_state.state->TryUpdateGroupKeysWithSelectedStateAddresses(
-		        groups, op.AggregateUpdate().plan.sink_info, SljitExecuteGroupedSelectedStateAddressUpdate,
-		        &update_state, recorder, precomputed_hashes);
-	    });
-	scratch.RecordDirectNewAggregateUpdateResult(op_idx, updated);
-	if (updated) {
-		RecordSljitRegionStageRuntime(runtime, op_idx, op.Kind(), stage_name, stage_start);
-		RecordSljitRegionMaterializationElision(runtime, op.Kind(), stage_name, payload_input.size());
-	} else {
-		RecordSljitRegionStageRuntimePath(runtime, op_idx, op.Kind(), miss_stage_name, stage_start);
-	}
-	return updated;
-}
-
 // Shared admission core for applying preaggregated primitive payloads through
 // DuckDB's grouped state addresses: the plan must own primitive payloads with
 // grouped state addressing, and the scratch payload lanes must match the bound

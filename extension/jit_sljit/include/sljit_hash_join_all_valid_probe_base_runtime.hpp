@@ -101,10 +101,6 @@ static bool SljitHashJoinHasAllValidEqualityKey(const SljitNativeHashJoinProbeKe
 	                            key.comparison_type == ExecutionRegionComparisonType::NOT_DISTINCT_FROM);
 }
 
-static bool SljitHashJoinHasUint64CompatibleKey(const SljitNativeHashJoinProbeKeyPlan &key) {
-	return key.key_kind == SljitNativeHashJoinKeyKind::INT64 || key.key_kind == SljitNativeHashJoinKeyKind::UINT64;
-}
-
 static bool SljitHashJoinCanUseSingleKeyProbe(const SljitNativeHashJoinProbePlan &plan) {
 	if (plan.keys.size() != 1 || plan.equality_key_count != 1) {
 		return false;

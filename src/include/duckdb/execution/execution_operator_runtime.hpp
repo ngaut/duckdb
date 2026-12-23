@@ -124,65 +124,15 @@ struct ExecutionGroupedAggregateStateAddressState {
 		(void)recorder;
 		return false;
 	}
-	virtual bool TryUpdateNewGroups(DataChunk &input, const ExecutionRegionAggregateSinkInfo &sink_info,
-	                                const vector<const ExecutionPrimitiveAggregateUpdateLane *> &lanes,
-	                                optional_ptr<ExecutionOperatorStageRecorder> recorder = nullptr) {
-		(void)input;
-		(void)sink_info;
-		(void)lanes;
-		(void)recorder;
-		return false;
-	}
-	virtual bool TryUpdateNewGroupsWithPayloadInput(DataChunk &groups, DataChunk &payload_input,
-	                                                const vector<idx_t> &payload_source_indices,
-	                                                const ExecutionRegionAggregateSinkInfo &sink_info,
-	                                                const vector<const ExecutionPrimitiveAggregateUpdateLane *> &lanes,
-	                                                optional_ptr<ExecutionOperatorStageRecorder> recorder = nullptr,
-	                                                optional_ptr<Vector> precomputed_hashes = nullptr) {
-		(void)groups;
-		(void)payload_input;
-		(void)payload_source_indices;
-		(void)sink_info;
-		(void)lanes;
-		(void)recorder;
-		(void)precomputed_hashes;
-		return false;
-	}
-	virtual bool TryAppendNewGroups(DataChunk &input, const ExecutionRegionAggregateSinkInfo &sink_info,
-	                                const vector<const ExecutionPrimitiveAggregateUpdateLane *> &lanes,
-	                                optional_ptr<ExecutionOperatorStageRecorder> recorder = nullptr,
-	                                optional_ptr<const ExecutionDenseGroupDomain> dense_domain = nullptr) {
-		(void)input;
-		(void)sink_info;
-		(void)lanes;
-		(void)recorder;
-		(void)dense_domain;
-		return false;
-	}
-	virtual bool TryUpdateNewGroupsWithSelectedStateAddresses(
-	    DataChunk &input, const ExecutionRegionAggregateSinkInfo &sink_info,
-	    ExecutionGroupedAggregateStateSelectedAddressUpdateFunction update_function, void *update_state,
-	    optional_ptr<ExecutionOperatorStageRecorder> recorder = nullptr,
-	    optional_ptr<Vector> precomputed_hashes = nullptr) {
-		(void)input;
-		(void)sink_info;
-		(void)update_function;
-		(void)update_state;
-		(void)recorder;
-		(void)precomputed_hashes;
-		return false;
-	}
 	virtual bool TryUpdateGroupKeysWithSelectedStateAddresses(
 	    DataChunk &groups, const ExecutionRegionAggregateSinkInfo &sink_info,
 	    ExecutionGroupedAggregateStateSelectedAddressUpdateFunction update_function, void *update_state,
-	    optional_ptr<ExecutionOperatorStageRecorder> recorder = nullptr,
-	    optional_ptr<Vector> precomputed_hashes = nullptr) {
+	    optional_ptr<ExecutionOperatorStageRecorder> recorder = nullptr) {
 		(void)groups;
 		(void)sink_info;
 		(void)update_function;
 		(void)update_state;
 		(void)recorder;
-		(void)precomputed_hashes;
 		return false;
 	}
 	virtual bool
@@ -209,22 +159,6 @@ struct ExecutionGroupedAggregateStateAddressState {
 		(void)group_sources;
 		(void)sink_info;
 		(void)targets;
-		(void)recorder;
-		return false;
-	}
-	virtual bool TryUpdateRowPointerGroupPayloads(DataChunk &payload_input, Vector &row_pointers, idx_t count,
-	                                              const vector<ExecutionRowPointerGroupKeySource> &group_sources,
-	                                              const vector<idx_t> &payload_source_indices,
-	                                              const ExecutionRegionAggregateSinkInfo &sink_info,
-	                                              const vector<const ExecutionPrimitiveAggregateUpdateLane *> &lanes,
-	                                              optional_ptr<ExecutionOperatorStageRecorder> recorder = nullptr) {
-		(void)payload_input;
-		(void)row_pointers;
-		(void)count;
-		(void)group_sources;
-		(void)payload_source_indices;
-		(void)sink_info;
-		(void)lanes;
 		(void)recorder;
 		return false;
 	}

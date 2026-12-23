@@ -42,192 +42,10 @@ static void RecordRadixTraceStage(optional_ptr<ExecutionOperatorStageRecorder> r
 	recorder->RecordStageRuntime(stage, elapsed);
 }
 
-static bool RadixLoadPrimitiveInteger(const_data_ptr_t data, PhysicalType type, idx_t row_idx, int64_t &result) {
-	switch (type) {
-	case PhysicalType::INT8:
-		result = Load<int8_t>(data + row_idx * sizeof(int8_t));
-		return true;
-	case PhysicalType::INT16:
-		result = Load<int16_t>(data + row_idx * sizeof(int16_t));
-		return true;
-	case PhysicalType::INT32:
-		result = Load<int32_t>(data + row_idx * sizeof(int32_t));
-		return true;
-	case PhysicalType::INT64:
-		result = Load<int64_t>(data + row_idx * sizeof(int64_t));
-		return true;
-	case PhysicalType::UINT8:
-		result = NumericCast<int64_t>(Load<uint8_t>(data + row_idx * sizeof(uint8_t)));
-		return true;
-	case PhysicalType::UINT16:
-		result = NumericCast<int64_t>(Load<uint16_t>(data + row_idx * sizeof(uint16_t)));
-		return true;
-	case PhysicalType::UINT32:
-		result = NumericCast<int64_t>(Load<uint32_t>(data + row_idx * sizeof(uint32_t)));
-		return true;
-	default:
-		return false;
-	}
-}
-
-static bool RadixLoadPrimitiveDouble(const_data_ptr_t data, PhysicalType type, idx_t row_idx, double &result) {
-	switch (type) {
-	case PhysicalType::FLOAT:
-		result = Load<float>(data + row_idx * sizeof(float));
-		return true;
-	case PhysicalType::DOUBLE:
-		result = Load<double>(data + row_idx * sizeof(double));
-		return true;
-	default:
-		return false;
-	}
-}
-
 static inline void RadixAccumulateHugeintInt64(hugeint_t &sum, int64_t value) {
 	const auto previous_lower = sum.lower;
 	sum.lower += static_cast<uint64_t>(value);
 	sum.upper += static_cast<int64_t>(sum.lower < previous_lower) - static_cast<int64_t>(value < 0);
-}
-
-static bool RadixPrimitiveAggregatePayloadSourceIsFlatAllValid(DataChunk &chunk, idx_t source_idx,
-                                                               const ExecutionPrimitiveAggregateUpdateLane &lane,
-                                                               RadixPrimitiveAggregatePayload &payload) {
-	if (!AggregatePrimitiveFacts(lane.kind).ReadsPayload()) {
-		return true;
-	}
-	if (source_idx >= chunk.ColumnCount()) {
-		return false;
-	}
-	auto &source = chunk.data[source_idx];
-	if (source.GetType().InternalType() != lane.payload_type || source.GetVectorType() != VectorType::FLAT_VECTOR ||
-	    !FlatVector::Validity(source).CheckAllValid(chunk.size())) {
-		return false;
-	}
-	payload.data = FlatVector::GetData(source);
-	payload.type = source.GetType().InternalType();
-	return true;
-}
-
-static bool RadixPrimitiveAggregatePayloadIsFlatAllValid(DataChunk &chunk,
-                                                         const ExecutionRegionAggregateInput &aggregate,
-                                                         const ExecutionPrimitiveAggregateUpdateLane &lane,
-                                                         RadixPrimitiveAggregatePayload &payload) {
-	if (!AggregatePrimitiveFacts(lane.kind).ReadsPayload()) {
-		return true;
-	}
-	if (aggregate.child_indices.size() != 1) {
-		return false;
-	}
-	return RadixPrimitiveAggregatePayloadSourceIsFlatAllValid(chunk, aggregate.child_indices[0], lane, payload);
-}
-
-static bool RadixValidatePrimitiveAggregateUpdate(const ExecutionRegionAggregateSinkInfo &sink_info,
-                                                  const vector<const ExecutionPrimitiveAggregateUpdateLane *> &lanes,
-                                                  DataChunk &chunk, vector<RadixPrimitiveAggregatePayload> &payloads) {
-	if (sink_info.Kind() != ExecutionRegionSinkKind::HASH_AGGREGATE_UPDATE ||
-	    sink_info.aggregates.size() != lanes.size() || !sink_info.contract.grouped_state_layout_ready) {
-		return false;
-	}
-	payloads.clear();
-	payloads.resize(lanes.size());
-	for (idx_t aggregate_idx = 0; aggregate_idx < sink_info.aggregates.size(); aggregate_idx++) {
-		auto &aggregate = sink_info.aggregates[aggregate_idx];
-		auto lane = lanes[aggregate_idx];
-		if (!lane || !lane->ready || lane->aggregate_index != aggregate.aggregate_index ||
-		    aggregate.aggregate_index >= sink_info.contract.grouped_state_offsets.size() ||
-		    lane->state_offset != sink_info.contract.grouped_state_offsets[aggregate.aggregate_index] ||
-		    lane->state_value_offset != aggregate.primitive_update_state_value_offset ||
-		    lane->state_is_set_offset != aggregate.primitive_update_state_is_set_offset) {
-			return false;
-		}
-		if (lane->kind == AggregatePrimitiveUpdateKind::COUNT_STAR) {
-			if (aggregate.child_count != 0 || AggregatePrimitiveFacts(lane->kind).ReadsPayload()) {
-				return false;
-			}
-			continue;
-		}
-		if (aggregate.child_count != 1 || !aggregate.primitive_update_ready ||
-		    !AggregatePrimitiveFacts(lane->kind).ReadsPayload() ||
-		    !RadixPrimitiveAggregatePayloadIsFlatAllValid(chunk, aggregate, *lane, payloads[aggregate_idx])) {
-			return false;
-		}
-		if (chunk.size() == 0) {
-			continue;
-		}
-		if (lane->kind == AggregatePrimitiveUpdateKind::COUNT) {
-			continue;
-		}
-		if (AggregatePrimitiveFacts(lane->kind).IsIntegerSum()) {
-			int64_t ignored;
-			if (!RadixLoadPrimitiveInteger(payloads[aggregate_idx].data, payloads[aggregate_idx].type, 0, ignored)) {
-				return false;
-			}
-		} else if (lane->kind == AggregatePrimitiveUpdateKind::SUM_DOUBLE) {
-			double ignored;
-			if (!RadixLoadPrimitiveDouble(payloads[aggregate_idx].data, payloads[aggregate_idx].type, 0, ignored)) {
-				return false;
-			}
-		} else {
-			return false;
-		}
-	}
-	return true;
-}
-
-static bool RadixValidatePrimitiveAggregateUpdateWithPayloadInput(
-    const ExecutionRegionAggregateSinkInfo &sink_info,
-    const vector<const ExecutionPrimitiveAggregateUpdateLane *> &lanes, DataChunk &payload_input,
-    const vector<idx_t> &payload_source_indices, vector<RadixPrimitiveAggregatePayload> &payloads) {
-	if (sink_info.Kind() != ExecutionRegionSinkKind::HASH_AGGREGATE_UPDATE ||
-	    sink_info.aggregates.size() != lanes.size() || sink_info.aggregates.size() != payload_source_indices.size() ||
-	    !sink_info.contract.grouped_state_layout_ready) {
-		return false;
-	}
-	payloads.clear();
-	payloads.resize(lanes.size());
-	for (idx_t aggregate_idx = 0; aggregate_idx < sink_info.aggregates.size(); aggregate_idx++) {
-		auto &aggregate = sink_info.aggregates[aggregate_idx];
-		auto lane = lanes[aggregate_idx];
-		if (!lane || !lane->ready || lane->aggregate_index != aggregate.aggregate_index ||
-		    aggregate.aggregate_index >= sink_info.contract.grouped_state_offsets.size() ||
-		    lane->state_offset != sink_info.contract.grouped_state_offsets[aggregate.aggregate_index] ||
-		    lane->state_value_offset != aggregate.primitive_update_state_value_offset ||
-		    lane->state_is_set_offset != aggregate.primitive_update_state_is_set_offset) {
-			return false;
-		}
-		if (lane->kind == AggregatePrimitiveUpdateKind::COUNT_STAR) {
-			if (aggregate.child_count != 0 || AggregatePrimitiveFacts(lane->kind).ReadsPayload()) {
-				return false;
-			}
-			continue;
-		}
-		if (aggregate.child_count != 1 || !aggregate.primitive_update_ready ||
-		    !AggregatePrimitiveFacts(lane->kind).ReadsPayload() ||
-		    !RadixPrimitiveAggregatePayloadSourceIsFlatAllValid(payload_input, payload_source_indices[aggregate_idx],
-		                                                        *lane, payloads[aggregate_idx])) {
-			return false;
-		}
-		if (payload_input.size() == 0) {
-			continue;
-		}
-		if (lane->kind == AggregatePrimitiveUpdateKind::COUNT) {
-			continue;
-		}
-		if (AggregatePrimitiveFacts(lane->kind).IsIntegerSum()) {
-			int64_t ignored;
-			if (!RadixLoadPrimitiveInteger(payloads[aggregate_idx].data, payloads[aggregate_idx].type, 0, ignored)) {
-				return false;
-			}
-		} else if (lane->kind == AggregatePrimitiveUpdateKind::SUM_DOUBLE) {
-			double ignored;
-			if (!RadixLoadPrimitiveDouble(payloads[aggregate_idx].data, payloads[aggregate_idx].type, 0, ignored)) {
-				return false;
-			}
-		} else {
-			return false;
-		}
-	}
-	return true;
 }
 
 static bool
@@ -252,134 +70,6 @@ static bool RadixValidateStateTargetLookup(const ExecutionRegionAggregateSinkInf
 static const uintptr_t *RadixStateAddressSpan(Vector &addresses) {
 	D_ASSERT(addresses.GetVectorType() == VectorType::FLAT_VECTOR);
 	return FlatVector::GetData<uintptr_t>(addresses);
-}
-
-//! Finds or creates the groups with DuckDB's own lookup, then updates their states through the callback
-static void RadixFindOrCreateGroupsAndUpdate(
-    GroupedAggregateHashTable &ht, DataChunk &groups, Vector &addresses, optional_ptr<Vector> group_hashes,
-    ExecutionGroupedAggregateStateSelectedAddressUpdateFunction update_function, void *update_state) {
-	ht.FindOrCreateGroupRows(groups, addresses, group_hashes);
-	addresses.Flatten();
-	update_function(RadixStateAddressSpan(addresses), nullptr, nullptr, groups.size(), update_state);
-}
-
-struct RadixPrimitiveGroupUpdateState {
-	const vector<const ExecutionPrimitiveAggregateUpdateLane *> *lanes = nullptr;
-	const vector<RadixPrimitiveAggregatePayload> *payloads = nullptr;
-};
-
-static void RadixUpdatePrimitiveGroup(data_ptr_t state_address, idx_t row_idx, void *state_p,
-                                      bool initialize_states = false) {
-	auto &state = *reinterpret_cast<RadixPrimitiveGroupUpdateState *>(state_p);
-	if (!state.lanes || !state.payloads || state.lanes->size() != state.payloads->size()) {
-		throw InternalException("Primitive aggregate grouped update state is incomplete");
-	}
-	auto &lanes = *state.lanes;
-	auto &payloads = *state.payloads;
-	for (idx_t aggregate_idx = 0; aggregate_idx < lanes.size(); aggregate_idx++) {
-		auto lane = lanes[aggregate_idx];
-		auto state_base = state_address + lane->state_offset;
-		auto value_ptr = state_base + lane->state_value_offset;
-		switch (lane->kind) {
-		case AggregatePrimitiveUpdateKind::COUNT_STAR: {
-			if (initialize_states) {
-				ExecutionInitializeFreshPrimitiveAggregateState(state_base, *lane, int64_t(1));
-			} else {
-				auto count = reinterpret_cast<int64_t *>(value_ptr);
-				(*count)++;
-			}
-			break;
-		}
-		case AggregatePrimitiveUpdateKind::COUNT: {
-			if (initialize_states) {
-				ExecutionInitializeFreshPrimitiveAggregateState(state_base, *lane, int64_t(1));
-			} else {
-				auto count = reinterpret_cast<int64_t *>(value_ptr);
-				(*count)++;
-			}
-			break;
-		}
-		case AggregatePrimitiveUpdateKind::SUM_INT64: {
-			int64_t value;
-			RadixLoadPrimitiveInteger(payloads[aggregate_idx].data, payloads[aggregate_idx].type, row_idx, value);
-			if (initialize_states) {
-				ExecutionInitializeFreshPrimitiveAggregateState(state_base, *lane, value);
-				break;
-			}
-			auto sum = reinterpret_cast<int64_t *>(value_ptr);
-			*sum += value;
-			auto state_is_set = reinterpret_cast<bool *>(state_base + lane->state_is_set_offset);
-			*state_is_set = true;
-			break;
-		}
-		case AggregatePrimitiveUpdateKind::SUM_HUGEINT: {
-			int64_t value;
-			RadixLoadPrimitiveInteger(payloads[aggregate_idx].data, payloads[aggregate_idx].type, row_idx, value);
-			if (initialize_states) {
-				ExecutionInitializeFreshPrimitiveAggregateState(state_base, *lane, hugeint_t(value));
-				break;
-			}
-			auto sum = reinterpret_cast<hugeint_t *>(value_ptr);
-			RadixAccumulateHugeintInt64(*sum, value);
-			auto state_is_set = reinterpret_cast<bool *>(state_base + lane->state_is_set_offset);
-			*state_is_set = true;
-			break;
-		}
-		case AggregatePrimitiveUpdateKind::SUM_DOUBLE: {
-			double value;
-			RadixLoadPrimitiveDouble(payloads[aggregate_idx].data, payloads[aggregate_idx].type, row_idx, value);
-			if (initialize_states) {
-				ExecutionInitializeFreshPrimitiveAggregateState(state_base, *lane, value);
-				break;
-			}
-			auto sum = reinterpret_cast<double *>(value_ptr);
-			*sum += value;
-			auto state_is_set = reinterpret_cast<bool *>(state_base + lane->state_is_set_offset);
-			*state_is_set = true;
-			break;
-		}
-		default:
-			throw InternalException("Unsupported primitive aggregate fast update kind");
-		}
-	}
-}
-
-static void RadixUpdatePrimitiveGroupSelected(const uintptr_t *state_addresses, const sel_t *address_sel,
-                                              const sel_t *row_sel, idx_t count, void *state_p) {
-	if (!state_addresses) {
-		throw InternalException("Primitive aggregate selected grouped update is missing state addresses");
-	}
-	for (idx_t idx = 0; idx < count; idx++) {
-		const auto row_idx = row_sel ? row_sel[idx] : idx;
-		const auto address_idx = address_sel ? address_sel[row_idx] : idx;
-		auto state_address = reinterpret_cast<data_ptr_t>(state_addresses[address_idx]);
-		RadixUpdatePrimitiveGroup(state_address, row_idx, state_p);
-	}
-}
-
-static void RadixUpdatePrimitiveGroupTargetSpan(const ExecutionGroupedAggregateStateTargetSpan &span,
-                                                void *update_state,
-                                                optional_ptr<ExecutionOperatorStageRecorder> recorder,
-                                                const char *stage_name) {
-	if (!span.HasTargets()) {
-		return;
-	}
-	auto update_start = RadixTraceStart(recorder);
-	RadixUpdatePrimitiveGroupSelected(span.addresses, span.address_sel, span.row_sel, span.count, update_state);
-	RecordRadixTraceStage(recorder, stage_name, update_start);
-}
-
-static void RadixUpdatePrimitiveGroupAddresses(const uintptr_t *state_addresses, const sel_t *address_sel, idx_t count,
-                                               ExecutionGroupedAggregateStateAddressUpdateMode mode, void *state_p) {
-	if (!state_addresses) {
-		throw InternalException("Primitive aggregate grouped update is missing state addresses");
-	}
-	for (idx_t row_idx = 0; row_idx < count; row_idx++) {
-		const auto address_idx = address_sel ? address_sel[row_idx] : row_idx;
-		auto state_address = reinterpret_cast<data_ptr_t>(state_addresses[address_idx]);
-		RadixUpdatePrimitiveGroup(state_address, row_idx, state_p,
-		                          mode == ExecutionGroupedAggregateStateAddressUpdateMode::INITIALIZE_AND_UPDATE);
-	}
 }
 
 RadixPartitionedHashTable::RadixPartitionedHashTable(GroupingSet &grouping_set_p, const GroupedAggregateData &op_p,
@@ -1309,8 +999,11 @@ void RadixPartitionedHashTable::ResolveGroupRows(ExecutionContext &context, Data
 
 bool RadixPartitionedHashTable::ReserveGroups(ExecutionContext &context, OperatorSinkInput &input, idx_t group_count,
                                               optional_ptr<ExecutionOperatorStageRecorder> recorder) const {
-	if (group_count == 0) {
-		return true;
+	// above the threshold the adaptive sink owns the capacity of a thread's table: a larger one costs its lookups cache
+	// misses, and it abandons the table when it does not reduce the input
+	if (group_count == 0 || input.global_state.Cast<RadixHTGlobalSinkState>().number_of_threads >
+	                            RadixHTConfig::GROW_STRATEGY_THREAD_THRESHOLD) {
+		return false;
 	}
 	auto prepare_start = RadixTraceStart(recorder);
 	auto &ht = PrepareRadixHTSinkState(context, *this, input);
@@ -1324,142 +1017,11 @@ bool RadixPartitionedHashTable::ReserveGroups(ExecutionContext &context, Operato
 	return true;
 }
 
-bool RadixPartitionedHashTable::TryUpdateNewPrimitiveGroups(
-    ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input,
-    const ExecutionRegionAggregateSinkInfo &sink_info,
-    const vector<const ExecutionPrimitiveAggregateUpdateLane *> &lanes,
-    optional_ptr<ExecutionOperatorStageRecorder> recorder) const {
-	auto &lstate = input.local_state.Cast<RadixHTLocalSinkState>();
-	auto &payloads = lstate.primitive_payloads;
-	if (!RadixValidatePrimitiveAggregateUpdate(sink_info, lanes, chunk, payloads)) {
-		return false;
-	}
-
-	RadixSinkEntryScope scope(context, *this, input, recorder, "direct_new.prepare_sink_state",
-	                          "direct_new.finish_sink_state");
-	auto &ht = scope.HT();
-
-	auto &group_chunk = lstate.group_chunk;
-	auto populate_start = RadixTraceStart(recorder);
-	PopulateGroupChunk(group_chunk, chunk);
-	RecordRadixTraceStage(recorder, "direct_new.populate_group_chunk", populate_start);
-
-	RadixPrimitiveGroupUpdateState update_state;
-	update_state.lanes = &lanes;
-	update_state.payloads = &payloads;
-	auto append_start = RadixTraceStart(recorder);
-	RadixFindOrCreateGroupsAndUpdate(ht, group_chunk, lstate.existing_group_addresses, nullptr,
-	                                 RadixUpdatePrimitiveGroupSelected, &update_state);
-	RecordRadixTraceStage(recorder, "direct_new.append", append_start);
-
-	scope.Arm();
-	return true;
-}
-
-bool RadixPartitionedHashTable::TryUpdateNewPrimitiveGroupsWithPayloadInput(
-    ExecutionContext &context, DataChunk &groups, DataChunk &payload_input, const vector<idx_t> &payload_source_indices,
-    OperatorSinkInput &input, const ExecutionRegionAggregateSinkInfo &sink_info,
-    const vector<const ExecutionPrimitiveAggregateUpdateLane *> &lanes,
-    optional_ptr<ExecutionOperatorStageRecorder> recorder, optional_ptr<Vector> precomputed_hashes) const {
-	if (groups.size() != payload_input.size()) {
-		return false;
-	}
-	auto &lstate = input.local_state.Cast<RadixHTLocalSinkState>();
-	auto &payloads = lstate.primitive_payloads;
-	if (!RadixValidatePrimitiveAggregateUpdateWithPayloadInput(sink_info, lanes, payload_input, payload_source_indices,
-	                                                           payloads)) {
-		return false;
-	}
-
-	RadixSinkEntryScope scope(context, *this, input, recorder, "direct_new_split_payload.prepare_sink_state",
-	                          "direct_new_split_payload.finish_sink_state");
-	auto &ht = scope.HT();
-
-	RadixPrimitiveGroupUpdateState update_state;
-	update_state.lanes = &lanes;
-	update_state.payloads = &payloads;
-
-	auto append_start = RadixTraceStart(recorder);
-	RadixFindOrCreateGroupsAndUpdate(ht, groups,
-	                                 input.local_state.Cast<RadixHTLocalSinkState>().existing_group_addresses,
-	                                 precomputed_hashes, RadixUpdatePrimitiveGroupSelected, &update_state);
-	RecordRadixTraceStage(recorder, "direct_new_split_payload.append", append_start);
-
-	scope.Arm();
-	return true;
-}
-
-bool RadixPartitionedHashTable::TryAppendNewPrimitiveGroups(
-    ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input,
-    const ExecutionRegionAggregateSinkInfo &sink_info,
-    const vector<const ExecutionPrimitiveAggregateUpdateLane *> &lanes,
-    optional_ptr<ExecutionOperatorStageRecorder> recorder,
-    optional_ptr<const ExecutionDenseGroupDomain> dense_domain) const {
-	auto &lstate = input.local_state.Cast<RadixHTLocalSinkState>();
-	auto &payloads = lstate.primitive_payloads;
-	if (!RadixValidatePrimitiveAggregateUpdate(sink_info, lanes, chunk, payloads)) {
-		return false;
-	}
-
-	RadixSinkEntryScope scope(context, *this, input, recorder, "direct_append_new.prepare_sink_state",
-	                          "direct_append_new.finish_sink_state");
-	auto &ht = scope.HT();
-
-	auto &group_chunk = lstate.group_chunk;
-	auto populate_start = RadixTraceStart(recorder);
-	PopulateGroupChunk(group_chunk, chunk);
-	RecordRadixTraceStage(recorder, "direct_append_new.populate_group_chunk", populate_start);
-
-	RadixPrimitiveGroupUpdateState update_state;
-	update_state.lanes = &lanes;
-	update_state.payloads = &payloads;
-	auto append_start = RadixTraceStart(recorder);
-	if (!ht.TryAppendNewGroupsWithStateAddressesFast(group_chunk, RadixUpdatePrimitiveGroupAddresses, &update_state,
-	                                                 recorder, dense_domain)) {
-		RecordRadixTraceStage(recorder, "direct_append_new.append_miss", append_start);
-		return false;
-	}
-	RecordRadixTraceStage(recorder, "direct_append_new.append", append_start);
-	auto update_marker_start = RadixTraceStart(recorder);
-	RecordRadixTraceStage(recorder, "direct_append_new.primitive_update", update_marker_start);
-
-	scope.Arm();
-	return true;
-}
-
-bool RadixPartitionedHashTable::TryUpdateNewGroupsWithSelectedStateAddresses(
-    ExecutionContext &context, DataChunk &chunk, OperatorSinkInput &input,
-    const ExecutionRegionAggregateSinkInfo &sink_info,
-    ExecutionGroupedAggregateStateSelectedAddressUpdateFunction update_function, void *update_state,
-    optional_ptr<ExecutionOperatorStageRecorder> recorder, optional_ptr<Vector> precomputed_hashes) const {
-	if (!RadixValidateStateAddressCallbackUpdate(sink_info, update_function)) {
-		return false;
-	}
-
-	RadixSinkEntryScope scope(context, *this, input, recorder, "direct_new_selected_state.prepare_sink_state",
-	                          "direct_new_selected_state.finish_sink_state");
-	auto &ht = scope.HT();
-	auto &lstate = scope.LState();
-
-	auto &group_chunk = lstate.group_chunk;
-	auto populate_start = RadixTraceStart(recorder);
-	PopulateGroupChunk(group_chunk, chunk);
-	RecordRadixTraceStage(recorder, "direct_new_selected_state.populate_group_chunk", populate_start);
-
-	auto append_start = RadixTraceStart(recorder);
-	RadixFindOrCreateGroupsAndUpdate(ht, group_chunk, lstate.existing_group_addresses, precomputed_hashes,
-	                                 update_function, update_state);
-	RecordRadixTraceStage(recorder, "direct_new_selected_state.append_update", append_start);
-
-	scope.Arm();
-	return true;
-}
-
 bool RadixPartitionedHashTable::TryUpdateGroupKeysWithSelectedStateAddresses(
     ExecutionContext &context, DataChunk &groups, OperatorSinkInput &input,
     const ExecutionRegionAggregateSinkInfo &sink_info,
     ExecutionGroupedAggregateStateSelectedAddressUpdateFunction update_function, void *update_state,
-    optional_ptr<ExecutionOperatorStageRecorder> recorder, optional_ptr<Vector> precomputed_hashes) const {
+    optional_ptr<ExecutionOperatorStageRecorder> recorder) const {
 	if (!RadixValidateStateAddressCallbackUpdate(sink_info, update_function)) {
 		return false;
 	}
@@ -1470,8 +1032,10 @@ bool RadixPartitionedHashTable::TryUpdateGroupKeysWithSelectedStateAddresses(
 	auto &lstate = scope.LState();
 
 	auto append_start = RadixTraceStart(recorder);
-	RadixFindOrCreateGroupsAndUpdate(ht, groups, lstate.existing_group_addresses, precomputed_hashes, update_function,
-	                                 update_state);
+	auto &addresses = lstate.existing_group_addresses;
+	ht.FindOrCreateGroupRows(groups, addresses, nullptr);
+	addresses.Flatten();
+	update_function(RadixStateAddressSpan(addresses), nullptr, nullptr, groups.size(), update_state);
 	RecordRadixTraceStage(recorder, "direct_group_keys_selected_state.append_update", append_start);
 	scope.Arm();
 	return true;
@@ -1521,44 +1085,6 @@ bool RadixPartitionedHashTable::TryFindOrCreateInputVectorGroupStateTargets(
 		return false;
 	}
 	RecordRadixTraceStage(recorder, "direct_input_vector_grouped_targets.lookup", lookup_start);
-	return true;
-}
-
-bool RadixPartitionedHashTable::TryUpdateRowPointerGroupPrimitivePayloads(
-    ExecutionContext &context, DataChunk &payload_input, Vector &row_pointers, idx_t count,
-    const vector<ExecutionRowPointerGroupKeySource> &group_sources, const vector<idx_t> &payload_source_indices,
-    OperatorSinkInput &input, const ExecutionRegionAggregateSinkInfo &sink_info,
-    const vector<const ExecutionPrimitiveAggregateUpdateLane *> &lanes,
-    optional_ptr<ExecutionOperatorStageRecorder> recorder) const {
-	if (payload_input.size() != count) {
-		return false;
-	}
-	auto &lstate = input.local_state.Cast<RadixHTLocalSinkState>();
-	auto &payloads = lstate.primitive_payloads;
-	if (!RadixValidatePrimitiveAggregateUpdateWithPayloadInput(sink_info, lanes, payload_input, payload_source_indices,
-	                                                           payloads)) {
-		return false;
-	}
-
-	RadixPrimitiveGroupUpdateState update_state;
-	update_state.lanes = &lanes;
-	update_state.payloads = &payloads;
-
-	ExecutionGroupedAggregateStateTargetBatch targets;
-	auto lookup_start = RadixTraceStart(recorder);
-	if (!TryFindOrCreateRowPointerGroupStateTargets(context, payload_input, row_pointers, count, input, group_sources,
-	                                                sink_info, targets, recorder)) {
-		RecordRadixTraceStage(recorder, "direct_row_pointer_split_payload.update_miss", lookup_start);
-		return false;
-	}
-	RecordRadixTraceStage(recorder, "direct_row_pointer_split_payload.lookup", lookup_start);
-
-	auto update_start = RadixTraceStart(recorder);
-	RadixUpdatePrimitiveGroupTargetSpan(targets.InputOrder(), &update_state, recorder,
-	                                    "direct_row_pointer_split_payload.target_input_order_update");
-	RecordRadixTraceStage(recorder, "direct_row_pointer_split_payload.update", update_start);
-	auto update_marker_start = RadixTraceStart(recorder);
-	RecordRadixTraceStage(recorder, "direct_row_pointer_split_payload.primitive_update", update_marker_start);
 	return true;
 }
 

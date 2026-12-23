@@ -206,14 +206,15 @@ private:
 		return direct_join_output_aggregate_strategy->aggregate_idx;
 	}
 
-	//! The generated update of a hash aggregate wins where it pre-aggregates key runs: of a single key its batches
-	//! found runs in, or of build-row keys the row-pointer update found runs of. Elsewhere it looks every row's groups
-	//! up, which DuckDB's sink does faster, so the sink takes the join's output after the generated probe, as it does
-	//! when the update cannot read the join's output. A perfect-hash aggregate keeps its generated lookup
+	//! The generated update of a hash aggregate wins where it pre-aggregates: the runs of a single key the join's
+	//! output holds, or the string-set classes of build-row keys, until neither finds groups to add up. It also wins
+	//! where it computes a DECIMAL128 payload in one register, which DuckDB computes in two. Elsewhere it looks every
+	//! row's groups up, which DuckDB's sink does faster, so the sink takes the join's output after the generated probe,
+	//! as it does when the update cannot read the join's output. A perfect-hash aggregate keeps its generated lookup
 	bool GeneratedUpdateLosesToNativeSink(vector<SljitExecutableRegionOp> &ops, SljitRegionExecutionScratch &scratch) {
 		const auto aggregate_idx = AggregateIndex();
-		if (ops[aggregate_idx].AggregateUpdate().plan.sink_info.Kind() !=
-		    ExecutionRegionSinkKind::HASH_AGGREGATE_UPDATE) {
+		auto &aggregate_update = ops[aggregate_idx].AggregateUpdate();
+		if (aggregate_update.plan.sink_info.Kind() != ExecutionRegionSinkKind::HASH_AGGREGATE_UPDATE) {
 			return false;
 		}
 		auto &strategy = *direct_join_output_aggregate_strategy;
@@ -223,13 +224,16 @@ private:
 		if (!strategy.descriptor.Ready() || strategy.disabled) {
 			return true;
 		}
-		auto &group_sources = strategy.descriptor.group_sources;
-		for (auto &source : group_sources) {
-			if (source.source_kind == ExecutionRowPointerGroupKeySourceKind::ROW_POINTER_FIELD) {
-				return scratch.RowPointerPreaggregateDisabled(aggregate_idx);
+		for (auto &payload : aggregate_update.payload_descriptors) {
+			if (payload.typed_payload_kind == SljitAggregateTypedPayloadKind::NARROW_DECIMAL128) {
+				return false;
 			}
 		}
-		return group_sources.size() != 1 ||
+		const bool build_row_keys = SljitDescriptorUsesRowPointerGroupSource(strategy.descriptor);
+		if (build_row_keys && strategy.string_set_classification_ready) {
+			return scratch.RowPointerPreaggregateDisabled(aggregate_idx);
+		}
+		return build_row_keys || strategy.descriptor.group_sources.size() != 1 ||
 		       (strategy.grouped_update && strategy.grouped_update->RunStrategy() == SljitPendingRunStrategy::BUFFERED);
 	}
 

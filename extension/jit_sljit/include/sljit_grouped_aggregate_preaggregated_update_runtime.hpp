@@ -102,7 +102,7 @@ static bool TryExecutePreaggregatedGroupedPrimitiveAggregateUpdate(
 	    runtime, op_idx, op.Kind(), "preaggregated_grouped_primitive_update", stage_start,
 	    [&](optional_ptr<ExecutionOperatorStageRecorder> recorder) {
 		    return grouped_state.state->TryUpdateGroupKeysWithSelectedStateAddresses(
-		        compact_groups, sink_info, ExecuteSljitPreaggregatedPrimitiveUpdate, &update_state, recorder, nullptr);
+		        compact_groups, sink_info, ExecuteSljitPreaggregatedPrimitiveUpdate, &update_state, recorder);
 	    });
 	scratch.RecordDirectNewAggregateUpdateResult(op_idx, updated);
 	RecordSljitRegionStageRuntimePath(runtime, op_idx, op.Kind(),
@@ -176,39 +176,6 @@ static bool TryExecutePreaggregatedGroupedPrimitiveAggregateUpdateBatches(
 		}
 	}
 	return true;
-}
-
-static bool TryExecutePreaggregatedDirectGroupedAggregateUpdate(
-    ExecutionRegionRuntime &runtime, SljitRegionExecutionScratch &scratch, idx_t op_idx, SljitExecutableRegionOp &op,
-    DataChunk &input, const vector<const ExecutionPrimitiveAggregateUpdateLane *> &payload_lanes,
-    const vector<SljitGroupedReductionLaneBinding> &reduction_lanes, const SelectionVector *execute_sel, idx_t count,
-    ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitAggregatePayloadAdapterScratch &payload_scratch) {
-	if (scratch.DirectNewAggregateUpdateDisabled(op_idx) || execute_sel != nullptr || count != input.size()) {
-		return false;
-	}
-	auto &compact_groups = scratch.AggregatePreaggregatedGroups(op_idx);
-	auto &preaggregate_scratch = scratch.AggregatePreaggregateScratch(op_idx);
-	auto preaggregate_stage_start = SljitRegionStageStart(runtime);
-	bool preaggregated = false;
-	if (SljitCanExecutePreaggregatedGroupedPrimitiveAggregateUpdate(scratch, op_idx, op, input, reduction_lanes,
-	                                                                execute_sel, count)) {
-		preaggregated =
-		    TryPreaggregateConsecutivePrimitiveGroups(op, input, payload_lanes, compact_groups, preaggregate_scratch);
-	}
-	if (!preaggregated) {
-		preaggregated = TryPreaggregateDenseFusedPrimitiveGroups(
-		    op, input, payload_lanes, compact_groups, reduction_lanes, preaggregate_scratch, payload_scratch);
-	}
-	if (preaggregated) {
-		RecordSljitRegionStageRuntime(runtime, op_idx, op.Kind(), "local_preaggregate_primitive_groups",
-		                              preaggregate_stage_start);
-		if (TryExecutePreaggregatedGroupedPrimitiveAggregateUpdateBatches(runtime, scratch, op_idx, op, compact_groups,
-		                                                                  preaggregate_scratch, payload_lanes,
-		                                                                  grouped_state, input.size(), true)) {
-			return true;
-		}
-	}
-	return false;
 }
 
 } // namespace duckdb

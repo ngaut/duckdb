@@ -130,6 +130,10 @@ static void SljitExecuteFusedGroupedPrimitiveAggregatePayloadUpdate(
 		    "SLJIT fused grouped aggregate primitive payload type mismatch");
 		const auto source_index = input_source_indices_override ? (*input_source_indices_override)[payload_idx]
 		                                                        : payloads[payload_idx].InputColumn(plan.source_index);
+		if (lane.kind == AggregatePrimitiveUpdateKind::COUNT && source_index == DConstants::INVALID_INDEX) {
+			// A count of a value that is never NULL counts every row and has no column to read
+			continue;
+		}
 		if (lane.kind == AggregatePrimitiveUpdateKind::COUNT) {
 			const auto known_not_null =
 			    input_source_indices_override

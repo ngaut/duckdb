@@ -252,23 +252,6 @@ void SljitBuildExecutableAggregateUpdateMetadata(const SljitNativeAggregateUpdat
 	}
 }
 
-static bool SljitAggregateUpdateRequiresGeneratedGroupedBackend(const SljitNativeAggregateUpdatePlan &op) {
-	if (!op.UsesPrimitivePayloads() || !op.use_grouped_state_addresses) {
-		return false;
-	}
-	for (auto &payload : op.payloads) {
-		if (payload.kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE) {
-			return true;
-		}
-	}
-	for (auto &group_expression : op.group_expressions) {
-		if (group_expression.kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE) {
-			return true;
-		}
-	}
-	return false;
-}
-
 bool SljitBuildExecutableAggregateUpdatePayloadCode(const SljitNativeAggregateUpdatePlan &op,
                                                     SljitExecutableAggregateUpdate &executable, string &error,
                                                     const vector<bool> &input_not_null,
@@ -293,10 +276,6 @@ bool SljitBuildExecutableAggregateUpdatePayloadCode(const SljitNativeAggregateUp
 	if (executable.fused_payload_update.Function()) {
 		return true;
 	}
-	if (SljitAggregateUpdateRequiresGeneratedGroupedBackend(op)) {
-		error = "SLJIT grouped typed aggregate update has no generated typed payload backend";
-		return false;
-	}
 	if (op.UsesPrimitivePayloads() && op.use_perfect_hash_group_lookup && !op.payloads.empty()) {
 		SljitNativeAggregateUpdateFunction fused_function = nullptr;
 		string fused_error;
@@ -315,7 +294,7 @@ bool SljitBuildExecutableAggregateUpdatePayloadCode(const SljitNativeAggregateUp
 			return false;
 		}
 	}
-	if (op.UsesPrimitivePayloads() && op.use_grouped_state_addresses && !op.payloads.empty()) {
+	if (op.UsesPrimitivePayloads() && op.use_grouped_state_addresses) {
 		SljitNativeAggregateUpdateFunction fused_function = nullptr;
 		string fused_error;
 		auto fused_code = BuildSljitNativeGroupedFusedPrimitiveAggregateUpdate(
@@ -326,10 +305,8 @@ bool SljitBuildExecutableAggregateUpdatePayloadCode(const SljitNativeAggregateUp
 			executable.fused_payload_update = std::move(compiled);
 			return true;
 		}
-		if (!fused_error.empty() && fused_error.rfind("unsupported", 0) != 0) {
-			error = fused_error;
-			return false;
-		}
+		error = fused_error.empty() ? "SLJIT grouped aggregate update has no fused payload backend" : fused_error;
+		return false;
 	}
 	return SljitBuildExecutableAggregateUpdateFallbackPayloadCode(op, executable, error);
 }
@@ -834,23 +811,6 @@ SljitEnsureExecutablePreaggregatedPrimitiveUpdate(ExecutionRegionRuntime &runtim
 		runtime.RecordLazyCodegen(metrics);
 		return SljitCompiledFunction<SljitNativePreaggregatedPrimitiveUpdateFunction>(std::move(code), function);
 	});
-}
-
-void SljitSelectExecutableAggregateDirectUpdatePlan(SljitExecutableAggregateUpdate &executable) {
-	auto &direct_update = executable.grouped_direct_update;
-	direct_update.Clear();
-	auto &plan = executable.plan;
-	if (plan.sink_info.Kind() != ExecutionRegionSinkKind::HASH_AGGREGATE_UPDATE || !plan.UsesPrimitivePayloads() ||
-	    !plan.use_grouped_state_addresses || plan.use_perfect_hash_group_lookup ||
-	    executable.fused_payload_update_owns_group_lookup) {
-		return;
-	}
-	if (executable.fused_payload_update.Function() &&
-	    executable.payload_source_layout == SljitAggregatePayloadSourceLayout::FUSED_COMBINED) {
-		direct_update.kind = SljitGroupedAggregateDirectUpdatePlanKind::DIRECT_STATE_ADDRESS_PAYLOAD_ONLY;
-		return;
-	}
-	direct_update.kind = SljitGroupedAggregateDirectUpdatePlanKind::ADAPTIVE_GROUPED_STATE_ADDRESS;
 }
 
 } // namespace duckdb

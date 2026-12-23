@@ -284,20 +284,6 @@ struct SljitExecutableFilteredAggregateUpdate {
 	}
 };
 
-enum class SljitGroupedAggregateDirectUpdatePlanKind : uint8_t {
-	NONE,
-	ADAPTIVE_GROUPED_STATE_ADDRESS,
-	DIRECT_STATE_ADDRESS_PAYLOAD_ONLY
-};
-
-struct SljitGroupedAggregateDirectUpdatePlan {
-	SljitGroupedAggregateDirectUpdatePlanKind kind = SljitGroupedAggregateDirectUpdatePlanKind::NONE;
-
-	void Clear() {
-		kind = SljitGroupedAggregateDirectUpdatePlanKind::NONE;
-	}
-};
-
 struct SljitExecutablePrimitiveRunSpecialization {
 	PhysicalType group_source_type = PhysicalType::INVALID;
 	PhysicalType group_output_type = PhysicalType::INVALID;
@@ -467,7 +453,6 @@ struct SljitExecutableAggregateUpdate {
 	//! span (integral_group_key_ranges), when small enough for a per-thread bitmap of the groups already handed to
 	//! the sink; 0 when there is none
 	idx_t distinct_group_domain_size = 0;
-	SljitGroupedAggregateDirectUpdatePlan grouped_direct_update;
 	SljitExecutablePrimitiveRunUpdate primitive_run_update;
 	SljitExecutableAggregatePayloadStage payload_stage;
 	SljitExecutableFusedAffineRunUpdate fused_affine_run_update;

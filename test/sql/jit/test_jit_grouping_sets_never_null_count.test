@@ -1,0 +1,79 @@
+# name: test/sql/jit/test_jit_grouping_sets_never_null_count.test
+# description: Grouping sets export the state of a count whose value is never NULL: the count has no column to read
+# group: [jit]
+
+statement ok
+LOAD jit_sljit
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_generated_stage_benefit=4096
+
+statement ok
+SET jit_cbo_materialization_elision_benefit=4096
+
+statement ok
+SET jit_cbo_native_operator_stage_benefit=4096
+
+statement ok
+SET jit_cbo_full_pipeline_benefit=4096
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+CREATE TABLE build AS
+SELECT range AS k, 'flag ' || (range % 3) AS f, 'comment ' || range AS c, range * 1000003 AS wide,
+       (900 + range % 1000)::DECIMAL(15,2) AS price
+FROM range(5000)
+
+statement ok
+CREATE TABLE probe AS
+SELECT (range * 7919) % 5000 AS k, range % 13 AS v, (range % 50)::DECIMAL(15,2) AS d, (range * 7919) % 30011 AS g
+FROM range(60000)
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+# keys the row-pointer update reads from the matched build rows
+query IIIII nosort build_keys
+SELECT count(*), sum(s), sum(n), sum(hash(f, c, s, n)), sum(sd)
+FROM (SELECT b.f, b.c, sum(p.v) AS s, count(CAST(b.price AS DOUBLE) < 2031.34) AS n, sum(p.d) AS sd
+      FROM probe p JOIN build b ON p.k = b.k GROUP BY GROUPING SETS ((b.f, b.c), (b.f), ()))
+----
+
+query IIII nosort wide_build_key
+SELECT count(*), sum(s), sum(n), sum(hash(wide, s, n))
+FROM (SELECT b.wide, sum(p.v) AS s, count(CAST(b.price AS DOUBLE) < 2031.34) AS n
+      FROM probe p JOIN build b ON p.k = b.k GROUP BY GROUPING SETS ((b.wide), ()))
+----
+
+# keys the update reads from the probe side
+query IIII nosort probe_keys
+SELECT count(*), sum(s), sum(n), sum(hash(g, v, s, n))
+FROM (SELECT p.g * 1000003 AS g, p.v, sum(p.v) AS s, count(CAST(b.price AS DOUBLE) < 2031.34) AS n
+      FROM probe p JOIN build b ON p.k = b.k GROUP BY GROUPING SETS ((g, p.v), (p.v), ()))
+----
+
+# the count alone
+query III nosort count_only
+SELECT count(*), sum(n), sum(hash(f, c, n))
+FROM (SELECT b.f, b.c, count(CAST(b.price AS DOUBLE) < 2031.34) AS n
+      FROM probe p JOIN build b ON p.k = b.k GROUP BY GROUPING SETS ((b.f, b.c), (b.f), ()))
+----
+
+endloop
+
+endloop

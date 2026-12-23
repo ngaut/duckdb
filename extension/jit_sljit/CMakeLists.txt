@@ -12,7 +12,6 @@ set(JIT_SLJIT_EXTENSION_FILES
     sljit_aggregate_grouped_codegen.cpp
     sljit_aggregate_run_carried_codegen.cpp
     sljit_aggregate_grouped_primitive_codegen.cpp
-    sljit_aggregate_grouped_reference_codegen.cpp
     sljit_aggregate_grouped_typed_codegen.cpp
     sljit_aggregate_perfect_hash_commit_codegen.cpp
     sljit_aggregate_perfect_hash_codegen.cpp
@@ -40,7 +39,6 @@ set(JIT_SLJIT_EXTENSION_FILES
     sljit_region_instance_slots.cpp
     sljit_backend.cpp
     sljit_codegen_util.cpp
-    sljit_dense_group_preaggregation.cpp
     sljit_direct_join_output_aggregate_runtime.cpp
     sljit_executable_aggregate_codegen.cpp
     sljit_executable_aggregate_filtered_codegen.cpp
