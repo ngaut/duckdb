@@ -1103,6 +1103,12 @@ SljitSimdValue EmitSljitSimdConjunction(struct sljit_compiler *compiler, const E
 	auto combine =
 	    node.conjunction_op == ExecutionExpressionConjunctionOp::AND ? SLJIT_SIMD_OP2_AND : SLJIT_SIMD_OP2_OR;
 	auto acc = EmitSljitSimdMask(compiler, *node.children[0], ctx);
+	if (!acc.is_temp) {
+		// TRUE is the all-ones register, which outlives the conjunction: the masks combine in a copy
+		auto reg = AllocSimdTemp(ctx);
+		sljit_emit_simd_mov(compiler, ctx.simd_type, SLJIT_VR(reg), SLJIT_VR(acc.reg), 0);
+		acc = {reg, true};
+	}
 	for (idx_t child_idx = 1; child_idx < node.children.size(); child_idx++) {
 		auto child = EmitSljitSimdMask(compiler, *node.children[child_idx], ctx);
 		EmitSljitSimdOp2(compiler, ctx.simd_type | combine, SLJIT_VR(acc.reg), SLJIT_VR(acc.reg), SLJIT_VR(child.reg),
@@ -1313,19 +1319,16 @@ void EmitSljitSimdBroadcastConstants(struct sljit_compiler *compiler, const Exec
                                      SljitSimdEmitContext &ctx) {
 	switch (node.kind) {
 	case ExecutionExpressionIRKind::BINARY: {
-		if (SljitTypedExpressionTreeComparisonSupported(node.binary_op)) {
-			auto comparison_scale = SljitSimdSubtreeScale(*node.left);
-			if (comparison_scale == 0) {
-				comparison_scale = SljitSimdSubtreeScale(*node.right);
-			}
-			if (comparison_scale == 0) {
-				comparison_scale = ctx.scale;
-			}
-			EmitSljitSimdBroadcastValueConstants(compiler, *node.left, ctx, comparison_scale);
-			EmitSljitSimdBroadcastValueConstants(compiler, *node.right, ctx, comparison_scale);
-			return;
+		D_ASSERT(SljitTypedExpressionTreeComparisonSupported(node.binary_op));
+		auto comparison_scale = SljitSimdSubtreeScale(*node.left);
+		if (comparison_scale == 0) {
+			comparison_scale = SljitSimdSubtreeScale(*node.right);
 		}
-		EmitSljitSimdBroadcastValueConstants(compiler, node, ctx, ctx.scale);
+		if (comparison_scale == 0) {
+			comparison_scale = ctx.scale;
+		}
+		EmitSljitSimdBroadcastValueConstants(compiler, *node.left, ctx, comparison_scale);
+		EmitSljitSimdBroadcastValueConstants(compiler, *node.right, ctx, comparison_scale);
 		return;
 	}
 	case ExecutionExpressionIRKind::CONJUNCTION:
@@ -1342,9 +1345,11 @@ void EmitSljitSimdBroadcastConstants(struct sljit_compiler *compiler, const Exec
 			ctx.constant_reg[{0, ctx.scale}] = reg;
 		}
 		return;
-	default:
-		EmitSljitSimdBroadcastValueConstants(compiler, node, ctx, ctx.scale);
+	case ExecutionExpressionIRKind::CONSTANT:
+		// TRUE is the all-ones register
 		return;
+	default:
+		throw InternalException("Unsupported SLJIT SIMD mask node kind");
 	}
 }
 
@@ -1509,7 +1514,7 @@ void EmitSljitTypedExpressionTreeSimdValueLoop(struct sljit_compiler *compiler, 
 	SljitSimdEmitContext ctx;
 	ctx.simd_type = plan.simd_type;
 	ctx.scale = plan.elem_scale;
-	EmitSljitSimdBroadcastConstants(compiler, root, ctx);
+	EmitSljitSimdBroadcastValueConstants(compiler, root, ctx, plan.elem_scale);
 	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_S0),
 	               offsetof(SljitNativeVectorInput, result_data));
 	auto loop = EmitSljitSimdLaneLoopEntry(compiler, plan.lanes);
