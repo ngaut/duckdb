@@ -80,13 +80,4 @@ void SljitIntegerCastChain::ThrowCastError(int64_t source_value, const vector<Sl
 	throw InternalException("SLJIT integer cast check failed on %lld, which DuckDB's casts accept", source_value);
 }
 
-bool SljitFilteredAggregateUsesPayloadExpression(AggregatePrimitiveUpdateKind kind) {
-	return kind == AggregatePrimitiveUpdateKind::SUM_INT64 || kind == AggregatePrimitiveUpdateKind::SUM_HUGEINT ||
-	       kind == AggregatePrimitiveUpdateKind::SUM_DOUBLE || kind == AggregatePrimitiveUpdateKind::COUNT;
-}
-
-bool SljitFilteredAggregateKindCanGenerate(AggregatePrimitiveUpdateKind kind) {
-	return SljitFilteredAggregateUsesPayloadExpression(kind) || kind == AggregatePrimitiveUpdateKind::COUNT_STAR;
-}
-
 } // namespace duckdb

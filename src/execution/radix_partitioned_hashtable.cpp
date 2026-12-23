@@ -92,7 +92,7 @@ static inline void RadixAccumulateHugeintInt64(hugeint_t &sum, int64_t value) {
 static bool RadixPrimitiveAggregatePayloadSourceIsFlatAllValid(DataChunk &chunk, idx_t source_idx,
                                                                const ExecutionPrimitiveAggregateUpdateLane &lane,
                                                                RadixPrimitiveAggregatePayload &payload) {
-	if (!AggregatePrimitiveUpdateRequiresPayload(lane.kind)) {
+	if (!AggregatePrimitiveFacts(lane.kind).ReadsPayload()) {
 		return true;
 	}
 	if (source_idx >= chunk.ColumnCount()) {
@@ -112,7 +112,7 @@ static bool RadixPrimitiveAggregatePayloadIsFlatAllValid(DataChunk &chunk,
                                                          const ExecutionRegionAggregateInput &aggregate,
                                                          const ExecutionPrimitiveAggregateUpdateLane &lane,
                                                          RadixPrimitiveAggregatePayload &payload) {
-	if (!AggregatePrimitiveUpdateRequiresPayload(lane.kind)) {
+	if (!AggregatePrimitiveFacts(lane.kind).ReadsPayload()) {
 		return true;
 	}
 	if (aggregate.child_indices.size() != 1) {
@@ -141,13 +141,13 @@ static bool RadixValidatePrimitiveAggregateUpdate(const ExecutionRegionAggregate
 			return false;
 		}
 		if (lane->kind == AggregatePrimitiveUpdateKind::COUNT_STAR) {
-			if (aggregate.child_count != 0 || AggregatePrimitiveUpdateRequiresPayload(lane->kind)) {
+			if (aggregate.child_count != 0 || AggregatePrimitiveFacts(lane->kind).ReadsPayload()) {
 				return false;
 			}
 			continue;
 		}
 		if (aggregate.child_count != 1 || !aggregate.primitive_update_ready ||
-		    !AggregatePrimitiveUpdateRequiresPayload(lane->kind) ||
+		    !AggregatePrimitiveFacts(lane->kind).ReadsPayload() ||
 		    !RadixPrimitiveAggregatePayloadIsFlatAllValid(chunk, aggregate, *lane, payloads[aggregate_idx])) {
 			return false;
 		}
@@ -157,8 +157,7 @@ static bool RadixValidatePrimitiveAggregateUpdate(const ExecutionRegionAggregate
 		if (lane->kind == AggregatePrimitiveUpdateKind::COUNT) {
 			continue;
 		}
-		if (lane->kind == AggregatePrimitiveUpdateKind::SUM_INT64 ||
-		    lane->kind == AggregatePrimitiveUpdateKind::SUM_HUGEINT) {
+		if (AggregatePrimitiveFacts(lane->kind).IsIntegerSum()) {
 			int64_t ignored;
 			if (!RadixLoadPrimitiveInteger(payloads[aggregate_idx].data, payloads[aggregate_idx].type, 0, ignored)) {
 				return false;
@@ -197,13 +196,13 @@ static bool RadixValidatePrimitiveAggregateUpdateWithPayloadInput(
 			return false;
 		}
 		if (lane->kind == AggregatePrimitiveUpdateKind::COUNT_STAR) {
-			if (aggregate.child_count != 0 || AggregatePrimitiveUpdateRequiresPayload(lane->kind)) {
+			if (aggregate.child_count != 0 || AggregatePrimitiveFacts(lane->kind).ReadsPayload()) {
 				return false;
 			}
 			continue;
 		}
 		if (aggregate.child_count != 1 || !aggregate.primitive_update_ready ||
-		    !AggregatePrimitiveUpdateRequiresPayload(lane->kind) ||
+		    !AggregatePrimitiveFacts(lane->kind).ReadsPayload() ||
 		    !RadixPrimitiveAggregatePayloadSourceIsFlatAllValid(payload_input, payload_source_indices[aggregate_idx],
 		                                                        *lane, payloads[aggregate_idx])) {
 			return false;
@@ -214,8 +213,7 @@ static bool RadixValidatePrimitiveAggregateUpdateWithPayloadInput(
 		if (lane->kind == AggregatePrimitiveUpdateKind::COUNT) {
 			continue;
 		}
-		if (lane->kind == AggregatePrimitiveUpdateKind::SUM_INT64 ||
-		    lane->kind == AggregatePrimitiveUpdateKind::SUM_HUGEINT) {
+		if (AggregatePrimitiveFacts(lane->kind).IsIntegerSum()) {
 			int64_t ignored;
 			if (!RadixLoadPrimitiveInteger(payloads[aggregate_idx].data, payloads[aggregate_idx].type, 0, ignored)) {
 				return false;
@@ -2180,10 +2178,10 @@ public:
 			}
 			auto &abi = function.GetPrimitiveUpdateABI();
 			// the state combine adds accumulations
-			auto value_size = AggregatePrimitiveUpdateStateValueSize(abi.kind, abi.input_type);
-			if (!AggregatePrimitiveUpdateKindIsAccumulation(abi.kind) || value_size == 0 ||
+			auto value_size = AggregatePrimitiveFacts(abi.kind).StateValueSize(abi.input_type);
+			if (!AggregatePrimitiveFacts(abi.kind).IsAccumulation() || value_size == 0 ||
 			    abi.state_value_offset + value_size > abi.state_size ||
-			    (AggregatePrimitiveUpdateHasStateIsSet(abi.kind) &&
+			    (AggregatePrimitiveFacts(abi.kind).HasSetFlag() &&
 			     abi.state_is_set_offset + sizeof(bool) > abi.state_size)) {
 				source.blocker = "hash-aggregate-primitive-state-scan-state-layout";
 				return;
@@ -2272,15 +2270,16 @@ public:
 			switch (target_lane->kind) {
 			case AggregatePrimitiveUpdateKind::SUM_INT64:
 				if (!target_lane->sum_int64_value || !target_lane->state_is_set ||
-				    (!AggregatePrimitiveUpdateUsesInt64State(source_lane->kind))) {
+				    (!AggregatePrimitiveFacts(source_lane->kind).AccumulatesInto(AggregatePrimitiveStateType::INT64))) {
 					blocker = "aggregate-state-combine-int64-kind";
 					return false;
 				}
 				break;
 			case AggregatePrimitiveUpdateKind::SUM_HUGEINT:
 				if (!target_lane->sum_hugeint_value || !target_lane->state_is_set ||
-				    (!AggregatePrimitiveUpdateUsesHugeintState(source_lane->kind) &&
-				     !AggregatePrimitiveUpdateUsesInt64State(source_lane->kind))) {
+				    (!AggregatePrimitiveFacts(source_lane->kind)
+				          .AccumulatesInto(AggregatePrimitiveStateType::HUGEINT) &&
+				     !AggregatePrimitiveFacts(source_lane->kind).AccumulatesInto(AggregatePrimitiveStateType::INT64))) {
 					blocker = "aggregate-state-combine-hugeint-kind";
 					return false;
 				}
@@ -2319,7 +2318,7 @@ public:
 			case AggregatePrimitiveUpdateKind::SUM_INT64:
 				for (idx_t row_idx = 0; row_idx < count; row_idx++) {
 					auto state = row_locations[row_idx] + source_lane.state_offset;
-					if (AggregatePrimitiveUpdateHasStateIsSet(source_lane.kind) &&
+					if (AggregatePrimitiveFacts(source_lane.kind).HasSetFlag() &&
 					    !Load<bool>(state + source_lane.state_is_set_offset)) {
 						continue;
 					}
@@ -2330,13 +2329,14 @@ public:
 			case AggregatePrimitiveUpdateKind::SUM_HUGEINT:
 				for (idx_t row_idx = 0; row_idx < count; row_idx++) {
 					auto state = row_locations[row_idx] + source_lane.state_offset;
-					if (AggregatePrimitiveUpdateHasStateIsSet(source_lane.kind) &&
+					if (AggregatePrimitiveFacts(source_lane.kind).HasSetFlag() &&
 					    !Load<bool>(state + source_lane.state_is_set_offset)) {
 						continue;
 					}
-					auto value = AggregatePrimitiveUpdateUsesHugeintState(source_lane.kind)
-					                 ? Load<hugeint_t>(state + source_lane.state_value_offset)
-					                 : hugeint_t(Load<int64_t>(state + source_lane.state_value_offset));
+					auto value =
+					    AggregatePrimitiveFacts(source_lane.kind).AccumulatesInto(AggregatePrimitiveStateType::HUGEINT)
+					        ? Load<hugeint_t>(state + source_lane.state_value_offset)
+					        : hugeint_t(Load<int64_t>(state + source_lane.state_value_offset));
 					bound.hugeint_value = Hugeint::Add(bound.hugeint_value, value);
 					bound.saw_value = true;
 				}
@@ -2372,7 +2372,7 @@ public:
 				}
 				auto &source_lane = *bound.source;
 				if (bound.target->kind != AggregatePrimitiveUpdateKind::SUM_HUGEINT ||
-				    !AggregatePrimitiveUpdateUsesInt64State(source_lane.kind)) {
+				    !AggregatePrimitiveFacts(source_lane.kind).AccumulatesInto(AggregatePrimitiveStateType::INT64)) {
 					int64_hugeint_lanes.clear();
 					break;
 				}
@@ -2380,7 +2380,7 @@ public:
 				lane.bound_lane_index = bound_lane_idx;
 				lane.state_value_offset = source_lane.state_offset + source_lane.state_value_offset;
 				lane.state_is_set_offset = source_lane.state_offset + source_lane.state_is_set_offset;
-				lane.has_state_is_set = AggregatePrimitiveUpdateHasStateIsSet(source_lane.kind);
+				lane.has_state_is_set = AggregatePrimitiveFacts(source_lane.kind).HasSetFlag();
 				int64_hugeint_lanes.push_back(lane);
 			}
 			if (!int64_hugeint_lanes.empty()) {
@@ -2463,7 +2463,7 @@ public:
 						}
 						auto &source_lane = *bound.source;
 						auto state = row + source_lane.state_offset;
-						if (AggregatePrimitiveUpdateHasStateIsSet(source_lane.kind) &&
+						if (AggregatePrimitiveFacts(source_lane.kind).HasSetFlag() &&
 						    !Load<bool>(state + source_lane.state_is_set_offset)) {
 							continue;
 						}
@@ -2473,7 +2473,8 @@ public:
 							bound.int64_value += Load<int64_t>(state + source_lane.state_value_offset);
 							break;
 						case AggregatePrimitiveUpdateKind::SUM_HUGEINT: {
-							auto value = AggregatePrimitiveUpdateUsesHugeintState(source_lane.kind)
+							auto value = AggregatePrimitiveFacts(source_lane.kind)
+							                     .AccumulatesInto(AggregatePrimitiveStateType::HUGEINT)
 							                 ? Load<hugeint_t>(state + source_lane.state_value_offset)
 							                 : hugeint_t(Load<int64_t>(state + source_lane.state_value_offset));
 							bound.hugeint_value = Hugeint::Add(bound.hugeint_value, value);

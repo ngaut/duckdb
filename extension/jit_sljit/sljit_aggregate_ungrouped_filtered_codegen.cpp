@@ -62,9 +62,8 @@ static bool BuildSljitFilteredFusedPrimitiveAggregatePayloadPlan(const SljitNati
 		}
 		return payload_plan.supported;
 	}
-	const bool integer_sum = (descriptor.primitive_kind == AggregatePrimitiveUpdateKind::SUM_INT64 ||
-	                          descriptor.primitive_kind == AggregatePrimitiveUpdateKind::SUM_HUGEINT) &&
-	                         descriptor.IsMachineWord();
+	const bool integer_sum =
+	    AggregatePrimitiveFacts(descriptor.primitive_kind).IsIntegerSum() && descriptor.IsMachineWord();
 	if (!integer_sum && descriptor.primitive_kind != AggregatePrimitiveUpdateKind::SUM_DOUBLE) {
 		return false;
 	}
@@ -141,7 +140,7 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 		local_count_offsets[payload_idx] = local_size;
 		local_size += NumericCast<sljit_sw>(sizeof(sljit_sw));
 		auto kind = codegen_plan.payload_descriptors[payload_idx].primitive_kind;
-		if (kind == AggregatePrimitiveUpdateKind::COUNT_STAR || kind == AggregatePrimitiveUpdateKind::COUNT) {
+		if (AggregatePrimitiveFacts(kind).IsCount()) {
 			continue;
 		}
 		local_sum_offsets[payload_idx] = local_size;
@@ -167,8 +166,7 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 		}
 		auto &tree = payloads[payload_idx].expression_tree;
 		guard_predicate =
-		    (kind == AggregatePrimitiveUpdateKind::COUNT || kind == AggregatePrimitiveUpdateKind::SUM_INT64 ||
-		     kind == AggregatePrimitiveUpdateKind::SUM_HUGEINT || kind == AggregatePrimitiveUpdateKind::SUM_DOUBLE) &&
+		    (AggregatePrimitiveFacts(kind).IsAccumulation() && AggregatePrimitiveFacts(kind).ReadsPayload()) &&
 		    codegen_plan.payloads[payload_idx].fast_path.fast_path_supported && tree &&
 		    SljitExpressionIRCannotThrow(*tree);
 	}
@@ -470,8 +468,7 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 			}
 			if (kind == AggregatePrimitiveUpdateKind::SUM_DOUBLE) {
 				accumulator.double_lower = SLJIT_FR(next_float_register++);
-			} else if (kind != AggregatePrimitiveUpdateKind::COUNT_STAR &&
-			           kind != AggregatePrimitiveUpdateKind::COUNT) {
+			} else if (!AggregatePrimitiveFacts(kind).IsCount()) {
 				accumulator.lower = frame.AllocateCarried();
 			}
 			if (kind == AggregatePrimitiveUpdateKind::SUM_HUGEINT) {
@@ -801,7 +798,7 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 		bool reference_payloads = true;
 		for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
 			auto kind = codegen_plan.payload_descriptors[payload_idx].primitive_kind;
-			if (kind == AggregatePrimitiveUpdateKind::COUNT_STAR || kind == AggregatePrimitiveUpdateKind::COUNT) {
+			if (AggregatePrimitiveFacts(kind).IsCount()) {
 				continue;
 			}
 			loops.guards_every_batch = false;
@@ -821,7 +818,7 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 			sljit_emit_op2(compiler, SLJIT_SUB, guard.operand, guard.operand_w, SLJIT_IMM, 0, SLJIT_R2, 0);
 			for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
 				auto kind = codegen_plan.payload_descriptors[payload_idx].primitive_kind;
-				if (kind == AggregatePrimitiveUpdateKind::COUNT_STAR || kind == AggregatePrimitiveUpdateKind::COUNT) {
+				if (AggregatePrimitiveFacts(kind).IsCount()) {
 					continue;
 				}
 				idx_t spill_index = 0;
@@ -970,7 +967,7 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 			// a sum saw a value exactly when it counted one; the register loops count without marking
 			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), saw_value_offsets[payload_idx], SLJIT_R2, 0);
 		}
-		if (kind == AggregatePrimitiveUpdateKind::COUNT_STAR || kind == AggregatePrimitiveUpdateKind::COUNT) {
+		if (AggregatePrimitiveFacts(kind).IsCount()) {
 			EmitUngroupedAggregateCommitCount(compiler, payload_idx, SLJIT_R2);
 		} else if (kind == AggregatePrimitiveUpdateKind::SUM_HUGEINT) {
 			EmitUngroupedAggregateCommitSumHugeint(compiler, payload_idx, local_sum_offsets[payload_idx],

@@ -31,115 +31,116 @@ enum class AggregatePrimitiveUpdateKind : uint8_t {
 	AVG_DOUBLE
 };
 
-static inline bool AggregatePrimitiveUpdateKindIsAccumulation(AggregatePrimitiveUpdateKind kind) {
-	switch (kind) {
-	case AggregatePrimitiveUpdateKind::SUM_INT64:
-	case AggregatePrimitiveUpdateKind::SUM_HUGEINT:
-	case AggregatePrimitiveUpdateKind::SUM_DOUBLE:
-	case AggregatePrimitiveUpdateKind::COUNT:
-	case AggregatePrimitiveUpdateKind::COUNT_STAR:
-		return true;
-	default:
-		return false;
+enum class AggregatePrimitiveOperation : uint8_t { NONE, COUNT, SUM, EXTREMUM, AVERAGE };
+//! The type of the state's value; INPUT is the input's own physical type
+enum class AggregatePrimitiveStateType : uint8_t { NONE, INT64, HUGEINT, DOUBLE, INPUT };
+//! What an update reads of its row's input
+enum class AggregatePrimitivePayload : uint8_t { NONE, VALIDITY, VALUE };
+
+//! What a primitive update does, described once: every check of what a kind needs or allows reads these facts
+struct AggregatePrimitiveFacts {
+	explicit AggregatePrimitiveFacts(AggregatePrimitiveUpdateKind kind) {
+		switch (kind) {
+		case AggregatePrimitiveUpdateKind::NONE:
+			break;
+		case AggregatePrimitiveUpdateKind::COUNT_STAR:
+			Set(AggregatePrimitiveOperation::COUNT, AggregatePrimitiveStateType::INT64,
+			    AggregatePrimitivePayload::NONE);
+			break;
+		case AggregatePrimitiveUpdateKind::COUNT:
+			Set(AggregatePrimitiveOperation::COUNT, AggregatePrimitiveStateType::INT64,
+			    AggregatePrimitivePayload::VALIDITY);
+			break;
+		case AggregatePrimitiveUpdateKind::SUM_INT64:
+			Set(AggregatePrimitiveOperation::SUM, AggregatePrimitiveStateType::INT64, AggregatePrimitivePayload::VALUE);
+			break;
+		case AggregatePrimitiveUpdateKind::SUM_HUGEINT:
+			Set(AggregatePrimitiveOperation::SUM, AggregatePrimitiveStateType::HUGEINT,
+			    AggregatePrimitivePayload::VALUE);
+			break;
+		case AggregatePrimitiveUpdateKind::SUM_DOUBLE:
+			Set(AggregatePrimitiveOperation::SUM, AggregatePrimitiveStateType::DOUBLE,
+			    AggregatePrimitivePayload::VALUE);
+			break;
+		case AggregatePrimitiveUpdateKind::MIN:
+		case AggregatePrimitiveUpdateKind::MAX:
+			Set(AggregatePrimitiveOperation::EXTREMUM, AggregatePrimitiveStateType::INPUT,
+			    AggregatePrimitivePayload::VALUE);
+			break;
+		case AggregatePrimitiveUpdateKind::AVG_HUGEINT:
+			Set(AggregatePrimitiveOperation::AVERAGE, AggregatePrimitiveStateType::HUGEINT,
+			    AggregatePrimitivePayload::VALUE);
+			break;
+		case AggregatePrimitiveUpdateKind::AVG_DOUBLE:
+			Set(AggregatePrimitiveOperation::AVERAGE, AggregatePrimitiveStateType::DOUBLE,
+			    AggregatePrimitivePayload::VALUE);
+			break;
+		}
 	}
-}
 
-static inline bool AggregatePrimitiveUpdateKindIsExtremum(AggregatePrimitiveUpdateKind kind) {
-	return kind == AggregatePrimitiveUpdateKind::MIN || kind == AggregatePrimitiveUpdateKind::MAX;
-}
+	AggregatePrimitiveOperation operation = AggregatePrimitiveOperation::NONE;
+	AggregatePrimitiveStateType state = AggregatePrimitiveStateType::NONE;
+	AggregatePrimitivePayload payload = AggregatePrimitivePayload::NONE;
 
-static inline bool AggregatePrimitiveUpdateKindIsAverage(AggregatePrimitiveUpdateKind kind) {
-	return kind == AggregatePrimitiveUpdateKind::AVG_HUGEINT || kind == AggregatePrimitiveUpdateKind::AVG_DOUBLE;
-}
-
-static inline bool AggregatePrimitiveUpdateKindIsSupported(AggregatePrimitiveUpdateKind kind) {
-	return AggregatePrimitiveUpdateKindIsAccumulation(kind) || AggregatePrimitiveUpdateKindIsExtremum(kind) ||
-	       AggregatePrimitiveUpdateKindIsAverage(kind);
-}
-
-static inline bool AggregatePrimitiveUpdateRequiresPayload(AggregatePrimitiveUpdateKind kind) {
-	switch (kind) {
-	case AggregatePrimitiveUpdateKind::AVG_HUGEINT:
-	case AggregatePrimitiveUpdateKind::AVG_DOUBLE:
-	case AggregatePrimitiveUpdateKind::MIN:
-	case AggregatePrimitiveUpdateKind::MAX:
-	case AggregatePrimitiveUpdateKind::SUM_INT64:
-	case AggregatePrimitiveUpdateKind::SUM_HUGEINT:
-	case AggregatePrimitiveUpdateKind::SUM_DOUBLE:
-	case AggregatePrimitiveUpdateKind::COUNT:
-		return true;
-	default:
-		return false;
+	bool IsSupported() const {
+		return operation != AggregatePrimitiveOperation::NONE;
 	}
-}
-
-static inline bool AggregatePrimitiveUpdateRequiresTypedPayload(AggregatePrimitiveUpdateKind kind) {
-	switch (kind) {
-	case AggregatePrimitiveUpdateKind::AVG_HUGEINT:
-	case AggregatePrimitiveUpdateKind::AVG_DOUBLE:
-	case AggregatePrimitiveUpdateKind::MIN:
-	case AggregatePrimitiveUpdateKind::MAX:
-	case AggregatePrimitiveUpdateKind::SUM_INT64:
-	case AggregatePrimitiveUpdateKind::SUM_HUGEINT:
-	case AggregatePrimitiveUpdateKind::SUM_DOUBLE:
-		return true;
-	default:
-		return false;
+	bool IsCount() const {
+		return operation == AggregatePrimitiveOperation::COUNT;
 	}
-}
-
-static inline bool AggregatePrimitiveUpdateHasStateIsSet(AggregatePrimitiveUpdateKind kind) {
-	switch (kind) {
-	case AggregatePrimitiveUpdateKind::MIN:
-	case AggregatePrimitiveUpdateKind::MAX:
-	case AggregatePrimitiveUpdateKind::SUM_INT64:
-	case AggregatePrimitiveUpdateKind::SUM_HUGEINT:
-	case AggregatePrimitiveUpdateKind::SUM_DOUBLE:
-		return true;
-	default:
-		return false;
+	bool IsIntegerSum() const {
+		return operation == AggregatePrimitiveOperation::SUM && state != AggregatePrimitiveStateType::DOUBLE;
 	}
-}
-
-static inline bool AggregatePrimitiveUpdateUsesInt64State(AggregatePrimitiveUpdateKind kind) {
-	switch (kind) {
-	case AggregatePrimitiveUpdateKind::SUM_INT64:
-	case AggregatePrimitiveUpdateKind::COUNT:
-	case AggregatePrimitiveUpdateKind::COUNT_STAR:
-		return true;
-	default:
-		return false;
+	bool IsExtremum() const {
+		return operation == AggregatePrimitiveOperation::EXTREMUM;
 	}
-}
-
-static inline bool AggregatePrimitiveUpdateUsesHugeintState(AggregatePrimitiveUpdateKind kind) {
-	return kind == AggregatePrimitiveUpdateKind::SUM_HUGEINT;
-}
-
-static inline bool AggregatePrimitiveUpdateUsesDoubleState(AggregatePrimitiveUpdateKind kind) {
-	return kind == AggregatePrimitiveUpdateKind::SUM_DOUBLE;
-}
-
-//! The state value's size; an extremum's is its input's physical size
-static inline idx_t AggregatePrimitiveUpdateStateValueSize(AggregatePrimitiveUpdateKind kind, PhysicalType input_type) {
-	switch (kind) {
-	case AggregatePrimitiveUpdateKind::MIN:
-	case AggregatePrimitiveUpdateKind::MAX:
-		return input_type == PhysicalType::INVALID ? 0 : GetTypeIdSize(input_type);
-	case AggregatePrimitiveUpdateKind::SUM_INT64:
-	case AggregatePrimitiveUpdateKind::COUNT:
-	case AggregatePrimitiveUpdateKind::COUNT_STAR:
-		return sizeof(int64_t);
-	case AggregatePrimitiveUpdateKind::SUM_HUGEINT:
-	case AggregatePrimitiveUpdateKind::AVG_HUGEINT:
-		return sizeof(hugeint_t);
-	case AggregatePrimitiveUpdateKind::SUM_DOUBLE:
-	case AggregatePrimitiveUpdateKind::AVG_DOUBLE:
-		return sizeof(double);
-	default:
-		return 0;
+	bool IsAverage() const {
+		return operation == AggregatePrimitiveOperation::AVERAGE;
 	}
-}
+	//! Whether each row adds to a zero-initialized value
+	bool IsAccumulation() const {
+		return IsCount() || operation == AggregatePrimitiveOperation::SUM;
+	}
+	bool AccumulatesInto(AggregatePrimitiveStateType type) const {
+		return IsAccumulation() && state == type;
+	}
+	//! Whether a batch's rows may add up among themselves first: integers add in any order, doubles in source order
+	bool AccumulatesInAnyOrder() const {
+		return IsCount() || IsIntegerSum();
+	}
+	bool ReadsPayload() const {
+		return payload != AggregatePrimitivePayload::NONE;
+	}
+	bool ReadsValue() const {
+		return payload == AggregatePrimitivePayload::VALUE;
+	}
+	//! Whether a flag in the state says that it holds a value
+	bool HasSetFlag() const {
+		return operation == AggregatePrimitiveOperation::SUM || IsExtremum();
+	}
+	idx_t StateValueSize(PhysicalType input_type) const {
+		switch (state) {
+		case AggregatePrimitiveStateType::INPUT:
+			return input_type == PhysicalType::INVALID ? 0 : GetTypeIdSize(input_type);
+		case AggregatePrimitiveStateType::INT64:
+			return sizeof(int64_t);
+		case AggregatePrimitiveStateType::HUGEINT:
+			return sizeof(hugeint_t);
+		case AggregatePrimitiveStateType::DOUBLE:
+			return sizeof(double);
+		default:
+			return 0;
+		}
+	}
+
+private:
+	void Set(AggregatePrimitiveOperation operation_p, AggregatePrimitiveStateType state_p,
+	         AggregatePrimitivePayload payload_p) {
+		operation = operation_p;
+		state = state_p;
+		payload = payload_p;
+	}
+};
 
 struct AggregatePrimitiveUpdateABI {
 	AggregatePrimitiveUpdateKind kind = AggregatePrimitiveUpdateKind::NONE;
@@ -154,10 +155,10 @@ struct AggregatePrimitiveUpdateABI {
 		if (kind == AggregatePrimitiveUpdateKind::NONE || state_size == 0) {
 			return false;
 		}
-		if (AggregatePrimitiveUpdateRequiresTypedPayload(kind) && input_type == PhysicalType::INVALID) {
+		if (AggregatePrimitiveFacts(kind).ReadsValue() && input_type == PhysicalType::INVALID) {
 			return false;
 		}
-		return AggregatePrimitiveUpdateStateValueSize(kind, input_type) > 0;
+		return AggregatePrimitiveFacts(kind).StateValueSize(input_type) > 0;
 	}
 };
 

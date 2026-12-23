@@ -160,8 +160,7 @@ static bool TryPreaggregateInputVectorPrimitiveGroupRunsWithAccumulatorSelection
 	default:
 		return false;
 	}
-	if (payload.kind == AggregatePrimitiveUpdateKind::SUM_INT64 ||
-	    payload.kind == AggregatePrimitiveUpdateKind::SUM_HUGEINT) {
+	if (AggregatePrimitiveFacts(payload.kind).IsIntegerSum()) {
 		payload.value_is_set.resize(count);
 	}
 	TARGET_TYPE active_key {};
@@ -206,8 +205,7 @@ static bool TryPreaggregateInputVectorPrimitiveGroupRunsWithAccumulatorSelection
 	default:
 		return false;
 	}
-	if (payload.kind == AggregatePrimitiveUpdateKind::SUM_INT64 ||
-	    payload.kind == AggregatePrimitiveUpdateKind::SUM_HUGEINT) {
+	if (AggregatePrimitiveFacts(payload.kind).IsIntegerSum()) {
 		payload.value_is_set.resize(group_count);
 	}
 	if (run_group_keys) {

@@ -187,13 +187,7 @@ bool TryBuildSljitDensePerfectHashAggregateReductionPlan(const vector<ExecutionR
 
 bool SljitPerfectHashStatesMarkableOnFirstTouch(const vector<ExecutionRegionAggregateInput> &aggregates) {
 	for (auto &aggregate : aggregates) {
-		switch (aggregate.primitive_update_kind) {
-		case AggregatePrimitiveUpdateKind::COUNT_STAR:
-		case AggregatePrimitiveUpdateKind::COUNT:
-		case AggregatePrimitiveUpdateKind::SUM_INT64:
-		case AggregatePrimitiveUpdateKind::SUM_HUGEINT:
-			break;
-		default:
+		if (!AggregatePrimitiveFacts(aggregate.primitive_update_kind).AccumulatesInAnyOrder()) {
 			return false;
 		}
 	}

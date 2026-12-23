@@ -15,7 +15,5 @@
 namespace duckdb {
 
 string NativeSignedIntegerTypeName(SljitNativeSignedIntegerWidth width);
-bool SljitFilteredAggregateUsesPayloadExpression(AggregatePrimitiveUpdateKind kind);
-bool SljitFilteredAggregateKindCanGenerate(AggregatePrimitiveUpdateKind kind);
 
 } // namespace duckdb

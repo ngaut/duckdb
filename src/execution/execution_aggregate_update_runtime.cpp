@@ -45,19 +45,18 @@ bool ExecutionBindPrimitiveAggregateUpdateLane(const BoundAggregateExpression &a
 		return false;
 	}
 	auto &abi = function.GetPrimitiveUpdateABI();
-	const auto kind = info.primitive_update_kind;
-	if (!AggregatePrimitiveUpdateKindIsSupported(kind)) {
+	const AggregatePrimitiveFacts facts(info.primitive_update_kind);
+	if (!facts.IsSupported()) {
 		blocker = "primitive-update-kind-unsupported";
 		return false;
 	}
-	const auto requires_payload = AggregatePrimitiveUpdateRequiresPayload(kind);
+	const auto requires_payload = facts.ReadsPayload();
 	if (requires_payload) {
 		if (info.child_count != 1 || info.child_types.empty()) {
 			blocker = "primitive-update-requires-one-payload";
 			return false;
 		}
-		if (AggregatePrimitiveUpdateRequiresTypedPayload(kind) &&
-		    info.child_types[0].InternalType() != abi.input_type) {
+		if (facts.ReadsValue() && info.child_types[0].InternalType() != abi.input_type) {
 			blocker = "primitive-update-payload-type-mismatch";
 			return false;
 		}
@@ -68,12 +67,10 @@ bool ExecutionBindPrimitiveAggregateUpdateLane(const BoundAggregateExpression &a
 	const auto payload_type = requires_payload ? info.child_types[0].InternalType() : PhysicalType::INVALID;
 	// The contract's update may differ from the function's own (a filtered count(*) counts its CASE payload); the
 	// state it writes must be the function's
-	const auto value_size = AggregatePrimitiveUpdateStateValueSize(kind, payload_type);
-	if (value_size != AggregatePrimitiveUpdateStateValueSize(abi.kind, abi.input_type) ||
-	    AggregatePrimitiveUpdateHasStateIsSet(kind) != AggregatePrimitiveUpdateHasStateIsSet(abi.kind) ||
-	    AggregatePrimitiveUpdateUsesInt64State(kind) != AggregatePrimitiveUpdateUsesInt64State(abi.kind) ||
-	    AggregatePrimitiveUpdateKindIsExtremum(kind) != AggregatePrimitiveUpdateKindIsExtremum(abi.kind) ||
-	    AggregatePrimitiveUpdateKindIsAverage(kind) != AggregatePrimitiveUpdateKindIsAverage(abi.kind)) {
+	const AggregatePrimitiveFacts abi_facts(abi.kind);
+	const auto value_size = facts.StateValueSize(payload_type);
+	if (facts.operation != abi_facts.operation || facts.state != abi_facts.state ||
+	    value_size != abi_facts.StateValueSize(abi.input_type)) {
 		blocker = "primitive-update-state-kind-mismatch";
 		return false;
 	}
@@ -83,14 +80,14 @@ bool ExecutionBindPrimitiveAggregateUpdateLane(const BoundAggregateExpression &a
 		return false;
 	}
 	if (value_size == 0 || abi.state_value_offset + value_size > abi.state_size ||
-	    (AggregatePrimitiveUpdateHasStateIsSet(kind) && abi.state_is_set_offset + sizeof(bool) > abi.state_size) ||
-	    (AggregatePrimitiveUpdateKindIsAverage(kind) && abi.state_count_offset + sizeof(uint64_t) > abi.state_size)) {
+	    (facts.HasSetFlag() && abi.state_is_set_offset + sizeof(bool) > abi.state_size) ||
+	    (facts.IsAverage() && abi.state_count_offset + sizeof(uint64_t) > abi.state_size)) {
 		blocker = "primitive-update-state-layout-invalid";
 		return false;
 	}
 	lane = ExecutionPrimitiveAggregateUpdateLane();
 	lane.ready = true;
-	lane.kind = kind;
+	lane.kind = info.primitive_update_kind;
 	lane.aggregate_index = info.aggregate_index;
 	lane.payload_type = payload_type;
 	lane.state_size = abi.state_size;

@@ -164,23 +164,7 @@ bool SljitFusedGroupedPrimitiveAggregatePayloadSupported(const SljitNativeRegion
 	if (!descriptor.has_payload) {
 		return true;
 	}
-	if (descriptor.value_abi == SljitAggregatePayloadValueABI::VALIDITY_ONLY) {
-		return payload.kind == SljitNativeRegionExpressionKind::REFERENCE;
-	}
-	switch (descriptor.primitive_kind) {
-	case AggregatePrimitiveUpdateKind::SUM_DOUBLE:
-	case AggregatePrimitiveUpdateKind::SUM_INT64:
-	case AggregatePrimitiveUpdateKind::SUM_HUGEINT:
-		return payload.kind == SljitNativeRegionExpressionKind::REFERENCE;
-	case AggregatePrimitiveUpdateKind::MIN:
-	case AggregatePrimitiveUpdateKind::MAX:
-	case AggregatePrimitiveUpdateKind::AVG_HUGEINT:
-	case AggregatePrimitiveUpdateKind::AVG_DOUBLE:
-		// an extremum or an average of a column
-		return payload.kind == SljitNativeRegionExpressionKind::REFERENCE;
-	default:
-		return false;
-	}
+	return payload.kind == SljitNativeRegionExpressionKind::REFERENCE;
 }
 
 bool SljitFusedGroupedAggregatePayloadSupported(const SljitNativeRegionExpressionPlan &payload,
@@ -204,8 +188,7 @@ bool SljitFusedGroupedAggregatePayloadSupported(const SljitNativeRegionExpressio
 	if (descriptor.primitive_kind == AggregatePrimitiveUpdateKind::SUM_DOUBLE) {
 		return payload.kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE && payload.expression_tree;
 	}
-	if (!descriptor.IsMachineWord() || (descriptor.primitive_kind != AggregatePrimitiveUpdateKind::SUM_INT64 &&
-	                                    descriptor.primitive_kind != AggregatePrimitiveUpdateKind::SUM_HUGEINT)) {
+	if (!descriptor.IsMachineWord() || !AggregatePrimitiveFacts(descriptor.primitive_kind).IsIntegerSum()) {
 		return false;
 	}
 	return payload.kind == SljitNativeRegionExpressionKind::REFERENCE ||

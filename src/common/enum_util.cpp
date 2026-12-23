@@ -464,6 +464,67 @@ AggregateOrderDependent EnumUtil::FromString<AggregateOrderDependent>(const char
 	return static_cast<AggregateOrderDependent>(StringUtil::StringToEnum(GetAggregateOrderDependentValues(), 2, "AggregateOrderDependent", value));
 }
 
+const StringUtil::EnumStringLiteral *GetAggregatePrimitiveOperationValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(AggregatePrimitiveOperation::NONE), "NONE" },
+		{ static_cast<uint32_t>(AggregatePrimitiveOperation::COUNT), "COUNT" },
+		{ static_cast<uint32_t>(AggregatePrimitiveOperation::SUM), "SUM" },
+		{ static_cast<uint32_t>(AggregatePrimitiveOperation::EXTREMUM), "EXTREMUM" },
+		{ static_cast<uint32_t>(AggregatePrimitiveOperation::AVERAGE), "AVERAGE" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<AggregatePrimitiveOperation>(AggregatePrimitiveOperation value) {
+	return StringUtil::EnumToString(GetAggregatePrimitiveOperationValues(), 5, "AggregatePrimitiveOperation", static_cast<uint32_t>(value));
+}
+
+template<>
+AggregatePrimitiveOperation EnumUtil::FromString<AggregatePrimitiveOperation>(const char *value) {
+	return static_cast<AggregatePrimitiveOperation>(StringUtil::StringToEnum(GetAggregatePrimitiveOperationValues(), 5, "AggregatePrimitiveOperation", value));
+}
+
+const StringUtil::EnumStringLiteral *GetAggregatePrimitivePayloadValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(AggregatePrimitivePayload::NONE), "NONE" },
+		{ static_cast<uint32_t>(AggregatePrimitivePayload::VALIDITY), "VALIDITY" },
+		{ static_cast<uint32_t>(AggregatePrimitivePayload::VALUE), "VALUE" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<AggregatePrimitivePayload>(AggregatePrimitivePayload value) {
+	return StringUtil::EnumToString(GetAggregatePrimitivePayloadValues(), 3, "AggregatePrimitivePayload", static_cast<uint32_t>(value));
+}
+
+template<>
+AggregatePrimitivePayload EnumUtil::FromString<AggregatePrimitivePayload>(const char *value) {
+	return static_cast<AggregatePrimitivePayload>(StringUtil::StringToEnum(GetAggregatePrimitivePayloadValues(), 3, "AggregatePrimitivePayload", value));
+}
+
+const StringUtil::EnumStringLiteral *GetAggregatePrimitiveStateTypeValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(AggregatePrimitiveStateType::NONE), "NONE" },
+		{ static_cast<uint32_t>(AggregatePrimitiveStateType::INT64), "INT64" },
+		{ static_cast<uint32_t>(AggregatePrimitiveStateType::HUGEINT), "HUGEINT" },
+		{ static_cast<uint32_t>(AggregatePrimitiveStateType::DOUBLE), "DOUBLE" },
+		{ static_cast<uint32_t>(AggregatePrimitiveStateType::INPUT), "INPUT" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<AggregatePrimitiveStateType>(AggregatePrimitiveStateType value) {
+	return StringUtil::EnumToString(GetAggregatePrimitiveStateTypeValues(), 5, "AggregatePrimitiveStateType", static_cast<uint32_t>(value));
+}
+
+template<>
+AggregatePrimitiveStateType EnumUtil::FromString<AggregatePrimitiveStateType>(const char *value) {
+	return static_cast<AggregatePrimitiveStateType>(StringUtil::StringToEnum(GetAggregatePrimitiveStateTypeValues(), 5, "AggregatePrimitiveStateType", value));
+}
+
 const StringUtil::EnumStringLiteral *GetAggregatePrimitiveUpdateKindValues() {
 	static constexpr StringUtil::EnumStringLiteral values[] {
 		{ static_cast<uint32_t>(AggregatePrimitiveUpdateKind::NONE), "NONE" },

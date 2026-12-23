@@ -318,8 +318,7 @@ struct SljitAggregateUpdateScratchState {
 		}
 		state.payload_lanes_ready = true;
 		if (lanes.size() == 1 && SljitAggregatePayloadDescriptorMatchesLane(payload_descriptors[0], *lanes[0]) &&
-		    (lanes[0]->kind == AggregatePrimitiveUpdateKind::COUNT ||
-		     lanes[0]->kind == AggregatePrimitiveUpdateKind::COUNT_STAR)) {
+		    AggregatePrimitiveFacts(lanes[0]->kind).IsCount()) {
 			state.count_one_lane = lanes[0];
 		}
 		return lanes;

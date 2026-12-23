@@ -88,23 +88,18 @@ static bool SljitPrimitiveRunPayloadTypeSupported(PhysicalType type) {
 
 bool SljitPrimitiveRunPayloadSupported(PhysicalType payload_type, AggregatePrimitiveUpdateKind primitive_kind,
                                        bool payload_nullable) {
-	const bool needs_payload = primitive_kind == AggregatePrimitiveUpdateKind::SUM_INT64 ||
-	                           primitive_kind == AggregatePrimitiveUpdateKind::SUM_HUGEINT;
+	const bool needs_payload = AggregatePrimitiveFacts(primitive_kind).IsIntegerSum();
 	const bool payload_matches =
 	    needs_payload ? SljitPrimitiveRunPayloadTypeSupported(payload_type) : payload_type == PhysicalType::INVALID;
-	return payload_matches &&
-	       (needs_payload || primitive_kind == AggregatePrimitiveUpdateKind::COUNT_STAR ||
-	        primitive_kind == AggregatePrimitiveUpdateKind::COUNT) &&
+	return payload_matches && (needs_payload || AggregatePrimitiveFacts(primitive_kind).IsCount()) &&
 	       (!payload_nullable || primitive_kind != AggregatePrimitiveUpdateKind::COUNT_STAR);
 }
 
 static bool SljitPrimitiveRunUsesBatchDelta(PhysicalType payload_type, AggregatePrimitiveUpdateKind primitive_kind) {
-	if (primitive_kind == AggregatePrimitiveUpdateKind::COUNT_STAR ||
-	    primitive_kind == AggregatePrimitiveUpdateKind::COUNT) {
+	if (AggregatePrimitiveFacts(primitive_kind).IsCount()) {
 		return true;
 	}
-	if (primitive_kind != AggregatePrimitiveUpdateKind::SUM_INT64 &&
-	    primitive_kind != AggregatePrimitiveUpdateKind::SUM_HUGEINT) {
+	if (!AggregatePrimitiveFacts(primitive_kind).IsIntegerSum()) {
 		return false;
 	}
 	// The runtime ABI caps one invocation at STANDARD_VECTOR_SIZE rows. These
@@ -335,16 +330,14 @@ static void EmitSljitPrimitiveRunAccumulate(struct sljit_compiler *compiler,
 		return;
 	}
 	if (use_batch_delta) {
-		if (primitive_kind == AggregatePrimitiveUpdateKind::SUM_INT64 ||
-		    primitive_kind == AggregatePrimitiveUpdateKind::SUM_HUGEINT) {
+		if (AggregatePrimitiveFacts(primitive_kind).IsIntegerSum()) {
 			sljit_emit_op1(compiler, SljitPrimitiveRunPhysicalTypeLoadOp(payload_type), SLJIT_R4, 0,
 			               SLJIT_MEM2(SLJIT_S5, SLJIT_S1), SljitPrimitiveRunPhysicalTypeScale(payload_type));
 			sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_R4, 0);
 		}
 		return;
 	}
-	if (primitive_kind == AggregatePrimitiveUpdateKind::COUNT_STAR ||
-	    primitive_kind == AggregatePrimitiveUpdateKind::COUNT) {
+	if (AggregatePrimitiveFacts(primitive_kind).IsCount()) {
 		sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_IMM, 1);
 	} else {
 		sljit_emit_op1(compiler, SljitPrimitiveRunPhysicalTypeLoadOp(payload_type), SLJIT_R4, 0,
@@ -379,8 +372,7 @@ static void EmitSljitPrimitiveRunBatchDeltaState(struct sljit_compiler *compiler
 		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM2(output_row_counts, SLJIT_R5), 3, SLJIT_R3, 0);
 	}
 
-	if (primitive_kind == AggregatePrimitiveUpdateKind::COUNT_STAR ||
-	    primitive_kind == AggregatePrimitiveUpdateKind::COUNT) {
+	if (AggregatePrimitiveFacts(primitive_kind).IsCount()) {
 		const auto output_values = SljitKernelFrameRegister(compiler, values.output_values, SLJIT_R6);
 		if (merge_existing) {
 			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R4, 0, SLJIT_MEM2(output_values, SLJIT_R5), 3);
@@ -465,8 +457,7 @@ static void EmitSljitPrimitiveRunFlush(struct sljit_compiler *compiler, const Sl
 		const auto output_values = SljitKernelFrameRegister(compiler, values.output_values, SLJIT_R6);
 		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM2(output_values, SLJIT_R5), 3, SLJIT_R1, 0);
 	}
-	if (!payload_nullable && (primitive_kind == AggregatePrimitiveUpdateKind::SUM_INT64 ||
-	                          primitive_kind == AggregatePrimitiveUpdateKind::SUM_HUGEINT)) {
+	if (!payload_nullable && AggregatePrimitiveFacts(primitive_kind).IsIntegerSum()) {
 		sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R5, 0, SLJIT_S3, 0, SLJIT_IMM, 1);
 		const auto output_value_is_set = SljitKernelFrameRegister(compiler, values.output_value_is_set, SLJIT_R6);
 		sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_MEM2(output_value_is_set, SLJIT_R5), 0, SLJIT_IMM, 1);
@@ -496,8 +487,7 @@ BuildSljitNativePrimitiveRunUpdate(PhysicalType group_source_type, PhysicalType 
 		error = "unsupported SLJIT primitive run group cast";
 		return nullptr;
 	}
-	const bool needs_payload = primitive_kind == AggregatePrimitiveUpdateKind::SUM_INT64 ||
-	                           primitive_kind == AggregatePrimitiveUpdateKind::SUM_HUGEINT;
+	const bool needs_payload = AggregatePrimitiveFacts(primitive_kind).IsIntegerSum();
 	const bool use_batch_delta = !payload_nullable && SljitPrimitiveRunUsesBatchDelta(payload_type, primitive_kind);
 	if (!SljitPrimitiveRunPayloadSupported(payload_type, primitive_kind, payload_nullable)) {
 		error = "unsupported SLJIT primitive run aggregate payload";
@@ -597,24 +587,12 @@ BuildSljitNativePrimitiveRunUpdate(PhysicalType group_source_type, PhysicalType 
 static constexpr idx_t SLJIT_PRIMITIVE_RUN_UNROLLED_LANE_BUDGET = 8;
 static constexpr idx_t SLJIT_PRIMITIVE_RUN_LANE_LIMIT = 64;
 
-static bool SljitPreaggregatedPrimitiveUpdateKindSupported(AggregatePrimitiveUpdateKind kind) {
-	switch (kind) {
-	case AggregatePrimitiveUpdateKind::COUNT_STAR:
-	case AggregatePrimitiveUpdateKind::COUNT:
-	case AggregatePrimitiveUpdateKind::SUM_INT64:
-	case AggregatePrimitiveUpdateKind::SUM_HUGEINT:
-		return true;
-	default:
-		return false;
-	}
-}
-
 bool SljitPreaggregatedPrimitiveStateLayoutSupported(const ExecutionPrimitiveAggregateUpdateLane &lane) {
-	if (!SljitPreaggregatedPrimitiveUpdateKindSupported(lane.kind)) {
+	if (!AggregatePrimitiveFacts(lane.kind).AccumulatesInAnyOrder()) {
 		return false;
 	}
-	const auto value_size = AggregatePrimitiveUpdateStateValueSize(lane.kind, lane.payload_type);
-	const auto has_state_is_set = AggregatePrimitiveUpdateHasStateIsSet(lane.kind);
+	const auto value_size = AggregatePrimitiveFacts(lane.kind).StateValueSize(lane.payload_type);
+	const auto has_state_is_set = AggregatePrimitiveFacts(lane.kind).HasSetFlag();
 	const auto canonical_state_size = value_size + (has_state_is_set ? sizeof(uint64_t) : 0);
 	return value_size != 0 && lane.state_value_offset == 0 && lane.state_size == canonical_state_size &&
 	       (!has_state_is_set || lane.state_is_set_offset == value_size);
@@ -920,8 +898,7 @@ PlanSljitPrimitiveRunMultiAccumulators(SljitKernelFrame &frame,
 		if (primitive_kind == AggregatePrimitiveUpdateKind::SUM_HUGEINT) {
 			lane.upper = frame.AllocateCarried();
 		}
-		if (primitive_kind == AggregatePrimitiveUpdateKind::SUM_INT64 ||
-		    primitive_kind == AggregatePrimitiveUpdateKind::SUM_HUGEINT) {
+		if (AggregatePrimitiveFacts(primitive_kind).IsIntegerSum()) {
 			if (!shared_payload_validity) {
 				lane.flag = frame.AllocateCarried();
 			} else {
@@ -1013,8 +990,7 @@ static void EmitSljitPrimitiveRunMultiAccumulateLane(struct sljit_compiler *comp
                                                      AggregatePrimitiveUpdateKind primitive_kind,
                                                      const SljitPrimitiveRunMultiAccumulators::Lane &lane,
                                                      sljit_s32 bit_reg) {
-	if (primitive_kind == AggregatePrimitiveUpdateKind::COUNT_STAR ||
-	    primitive_kind == AggregatePrimitiveUpdateKind::COUNT) {
+	if (AggregatePrimitiveFacts(primitive_kind).IsCount()) {
 		if (bit_reg) {
 			sljit_emit_op2(compiler, SLJIT_ADD, lane.lower.operand, lane.lower.operand_w, lane.lower.operand,
 			               lane.lower.operand_w, bit_reg, 0);
@@ -1378,7 +1354,7 @@ BuildSljitNativePreaggregatedPrimitiveUpdate(const vector<AggregatePrimitiveUpda
 		return nullptr;
 	}
 	for (auto primitive_kind : primitive_kinds) {
-		if (!SljitPreaggregatedPrimitiveUpdateKindSupported(primitive_kind)) {
+		if (!AggregatePrimitiveFacts(primitive_kind).AccumulatesInAnyOrder()) {
 			error = "unsupported SLJIT preaggregated primitive update kind";
 			return nullptr;
 		}

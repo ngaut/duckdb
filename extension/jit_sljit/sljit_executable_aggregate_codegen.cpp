@@ -502,8 +502,7 @@ static void SljitPlanExecutableFusedAffineRunUpdate(SljitExecutableAggregateUpda
 	lanes.reserve(executable.payloads.size());
 	for (idx_t payload_idx = 0; payload_idx < executable.payloads.size(); payload_idx++) {
 		auto primitive_kind = executable.payload_descriptors[payload_idx].primitive_kind;
-		if (primitive_kind != AggregatePrimitiveUpdateKind::SUM_INT64 &&
-		    primitive_kind != AggregatePrimitiveUpdateKind::SUM_HUGEINT) {
+		if (!AggregatePrimitiveFacts(primitive_kind).IsIntegerSum()) {
 			return;
 		}
 		idx_t source_position;

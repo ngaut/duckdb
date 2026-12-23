@@ -45,8 +45,7 @@ static bool SljitStringSetComplementarySumLaneSupported(const SljitAggregatePayl
                                                         const SljitExecutableRegionExpression &payload) {
 	SljitGroupedReductionLaneBinding reduction_lane;
 	if (!SljitTryBindGroupedReductionLane(contract, descriptor, lane, reduction_lane) ||
-	    (descriptor.primitive_kind != AggregatePrimitiveUpdateKind::SUM_INT64 &&
-	     descriptor.primitive_kind != AggregatePrimitiveUpdateKind::SUM_HUGEINT) ||
+	    !AggregatePrimitiveFacts(descriptor.primitive_kind).IsIntegerSum() ||
 	    descriptor.input_type != PhysicalType::INT32 || payload.plan.return_type.id() != LogicalTypeId::INTEGER) {
 		return false;
 	}
@@ -145,7 +144,7 @@ static void SljitApplyStringSetComplementarySumLane(data_ptr_t state_address,
 	} else {
 		throw InternalException("SLJIT string-set complementary sum lane has unsupported state kind");
 	}
-	if (AggregatePrimitiveUpdateHasStateIsSet(lane.kind)) {
+	if (AggregatePrimitiveFacts(lane.kind).HasSetFlag()) {
 		auto state_is_set = reinterpret_cast<bool *>(state_base + lane.state_is_set_offset);
 		*state_is_set = true;
 	}

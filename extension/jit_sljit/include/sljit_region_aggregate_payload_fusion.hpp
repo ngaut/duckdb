@@ -59,7 +59,7 @@ static bool SljitPrimitiveAggregatePayloadSupported(SljitNativeRegionExpressionP
 	// an update other than an accumulation (an extremum or an average) updates grouped states: a perfect hash's
 	// kernels take a column or a typed tree, a hash table's update a column, at the states its rows resolve (once per
 	// run of their keys); a DOUBLE column's reference loads the value's bits as a machine word
-	if (!AggregatePrimitiveUpdateKindIsAccumulation(descriptor.primitive_kind)) {
+	if (!AggregatePrimitiveFacts(descriptor.primitive_kind).IsAccumulation()) {
 		if (!grouped_state) {
 			return false;
 		}

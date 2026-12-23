@@ -54,6 +54,12 @@ enum class AggregateHandling : uint8_t;
 
 enum class AggregateOrderDependent : uint8_t;
 
+enum class AggregatePrimitiveOperation : uint8_t;
+
+enum class AggregatePrimitivePayload : uint8_t;
+
+enum class AggregatePrimitiveStateType : uint8_t;
+
 enum class AggregatePrimitiveUpdateKind : uint8_t;
 
 enum class AggregateRewritePolicy : uint8_t;
@@ -747,6 +753,15 @@ const char* EnumUtil::ToChars<AggregateHandling>(AggregateHandling value);
 
 template<>
 const char* EnumUtil::ToChars<AggregateOrderDependent>(AggregateOrderDependent value);
+
+template<>
+const char* EnumUtil::ToChars<AggregatePrimitiveOperation>(AggregatePrimitiveOperation value);
+
+template<>
+const char* EnumUtil::ToChars<AggregatePrimitivePayload>(AggregatePrimitivePayload value);
+
+template<>
+const char* EnumUtil::ToChars<AggregatePrimitiveStateType>(AggregatePrimitiveStateType value);
 
 template<>
 const char* EnumUtil::ToChars<AggregatePrimitiveUpdateKind>(AggregatePrimitiveUpdateKind value);
@@ -1771,6 +1786,15 @@ AggregateHandling EnumUtil::FromString<AggregateHandling>(const char *value);
 
 template<>
 AggregateOrderDependent EnumUtil::FromString<AggregateOrderDependent>(const char *value);
+
+template<>
+AggregatePrimitiveOperation EnumUtil::FromString<AggregatePrimitiveOperation>(const char *value);
+
+template<>
+AggregatePrimitivePayload EnumUtil::FromString<AggregatePrimitivePayload>(const char *value);
+
+template<>
+AggregatePrimitiveStateType EnumUtil::FromString<AggregatePrimitiveStateType>(const char *value);
 
 template<>
 AggregatePrimitiveUpdateKind EnumUtil::FromString<AggregatePrimitiveUpdateKind>(const char *value);

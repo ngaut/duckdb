@@ -244,13 +244,12 @@ static void SljitExecuteUngroupedUpdateKernel(const SljitUngroupedUpdateKernel &
 		auto &lane =
 		    SljitRequireAggregatePayloadLane(lanes, payload_descriptors, payload_idx,
 		                                     "SLJIT ungrouped aggregate kernel lane invalid for aggregate %llu");
-		if (lane.kind == AggregatePrimitiveUpdateKind::COUNT_STAR || lane.kind == AggregatePrimitiveUpdateKind::COUNT) {
+		if (AggregatePrimitiveFacts(lane.kind).IsCount()) {
 			SljitBindUngroupedCountPrimitiveLane(lane, aggregate_int64_values, aggregate_row_counts, payload_idx,
 			                                     "SLJIT ungrouped aggregate kernel count lane is incomplete: %s");
 			continue;
 		}
-		if (lane.kind != AggregatePrimitiveUpdateKind::SUM_INT64 &&
-		    lane.kind != AggregatePrimitiveUpdateKind::SUM_HUGEINT &&
+		if (!AggregatePrimitiveFacts(lane.kind).IsIntegerSum() &&
 		    lane.kind != AggregatePrimitiveUpdateKind::SUM_DOUBLE) {
 			throw InternalException("SLJIT ungrouped aggregate kernel lane has unsupported state kind");
 		}

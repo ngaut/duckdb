@@ -35,10 +35,9 @@ static bool SljitPerfectHashFastRowsGuardPayloads(const vector<SljitNativeRegion
 		auto &tree = payloads[payload_idx].expression_tree;
 		const bool shared_binary_lane =
 		    codegen_plan.shared_binary.Enabled() && codegen_plan.shared_binary.lanes[payload_idx].matched;
-		const bool extremum =
-		    (kind == AggregatePrimitiveUpdateKind::MIN || kind == AggregatePrimitiveUpdateKind::MAX) &&
-		    (codegen_plan.payload_descriptors[payload_idx].input_type == PhysicalType::INT32 ||
-		     codegen_plan.payload_descriptors[payload_idx].input_type == PhysicalType::INT64);
+		const bool extremum = AggregatePrimitiveFacts(kind).IsExtremum() &&
+		                      (codegen_plan.payload_descriptors[payload_idx].input_type == PhysicalType::INT32 ||
+		                       codegen_plan.payload_descriptors[payload_idx].input_type == PhysicalType::INT64);
 		if ((kind != AggregatePrimitiveUpdateKind::COUNT && kind != AggregatePrimitiveUpdateKind::SUM_INT64 &&
 		     !extremum) ||
 		    shared_binary_lane ||
@@ -68,8 +67,7 @@ static const ExecutionExpressionIR *SljitPerfectHashSharedGuard(const vector<Slj
 		}
 		guard = tree->children[0].get();
 		const auto kind = codegen_plan.payload_descriptors[payload_idx].primitive_kind;
-		guards_extremum =
-		    guards_extremum || kind == AggregatePrimitiveUpdateKind::MIN || kind == AggregatePrimitiveUpdateKind::MAX;
+		guards_extremum = guards_extremum || AggregatePrimitiveFacts(kind).IsExtremum();
 	}
 	return guard && guards_extremum && SljitTypedExpressionTreeFastPathSupported(*guard) ? guard : nullptr;
 }

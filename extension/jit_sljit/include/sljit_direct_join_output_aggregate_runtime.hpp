@@ -115,8 +115,7 @@ static bool SljitDirectJoinOutputAggregatePayloadSourcesValid(const SljitJoinPro
 		auto &aggregate = sink_info.aggregates[payload_idx];
 		auto &payload_descriptor = aggregate_update.payload_descriptors[payload_idx];
 		if (source_idx == DConstants::INVALID_INDEX) {
-			if (payload_descriptor.primitive_kind == AggregatePrimitiveUpdateKind::COUNT_STAR ||
-			    payload_descriptor.primitive_kind == AggregatePrimitiveUpdateKind::COUNT) {
+			if (AggregatePrimitiveFacts(payload_descriptor.primitive_kind).IsCount()) {
 				continue;
 			}
 			if (failure_reason) {

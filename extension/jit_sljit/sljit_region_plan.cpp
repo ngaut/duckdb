@@ -249,9 +249,7 @@ static void SljitTryUseDenseHashAggregateSink(SljitNativeAggregateUpdatePlan &pl
 		return;
 	}
 	auto &aggregate = sink.aggregates[0];
-	if (!aggregate.primitive_update_ready ||
-	    (aggregate.primitive_update_kind != AggregatePrimitiveUpdateKind::COUNT &&
-	     aggregate.primitive_update_kind != AggregatePrimitiveUpdateKind::COUNT_STAR)) {
+	if (!aggregate.primitive_update_ready || !AggregatePrimitiveFacts(aggregate.primitive_update_kind).IsCount()) {
 		return;
 	}
 	auto &group = sink.groups[0];
@@ -579,7 +577,7 @@ static bool SljitAggregateTakesFilterInKernel(const SljitNativeAggregateUpdatePl
 		return false;
 	}
 	for (auto &update : aggregate.sink_info.aggregates) {
-		if (!SljitFilteredAggregateKindCanGenerate(update.primitive_update_kind)) {
+		if (!AggregatePrimitiveFacts(update.primitive_update_kind).IsAccumulation()) {
 			return false;
 		}
 	}

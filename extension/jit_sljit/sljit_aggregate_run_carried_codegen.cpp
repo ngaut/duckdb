@@ -15,8 +15,7 @@ namespace duckdb {
 //! Plans the registers that carry each lane's run state, from R5 and FR2 up; false when a lane's update is not carried
 //! (a double-word sum) or the registers run out
 bool SljitRunCarriedLaneSetsPerRow(const SljitAggregatePayloadDescriptor &descriptor, const SljitRunCarriedLane &lane) {
-	return lane.double_value && (descriptor.primitive_kind == AggregatePrimitiveUpdateKind::MIN ||
-	                             descriptor.primitive_kind == AggregatePrimitiveUpdateKind::MAX);
+	return lane.double_value && (AggregatePrimitiveFacts(descriptor.primitive_kind).IsExtremum());
 }
 
 bool PlanSljitRunCarriedLanes(const vector<SljitNativeRegionExpressionPlan> &payloads,
@@ -72,7 +71,7 @@ bool PlanSljitRunCarriedLanes(const vector<SljitNativeRegionExpressionPlan> &pay
 		default:
 			return false;
 		}
-		if (AggregatePrimitiveUpdateHasStateIsSet(descriptor.primitive_kind)) {
+		if (AggregatePrimitiveFacts(descriptor.primitive_kind).HasSetFlag()) {
 			auto &payload = payloads[lane_idx];
 			// a DOUBLE extremum's first valid row takes its value by the flag: it owns its flag
 			if (!SljitRunCarriedLaneSetsPerRow(descriptor, lane)) {

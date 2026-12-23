@@ -47,7 +47,7 @@ static bool BuildSljitFusedAggregatePayloadPlan(const SljitNativeRegionExpressio
 	}
 	// An extremum or an average reads a column's value as its type (a DOUBLE's bits as a machine word), or an integer
 	// typed tree's value, FILTER's CASE included
-	if (!AggregatePrimitiveUpdateKindIsAccumulation(descriptor.primitive_kind)) {
+	if (!AggregatePrimitiveFacts(descriptor.primitive_kind).IsAccumulation()) {
 		if (payload.kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE) {
 			if (!payload.expression_tree || descriptor.value_abi == SljitAggregatePayloadValueABI::DOUBLE) {
 				return false;
@@ -68,8 +68,7 @@ static bool BuildSljitFusedAggregatePayloadPlan(const SljitNativeRegionExpressio
 		payload_plan.fast_path.fast_path_supported = true;
 		return payload_plan.supported;
 	}
-	if (descriptor.primitive_kind != AggregatePrimitiveUpdateKind::SUM_INT64 &&
-	    descriptor.primitive_kind != AggregatePrimitiveUpdateKind::SUM_HUGEINT) {
+	if (!AggregatePrimitiveFacts(descriptor.primitive_kind).IsIntegerSum()) {
 		return false;
 	}
 	// The typed expression backend produces one signed machine-word result per payload. Wider values use the
@@ -99,8 +98,7 @@ static bool TryBuildSljitConditionalSharedAggregatePlan(const vector<SljitNative
 		return false;
 	}
 	auto kind = codegen_plan.payload_descriptors[0].primitive_kind;
-	if (kind != codegen_plan.payload_descriptors[1].primitive_kind ||
-	    (kind != AggregatePrimitiveUpdateKind::SUM_INT64 && kind != AggregatePrimitiveUpdateKind::SUM_HUGEINT)) {
+	if (kind != codegen_plan.payload_descriptors[1].primitive_kind || !AggregatePrimitiveFacts(kind).IsIntegerSum()) {
 		return false;
 	}
 	if (!payloads[0].expression_tree || !payloads[1].expression_tree ||

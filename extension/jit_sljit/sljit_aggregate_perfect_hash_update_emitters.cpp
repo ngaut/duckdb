@@ -390,8 +390,7 @@ void EmitSljitPerfectHashPayloadUpdates(const SljitPerfectHashFusedUpdateEmitCon
 		const auto state_offset = contract.grouped_state_offsets[descriptor.aggregate_index];
 		const bool is_sum = descriptor.primitive_kind == AggregatePrimitiveUpdateKind::SUM_INT64;
 		emit_guard_operand(tree, false);
-		if (descriptor.primitive_kind == AggregatePrimitiveUpdateKind::MIN ||
-		    descriptor.primitive_kind == AggregatePrimitiveUpdateKind::MAX) {
+		if (AggregatePrimitiveFacts(descriptor.primitive_kind).IsExtremum()) {
 			D_ASSERT(!use_reduction && !options.states_marked_on_first_touch);
 			sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_MEM1(SLJIT_SP), context.guard_offset, SLJIT_IMM, 0, SLJIT_R2, 0);
 			emit_guard_operand(tree, true);

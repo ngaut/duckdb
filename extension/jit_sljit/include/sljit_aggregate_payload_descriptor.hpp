@@ -75,8 +75,8 @@ static inline bool SljitTryBindAggregatePayloadDescriptor(const SljitNativeRegio
                                                           const ExecutionRegionAggregateInput &aggregate,
                                                           SljitAggregatePayloadDescriptor &descriptor) {
 	descriptor = SljitAggregatePayloadDescriptor();
-	if (!aggregate.primitive_update_ready ||
-	    !AggregatePrimitiveUpdateKindIsSupported(aggregate.primitive_update_kind)) {
+	const AggregatePrimitiveFacts facts(aggregate.primitive_update_kind);
+	if (!aggregate.primitive_update_ready || !facts.IsSupported()) {
 		return false;
 	}
 	descriptor.aggregate_index = aggregate.aggregate_index;
@@ -85,10 +85,9 @@ static inline bool SljitTryBindAggregatePayloadDescriptor(const SljitNativeRegio
 	descriptor.state_value_offset = aggregate.primitive_update_state_value_offset;
 	descriptor.state_is_set_offset = aggregate.primitive_update_state_is_set_offset;
 	descriptor.state_count_offset = aggregate.primitive_update_state_count_offset;
-	descriptor.has_payload = AggregatePrimitiveUpdateRequiresPayload(descriptor.primitive_kind);
+	descriptor.has_payload = facts.ReadsPayload();
 	if (!descriptor.has_payload) {
-		return descriptor.primitive_kind == AggregatePrimitiveUpdateKind::COUNT_STAR && aggregate.child_count == 0 &&
-		       aggregate.child_types.empty();
+		return aggregate.child_count == 0 && aggregate.child_types.empty();
 	}
 	if (aggregate.child_count != 1 || aggregate.child_types.size() != 1 ||
 	    payload.return_type.InternalType() != aggregate.child_types[0].InternalType()) {
@@ -116,7 +115,7 @@ static inline bool SljitTryBindAggregatePayloadDescriptor(const SljitNativeRegio
 	default:
 		break;
 	}
-	if (descriptor.primitive_kind == AggregatePrimitiveUpdateKind::COUNT) {
+	if (!facts.ReadsValue()) {
 		descriptor.value_abi = SljitAggregatePayloadValueABI::VALIDITY_ONLY;
 		return true;
 	}
@@ -132,24 +131,18 @@ static inline bool SljitTryBindAggregatePayloadDescriptor(const SljitNativeRegio
 	if (descriptor.value_abi == SljitAggregatePayloadValueABI::INVALID) {
 		return false;
 	}
-	switch (descriptor.primitive_kind) {
-	case AggregatePrimitiveUpdateKind::SUM_INT64:
-	case AggregatePrimitiveUpdateKind::SUM_HUGEINT:
-		return descriptor.value_abi == SljitAggregatePayloadValueABI::SIGNED_MACHINE_WORD ||
-		       descriptor.value_abi == SljitAggregatePayloadValueABI::SIGNED_DOUBLE_WORD;
-	case AggregatePrimitiveUpdateKind::SUM_DOUBLE:
-	case AggregatePrimitiveUpdateKind::AVG_DOUBLE:
-		return descriptor.value_abi == SljitAggregatePayloadValueABI::DOUBLE;
-	case AggregatePrimitiveUpdateKind::AVG_HUGEINT:
+	const bool reads_double = descriptor.value_abi == SljitAggregatePayloadValueABI::DOUBLE;
+	const bool reads_signed_integer = descriptor.IsMachineWord() && (descriptor.input_type == PhysicalType::INT32 ||
+	                                                                 descriptor.input_type == PhysicalType::INT64);
+	switch (facts.operation) {
+	case AggregatePrimitiveOperation::SUM:
+		return facts.IsIntegerSum() ? descriptor.IsMachineWord() || descriptor.IsDoubleWord() : reads_double;
+	case AggregatePrimitiveOperation::AVERAGE:
 		// a 32-bit or 64-bit signed integer adds to the HUGEINT sum sign-extended from a machine word
-		return descriptor.IsMachineWord() &&
-		       (descriptor.input_type == PhysicalType::INT32 || descriptor.input_type == PhysicalType::INT64);
-	case AggregatePrimitiveUpdateKind::MIN:
-	case AggregatePrimitiveUpdateKind::MAX:
+		return facts.state == AggregatePrimitiveStateType::HUGEINT ? reads_signed_integer : reads_double;
+	case AggregatePrimitiveOperation::EXTREMUM:
 		// an extremum compares and stores its input's own value: a 32-bit or 64-bit signed integer, or a DOUBLE
-		return descriptor.value_abi == SljitAggregatePayloadValueABI::DOUBLE ||
-		       (descriptor.IsMachineWord() &&
-		        (descriptor.input_type == PhysicalType::INT32 || descriptor.input_type == PhysicalType::INT64));
+		return reads_signed_integer || reads_double;
 	default:
 		return false;
 	}

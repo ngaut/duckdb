@@ -54,18 +54,10 @@ static bool SljitPreaggregatedPrimitiveIntegerTypeSupported(PhysicalType type) {
 }
 
 static bool SljitPreaggregatedPrimitivePayloadSupported(AggregatePrimitiveUpdateKind kind, PhysicalType type) {
-	switch (kind) {
-	case AggregatePrimitiveUpdateKind::COUNT_STAR:
-	case AggregatePrimitiveUpdateKind::COUNT:
-		return true;
-	case AggregatePrimitiveUpdateKind::SUM_INT64:
-	case AggregatePrimitiveUpdateKind::SUM_HUGEINT:
-		// Reassociation is safe for narrow inputs, but can suppress or introduce
-		// intermediate overflow for full-width HUGEINT inputs. Those use ordered updates.
-		return SljitPreaggregatedPrimitiveIntegerTypeSupported(type);
-	default:
-		return false;
-	}
+	const AggregatePrimitiveFacts facts(kind);
+	// Reassociation is safe for narrow inputs, but can suppress or introduce intermediate overflow for full-width
+	// HUGEINT inputs. Those use ordered updates.
+	return facts.IsCount() || (facts.IsIntegerSum() && SljitPreaggregatedPrimitiveIntegerTypeSupported(type));
 }
 
 static bool SljitPreaggregatedGeneratedPayloadSupported(const SljitAggregatePayloadDescriptor &descriptor) {
@@ -404,8 +396,7 @@ static bool SljitStartPreaggregatedPrimitivePayloadGroup(
 		default:
 			return false;
 		}
-		if (payload.kind == AggregatePrimitiveUpdateKind::SUM_INT64 ||
-		    payload.kind == AggregatePrimitiveUpdateKind::SUM_HUGEINT) {
+		if (AggregatePrimitiveFacts(payload.kind).IsIntegerSum()) {
 			payload.value_is_set.push_back(0);
 		}
 	}

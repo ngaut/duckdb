@@ -23,41 +23,23 @@ struct SljitPreaggregatedPrimitivePayloadDeltas {
 	vector<uint8_t> value_is_set;
 };
 
-// One authority for how each primitive kind stores its per-group deltas: counts
-// accumulate in int64_values, int64 sums add value_is_set, hugeint sums use
-// hugeint_values with value_is_set. Shape-only sizing, reset, slice, copy, and
-// append checks derive from these facts; typed accumulate and state-extract
-// logic keeps explicit kind switches.
+//! How a primitive kind stores its per-group deltas: a 64-bit or HUGEINT value, and a sum whether it added one.
+//! Shape-only sizing, reset, slice, copy, and append checks derive from these facts; typed accumulate and
+//! state-extract logic keeps explicit kind switches.
 struct SljitPreaggregatedPayloadShape {
-	bool supported = false;
-	bool uses_int64_values = false;
-	bool uses_hugeint_values = false;
-	bool uses_value_is_set = false;
-};
-
-static inline SljitPreaggregatedPayloadShape SljitPreaggregatedPayloadShapeForKind(AggregatePrimitiveUpdateKind kind) {
-	SljitPreaggregatedPayloadShape shape;
-	switch (kind) {
-	case AggregatePrimitiveUpdateKind::COUNT_STAR:
-	case AggregatePrimitiveUpdateKind::COUNT:
-		shape.supported = true;
-		shape.uses_int64_values = true;
-		break;
-	case AggregatePrimitiveUpdateKind::SUM_INT64:
-		shape.supported = true;
-		shape.uses_int64_values = true;
-		shape.uses_value_is_set = true;
-		break;
-	case AggregatePrimitiveUpdateKind::SUM_HUGEINT:
-		shape.supported = true;
-		shape.uses_hugeint_values = true;
-		shape.uses_value_is_set = true;
-		break;
-	default:
-		break;
+	explicit SljitPreaggregatedPayloadShape(AggregatePrimitiveUpdateKind kind) {
+		const AggregatePrimitiveFacts facts(kind);
+		supported = facts.AccumulatesInAnyOrder();
+		uses_int64_values = supported && facts.state == AggregatePrimitiveStateType::INT64;
+		uses_hugeint_values = supported && facts.state == AggregatePrimitiveStateType::HUGEINT;
+		uses_value_is_set = supported && facts.HasSetFlag();
 	}
-	return shape;
-}
+
+	bool supported;
+	bool uses_int64_values;
+	bool uses_hugeint_values;
+	bool uses_value_is_set;
+};
 
 enum class SljitPreaggregatedPrimitivePayloadLayout : uint8_t { PER_LANE, SHARED_AFFINE };
 
@@ -112,7 +94,7 @@ struct SljitPreaggregatedPrimitiveAggregateScratch {
 			payload.int64_values.clear();
 			payload.hugeint_values.clear();
 			payload.value_is_set.clear();
-			auto shape = SljitPreaggregatedPayloadShapeForKind(payload.kind);
+			const SljitPreaggregatedPayloadShape shape(payload.kind);
 			if (shape.uses_int64_values) {
 				payload.int64_values.reserve(capacity);
 			}
@@ -139,7 +121,7 @@ struct SljitPreaggregatedPrimitiveAggregateScratch {
 		Prepare(lanes, capacity);
 		group_row_counts.resize(capacity);
 		for (auto &payload : payloads) {
-			auto shape = SljitPreaggregatedPayloadShapeForKind(payload.kind);
+			const SljitPreaggregatedPayloadShape shape(payload.kind);
 			if (!shape.supported) {
 				return false;
 			}
@@ -176,7 +158,7 @@ struct SljitPreaggregatedPrimitiveAggregateScratch {
 			if (!lane || payload.kind != lane->kind) {
 				return false;
 			}
-			auto shape = SljitPreaggregatedPayloadShapeForKind(payload.kind);
+			const SljitPreaggregatedPayloadShape shape(payload.kind);
 			if (!shape.supported) {
 				return false;
 			}
@@ -322,7 +304,7 @@ ResetFixedPreaggregatedPrimitiveScratchGroup(SljitPreaggregatedPrimitiveAggregat
 		if (!lane || payload.kind != lane->kind) {
 			return false;
 		}
-		auto shape = SljitPreaggregatedPayloadShapeForKind(payload.kind);
+		const SljitPreaggregatedPayloadShape shape(payload.kind);
 		if (!shape.supported) {
 			return false;
 		}
@@ -402,7 +384,7 @@ static bool CopyPreaggregatedPrimitiveScratchRangeToFixed(
 		    target_payload.kind != source_payload.kind) {
 			return false;
 		}
-		auto shape = SljitPreaggregatedPayloadShapeForKind(source_payload.kind);
+		const SljitPreaggregatedPayloadShape shape(source_payload.kind);
 		if (!shape.supported) {
 			return false;
 		}
@@ -451,9 +433,7 @@ static bool CanSlicePreaggregatedPrimitiveScratch(const SljitPreaggregatedPrimit
 		}
 		for (idx_t payload_idx = 0; payload_idx < source.payloads.size(); payload_idx++) {
 			auto lane = lanes[payload_idx];
-			if (!lane ||
-			    (lane->kind != AggregatePrimitiveUpdateKind::SUM_INT64 &&
-			     lane->kind != AggregatePrimitiveUpdateKind::SUM_HUGEINT) ||
+			if (!lane || !AggregatePrimitiveFacts(lane->kind).IsIntegerSum() ||
 			    source.payloads[payload_idx].kind != lane->kind) {
 				return false;
 			}
@@ -466,7 +446,7 @@ static bool CanSlicePreaggregatedPrimitiveScratch(const SljitPreaggregatedPrimit
 		if (!lane || source_payload.kind != lane->kind) {
 			return false;
 		}
-		auto shape = SljitPreaggregatedPayloadShapeForKind(source_payload.kind);
+		const SljitPreaggregatedPayloadShape shape(source_payload.kind);
 		if (!shape.supported) {
 			return false;
 		}
@@ -509,7 +489,7 @@ static bool AppendPreaggregatedPrimitivePayloadRange(const SljitPreaggregatedPri
 	}
 	const auto begin = UnsafeNumericCast<int64_t>(offset);
 	const auto end = UnsafeNumericCast<int64_t>(offset + count);
-	auto shape = SljitPreaggregatedPayloadShapeForKind(source_payload.kind);
+	const SljitPreaggregatedPayloadShape shape(source_payload.kind);
 	if (shape.supported) {
 		if (shape.uses_int64_values) {
 			target_payload.int64_values.insert(target_payload.int64_values.end(),
@@ -612,7 +592,7 @@ static bool MergePreaggregatedPrimitiveScratchGroup(const SljitPreaggregatedPrim
 		if (source_payload.kind != target_payload.kind) {
 			return false;
 		}
-		auto shape = SljitPreaggregatedPayloadShapeForKind(source_payload.kind);
+		const SljitPreaggregatedPayloadShape shape(source_payload.kind);
 		if (!shape.supported) {
 			return false;
 		}

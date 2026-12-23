@@ -84,8 +84,7 @@ static bool SljitTryExecuteHashJoinDirectUngroupedAggregateConsumer(
 	if (native_input.error) {
 		std::rethrow_exception(native_input.error);
 	}
-	if (plan.primitive_kind == AggregatePrimitiveUpdateKind::COUNT_STAR ||
-	    plan.primitive_kind == AggregatePrimitiveUpdateKind::COUNT) {
+	if (AggregatePrimitiveFacts(plan.primitive_kind).IsCount()) {
 		*lane.sum_int64_value += UnsafeNumericCast<int64_t>(consumer.AggregateDelta());
 	} else if (consumer.AggregateDelta() != 0) {
 		*lane.sum_hugeint_value = Hugeint::Add(*lane.sum_hugeint_value, consumer.LocalSum());

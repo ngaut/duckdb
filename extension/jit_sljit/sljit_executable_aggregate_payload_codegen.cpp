@@ -59,8 +59,7 @@ bool SljitBuildExecutableAggregateUpdateFallbackPayloadCode(const SljitNativeAgg
 					code = BuildSljitNativeGroupedSumDoubleReference(function, error);
 				} else if (primitive_kind == AggregatePrimitiveUpdateKind::COUNT) {
 					code = BuildSljitNativeGroupedCountReference(function, error);
-				} else if (primitive_kind == AggregatePrimitiveUpdateKind::MIN ||
-				           primitive_kind == AggregatePrimitiveUpdateKind::MAX ||
+				} else if (AggregatePrimitiveFacts(primitive_kind).IsExtremum() ||
 				           primitive_kind == AggregatePrimitiveUpdateKind::AVG_HUGEINT ||
 				           primitive_kind == AggregatePrimitiveUpdateKind::AVG_DOUBLE) {
 					code = BuildSljitNativeGroupedPrimitiveReference(descriptor, payload.integer_kind, function, error);

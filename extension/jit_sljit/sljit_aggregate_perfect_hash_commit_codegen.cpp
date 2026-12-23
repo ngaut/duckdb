@@ -192,8 +192,7 @@ void EmitSljitPerfectHashFirstTouchBlocks(struct sljit_compiler *compiler,
 		EmitSljitPerfectHashSetOutputGroup(compiler, SLJIT_S4, SljitPerfectHashTableRegisters());
 		EmitSljitPerfectHashStatePointer(compiler, SLJIT_S4, SLJIT_R0, SljitPerfectHashTableRegisters());
 		for (auto &descriptor : payload_descriptors) {
-			if (descriptor.primitive_kind == AggregatePrimitiveUpdateKind::COUNT_STAR ||
-			    descriptor.primitive_kind == AggregatePrimitiveUpdateKind::COUNT) {
+			if (AggregatePrimitiveFacts(descriptor.primitive_kind).IsCount()) {
 				continue;
 			}
 			EmitSljitGroupedAggregateSetStateIsSetImmediate(compiler, SLJIT_R0,

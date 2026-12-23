@@ -129,18 +129,6 @@ static void CollectSljitChooserLeaves(const ExecutionExpressionIR &chooser, bool
 	CollectSljitChooserLeaves(*chooser.else_node, true, leaves);
 }
 
-static bool SljitDictionaryEntryKindSupported(AggregatePrimitiveUpdateKind kind) {
-	switch (kind) {
-	case AggregatePrimitiveUpdateKind::COUNT_STAR:
-	case AggregatePrimitiveUpdateKind::COUNT:
-	case AggregatePrimitiveUpdateKind::SUM_INT64:
-	case AggregatePrimitiveUpdateKind::SUM_HUGEINT:
-		return true;
-	default:
-		return false;
-	}
-}
-
 static bool SljitConstantIsZero(const Value &constant) {
 	switch (constant.type().InternalType()) {
 	case PhysicalType::INT8:
@@ -211,7 +199,7 @@ static shared_ptr<SljitDictionaryEntryAggregate> SljitTryPlanDictionaryEntryAggr
 	bool reads_entry_source = false;
 	for (idx_t aggregate_idx = 0; aggregate_idx < aggregates.size(); aggregate_idx++) {
 		const auto kind = aggregates[aggregate_idx].primitive_update_kind;
-		if (!SljitDictionaryEntryKindSupported(kind)) {
+		if (!AggregatePrimitiveFacts(kind).AccumulatesInAnyOrder()) {
 			return nullptr;
 		}
 		if (kind == AggregatePrimitiveUpdateKind::COUNT_STAR) {

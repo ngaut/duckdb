@@ -33,9 +33,7 @@ static inline idx_t SljitSelectedGroupedStateAddressIndex(const sel_t *address_s
 static void ExecuteSljitPrimitiveCountOneUpdate(const uintptr_t *addresses, const sel_t *address_sel,
                                                 const sel_t *execute_sel, idx_t count, void *state_p) {
 	auto &state = *reinterpret_cast<SljitPrimitiveCountOneUpdateState *>(state_p);
-	if (!addresses || !state.lane || !state.lane->ready ||
-	    (state.lane->kind != AggregatePrimitiveUpdateKind::COUNT_STAR &&
-	     state.lane->kind != AggregatePrimitiveUpdateKind::COUNT) ||
+	if (!addresses || !state.lane || !state.lane->ready || !AggregatePrimitiveFacts(state.lane->kind).IsCount() ||
 	    state.lane->state_size == 0) {
 		throw InternalException("SLJIT primitive count-one grouped update state is incomplete");
 	}
@@ -149,9 +147,7 @@ SljitMakePreaggregatedPrimitiveUpdateState(const vector<const ExecutionPrimitive
                                            optional_ptr<const SljitExecutableFusedAffineRunUpdate> affine) {
 	auto state = SljitMakePreaggregatedPrimitiveUpdateState(lanes, scratch.payloads);
 	if (scratch.payload_layout == SljitPreaggregatedPrimitivePayloadLayout::SHARED_AFFINE && affine &&
-	    affine->Ready() &&
-	    (affine->primitive_kind == AggregatePrimitiveUpdateKind::SUM_INT64 ||
-	     affine->primitive_kind == AggregatePrimitiveUpdateKind::SUM_HUGEINT)) {
+	    affine->Ready() && AggregatePrimitiveFacts(affine->primitive_kind).IsIntegerSum()) {
 		state.shared_affine_int64_values = &scratch.shared_int64_values;
 		state.shared_affine_hugeint_values = &scratch.shared_hugeint_values;
 		state.shared_affine_value_is_wide = &scratch.shared_value_is_wide;
@@ -160,7 +156,7 @@ SljitMakePreaggregatedPrimitiveUpdateState(const vector<const ExecutionPrimitive
 		state.affine = affine.get();
 		if (!lanes.empty()) {
 			const auto state_value_size =
-			    AggregatePrimitiveUpdateStateValueSize(affine->primitive_kind, affine->source_type);
+			    AggregatePrimitiveFacts(affine->primitive_kind).StateValueSize(affine->source_type);
 			const auto state_stride = state_value_size + sizeof(uint64_t);
 			const auto state_offset = lanes[0] ? lanes[0]->state_offset : 0;
 			state.shared_affine_canonical_states = true;
@@ -555,8 +551,7 @@ ExecuteSljitSharedAffinePreaggregatedPrimitiveUpdateTemplated(const uintptr_t *a
 	}
 	if (!state.lanes || !state.shared_affine_int64_values || !state.shared_affine_hugeint_values ||
 	    !state.shared_affine_value_is_wide || !state.shared_valid_counts || !state.affine->Ready() ||
-	    (state.affine->primitive_kind != AggregatePrimitiveUpdateKind::SUM_INT64 &&
-	     state.affine->primitive_kind != AggregatePrimitiveUpdateKind::SUM_HUGEINT) ||
+	    !AggregatePrimitiveFacts(state.affine->primitive_kind).IsIntegerSum() ||
 	    state.lanes->size() != state.affine->lanes.size() || state.shared_affine_int64_values->size() < count ||
 	    state.shared_affine_hugeint_values->size() < count || state.shared_affine_value_is_wide->size() < count ||
 	    state.shared_valid_counts->size() < count) {

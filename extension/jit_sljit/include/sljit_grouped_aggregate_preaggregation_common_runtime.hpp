@@ -113,8 +113,7 @@ static bool SljitTryBindGeneratedPrimitiveRunSource(
 			}
 			lane_input.payload_validity =
 			    payload_source->rows_all_valid ? nullptr : payload_source->format.validity.GetData();
-			if (lane->kind == AggregatePrimitiveUpdateKind::SUM_INT64 ||
-			    lane->kind == AggregatePrimitiveUpdateKind::SUM_HUGEINT) {
+			if (AggregatePrimitiveFacts(lane->kind).IsIntegerSum()) {
 				payload_type = payload_source->type;
 				lane_input.payload_data = payload_source->format.data;
 			} else if (lane->kind != AggregatePrimitiveUpdateKind::COUNT) {
@@ -281,8 +280,7 @@ SljitBindGeneratedPrimitiveRunOutput(DataChunk &groups, SljitPreaggregatedPrimit
 		default:
 			return false;
 		}
-		if (lane->kind == AggregatePrimitiveUpdateKind::SUM_INT64 ||
-		    lane->kind == AggregatePrimitiveUpdateKind::SUM_HUGEINT) {
+		if (AggregatePrimitiveFacts(lane->kind).IsIntegerSum()) {
 			lane_input.output_value_is_set = payload.value_is_set.data();
 		}
 	}
@@ -332,13 +330,7 @@ SljitPrimitiveAggregateLanesReplayable(const vector<const ExecutionPrimitiveAggr
 		if (!lane) {
 			return false;
 		}
-		switch (lane->kind) {
-		case AggregatePrimitiveUpdateKind::COUNT_STAR:
-		case AggregatePrimitiveUpdateKind::COUNT:
-		case AggregatePrimitiveUpdateKind::SUM_INT64:
-		case AggregatePrimitiveUpdateKind::SUM_HUGEINT:
-			break;
-		default:
+		if (!AggregatePrimitiveFacts(lane->kind).AccumulatesInAnyOrder()) {
 			return false;
 		}
 	}

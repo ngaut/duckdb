@@ -338,20 +338,20 @@ BuildUngroupedAggregatePrimitiveUpdateBinding(const PhysicalUngroupedAggregate &
 			return result;
 		}
 		// the binding points the lanes at their accumulators
-		if (!AggregatePrimitiveUpdateKindIsAccumulation(lane.kind)) {
+		if (!AggregatePrimitiveFacts(lane.kind).IsAccumulation()) {
 			result.blocker = "ungrouped-aggregate-primitive-update-not-accumulation";
 			return result;
 		}
 		auto state_ptr = local_state.state.state.aggregate_data[aggregate_info.aggregate_index].get();
-		if (AggregatePrimitiveUpdateUsesInt64State(lane.kind)) {
+		if (AggregatePrimitiveFacts(lane.kind).AccumulatesInto(AggregatePrimitiveStateType::INT64)) {
 			lane.sum_int64_value = reinterpret_cast<int64_t *>(state_ptr + lane.state_value_offset);
-		} else if (AggregatePrimitiveUpdateUsesHugeintState(lane.kind)) {
+		} else if (AggregatePrimitiveFacts(lane.kind).AccumulatesInto(AggregatePrimitiveStateType::HUGEINT)) {
 			lane.sum_hugeint_value = reinterpret_cast<hugeint_t *>(state_ptr + lane.state_value_offset);
 		} else {
-			D_ASSERT(AggregatePrimitiveUpdateUsesDoubleState(lane.kind));
+			D_ASSERT(AggregatePrimitiveFacts(lane.kind).AccumulatesInto(AggregatePrimitiveStateType::DOUBLE));
 			lane.sum_double_value = reinterpret_cast<double *>(state_ptr + lane.state_value_offset);
 		}
-		if (AggregatePrimitiveUpdateHasStateIsSet(lane.kind)) {
+		if (AggregatePrimitiveFacts(lane.kind).HasSetFlag()) {
 			lane.state_is_set = reinterpret_cast<bool *>(state_ptr + lane.state_is_set_offset);
 		}
 		lane.row_count = &local_state.state.state.counts[aggregate_info.aggregate_index];

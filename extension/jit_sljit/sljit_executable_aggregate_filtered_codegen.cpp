@@ -163,8 +163,7 @@ static void SljitHoistSharedAggregateGuard(unique_ptr<ExecutionExpressionIR> &pr
 static void SljitReadNarrowDecimalPayloadAsInteger(SljitNativeRegionExpressionPlan &payload,
                                                    AggregatePrimitiveUpdateKind kind) {
 	auto &tree = payload.expression_tree;
-	if ((kind != AggregatePrimitiveUpdateKind::SUM_INT64 && kind != AggregatePrimitiveUpdateKind::SUM_HUGEINT) ||
-	    !tree || tree->kind != ExecutionExpressionIRKind::REFERENCE ||
+	if (!AggregatePrimitiveFacts(kind).IsIntegerSum() || !tree || tree->kind != ExecutionExpressionIRKind::REFERENCE ||
 	    tree->return_type.id() != LogicalTypeId::DECIMAL || tree->physical_type != PhysicalType::INT32) {
 		return;
 	}
@@ -185,7 +184,7 @@ static bool SljitTryBuildUngroupedUpdateKernel(const SljitExecutableRegionExpres
 		return true;
 	}
 	for (auto &aggregate : aggregates) {
-		if (!SljitFilteredAggregateKindCanGenerate(aggregate.primitive_update_kind)) {
+		if (!AggregatePrimitiveFacts(aggregate.primitive_update_kind).IsAccumulation()) {
 			return true;
 		}
 	}
@@ -206,7 +205,7 @@ static bool SljitTryBuildUngroupedUpdateKernel(const SljitExecutableRegionExpres
 		payload.plan = source.plan.Copy(true, false);
 		payload.input_source_indices = source.input_source_indices;
 		payload.input_source_not_null = source.input_source_not_null;
-		if (SljitFilteredAggregateUsesPayloadExpression(aggregates[payload_idx].primitive_update_kind)) {
+		if (AggregatePrimitiveFacts(aggregates[payload_idx].primitive_update_kind).ReadsPayload()) {
 			vector<idx_t> payload_sources;
 			if (!NormalizeSljitFilteredAggregatePayloadExpression(payload, payload_sources)) {
 				return true;

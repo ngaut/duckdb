@@ -24,9 +24,10 @@ static bool SljitPrimitiveAggregateStateKindsCanCombine(AggregatePrimitiveUpdate
                                                         AggregatePrimitiveUpdateKind target) {
 	switch (target) {
 	case AggregatePrimitiveUpdateKind::SUM_INT64:
-		return AggregatePrimitiveUpdateUsesInt64State(source);
+		return AggregatePrimitiveFacts(source).AccumulatesInto(AggregatePrimitiveStateType::INT64);
 	case AggregatePrimitiveUpdateKind::SUM_HUGEINT:
-		return AggregatePrimitiveUpdateUsesHugeintState(source) || AggregatePrimitiveUpdateUsesInt64State(source);
+		return AggregatePrimitiveFacts(source).AccumulatesInto(AggregatePrimitiveStateType::HUGEINT) ||
+		       AggregatePrimitiveFacts(source).AccumulatesInto(AggregatePrimitiveStateType::INT64);
 	case AggregatePrimitiveUpdateKind::SUM_DOUBLE:
 		return source == AggregatePrimitiveUpdateKind::SUM_DOUBLE;
 	default:
@@ -36,8 +37,8 @@ static bool SljitPrimitiveAggregateStateKindsCanCombine(AggregatePrimitiveUpdate
 
 static idx_t SljitPrimitiveAggregateStateSemanticBytes(const ExecutionRegionPrimitiveAggregateStateLane &lane) {
 	const auto kind = lane.primitive_update_kind;
-	auto bytes = AggregatePrimitiveUpdateStateValueSize(kind, lane.return_type.InternalType());
-	if (AggregatePrimitiveUpdateHasStateIsSet(kind)) {
+	auto bytes = AggregatePrimitiveFacts(kind).StateValueSize(lane.return_type.InternalType());
+	if (AggregatePrimitiveFacts(kind).HasSetFlag()) {
 		bytes += sizeof(uint64_t);
 	}
 	return bytes;

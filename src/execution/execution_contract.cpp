@@ -1705,7 +1705,7 @@ BuildExecutionContractHashAggregatePrimitiveStateScanBlocker(const PhysicalHashA
 		auto &aggregate_info = aggregates[aggregate_idx];
 		// the state scan's primitive lanes are the accumulations a downstream aggregate adds
 		if (!aggregate_info.primitive_update_ready ||
-		    !AggregatePrimitiveUpdateKindIsAccumulation(aggregate_info.primitive_update_kind) ||
+		    !AggregatePrimitiveFacts(aggregate_info.primitive_update_kind).IsAccumulation() ||
 		    aggregate_info.aggregate_index != aggregate_idx) {
 			return "hash-aggregate-primitive-state-scan-aggregate-abi";
 		}

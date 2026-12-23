@@ -98,6 +98,7 @@ blacklist_paths = [
     # EnumUtil lives in src/common and must not include private compiled-region execution headers.
     # Keep this path-based so execution-region IR/runtime enums stay behind the same dependency boundary.
     "duckdb/execution/execution_region_",
+    "execution/execution_region_",
     "duckdb/execution/execution_expression_ir.hpp",
     "duckdb/execution/execution_compiled_contract.hpp",
     "duckdb/execution/execution_contract.hpp",
