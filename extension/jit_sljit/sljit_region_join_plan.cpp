@@ -84,7 +84,11 @@ static SljitRegionNodePlan PlanSljitHashJoinProbeOperatorNodeInternal(
 			return SljitRegionBoundaryNode("hash join probe native lowering has unsupported key type " +
 			                               key.type.ToString());
 		}
-		if (!equality_key && !SljitHashJoinKeyKindIsWord(key_kind)) {
+		if (equality_key && SljitHashJoinKeyKindIsFloating(key_kind)) {
+			return SljitRegionBoundaryNode("hash join probe native lowering has unsupported equality key type " +
+			                               key.type.ToString());
+		}
+		if (!equality_key && !SljitHashJoinKeyKindSupportsMatchPredicate(key_kind)) {
 			return SljitRegionBoundaryNode(
 			    "hash join probe native lowering has unsupported multi-word match predicate " + key.type.ToString());
 		}

@@ -116,7 +116,8 @@ static inline void EmitLoadRegularHashJoinRowSourceIndex(struct sljit_compiler *
 
 static inline void EmitEnterRegularHashJoinProbe(struct sljit_compiler *compiler,
                                                  const SljitRegularHashJoinProbeRegisters &registers) {
-	sljit_emit_enter(compiler, 0, SLJIT_ARGS1V(P), 5, registers.saved_reg_count, registers.local_size);
+	sljit_emit_enter(compiler, 0, SLJIT_ARGS1V(P), 5 | SLJIT_ENTER_FLOAT(2), registers.saved_reg_count,
+	                 registers.local_size);
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_MEM1(SLJIT_S0),
 	               offsetof(SljitNativeRegularHashJoinProbeInput, input_offset));
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S3, 0, SLJIT_IMM, 0);

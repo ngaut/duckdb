@@ -201,6 +201,26 @@ static inline struct sljit_jump *EmitRegularHashJoinSaltMismatch(struct sljit_co
 	return salt_mismatch;
 }
 
+//! Compares a FLOAT or DOUBLE probe value with the build row at R0. Clobbers R2, R3, FR0 and FR1.
+static inline void EmitFloatingHashJoinPredicateMismatch(struct sljit_compiler *compiler,
+                                                         const SljitNativeHashJoinProbeKeyPlan &key,
+                                                         sljit_s32 source_data_reg, sljit_s32 source_index_reg,
+                                                         vector<struct sljit_jump *> &mismatches) {
+	const bool single_precision = key.key_kind == SljitNativeHashJoinKeyKind::FLOAT;
+	const auto load_op = single_precision ? SLJIT_MOV_F32 : SLJIT_MOV_F64;
+	sljit_emit_fop1(compiler, load_op, SLJIT_FR0, 0, SLJIT_MEM2(source_data_reg, source_index_reg),
+	                SljitHashJoinKeyScale(key.key_kind));
+	sljit_emit_fop1(compiler, load_op, SLJIT_FR1, 0, SLJIT_MEM1(SLJIT_R0),
+	                NumericCast<sljit_sw>(key.key_layout_offset));
+	vector<struct sljit_jump *> matches;
+	EmitSljitDuckDBDoubleCompareJumps(compiler, SljitHashJoinPredicateCompareOp(key.comparison_type), single_precision,
+	                                  false, matches, mismatches);
+	auto matched = sljit_emit_label(compiler);
+	for (auto jump : matches) {
+		sljit_set_label(jump, matched);
+	}
+}
+
 static inline SljitRegularHashJoinProbeKeyJumps
 EmitRegularHashJoinKeyChecks(struct sljit_compiler *compiler, const SljitNativeHashJoinProbePlan &plan,
                              const SljitHashJoinProbeCodegenConfig &config,
@@ -230,6 +250,11 @@ EmitRegularHashJoinKeyChecks(struct sljit_compiler *compiler, const SljitNativeH
 				jumps.predicate_key_mismatches.push_back(rhs_null);
 			}
 			auto source_data_reg = EmitPrepareRegularHashJoinSourceData(compiler, key_idx, SLJIT_R4, source_data_regs);
+			if (SljitHashJoinKeyKindIsFloating(key.key_kind)) {
+				EmitFloatingHashJoinPredicateMismatch(compiler, key, source_data_reg, source_index_reg,
+				                                      jumps.predicate_key_mismatches);
+				continue;
+			}
 			EmitLoadHashJoinSourceKey(compiler, key_idx, key.key_kind, SLJIT_R2, source_data_reg, source_index_reg, 0,
 			                          SLJIT_R3, false);
 			sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R4, 0, SLJIT_R0, 0, SLJIT_IMM,

@@ -70,6 +70,8 @@ enum class SljitNativeHashJoinKeyKind : uint8_t {
 	UINT32,
 	UINT64,
 	UINT128,
+	FLOAT,
+	DOUBLE,
 	STRING
 };
 
@@ -118,6 +120,12 @@ static inline bool SljitTryGetHashJoinKeyKind(PhysicalType physical_type, SljitN
 	case PhysicalType::INT128:
 		kind = SljitNativeHashJoinKeyKind::INT128;
 		return true;
+	case PhysicalType::FLOAT:
+		kind = SljitNativeHashJoinKeyKind::FLOAT;
+		return true;
+	case PhysicalType::DOUBLE:
+		kind = SljitNativeHashJoinKeyKind::DOUBLE;
+		return true;
 	case PhysicalType::VARCHAR:
 		// generated string hashing mixes the inline bytes as little-endian words, as DuckDB's Hash(string_t) does
 		kind = SljitNativeHashJoinKeyKind::STRING;
@@ -146,8 +154,12 @@ static inline bool SljitHashJoinKeyKindIs128(SljitNativeHashJoinKeyKind kind) {
 	return kind == SljitNativeHashJoinKeyKind::INT128 || kind == SljitNativeHashJoinKeyKind::UINT128;
 }
 
-//! Keys that fit one machine word: generated code loads, hashes and orders them with single register operations
-static inline bool SljitHashJoinKeyKindIsWord(SljitNativeHashJoinKeyKind kind) {
+static inline bool SljitHashJoinKeyKindIsFloating(SljitNativeHashJoinKeyKind kind) {
+	return kind == SljitNativeHashJoinKeyKind::FLOAT || kind == SljitNativeHashJoinKeyKind::DOUBLE;
+}
+
+//! Keys a generated match predicate can order: those that fit one register
+static inline bool SljitHashJoinKeyKindSupportsMatchPredicate(SljitNativeHashJoinKeyKind kind) {
 	return !SljitHashJoinKeyKindIs128(kind) && kind != SljitNativeHashJoinKeyKind::STRING;
 }
 
@@ -183,6 +195,12 @@ static bool SljitDispatchHashJoinKeyKind(SljitNativeHashJoinKeyKind kind, DISPAT
 		return true;
 	case SljitNativeHashJoinKeyKind::UINT128:
 		dispatch.template Execute<uhugeint_t>();
+		return true;
+	case SljitNativeHashJoinKeyKind::FLOAT:
+		dispatch.template Execute<float>();
+		return true;
+	case SljitNativeHashJoinKeyKind::DOUBLE:
+		dispatch.template Execute<double>();
 		return true;
 	case SljitNativeHashJoinKeyKind::STRING:
 		dispatch.template Execute<string_t>();

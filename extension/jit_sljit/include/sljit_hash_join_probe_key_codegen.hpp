@@ -75,9 +75,11 @@ static inline sljit_sw SljitHashJoinKeyScale(SljitNativeHashJoinKeyKind kind) {
 		return 1;
 	case SljitNativeHashJoinKeyKind::INT32:
 	case SljitNativeHashJoinKeyKind::UINT32:
+	case SljitNativeHashJoinKeyKind::FLOAT:
 		return 2;
 	case SljitNativeHashJoinKeyKind::INT64:
 	case SljitNativeHashJoinKeyKind::UINT64:
+	case SljitNativeHashJoinKeyKind::DOUBLE:
 		return 3;
 	case SljitNativeHashJoinKeyKind::INT128:
 	case SljitNativeHashJoinKeyKind::UINT128:
@@ -119,6 +121,24 @@ static inline sljit_s32 SljitHashJoinPredicateMismatchComparison(ExecutionRegion
 		return signed_compare ? SLJIT_SIG_GREATER : SLJIT_GREATER;
 	case ExecutionRegionComparisonType::GREATER_THAN_OR_EQUAL:
 		return signed_compare ? SLJIT_SIG_LESS : SLJIT_LESS;
+	default:
+		throw InternalException("Unknown SLJIT hash join match predicate");
+	}
+}
+
+static inline SljitNativeIntegerCompareOp
+SljitHashJoinPredicateCompareOp(ExecutionRegionComparisonType comparison_type) {
+	switch (comparison_type) {
+	case ExecutionRegionComparisonType::NOT_EQUAL:
+		return SljitNativeIntegerCompareOp::NOT_EQUAL;
+	case ExecutionRegionComparisonType::LESS_THAN:
+		return SljitNativeIntegerCompareOp::LESS_THAN;
+	case ExecutionRegionComparisonType::GREATER_THAN:
+		return SljitNativeIntegerCompareOp::GREATER_THAN;
+	case ExecutionRegionComparisonType::LESS_THAN_OR_EQUAL:
+		return SljitNativeIntegerCompareOp::LESS_THAN_OR_EQUAL;
+	case ExecutionRegionComparisonType::GREATER_THAN_OR_EQUAL:
+		return SljitNativeIntegerCompareOp::GREATER_THAN_OR_EQUAL;
 	default:
 		throw InternalException("Unknown SLJIT hash join match predicate");
 	}
