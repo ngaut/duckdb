@@ -212,8 +212,9 @@ static idx_t SljitHashJoinListDirectoryMatches(const SljitNativeRegularHashJoinP
 //! Lists the probe rows from the input offset on whose keys match a build row, each with the first build row it
 //! matches, in row order. The rows run in passes, each prefetching what a row further on reads: the rows' hashes, then
 //! the bloom filter's verdicts and the entries the rows' buckets lead to, then the keys of the build rows those point
-//! at. The salt skips other keys' entries; a build row whose key differs all the same sends its probe row along its
-//! bucket's sequence alone
+//! at. No pass branches on whether a row finds an entry, which varies at random: a row whose entry holds another salt
+//! joins a list, and each round looks the list's rows up one entry further on. A build row whose key differs though its
+//! salt matches sends its probe row along its bucket's sequence alone
 template <bool SELECTED, bool USE_SALT, bool HAS_BLOOM, class MATCHER>
 static idx_t SljitHashJoinListFirstMatches(const SljitNativeRegularHashJoinProbeInput &input, const MATCHER &matcher,
                                            sel_t *__restrict rows, data_ptr_t *__restrict pointers) {
@@ -249,7 +250,19 @@ static idx_t SljitHashJoinListFirstMatches(const SljitNativeRegularHashJoinProbe
 		rows[list_idx] = UnsafeNumericCast<sel_t>(row_idx);
 		pointers[list_idx] = cast_uint64_to_pointer(matcher.SourceHash(source_index(row_idx)));
 	}
-	idx_t listed = 0;
+	// An entry with the row's salt replaces the hash by its build row and an empty one by null; a row whose entry holds
+	// another salt keeps the hash and is listed to try the next one
+	sel_t next_rows[STANDARD_VECTOR_SIZE];
+	auto look_up = [&](idx_t list_idx, hash_t hash, uint64_t entry) -> bool {
+		bool other_salt = false;
+		if constexpr (USE_SALT) {
+			other_salt = (entry != 0) & !entry_decoder.SaltMatches(entry, entry_decoder.Salt(hash));
+		}
+		pointers[list_idx] =
+		    cast_uint64_to_pointer(other_salt ? hash : cast_pointer_to_uint64(entry_decoder.Pointer(entry)));
+		return other_salt;
+	};
+	idx_t next_count = 0;
 	idx_t rejected = 0;
 	for (idx_t list_idx = 0; list_idx < count; list_idx++) {
 		if (list_idx + distance < count) {
@@ -262,25 +275,30 @@ static idx_t SljitHashJoinListFirstMatches(const SljitNativeRegularHashJoinProbe
 		const auto hash = cast_pointer_to_uint64(pointers[list_idx]);
 		const bool may_match = SljitBloomFilterMayContainTemplated<HAS_BLOOM>(input, hash);
 		rejected += !may_match;
-		if (!may_match) {
-			continue;
-		}
-		auto ht_offset = bucket(hash);
-		auto entry = entries[ht_offset];
-		if constexpr (USE_SALT) {
-			const auto salt = entry_decoder.Salt(hash);
-			while (entry && !entry_decoder.SaltMatches(entry, salt)) {
-				ht_offset = UnsafeNumericCast<idx_t>((ht_offset + 1) & bitmask);
-				entry = entries[ht_offset];
-			}
-		}
-		// an empty entry decodes to no build row
-		rows[listed] = rows[list_idx];
-		pointers[listed] = entry_decoder.Pointer(entry);
-		listed += entry != 0;
+		// a row the bloom filter rejects reads as one with an empty entry
+		const auto entry = entries[bucket(hash)] & (uint64_t(0) - uint64_t(may_match));
+		next_rows[next_count] = UnsafeNumericCast<sel_t>(list_idx);
+		next_count += look_up(list_idx, hash, entry);
 	}
 	if constexpr (HAS_BLOOM) {
 		input.bloom_filter_verdict->Record(count, rejected);
+	}
+	for (idx_t round = 1; next_count > 0; round++) {
+		const auto round_count = next_count;
+		next_count = 0;
+		for (idx_t next_idx = 0; next_idx < round_count; next_idx++) {
+			const auto list_idx = next_rows[next_idx];
+			const auto hash = cast_pointer_to_uint64(pointers[list_idx]);
+			next_rows[next_count] = list_idx;
+			next_count += look_up(list_idx, hash, entries[(bucket(hash) + round) & bitmask]);
+		}
+	}
+	idx_t listed = 0;
+	for (idx_t list_idx = 0; list_idx < count; list_idx++) {
+		const auto row_location = pointers[list_idx];
+		rows[listed] = rows[list_idx];
+		pointers[listed] = row_location;
+		listed += row_location != nullptr;
 	}
 	const auto key_offset = matcher.PrefetchOffset();
 	idx_t matched = 0;

@@ -158,7 +158,23 @@ GENERIC_WORKLOADS = (
             "AND amount >= 200 AND status IN ('ACTIVE', 'PENDING')"
         ),
         "floor": {1: 1.32, 4: 1.35},
-        "ceiling": {1: 194_000_000, 4: 197_400_000},
+        "ceiling": {1: 194_000_000, 4: 196_900_000},
+        "compiled": {1: True, 4: True},
+    },
+    {
+        "name": "join_half_matching_large_build",
+        "setup_sql": (
+            "CREATE OR REPLACE TABLE __jit_generic_large_build AS "
+            "SELECT i::BIGINT AS id, (hash(i) % 1000)::INTEGER AS a, (i % 997)::INTEGER AS v FROM range(3000000) tbl(i); "
+            "CREATE OR REPLACE TABLE __jit_generic_large_probe AS "
+            "SELECT (hash(i * 17) % 3000000)::BIGINT AS id, i::BIGINT AS p FROM range(3000000) tbl(i);"
+        ),
+        "sql": (
+            "SELECT sum(p), sum(v) FROM __jit_generic_large_probe "
+            "JOIN (SELECT id, v FROM __jit_generic_large_build WHERE a < 600) USING (id)"
+        ),
+        "floor": {1: 1.00, 4: 1.00},
+        "ceiling": {1: 666_200_000, 4: 687_600_000},
         "compiled": {1: True, 4: True},
     },
     {
@@ -476,7 +492,7 @@ GENERIC_WORKLOADS = (
             "GROUP BY group_id ORDER BY group_id"
         ),
         "floor": {1: 1.46, 4: 1.97},
-        "ceiling": {1: 227_900_000, 4: 356_200_000},
+        "ceiling": {1: 227_500_000, 4: 356_200_000},
         "compiled": {1: True, 4: True},
     },
     {
@@ -820,8 +836,8 @@ ENCODINGS_THRESHOLDS = {
     "random_filter_distinct": ({1: 1.36, 4: 1.41}, {1: 253_500_000, 4: 255_600_000}),
     "random_filter_sums": ({1: 1.77, 4: 1.79}, {1: 157_500_000, 4: 159_900_000}),
     "expression_key_groups": ({1: 1.69, 4: 1.67}, {1: 288_000_000, 4: 307_300_000}),
-    "expression_key_filter_counts": ({1: 1.82, 4: 1.78}, {1: 389_500_000, 4: 408_600_000}),
-    "narrow_between": ({1: 1.76, 4: 1.82}, {1: 54_900_000, 4: 55_500_000}),
+    "expression_key_filter_counts": ({1: 1.82, 4: 1.78}, {1: 389_200_000, 4: 408_600_000}),
+    "narrow_between": ({1: 1.76, 4: 1.86}, {1: 54_900_000, 4: 55_500_000}),
     "nullable_key_join": ({1: 1.69, 4: 1.70}, {1: 1_385_000_000, 4: 1_389_600_000}),
     "random_key_groups": ({1: 1.51, 4: 1.44}, {1: 225_200_000, 4: 253_900_000}),
     "random_key_counts": ({1: 1.59, 4: 1.59}, {1: 179_400_000, 4: 203_500_000}),
@@ -854,7 +870,7 @@ TPCH_THRESHOLDS = {
     "q10": ({1: 1.10, 8: 1.08}, {1: 4_445_100_000, 8: 4_828_300_000}),
     "q11": ({1: 1.28, 8: 1.14}, {1: 522_600_000, 8: 686_200_000}),
     "q12": ({1: 1.21, 8: 1.25}, {1: 3_155_100_000, 8: 3_197_300_000}),
-    "q13": ({1: 4.84, 8: 3.83}, {1: 3_306_000_000, 8: 4_378_500_000}),
+    "q13": ({1: 4.84, 8: 3.86}, {1: 3_306_000_000, 8: 4_378_200_000}),
     "q14": ({1: 1.09, 8: 1.13}, {1: 1_897_200_000, 8: 1_974_600_000}),
     "q15": ({1: 1.35, 8: 1.36}, {1: 1_231_200_000, 8: 1_300_000_000}),
     "q16": ({1: 0.98, 8: 0.95}, {1: 1_419_900_000, 8: 2_478_600_000}),
@@ -863,7 +879,7 @@ TPCH_THRESHOLDS = {
     "q19": ({1: 1.50, 8: 1.57}, {1: 966_400_000, 8: 1_036_500_000}),
     "q20": ({1: 1.13, 8: 1.04}, {1: 1_820_600_000, 8: 2_048_100_000}),
     "q21": ({1: 0.98, 8: 0.97}, {1: 7_248_900_000, 8: 7_369_600_000}),
-    "q22": ({1: 1.00, 8: 1.00}, {1: 2_022_800_000, 8: 2_050_800_000}),
+    "q22": ({1: 1.01, 8: 1.00}, {1: 2_022_800_000, 8: 2_050_800_000}),
 }
 # Queries the cost model leaves to DuckDB's operators on a thread count: held to native instructions instead of a floor
 TPCH_DECLINED: set[tuple[str, int]] = set()
