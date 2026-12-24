@@ -13,6 +13,7 @@
 #include "sljit_codegen_util.hpp"
 #include "sljit_executable_aggregate_payload_sources.hpp"
 #include "sljit_executable_expression_codegen.hpp"
+#include "sljit_aggregate_source_hoist_codegen.hpp"
 #include "sljit_kernel_frame.hpp"
 #include "sljit_region_plan_internal.hpp"
 #include "sljit_row_shape_loops.hpp"
@@ -288,16 +289,20 @@ static shared_ptr<SljitDictionaryEntryAggregate> SljitTryPlanDictionaryEntryAggr
 			result->aggregate_leaf_lanes[aggregate_idx][leaf_idx] = lane_idx;
 		}
 	}
-	// an entry counts its rows where a COUNT(*), or a constant under a COUNT or a SUM (other than 0), counts them. It
-	// marks itself seen where the predicate may reject rows, or where an aggregate that takes a leaf never NULL also
-	// takes one that may be: it saw a value only on the rows of some entries
+	// an entry counts its rows where a constant under a COUNT or a SUM (other than 0) counts them, or a COUNT(*) those
+	// the predicate keeps: without a predicate the batch's rows are its count. It marks itself seen where the predicate
+	// may reject rows, or where an aggregate that takes a leaf never NULL also takes one that may be: it saw a value
+	// only on the rows of some entries
+	result->takes_every_row = !predicate;
 	bool keeps_rows = false;
 	for (auto &batch : result->batch_rows) {
 		bool marks_entries = predicate != nullptr;
 		for (idx_t aggregate_idx = 0; aggregate_idx < aggregates.size(); aggregate_idx++) {
 			const auto kind = aggregates[aggregate_idx].primitive_update_kind;
 			if (kind == AggregatePrimitiveUpdateKind::COUNT_STAR) {
-				batch.rows = SljitDictionaryEntryAggregate::Rows::COUNT;
+				if (predicate) {
+					batch.rows = SljitDictionaryEntryAggregate::Rows::COUNT;
+				}
 				continue;
 			}
 			vector<idx_t> leaves;
@@ -375,6 +380,15 @@ BuildSljitNativeDictionaryEntryAggregateUpdate(const ExecutionExpressionIR *pred
 		error = "unsupported dictionary entry aggregate register frame";
 		return nullptr;
 	}
+	vector<reference<const ExecutionExpressionIR>> expressions;
+	if (predicate) {
+		expressions.push_back(*predicate);
+	}
+	for (auto &leaf : entry.leaves) {
+		expressions.push_back(*leaf);
+	}
+	// the flat loop leaves the logical index and selection registers (S3, S4) of the other loops unused
+	const auto flat_hoists = BuildSljitExpressionSourceDataPointerHoists(expressions, {SLJIT_S3, SLJIT_S4}, 1);
 	auto compiler = sljit_create_compiler(nullptr);
 	if (!compiler) {
 		error = "failed to create SLJIT compiler";
@@ -433,6 +447,7 @@ BuildSljitNativeDictionaryEntryAggregateUpdate(const ExecutionExpressionIR *pred
 
 	SljitRowShapeLoops loops(compiler, overflows);
 	loops.predicate = predicate;
+	loops.flat_valid_hoists = flat_hoists.empty() ? nullptr : &flat_hoists;
 	loops.row_start = [&](SljitRowShape shape) {
 		const bool flat = shape == SljitRowShape::FLAT_VALID || shape == SljitRowShape::FLAT_NULLABLE;
 		emit_row_states(flat ? SLJIT_S1 : SLJIT_S3);
@@ -449,6 +464,10 @@ BuildSljitNativeDictionaryEntryAggregateUpdate(const ExecutionExpressionIR *pred
 			return false;
 		}
 		const auto row = loops.Access(shape);
+		for (auto &hoist : flat_hoists) {
+			sljit_emit_op1(compiler, SLJIT_MOV_P, hoist.location.operand, 0, SLJIT_MEM1(SLJIT_S5),
+			               SljitPointerArrayOffset(hoist.source_index));
+		}
 		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_IMM, 0);
 		auto head = EmitSljitLoopHeadLabel(compiler);
 		sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, SLJIT_S1, 0, SLJIT_IMM,

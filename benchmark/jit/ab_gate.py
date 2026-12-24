@@ -11,7 +11,10 @@
 #
 # --apply moves the thresholds in workloads.py to the rounds: a ceiling falls to 5% above the new build's highest JIT
 # instruction count; a floor rises to 90% of its lowest speedup. A floor falls to that only where the native engine
-# got faster in every round (median at least 5% fewer cycles), which lowers the speedup without the JIT doing worse.
+# got faster in every round (median at least 5% fewer cycles), which lowers the speedup without the JIT doing worse, and
+# never below 1.0: a workload the faster native engine wins is the JIT's to win back. A ceiling the new build exceeds
+# rises only where the JIT spends no more cycles than before (median within 5%): code both engines share, such as a
+# decompression loop, may trade instructions for cycles.
 
 from __future__ import annotations
 
@@ -90,9 +93,17 @@ def thresholds(comparison: Comparison) -> tuple[float, int]:
         s["off_cycles"] for s in comparison.base
     )
     # only a speedup the faster native engine pushed below the floor re-derives it
-    new_floor = derived if native_faster and native_change <= 0.95 and min(speedups) < floor else max(floor, derived)
+    if native_faster and native_change <= 0.95 and min(speedups) < floor:
+        new_floor = max(derived, min(floor, 1.0))
+    else:
+        new_floor = max(floor, derived)
     highest = max(summary["auto_instructions"] for summary in comparison.new)
-    new_ceiling = min(ceiling, math.ceil(1.05 * highest / 100_000) * 100_000)
+    new_ceiling = math.ceil(1.05 * highest / 100_000) * 100_000
+    jit_change = statistics.median(s["auto_cycles"] for s in comparison.new) / statistics.median(
+        s["auto_cycles"] for s in comparison.base
+    )
+    if highest <= ceiling or jit_change > 1.05:
+        new_ceiling = min(ceiling, new_ceiling)
     return new_floor, new_ceiling
 
 

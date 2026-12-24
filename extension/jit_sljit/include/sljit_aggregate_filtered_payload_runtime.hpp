@@ -139,9 +139,8 @@ static bool SljitTryExecuteDictionaryEntryAggregate(SljitDictionaryEntryAggregat
 		}
 		taken_rows += entry_rows[entry_idx];
 	}
-	// where the entries do not count their rows, the count only tells whether an aggregate took any: the batch's rows
-	// stand in when no predicate rejected any
-	if (batch.rows == Rows::NONE) {
+	// behind a predicate, entries that only mark themselves tell whether an aggregate took any row
+	if (entry.takes_every_row) {
 		taken_rows = NumericCast<int64_t>(count);
 	}
 	for (idx_t aggregate_idx = 0; aggregate_idx < lanes.size(); aggregate_idx++) {

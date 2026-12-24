@@ -46,7 +46,7 @@ def comparison(floor, ceiling, base, new) -> Comparison:
 
 
 class ThresholdsTest(unittest.TestCase):
-    def test_a_floor_only_rises_and_a_ceiling_only_falls(self) -> None:
+    def test_equal_builds_only_tighten_a_threshold(self) -> None:
         rounds = [summary(speedup=s, auto_instructions=480) for s in (2.0, 2.1, 2.2)]
         self.assertEqual(thresholds(comparison(1.5, 600, rounds, rounds)), (1.80, 600))
         lower = [summary(speedup=s) for s in (1.2, 1.3, 1.25)]
@@ -67,6 +67,23 @@ class ThresholdsTest(unittest.TestCase):
         base = [summary(off_cycles=100, speedup=1.34) for _ in range(3)]
         faster = [summary(off_cycles=94, speedup=1.34) for _ in range(3)]
         self.assertEqual(thresholds(comparison(1.21, 600, base, faster))[0], 1.21)
+
+    def test_a_floor_does_not_fall_below_native_speed(self) -> None:
+        base = [summary(off_cycles=100, speedup=1.6) for _ in range(3)]
+        faster = [summary(off_cycles=60, speedup=1.04) for _ in range(3)]
+        self.assertEqual(thresholds(comparison(1.4, 600, base, faster))[0], 1.0)
+        self.assertEqual(thresholds(comparison(0.95, 600, base, faster))[0], 0.95)
+        losing = [summary(off_cycles=60, speedup=0.8) for _ in range(3)]
+        self.assertEqual(thresholds(comparison(0.9, 600, base, losing))[0], 0.9)
+
+    def test_a_ceiling_rises_only_where_the_jit_spends_no_more_cycles(self) -> None:
+        base = [summary(auto_cycles=50, auto_instructions=40_000_000) for _ in range(3)]
+        cheaper = [summary(auto_cycles=45, auto_instructions=44_000_000) for _ in range(3)]
+        self.assertEqual(thresholds(comparison(1.0, 42_000_000, base, cheaper))[1], 46_200_000)
+        slower = [summary(auto_cycles=55, auto_instructions=44_000_000) for _ in range(3)]
+        self.assertEqual(thresholds(comparison(1.0, 42_000_000, base, slower))[1], 42_000_000)
+        within = [summary(auto_cycles=45, auto_instructions=41_000_000) for _ in range(3)]
+        self.assertEqual(thresholds(comparison(1.0, 42_000_000, base, within))[1], 42_000_000)
 
 
 class ApplyTest(unittest.TestCase):

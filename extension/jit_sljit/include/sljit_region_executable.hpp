@@ -109,6 +109,8 @@ struct SljitDictionaryEntryAggregate {
 	//! the leaves: trees over the entry kernel's sources, or constants
 	vector<unique_ptr<ExecutionExpressionIR>> leaves;
 	vector<SljitDictionaryEntryLane> lanes;
+	//! whether no predicate rejects a row: a batch's rows are then all taken
+	bool takes_every_row = false;
 	//! What an entry keeps of its rows, past its lanes' states: their count where a COUNT(*) or a constant counts them,
 	//! a byte its rows set where an aggregate saw a value only on the rows of some entries, else nothing
 	enum class Rows : uint8_t { NONE, PRESENCE, COUNT };
