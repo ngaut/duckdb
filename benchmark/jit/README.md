@@ -227,7 +227,8 @@ screen and measures the named workloads.
 count and a floor rises to 90% of its lowest speedup. A floor falls only where the native engine took fewer cycles in
 every round, by at least 5% at the median: the speedup then drops without the JIT doing worse. It never falls below 1.0:
 a workload the faster native engine wins is the JIT's to win back. A ceiling the new build exceeds rises only where the
-JIT's cycles stay within 5% of the baseline's: shared code such as a decompression loop may trade instructions for cycles.
+JIT's cycles stay within 5% of the baseline's, or rose within 5% of as much as the native engine's: code both engines
+share may trade instructions for cycles, or cost both more.
 
 Both builds read fixtures the base build writes, so a change to how storage writes data needs `--fixtures-per-build`.
 A change whose instructions stay within the tolerance but moves cycles less than 15% is not screened in; the guard's

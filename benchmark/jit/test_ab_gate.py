@@ -76,12 +76,14 @@ class ThresholdsTest(unittest.TestCase):
         losing = [summary(off_cycles=60, speedup=0.8) for _ in range(3)]
         self.assertEqual(thresholds(comparison(0.9, 600, base, losing))[0], 0.9)
 
-    def test_a_ceiling_rises_only_where_the_jit_spends_no_more_cycles(self) -> None:
+    def test_a_ceiling_rises_only_where_the_jit_cycles_rose_no_more_than_the_native_ones(self) -> None:
         base = [summary(auto_cycles=50, auto_instructions=40_000_000) for _ in range(3)]
         cheaper = [summary(auto_cycles=45, auto_instructions=44_000_000) for _ in range(3)]
         self.assertEqual(thresholds(comparison(1.0, 42_000_000, base, cheaper))[1], 46_200_000)
         slower = [summary(auto_cycles=55, auto_instructions=44_000_000) for _ in range(3)]
         self.assertEqual(thresholds(comparison(1.0, 42_000_000, base, slower))[1], 42_000_000)
+        both_slower = [summary(off_cycles=112, auto_cycles=57, auto_instructions=44_000_000) for _ in range(3)]
+        self.assertEqual(thresholds(comparison(1.0, 42_000_000, base, both_slower))[1], 46_200_000)
         within = [summary(auto_cycles=45, auto_instructions=41_000_000) for _ in range(3)]
         self.assertEqual(thresholds(comparison(1.0, 42_000_000, base, within))[1], 42_000_000)
 
