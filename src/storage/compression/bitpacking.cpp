@@ -773,10 +773,11 @@ public:
 				InternalException::Throw("Bitpacking algorithm group has no payload");
 			}
 			auto algorithm_group_offset = algorithm_group_index * algorithm_group_size;
-			auto packed_groups = payload->SubArray(algorithm_group_offset, groups * algorithm_group_size);
+			auto readable_groups = algorithm_group_count - algorithm_group_index;
+			auto packed_groups = payload->SubArray(algorithm_group_offset, readable_groups * algorithm_group_size);
 			// FOR residuals are non-negative, so they never need sign extension.
 			BitpackingPrimitives::UnPackBufferWithFrame<T>(data_ptr_cast(target.data()), packed_groups.data(),
-			                                               target.size(), width, frame_of_reference);
+			                                               target.size(), width, frame_of_reference, readable_groups);
 		}
 	};
 

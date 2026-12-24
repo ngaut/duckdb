@@ -135,11 +135,13 @@ static constexpr GroupKernels<OUT_T> MakeGroupKernels() {
 		return {UnpackBlock<WIDTH, OUT_T>, UnpackBlock<WIDTH, OUT_T>, 0};
 	}
 }
+//! Decodes the first groups of an input of readable_groups groups
 template <uint32_t WIDTH, class OUT_T>
 static inline void UnpackBuffer(const uint32_t *DUCKDB_BITPACKING_RESTRICT in, OUT_T *DUCKDB_BITPACKING_RESTRICT out,
-                                idx_t groups, OUT_T frame = 0) {
+                                idx_t groups, idx_t readable_groups, OUT_T frame = 0) {
 	constexpr auto kernels = MakeGroupKernels<OUT_T, WIDTH>();
-	const idx_t fast = groups > kernels.reserve ? groups - kernels.reserve : 0;
+	const idx_t fast =
+	    MinValue(groups, readable_groups > kernels.reserve ? readable_groups - kernels.reserve : idx_t(0));
 	idx_t group = 0;
 	for (; group < fast; ++group) {
 		kernels.fast(in + group * WIDTH, out + group * BITPACKING_GROUP_SIZE, frame);
@@ -274,11 +276,11 @@ inline void Pack(const T *DUCKDB_BITPACKING_RESTRICT in, void *DUCKDB_BITPACKING
 }
 template <class T>
 inline void Unpack(const void *DUCKDB_BITPACKING_RESTRICT in, T *DUCKDB_BITPACKING_RESTRICT out, const uint32_t bit,
-                   const idx_t groups, const T frame) {
+                   const idx_t groups, const idx_t readable_groups, const T frame) {
 	DispatchType<T>(bit, [&](auto width, auto u) {
 		using U = decltype(u);
 		UnpackBuffer<decltype(width)::value>(reinterpret_cast<const uint32_t *>(in), reinterpret_cast<U *>(out), groups,
-		                                     static_cast<U>(frame));
+		                                     readable_groups, static_cast<U>(frame));
 	});
 }
 template <class T, class ROW_AT>
@@ -330,12 +332,22 @@ public:
 		}
 	}
 
-	// Unpacks unsigned residuals of any integral width and adds the frame inline; dst must hold the rounded count
+	// Unpacks unsigned residuals of any integral width and adds the frame inline; dst must hold the rounded count.
+	// readable_groups counts the algorithm groups that can be read from src on, at least the unpacked ones: the fast
+	// kernels read past the group they decode, so a call that unpacks part of a payload passes the rest of it
+	template <class T>
+	inline static void UnPackBufferWithFrame(data_ptr_t dst, const_data_ptr_t src, idx_t count,
+	                                         bitpacking_width_t width, T frame, idx_t readable_groups) {
+		const auto groups = RoundUpToAlgorithmGroupSize(count) / BITPACKING_ALGORITHM_GROUP_SIZE;
+		D_ASSERT(groups <= readable_groups);
+		bitpacking::Unpack<T>(src, reinterpret_cast<T *>(dst), static_cast<uint32_t>(width), groups, readable_groups,
+		                      frame);
+	}
 	template <class T>
 	inline static void UnPackBufferWithFrame(data_ptr_t dst, const_data_ptr_t src, idx_t count,
 	                                         bitpacking_width_t width, T frame) {
-		const auto groups = RoundUpToAlgorithmGroupSize(count) / BITPACKING_ALGORITHM_GROUP_SIZE;
-		bitpacking::Unpack<T>(src, reinterpret_cast<T *>(dst), static_cast<uint32_t>(width), groups, frame);
+		UnPackBufferWithFrame<T>(dst, src, count, width, frame,
+		                         RoundUpToAlgorithmGroupSize(count) / BITPACKING_ALGORITHM_GROUP_SIZE);
 	}
 
 	template <class T>
