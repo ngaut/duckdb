@@ -7,9 +7,10 @@
 # those, the two builds alternating, for --rounds rounds, and reports each build's speedups.
 #
 # Both builds read fixtures the base build writes (kept in the gate's fixture cache), so they scan the same data; a
-# change to how storage writes data compares with --fixtures-per-build.
+# change to how storage writes data compares with --fixtures-per-build, where each build reads fixtures of its own.
 #
-# --apply moves the thresholds in workloads.py to the rounds: a ceiling falls to 5% above the new build's highest JIT
+# --apply moves the thresholds in workloads.py to the rounds, and implies --fixtures-per-build: the gate that enforces
+# them reads what the gated build writes. A ceiling falls to 5% above the new build's highest JIT
 # instruction count; a floor rises to 90% of its lowest speedup. A floor falls to that only where the native engine
 # got faster in every round (median at least 5% fewer cycles), which lowers the speedup without the JIT doing worse, and
 # never below 1.0: a workload the faster native engine wins is the JIT's to win back. A ceiling the new build exceeds
@@ -169,6 +170,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--fixture-cache", type=Path, default=default_fixture_cache())
     parser.add_argument("--apply", action="store_true", help="move the thresholds in workloads.py to the rounds")
     args = parser.parse_args(argv)
+    args.fixtures_per_build |= args.apply
     args.gates = [(gate.split(":")[0], int(gate.split(":")[1])) for gate in args.gates]
     for suite, _ in args.gates:
         if suite not in SUITES:

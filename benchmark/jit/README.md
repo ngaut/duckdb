@@ -231,5 +231,6 @@ JIT's cycles stay within 5% of the baseline's, or rose within 5% of as much as t
 share may trade instructions for cycles, or cost both more.
 
 Both builds read fixtures the base build writes, so a change to how storage writes data needs `--fixtures-per-build`.
+`--apply` implies it, because the gates read fixtures the gated build writes.
 A change whose instructions stay within the tolerance but moves cycles less than 15% is not screened in; the guard's
 gates still hold it to the floors.

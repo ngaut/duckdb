@@ -89,6 +89,10 @@ class ThresholdsTest(unittest.TestCase):
 
 
 class ApplyTest(unittest.TestCase):
+    def test_applied_thresholds_come_from_fixtures_the_gated_build_writes(self) -> None:
+        self.assertTrue(ab_gate.parse_args(["--base", "duckdb", "--apply"]).fixtures_per_build)
+        self.assertFalse(ab_gate.parse_args(["--base", "duckdb"]).fixtures_per_build)
+
     def test_the_thresholds_of_each_suite_format_are_rewritten(self) -> None:
         text = (
             "GENERIC = (\n    {\n        \"name\": \"g\",\n        \"sql\": \"x\",\n"
