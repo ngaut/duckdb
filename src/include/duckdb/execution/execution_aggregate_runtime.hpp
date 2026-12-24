@@ -24,13 +24,6 @@ struct ExecutionDenseGroupDomain {
 	idx_t distinct_count = 0;
 };
 
-// Semantic evidence produced while materializing grouped keys. The producer
-// proves every transition; the aggregate runtime validates the published
-// representation and stream boundary before using conservative key bounds.
-struct ExecutionGroupedAggregateAppendProof {
-	bool groups_strictly_increasing = false;
-};
-
 //! The row addresses GroupedAggregateHashTable::FindOrCreateGroupRows returns
 enum class GroupRowAddresses : uint8_t {
 	//! one row address per group

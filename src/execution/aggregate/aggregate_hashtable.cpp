@@ -403,10 +403,7 @@ GroupedAggregateHashTable::GroupedAggregateHashTable(ClientContext &context_p, A
                                                      TupleDataValidityType group_validity, idx_t trailing_region_width)
     : BaseAggregateHashTable(context_p, allocator, aggregate_objects_p, std::move(payload_types_p)), context(context_p),
       radix_bits(radix_bits), count(0), capacity(0), aggregate_allocator(make_shared_ptr<ArenaAllocator>(allocator)),
-      state(*aggregate_allocator), skip_lookups_require_final_combine(false),
-      proven_unique_append_key_type(PhysicalType::INVALID), proven_unique_append_has_last_key(false),
-      proven_unique_append_last_signed_key(0), proven_unique_append_last_unsigned_key(0),
-      proven_unique_append_ranges_coalesced(false) {
+      state(*aggregate_allocator), skip_lookups_require_final_combine(false) {
 	state.owner = this;
 	state.initialized = true;
 	clustered_state.all_clustered = AllAggregatesClustered(aggregate_objects_p);
@@ -821,251 +818,14 @@ void GroupedAggregateHashTable::RequireFinalCombine() {
 	}
 }
 
-static constexpr idx_t MAX_PROVEN_UNIQUE_APPEND_INTERVALS = STANDARD_VECTOR_SIZE;
-
-template <class KEY_TYPE>
-static void AggregateAppendProvenUniqueRange(vector<GroupedAggregateProvenUniqueRange> &ranges, PhysicalType key_type,
-                                             KEY_TYPE first_key, KEY_TYPE last_key, idx_t first_row, idx_t last_row) {
-	GroupedAggregateProvenUniqueRange range;
-	range.key_type = key_type;
-	range.first_row = first_row;
-	range.last_row = last_row;
-	if constexpr (std::is_signed<KEY_TYPE>::value) {
-		range.first_signed_key = static_cast<int64_t>(first_key);
-		range.last_signed_key = static_cast<int64_t>(last_key);
-	} else {
-		range.first_unsigned_key = static_cast<uint64_t>(first_key);
-		range.last_unsigned_key = static_cast<uint64_t>(last_key);
-	}
-	ranges.push_back(range);
-}
-
-template <class KEY_TYPE>
-static void AggregateExtendProvenUniqueRange(GroupedAggregateProvenUniqueRange &range, KEY_TYPE key, idx_t row) {
-	range.last_row = row;
-	if constexpr (std::is_signed<KEY_TYPE>::value) {
-		range.last_signed_key = static_cast<int64_t>(key);
-	} else {
-		range.last_unsigned_key = static_cast<uint64_t>(key);
-	}
-}
-
-template <class KEY_TYPE>
-static void AggregateRecordProvenUniqueRange(vector<GroupedAggregateProvenUniqueRange> &ranges, PhysicalType key_type,
-                                             KEY_TYPE first_key, KEY_TYPE last_key, idx_t first_row, idx_t last_row,
-                                             bool has_previous, KEY_TYPE previous, bool &ranges_coalesced) {
-	if (ranges_coalesced) {
-		D_ASSERT(ranges.size() == 1);
-		AggregateExtendProvenUniqueRange(ranges.front(), last_key, last_row);
-		return;
-	}
-	const auto adjacent = has_previous && previous != NumericLimits<KEY_TYPE>::Maximum() &&
-	                      first_key == static_cast<KEY_TYPE>(previous + 1);
-	if (adjacent) {
-		D_ASSERT(!ranges.empty());
-		AggregateExtendProvenUniqueRange(ranges.back(), last_key, last_row);
-		return;
-	}
-	if (ranges.size() >= MAX_PROVEN_UNIQUE_APPEND_INTERVALS) {
-		D_ASSERT(!ranges.empty());
-		AggregateExtendProvenUniqueRange(ranges.front(), last_key, last_row);
-		ranges.resize(1);
-		ranges_coalesced = true;
-		return;
-	}
-	AggregateAppendProvenUniqueRange(ranges, key_type, first_key, last_key, first_row, last_row);
-}
-
-template <class KEY_TYPE>
-static bool AggregateTryContinueProducerProvenUniqueSummaryTyped(DataChunk &groups, PhysicalType key_type,
-                                                                 idx_t base_row, bool &has_last_key,
-                                                                 int64_t &last_signed_key, uint64_t &last_unsigned_key,
-                                                                 vector<GroupedAggregateProvenUniqueRange> &ranges,
-                                                                 bool &ranges_coalesced) {
-	if (groups.ColumnCount() != 1 || groups.size() == 0) {
-		return false;
-	}
-	auto &group = groups.data[0];
-	if (group.GetVectorType() != VectorType::FLAT_VECTOR || !FlatVector::Validity(group).CheckAllValid(groups.size())) {
-		return false;
-	}
-	const auto data = FlatVector::GetData<KEY_TYPE>(group);
-	const auto first_key = data[0];
-	const auto last_key = data[groups.size() - 1];
-	if (groups.size() > 1 && last_key <= first_key) {
-		return false;
-	}
-	const auto previous_stream_key = std::is_signed<KEY_TYPE>::value ? static_cast<KEY_TYPE>(last_signed_key)
-	                                                                 : static_cast<KEY_TYPE>(last_unsigned_key);
-	if (has_last_key && first_key <= previous_stream_key) {
-		return false;
-	}
-	// The producer proves every intermediate transition, so one conservative
-	// endpoint interval covers the batch without rescanning it. Keeping batch
-	// intervals separate until the bounded summary fills preserves scheduler
-	// gaps for global disjointness; capacity coalescing remains conservative.
-	AggregateRecordProvenUniqueRange(ranges, key_type, first_key, last_key, base_row, base_row + groups.size() - 1,
-	                                 has_last_key, previous_stream_key, ranges_coalesced);
-	if constexpr (std::is_signed<KEY_TYPE>::value) {
-		last_signed_key = static_cast<int64_t>(last_key);
-	} else {
-		last_unsigned_key = static_cast<uint64_t>(last_key);
-	}
-	has_last_key = true;
-	return true;
-}
-
-template <class KEY_TYPE>
-static bool
-AggregateTryContinueProvenUniqueAppendTyped(DataChunk &groups, PhysicalType key_type, idx_t base_row,
-                                            bool &has_last_key, int64_t &last_signed_key, uint64_t &last_unsigned_key,
-                                            vector<GroupedAggregateProvenUniqueRange> &ranges, bool &ranges_coalesced,
-                                            ExecutionGroupedAggregateAppendProof append_proof) {
-	if (groups.ColumnCount() != 1 || groups.size() == 0) {
-		return false;
-	}
-	if (append_proof.groups_strictly_increasing &&
-	    AggregateTryContinueProducerProvenUniqueSummaryTyped<KEY_TYPE>(
-	        groups, key_type, base_row, has_last_key, last_signed_key, last_unsigned_key, ranges, ranges_coalesced)) {
-		return true;
-	}
-	UnifiedVectorFormat format;
-	groups.data[0].ToUnifiedFormat(format);
-	auto data = UnifiedVectorFormat::GetData<KEY_TYPE>(format);
-	auto sel = format.sel;
-	const bool can_have_null = format.validity.CanHaveNull();
-	const auto previous_stream_key = std::is_signed<KEY_TYPE>::value ? static_cast<KEY_TYPE>(last_signed_key)
-	                                                                 : static_cast<KEY_TYPE>(last_unsigned_key);
-	bool has_chunk_key = false;
-	KEY_TYPE first_key {};
-	KEY_TYPE last_key {};
-	for (idx_t row_idx = 0; row_idx < groups.size(); row_idx++) {
-		const auto source_idx = sel->get_index(row_idx);
-		if (can_have_null && !format.validity.RowIsValid(source_idx)) {
-			return false;
-		}
-		const auto key = data[source_idx];
-		if (!has_chunk_key) {
-			if (has_last_key && key <= previous_stream_key) {
-				return false;
-			}
-			first_key = key;
-		} else if (key <= last_key) {
-			return false;
-		}
-		last_key = key;
-		has_chunk_key = true;
-	}
-
-	using UNSIGNED_KEY_TYPE = typename std::make_unsigned<KEY_TYPE>::type;
-	const auto observed_span = static_cast<UNSIGNED_KEY_TYPE>(last_key) - static_cast<UNSIGNED_KEY_TYPE>(first_key);
-	const auto dense = observed_span == static_cast<UNSIGNED_KEY_TYPE>(groups.size() - 1);
-	if (dense) {
-		AggregateRecordProvenUniqueRange(ranges, key_type, first_key, last_key, base_row, base_row + groups.size() - 1,
-		                                 has_last_key, previous_stream_key, ranges_coalesced);
-	} else {
-		KEY_TYPE run_first = first_key;
-		KEY_TYPE run_last = first_key;
-		idx_t run_first_row = 0;
-		bool has_previous_range = has_last_key;
-		KEY_TYPE previous_range_key = previous_stream_key;
-		for (idx_t row_idx = 1; row_idx < groups.size(); row_idx++) {
-			const auto key = data[sel->get_index(row_idx)];
-			const auto adjacent =
-			    run_last != NumericLimits<KEY_TYPE>::Maximum() && key == static_cast<KEY_TYPE>(run_last + 1);
-			if (!adjacent) {
-				AggregateRecordProvenUniqueRange(ranges, key_type, run_first, run_last, base_row + run_first_row,
-				                                 base_row + row_idx - 1, has_previous_range, previous_range_key,
-				                                 ranges_coalesced);
-				has_previous_range = true;
-				previous_range_key = run_last;
-				run_first = key;
-				run_first_row = row_idx;
-			}
-			run_last = key;
-		}
-		AggregateRecordProvenUniqueRange(ranges, key_type, run_first, run_last, base_row + run_first_row,
-		                                 base_row + groups.size() - 1, has_previous_range, previous_range_key,
-		                                 ranges_coalesced);
-	}
-	if constexpr (std::is_signed<KEY_TYPE>::value) {
-		last_signed_key = static_cast<int64_t>(last_key);
-	} else {
-		last_unsigned_key = static_cast<uint64_t>(last_key);
-	}
-	has_last_key = true;
-	return true;
-}
-
-bool GroupedAggregateHashTable::TryContinueProvenUniqueAppend(DataChunk &groups,
-                                                              ExecutionGroupedAggregateAppendProof append_proof) {
+bool GroupedAggregateHashTable::TryContinueProvenUniqueAppend(DataChunk &groups) {
 	if (skip_lookups_require_final_combine || (adaptivity.GetSinkCount() != 0 && !adaptivity.LookupsSkipped()) ||
-	    groups.ColumnCount() != 1) {
+	    groups.ColumnCount() != 1 || groups.size() == 0 ||
+	    !AggregateProvenUniqueStream::SupportsType(groups.data[0].GetType().InternalType())) {
 		return false;
 	}
-	const auto key_type = groups.data[0].GetType().InternalType();
-	if (proven_unique_append_key_type != PhysicalType::INVALID && proven_unique_append_key_type != key_type) {
-		RequireFinalCombine();
-		return false;
-	}
-	proven_unique_append_key_type = key_type;
 	// the rows are appended after the ones materialized so far, in key order
-	const auto base_row = GetMaterializedCount();
-	bool continued;
-	switch (key_type) {
-	case PhysicalType::INT8:
-		continued = AggregateTryContinueProvenUniqueAppendTyped<int8_t>(
-		    groups, key_type, base_row, proven_unique_append_has_last_key, proven_unique_append_last_signed_key,
-		    proven_unique_append_last_unsigned_key, proven_unique_append_ranges, proven_unique_append_ranges_coalesced,
-		    append_proof);
-		break;
-	case PhysicalType::INT16:
-		continued = AggregateTryContinueProvenUniqueAppendTyped<int16_t>(
-		    groups, key_type, base_row, proven_unique_append_has_last_key, proven_unique_append_last_signed_key,
-		    proven_unique_append_last_unsigned_key, proven_unique_append_ranges, proven_unique_append_ranges_coalesced,
-		    append_proof);
-		break;
-	case PhysicalType::INT32:
-		continued = AggregateTryContinueProvenUniqueAppendTyped<int32_t>(
-		    groups, key_type, base_row, proven_unique_append_has_last_key, proven_unique_append_last_signed_key,
-		    proven_unique_append_last_unsigned_key, proven_unique_append_ranges, proven_unique_append_ranges_coalesced,
-		    append_proof);
-		break;
-	case PhysicalType::INT64:
-		continued = AggregateTryContinueProvenUniqueAppendTyped<int64_t>(
-		    groups, key_type, base_row, proven_unique_append_has_last_key, proven_unique_append_last_signed_key,
-		    proven_unique_append_last_unsigned_key, proven_unique_append_ranges, proven_unique_append_ranges_coalesced,
-		    append_proof);
-		break;
-	case PhysicalType::UINT8:
-		continued = AggregateTryContinueProvenUniqueAppendTyped<uint8_t>(
-		    groups, key_type, base_row, proven_unique_append_has_last_key, proven_unique_append_last_signed_key,
-		    proven_unique_append_last_unsigned_key, proven_unique_append_ranges, proven_unique_append_ranges_coalesced,
-		    append_proof);
-		break;
-	case PhysicalType::UINT16:
-		continued = AggregateTryContinueProvenUniqueAppendTyped<uint16_t>(
-		    groups, key_type, base_row, proven_unique_append_has_last_key, proven_unique_append_last_signed_key,
-		    proven_unique_append_last_unsigned_key, proven_unique_append_ranges, proven_unique_append_ranges_coalesced,
-		    append_proof);
-		break;
-	case PhysicalType::UINT32:
-		continued = AggregateTryContinueProvenUniqueAppendTyped<uint32_t>(
-		    groups, key_type, base_row, proven_unique_append_has_last_key, proven_unique_append_last_signed_key,
-		    proven_unique_append_last_unsigned_key, proven_unique_append_ranges, proven_unique_append_ranges_coalesced,
-		    append_proof);
-		break;
-	case PhysicalType::UINT64:
-		continued = AggregateTryContinueProvenUniqueAppendTyped<uint64_t>(
-		    groups, key_type, base_row, proven_unique_append_has_last_key, proven_unique_append_last_signed_key,
-		    proven_unique_append_last_unsigned_key, proven_unique_append_ranges, proven_unique_append_ranges_coalesced,
-		    append_proof);
-		break;
-	default:
-		continued = false;
-		break;
-	}
-	if (!continued) {
+	if (!proven_unique_stream.Append(groups.data[0], groups.size(), GetMaterializedCount())) {
 		RequireFinalCombine();
 		return false;
 	}
@@ -1079,13 +839,12 @@ bool GroupedAggregateHashTable::AppendsProvenUnique() const {
 	return adaptivity.LookupsSkipped() && !skip_lookups_require_final_combine;
 }
 
-optional_ptr<const vector<GroupedAggregateProvenUniqueRange>>
-GroupedAggregateHashTable::GetProvenUniqueAppendRanges() const {
+optional_ptr<const vector<AggregateProvenUniqueRange>> GroupedAggregateHashTable::GetProvenUniqueAppendRanges() const {
 	if (!adaptivity.LookupsSkipped() || skip_lookups_require_final_combine || epochs_require_final_combine ||
-	    !proven_unique_append_has_last_key || proven_unique_append_ranges.empty()) {
+	    proven_unique_stream.Ranges().empty()) {
 		return nullptr;
 	}
-	return &proven_unique_append_ranges;
+	return &proven_unique_stream.Ranges();
 }
 
 void GroupedAggregateHashTable::EnableHLL(bool enable) {
@@ -3778,12 +3537,7 @@ void GroupedAggregateHashTable::ResetForNewIteration(idx_t radix_bits_p, idx_t c
 	adaptivity.Reset();
 	skip_lookups_require_final_combine = false;
 	epochs_require_final_combine = false;
-	proven_unique_append_key_type = PhysicalType::INVALID;
-	proven_unique_append_has_last_key = false;
-	proven_unique_append_last_signed_key = 0;
-	proven_unique_append_last_unsigned_key = 0;
-	proven_unique_append_ranges.clear();
-	proven_unique_append_ranges_coalesced = false;
+	proven_unique_stream.Reset();
 	state.compressed_group_state.dictionary_id = string();
 
 	// Compute effective capacity based on the previous iteration's actual group count.

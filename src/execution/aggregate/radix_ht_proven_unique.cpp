@@ -7,89 +7,40 @@
 #include "duckdb/execution/aggregate/radix_ht_partition.hpp"
 #include "duckdb/execution/aggregate/radix_ht_sink_state.hpp"
 
-#include <type_traits>
-
 namespace duckdb {
 
 //! Whether the ranges are disjoint. Ranges may also meet at a key that is an edge (the first or last key) of each range
 //! holding it, when the rows of both are reachable by their position in a collection: an order whose rows two threads
 //! scanned. Each such key's rows (except the first one's) are collected into edges, to be combined into the first
 //! one's.
-template <class KEY_TYPE>
-static bool RadixHTProvenUniqueRangesDisjoint(vector<GroupedAggregateProvenUniqueRange> &ranges,
-                                              vector<RadixHTSharedEdge> &edges) {
-	auto first_key = [](const GroupedAggregateProvenUniqueRange &range) {
-		if constexpr (std::is_signed<KEY_TYPE>::value) {
-			return static_cast<KEY_TYPE>(range.first_signed_key);
-		} else {
-			return static_cast<KEY_TYPE>(range.first_unsigned_key);
-		}
-	};
-	auto last_key = [](const GroupedAggregateProvenUniqueRange &range) {
-		if constexpr (std::is_signed<KEY_TYPE>::value) {
-			return static_cast<KEY_TYPE>(range.last_signed_key);
-		} else {
-			return static_cast<KEY_TYPE>(range.last_unsigned_key);
-		}
-	};
-	std::sort(ranges.begin(), ranges.end(), [&](const auto &left, const auto &right) {
-		return first_key(left) < first_key(right) ||
-		       (first_key(left) == first_key(right) && last_key(left) < last_key(right));
+static bool ProvenUniqueRangesAreDisjoint(vector<AggregateProvenUniqueRange> &ranges,
+                                          vector<RadixHTSharedEdge> &edges) {
+	if (ranges.empty()) {
+		return false;
+	}
+	std::sort(ranges.begin(), ranges.end(), [](const auto &left, const auto &right) {
+		return left.first_key < right.first_key ||
+		       (left.first_key == right.first_key && left.last_key < right.last_key);
 	});
-	// the highest key covered so far, and the range whose last row holds it
+	// the range whose last row holds the highest key covered so far
 	idx_t highest_range = 0;
 	for (idx_t range_idx = 1; range_idx < ranges.size(); range_idx++) {
 		auto &range = ranges[range_idx];
 		auto &highest = ranges[highest_range];
-		if (first_key(range) == last_key(highest) && range.collection != DConstants::INVALID_INDEX &&
+		if (range.first_key == highest.last_key && range.collection != DConstants::INVALID_INDEX &&
 		    highest.collection != DConstants::INVALID_INDEX) {
 			// a thread's keys strictly increase, so two rows of a shared key come from different threads
 			D_ASSERT(range.collection != highest.collection);
 			edges.push_back({range.collection, range.first_row, highest.collection, highest.last_row});
-		} else if (first_key(range) <= last_key(highest)) {
+		} else if (range.first_key <= highest.last_key) {
 			return false;
 		}
-		if (last_key(range) > last_key(highest)) {
+		if (range.last_key > highest.last_key) {
 			highest_range = range_idx;
 		}
 	}
 	return true;
 }
-
-static bool RadixHTProvenUniqueRangesDisjoint(vector<GroupedAggregateProvenUniqueRange> &ranges,
-                                              vector<RadixHTSharedEdge> &edges) {
-	if (ranges.empty()) {
-		return false;
-	}
-	const auto key_type = ranges[0].key_type;
-	for (const auto &range : ranges) {
-		if (range.key_type != key_type) {
-			return false;
-		}
-	}
-	switch (key_type) {
-	case PhysicalType::INT8:
-		return RadixHTProvenUniqueRangesDisjoint<int8_t>(ranges, edges);
-	case PhysicalType::INT16:
-		return RadixHTProvenUniqueRangesDisjoint<int16_t>(ranges, edges);
-	case PhysicalType::INT32:
-		return RadixHTProvenUniqueRangesDisjoint<int32_t>(ranges, edges);
-	case PhysicalType::INT64:
-		return RadixHTProvenUniqueRangesDisjoint<int64_t>(ranges, edges);
-	case PhysicalType::UINT8:
-		return RadixHTProvenUniqueRangesDisjoint<uint8_t>(ranges, edges);
-	case PhysicalType::UINT16:
-		return RadixHTProvenUniqueRangesDisjoint<uint16_t>(ranges, edges);
-	case PhysicalType::UINT32:
-		return RadixHTProvenUniqueRangesDisjoint<uint32_t>(ranges, edges);
-	case PhysicalType::UINT64:
-		return RadixHTProvenUniqueRangesDisjoint<uint64_t>(ranges, edges);
-	default:
-		return false;
-	}
-}
-
-//! Shared edges are combined by copying the states of a key's other rows into its first row: only states without a
 
 bool RadixHTProvenUnique::AreDisjoint(RadixHTGlobalSinkState &gstate, vector<RadixHTSharedEdge> &edges) {
 	if (gstate.external) {
@@ -98,7 +49,7 @@ bool RadixHTProvenUnique::AreDisjoint(RadixHTGlobalSinkState &gstate, vector<Rad
 	// Shared edges are combined by copying states between rows: only states without a destructor or arena memory stay
 	// valid when copied
 	const auto states_are_inline = !gstate.radix_ht.GetLayout().HasDestructor() && gstate.retained_arena_size == 0;
-	vector<GroupedAggregateProvenUniqueRange> ranges;
+	vector<AggregateProvenUniqueRange> ranges;
 	idx_t first_collection = 0;
 	for (auto &input : gstate.contributions) {
 		if (input->exported_bytes != 0) {
@@ -119,7 +70,7 @@ bool RadixHTProvenUnique::AreDisjoint(RadixHTGlobalSinkState &gstate, vector<Rad
 		}
 		first_collection += collection_count;
 	}
-	return RadixHTProvenUniqueRangesDisjoint(ranges, edges);
+	return ProvenUniqueRangesAreDisjoint(ranges, edges);
 }
 
 void RadixHTProvenUnique::CombineSharedEdges(ClientContext &context, RadixHTGlobalSinkState &gstate,
@@ -195,8 +146,5 @@ void RadixHTProvenUnique::CombineSharedEdges(ClientContext &context, RadixHTGlob
 		});
 	}
 }
-
-//! A thread's proven-unique rows stay unpartitioned while the key ranges of the threads that combined so far are
-//! disjoint: the finalizer may then publish every thread's rows as they are. Once those ranges overlap, or a final
 
 } // namespace duckdb

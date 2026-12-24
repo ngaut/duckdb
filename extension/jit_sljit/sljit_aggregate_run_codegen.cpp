@@ -205,16 +205,6 @@ struct SljitPrimitiveRunSingleLaneValues {
 	SljitOperand set_flag {0, 0};
 };
 
-static void EmitSljitPrimitiveRunRecordIncreasingTransition(struct sljit_compiler *compiler,
-                                                            PhysicalType group_source_type) {
-	const auto greater = SljitPrimitiveRunPhysicalTypeIsSigned(group_source_type) ? SLJIT_SIG_GREATER : SLJIT_GREATER;
-	auto increasing = sljit_emit_cmp(compiler, greater, SLJIT_R4, 0, SLJIT_R0, 0);
-	sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_MEM1(SLJIT_S0),
-	               offsetof(SljitNativePrimitiveRunInput, output_groups_strictly_increasing), SLJIT_IMM, 0);
-	auto done = sljit_emit_label(compiler);
-	sljit_set_label(increasing, done);
-}
-
 static void EmitSljitPrimitiveRunLoadExistingState(struct sljit_compiler *compiler,
                                                    const SljitPrimitiveRunSingleLaneValues &values,
                                                    PhysicalType group_type,
@@ -545,7 +535,6 @@ BuildSljitNativePrimitiveRunUpdate(PhysicalType group_source_type, PhysicalType 
 	EmitSljitPrimitiveRunLoadExistingState(compiler, values, group_type, group_cast_kind, primitive_kind,
 	                                       use_batch_delta);
 	auto initial_group_matches = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R4, 0, SLJIT_R0, 0);
-	EmitSljitPrimitiveRunRecordIncreasingTransition(compiler, group_source_type);
 
 	auto append_group = sljit_emit_label(compiler);
 	sljit_set_label(no_existing_group, append_group);
@@ -562,7 +551,6 @@ BuildSljitNativePrimitiveRunUpdate(PhysicalType group_source_type, PhysicalType 
 	EmitSljitPrimitiveRunLoadKey(compiler, group_source_type, SLJIT_R4);
 	auto same_group = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R4, 0, SLJIT_R0, 0);
 	sljit_set_label(same_group, accumulate_group);
-	EmitSljitPrimitiveRunRecordIncreasingTransition(compiler, group_source_type);
 	EmitSljitPrimitiveRunFlush(compiler, values, primitive_kind, use_batch_delta, payload_nullable);
 	auto next_group = sljit_emit_jump(compiler, SLJIT_JUMP);
 	sljit_set_label(next_group, append_group);
@@ -804,7 +792,6 @@ BuildSljitNativePrimitiveRunAffineInt64Update(PhysicalType group_source_type, Ph
 		sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_R6, 0);
 	}
 	auto same_existing_group = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R4, 0, SLJIT_R0, 0);
-	EmitSljitPrimitiveRunRecordIncreasingTransition(compiler, group_source_type);
 
 	auto append_group = sljit_emit_label(compiler);
 	sljit_set_label(no_existing_group, append_group);
@@ -839,7 +826,6 @@ BuildSljitNativePrimitiveRunAffineInt64Update(PhysicalType group_source_type, Ph
 	EmitSljitPrimitiveRunLoadKey(compiler, group_source_type, SLJIT_R4);
 	auto same_group = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R4, 0, SLJIT_R0, 0);
 	sljit_set_label(same_group, accumulate_group);
-	EmitSljitPrimitiveRunRecordIncreasingTransition(compiler, group_source_type);
 	// Preserve the next raw key in S5 while finalization reuses every scratch
 	// register. The payload pointer is rebound before the next row is consumed.
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S5, 0, SLJIT_R4, 0);
@@ -1180,7 +1166,6 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativePrimitiveRunMultiUpdate(
 	EmitSljitPrimitiveRunMultiTransferState(compiler, primitive_kinds, accumulators, false);
 	auto resume_group = sljit_emit_jump(compiler, SLJIT_JUMP);
 	sljit_set_label(new_group, sljit_emit_label(compiler));
-	EmitSljitPrimitiveRunRecordIncreasingTransition(compiler, group_source_type);
 
 	auto append_group = sljit_emit_label(compiler);
 	sljit_set_label(no_existing_group, append_group);
@@ -1197,7 +1182,6 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativePrimitiveRunMultiUpdate(
 	auto run_done = sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_S1, 0, SLJIT_S2, 0);
 	EmitSljitPrimitiveRunLoadKey(compiler, group_source_type, SLJIT_R4);
 	sljit_set_label(sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R4, 0, SLJIT_R0, 0), accumulate_group);
-	EmitSljitPrimitiveRunRecordIncreasingTransition(compiler, group_source_type);
 	EmitSljitPrimitiveRunMultiTransferState(compiler, primitive_kinds, accumulators, true);
 	sljit_set_label(sljit_emit_jump(compiler, SLJIT_JUMP), append_group);
 

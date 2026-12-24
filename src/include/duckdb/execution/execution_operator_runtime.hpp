@@ -176,10 +176,8 @@ struct ExecutionGroupedAggregateStateAddressState {
 		(void)dense_domain;
 		return false;
 	}
-	virtual bool TryEnableProvenUniqueAppend(DataChunk &groups,
-	                                         ExecutionGroupedAggregateAppendProof append_proof = {}) {
+	virtual bool TryEnableProvenUniqueAppend(DataChunk &groups) {
 		(void)groups;
-		(void)append_proof;
 		return false;
 	}
 	virtual void RequireAppendFinalCombine() {

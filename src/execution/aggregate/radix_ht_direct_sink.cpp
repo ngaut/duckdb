@@ -280,11 +280,10 @@ bool RadixPartitionedHashTable::TryAppendNewGroupsWithStateAddresses(
 }
 
 bool RadixPartitionedHashTable::TryEnableProvenUniqueAppend(ExecutionContext &context, OperatorSinkInput &input,
-                                                            DataChunk &groups,
-                                                            ExecutionGroupedAggregateAppendProof append_proof) const {
+                                                            DataChunk &groups) const {
 	auto &lstate = input.local_state.Cast<RadixHTLocalSinkState>();
 	auto &ht = PrepareRadixSink(context, input);
-	if (!ht.TryContinueProvenUniqueAppend(groups, append_proof)) {
+	if (!ht.TryContinueProvenUniqueAppend(groups)) {
 		return false;
 	}
 	lstate.direct_append_adapted = true;

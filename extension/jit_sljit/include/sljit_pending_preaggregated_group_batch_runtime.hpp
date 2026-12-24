@@ -42,7 +42,6 @@ struct SljitPendingPreaggregatedPrimitiveGroupBatch {
 		published_groups.Reset();
 		represented_row_count = 0;
 		count = 0;
-		InvalidateGeneratedAppendProof();
 	}
 
 	bool ConfigureGroupOutputTransform(const ExecutionRowPointerGroupKeySource &source) {
@@ -87,29 +86,6 @@ struct SljitPendingPreaggregatedPrimitiveGroupBatch {
 		return group_output_transform_kind != ExecutionGroupKeyOutputTransformKind::NONE;
 	}
 
-	void BeginGeneratedAppendProof() {
-		if (!Empty()) {
-			return;
-		}
-		generated_append_proof_available = true;
-		generated_groups_strictly_increasing = true;
-	}
-
-	void UpdateGeneratedAppendProof(bool groups_strictly_increasing) {
-		generated_groups_strictly_increasing = generated_append_proof_available && groups_strictly_increasing;
-	}
-
-	void InvalidateGeneratedAppendProof() {
-		generated_append_proof_available = false;
-		generated_groups_strictly_increasing = false;
-	}
-
-	ExecutionGroupedAggregateAppendProof GeneratedAppendProof() const {
-		ExecutionGroupedAggregateAppendProof result;
-		result.groups_strictly_increasing = generated_append_proof_available && generated_groups_strictly_increasing;
-		return result;
-	}
-
 	bool EnsureFixedScratch(
 	    const vector<const ExecutionPrimitiveAggregateUpdateLane *> &new_lanes,
 	    SljitPreaggregatedPrimitivePayloadLayout payload_layout = SljitPreaggregatedPrimitivePayloadLayout::PER_LANE) {
@@ -150,8 +126,6 @@ struct SljitPendingPreaggregatedPrimitiveGroupBatch {
 	bool proven_unique_append_active = false;
 	bool proven_unique_append_failed = false;
 	SljitPendingRunStrategy run_strategy = SljitPendingRunStrategy::UNDECIDED;
-	bool generated_append_proof_available = false;
-	bool generated_groups_strictly_increasing = false;
 	ExecutionGroupKeyOutputTransformKind group_output_transform_kind = ExecutionGroupKeyOutputTransformKind::NONE;
 	LogicalType group_output_transform_source_type;
 	LogicalType group_output_transform_target_type;
@@ -199,8 +173,7 @@ static void SljitUpdateProvenUniqueAppendContract(ExecutionRegionRuntime &runtim
 	if (pending.proven_unique_append_failed || pending.run_strategy != SljitPendingRunStrategy::STREAMING) {
 		return;
 	}
-	const auto append_proof = pending.GeneratedAppendProof();
-	if (!grouped_state.state->TryEnableProvenUniqueAppend(groups, append_proof)) {
+	if (!grouped_state.state->TryEnableProvenUniqueAppend(groups)) {
 		if (pending.proven_unique_append_active) {
 			RecordSljitRegionRuntimePath(runtime, op.Kind(), "proven_unique_append.final_combine_required");
 		}
@@ -210,9 +183,6 @@ static void SljitUpdateProvenUniqueAppendContract(ExecutionRegionRuntime &runtim
 	}
 	if (!pending.proven_unique_append_active) {
 		RecordSljitRegionRuntimePath(runtime, op.Kind(), "proven_unique_append.enabled");
-	}
-	if (append_proof.groups_strictly_increasing) {
-		RecordSljitRegionRuntimePath(runtime, op.Kind(), "proven_unique_append.producer_order_proof", groups.size());
 	}
 	pending.proven_unique_append_active = true;
 }
@@ -281,7 +251,6 @@ SljitAppendPreaggregatedPrimitiveGroupRange(ExecutionRegionRuntime &runtime, Slj
 			return false;
 		}
 	}
-	pending.InvalidateGeneratedAppendProof();
 	DataChunk *source_groups = &groups;
 	auto &group_slice = scratch.AggregatePreaggregatedGroupSlice(op_idx);
 	if (offset != 0 || count != groups.size()) {
@@ -354,7 +323,6 @@ SljitBufferPreaggregatedPrimitiveGroups(ExecutionRegionRuntime &runtime, SljitRe
 	if (!pending.EnsureFixedScratch(payload_lanes, source_scratch.payload_layout)) {
 		return false;
 	}
-	pending.InvalidateGeneratedAppendProof();
 	idx_t offset = 0;
 	if (!pending.Empty() &&
 	    SljitPreaggregatedPrimitiveSingleGroupKeysMatch(pending.groups.chunk, pending.Count() - 1, groups, 0)) {

@@ -14,6 +14,7 @@
 #include "duckdb/common/types/row/partitioned_tuple_data.hpp"
 #include "duckdb/execution/base_aggregate_hashtable.hpp"
 #include "duckdb/execution/aggregate/aggregate_ht_adaptivity_state.hpp"
+#include "duckdb/execution/aggregate/aggregate_proven_unique_stream.hpp"
 #include "duckdb/execution/execution_aggregate_runtime.hpp"
 #include "duckdb/execution/ht_entry.hpp"
 #include "duckdb/storage/arena_allocator.hpp"
@@ -30,21 +31,6 @@ struct ExecutionOperatorStageRecorder;
 struct ExecutionPrimitiveAggregateUpdateLane;
 
 struct AggregateHTCombineState;
-
-struct GroupedAggregateProvenUniqueRange {
-	//! A conservative interval covering observed integral keys. The bounded local summary keeps exact dense
-	//! runs until it reaches its interval budget, then coalesces them into a safe hull.
-	PhysicalType key_type = PhysicalType::INVALID;
-	int64_t first_signed_key = 0;
-	int64_t last_signed_key = 0;
-	uint64_t first_unsigned_key = 0;
-	uint64_t last_unsigned_key = 0;
-	//! Rows of the local table's data holding the first and last keys (its rows are appended in key order)
-	idx_t first_row = DConstants::INVALID_INDEX;
-	idx_t last_row = DConstants::INVALID_INDEX;
-	//! The deferred collection holding the rows, set when the thread combines
-	idx_t collection = DConstants::INVALID_INDEX;
-};
 
 //! Position for scanning materialized aggregate groups.
 struct AggregateHTScanState {
@@ -251,13 +237,13 @@ public:
 	void ResumeLookups();
 	//! Permanently require final combination for the current append-only stream.
 	void RequireFinalCombine();
-	//! Continue a producer-proven fixed-width strictly increasing stream. This HT validates the published endpoints
-	//! and owns conservative key bounds so the proof survives backend/runtime and local pointer-table boundaries.
-	bool TryContinueProvenUniqueAppend(DataChunk &groups, ExecutionGroupedAggregateAppendProof append_proof = {});
+	//! Continue a strictly increasing stream of single integer keys. Returns false, and requires the final combination,
+	//! once the keys stop increasing.
+	bool TryContinueProvenUniqueAppend(DataChunk &groups);
 	//! Whether the lookups are skipped because the stream is proven unique: retrying them would void the proof.
 	bool AppendsProvenUnique() const;
-	//! Return bounded local covering intervals when the append-only uniqueness proof is still intact.
-	optional_ptr<const vector<GroupedAggregateProvenUniqueRange>> GetProvenUniqueAppendRanges() const;
+	//! The ranges covering the appended keys while they are proven unique, else null
+	optional_ptr<const vector<AggregateProvenUniqueRange>> GetProvenUniqueAppendRanges() const;
 	//! Enable a fresh sketch before inserting groups, or disable the current sketch.
 	void EnableHLL(bool enable);
 
@@ -505,12 +491,7 @@ private:
 	//! Whether abandoned append epochs force final duplicate reconciliation even after
 	//! lookups resume (set when a lookup epoch follows adaptive appends).
 	bool epochs_require_final_combine = false;
-	PhysicalType proven_unique_append_key_type;
-	bool proven_unique_append_has_last_key;
-	int64_t proven_unique_append_last_signed_key;
-	uint64_t proven_unique_append_last_unsigned_key;
-	vector<GroupedAggregateProvenUniqueRange> proven_unique_append_ranges;
-	bool proven_unique_append_ranges_coalesced;
+	AggregateProvenUniqueStream proven_unique_stream;
 };
 
 } // namespace duckdb

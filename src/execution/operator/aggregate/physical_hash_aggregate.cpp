@@ -464,14 +464,12 @@ public:
 		    context, input, single_grouping.input, sink_info, update_function, update_state, recorder, dense_domain);
 	}
 
-	bool TryEnableProvenUniqueAppend(DataChunk &groups,
-	                                 ExecutionGroupedAggregateAppendProof append_proof = {}) override {
+	bool TryEnableProvenUniqueAppend(DataChunk &groups) override {
 		if (!CanUseSingleGroupingState()) {
 			return false;
 		}
 		auto single_grouping = GetSingleGroupingSinkState();
-		return single_grouping.grouping.table_data.TryEnableProvenUniqueAppend(context, single_grouping.input, groups,
-		                                                                       append_proof);
+		return single_grouping.grouping.table_data.TryEnableProvenUniqueAppend(context, single_grouping.input, groups);
 	}
 
 	void RequireAppendFinalCombine() override {

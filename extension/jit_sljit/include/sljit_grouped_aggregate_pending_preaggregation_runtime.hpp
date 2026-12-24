@@ -24,53 +24,12 @@ static bool SljitPendingPreaggregatedPrimitiveLastGroupMatches(SljitPendingPreag
 }
 
 template <class TARGET_TYPE>
-static bool SljitPendingPreaggregatedPrimitiveContinuesTailStep(SljitPendingPreaggregatedPrimitiveGroupBatch &pending,
-                                                                TARGET_TYPE key) {
-	if (!pending.GeneratedAppendProof().groups_strictly_increasing) {
-		return true;
-	}
-	auto data = FlatVector::GetData<TARGET_TYPE>(pending.groups.chunk.data[0]);
-	const auto last_key = data[pending.Count() - 1];
-	if (key <= last_key) {
-		return true;
-	}
-	// a rise from a lone group has no step to compare: it may cross a scheduler gap, whose keys other threads hold
-	if (pending.Count() < 2) {
-		return false;
-	}
-	const auto previous_key = data[pending.Count() - 2];
-	if constexpr (std::is_integral<TARGET_TYPE>::value && !std::is_same<TARGET_TYPE, bool>::value) {
-		using UNSIGNED_TARGET_TYPE = typename std::make_unsigned<TARGET_TYPE>::type;
-		const auto previous_step =
-		    static_cast<UNSIGNED_TARGET_TYPE>(last_key) - static_cast<UNSIGNED_TARGET_TYPE>(previous_key);
-		const auto next_step = static_cast<UNSIGNED_TARGET_TYPE>(key) - static_cast<UNSIGNED_TARGET_TYPE>(last_key);
-		return next_step == previous_step;
-	} else {
-		return true;
-	}
-}
-
-template <class TARGET_TYPE>
 static bool SljitExecuteBoundGeneratedPrimitiveRunsIntoPending(
     ExecutionRegionRuntime &runtime, SljitRegionExecutionScratch &scratch, idx_t op_idx, SljitExecutableRegionOp &op,
     SljitPreaggregatedInputVectorGroupKeySource &group_source,
     ExecutionGroupedAggregateStateAddressBinding &grouped_state, SljitPendingPreaggregatedPrimitiveGroupBatch &pending,
     idx_t count, SljitNativePrimitiveRunInput &native_input, SljitNativePrimitiveRunFunction function,
     const char *path_name, bool shared_affine_output, bool shared_payload_validity) {
-	TARGET_TYPE first_key {};
-	if (!pending.Empty()) {
-		if (!SljitLoadPreaggregatedInputVectorGroupKey(group_source, 0, first_key)) {
-			throw InternalException("SLJIT generated primitive run update lost its proven first group key");
-		}
-		if (!SljitPendingPreaggregatedPrimitiveLastGroupMatches<TARGET_TYPE>(pending, first_key) &&
-		    !SljitPendingPreaggregatedPrimitiveContinuesTailStep<TARGET_TYPE>(pending, first_key)) {
-			if (!SljitFlushPendingPreaggregatedPrimitiveGroups(runtime, scratch, op_idx, op, pending, grouped_state)) {
-				throw InternalException(
-				    "SLJIT generated primitive run update could not preserve its progression boundary");
-			}
-			RecordSljitRegionRuntimePath(runtime, op.Kind(), "pending_preaggregated_group_progression_boundary_flush");
-		}
-	}
 	const bool output_bound = shared_affine_output ? SljitBindGeneratedFusedAffinePrimitiveRunOutput<TARGET_TYPE>(
 	                                                     pending.groups.chunk, pending.scratch, pending.Count(),
 	                                                     SLJIT_PENDING_PREAGGREGATED_GROUP_CAPACITY, native_input)
@@ -81,10 +40,12 @@ static bool SljitExecuteBoundGeneratedPrimitiveRunsIntoPending(
 	if (!output_bound) {
 		return false;
 	}
-	pending.BeginGeneratedAppendProof();
-	native_input.output_groups_strictly_increasing = pending.GeneratedAppendProof().groups_strictly_increasing ? 1 : 0;
 	bool merge_existing_affine_group = false;
 	if (!pending.Empty()) {
+		TARGET_TYPE first_key;
+		if (!SljitLoadPreaggregatedInputVectorGroupKey(group_source, 0, first_key)) {
+			throw InternalException("SLJIT generated primitive run update lost its proven first group key");
+		}
 		if (SljitPendingPreaggregatedPrimitiveLastGroupMatches<TARGET_TYPE>(pending, first_key)) {
 			RecordSljitRegionRuntimePath(runtime, op.Kind(), "pending_preaggregated_group_boundary_merge");
 			merge_existing_affine_group = shared_affine_output;
@@ -131,7 +92,6 @@ static bool SljitExecuteBoundGeneratedPrimitiveRunsIntoPending(
 			}
 			merge_existing_affine_group = false;
 		}
-		pending.UpdateGeneratedAppendProof(native_input.output_groups_strictly_increasing != 0);
 		pending.count = native_input.output_count;
 		pending.represented_row_count += native_input.input_offset - input_offset_before;
 		if (native_input.input_offset == native_input.input_count) {
@@ -141,8 +101,6 @@ static bool SljitExecuteBoundGeneratedPrimitiveRunsIntoPending(
 		    !SljitFlushPendingPreaggregatedPrimitiveGroups(runtime, scratch, op_idx, op, pending, grouped_state)) {
 			throw InternalException("SLJIT generated primitive run update could not flush a full output batch");
 		}
-		pending.BeginGeneratedAppendProof();
-		native_input.output_groups_strictly_increasing = 1;
 		const bool rebound = shared_affine_output ? SljitBindGeneratedFusedAffinePrimitiveRunOutput<TARGET_TYPE>(
 		                                                pending.groups.chunk, pending.scratch, pending.Count(),
 		                                                SLJIT_PENDING_PREAGGREGATED_GROUP_CAPACITY, native_input)
@@ -335,7 +293,6 @@ static bool TryPreaggregateInputVectorFusedAffinePrimitiveGroupsIntoPendingTempl
 	if (!TryExecuteGeneratedFusedAffinePrimitiveRunsIntoPending<TARGET_TYPE>(
 	        runtime, scratch, op_idx, op, input, group_source, payload_source_indices, payload_lanes, grouped_state,
 	        pending, input.size())) {
-		pending.InvalidateGeneratedAppendProof();
 		return reject("generated");
 	}
 	return true;
@@ -373,7 +330,6 @@ static bool TryPreaggregateInputVectorPrimitiveGroupsIntoPendingTemplated(
 	                                                             count)) {
 		return true;
 	}
-	pending.InvalidateGeneratedAppendProof();
 	return reject("generated");
 }
 

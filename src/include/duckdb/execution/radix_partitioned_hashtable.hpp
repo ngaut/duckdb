@@ -76,8 +76,7 @@ public:
 	                                     void *update_state,
 	                                     optional_ptr<ExecutionOperatorStageRecorder> recorder = nullptr,
 	                                     optional_ptr<const ExecutionDenseGroupDomain> dense_domain = nullptr) const;
-	bool TryEnableProvenUniqueAppend(ExecutionContext &context, OperatorSinkInput &input, DataChunk &groups,
-	                                 ExecutionGroupedAggregateAppendProof append_proof = {}) const;
+	bool TryEnableProvenUniqueAppend(ExecutionContext &context, OperatorSinkInput &input, DataChunk &groups) const;
 	void RequireAppendFinalCombine(ExecutionContext &context, OperatorSinkInput &input) const;
 	void RecordDirectStateAddressUpdates(ExecutionContext &context, OperatorSinkInput &input, idx_t count) const;
 	void Combine(ExecutionContext &context, GlobalSinkState &gstate, LocalSinkState &lstate) const;

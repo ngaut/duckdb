@@ -10,7 +10,7 @@ namespace duckdb {
 void RadixHTContribution::Append(GroupedAggregateHashTable &ht, optional_idx next_radix_bits) {
 	const auto group_count = ht.GetAdaptivityState().LookupsSkipped() ? 0 : ht.Count();
 	const auto ranges = ht.GetProvenUniqueAppendRanges();
-	proven_unique_ranges = ranges ? *ranges : vector<GroupedAggregateProvenUniqueRange>();
+	proven_unique_ranges = ranges ? *ranges : vector<AggregateProvenUniqueRange>();
 	auto data = ht.AcquireData(next_radix_bits);
 	for (auto &input : data) {
 		auto &partitions = native[input.radix_bits];

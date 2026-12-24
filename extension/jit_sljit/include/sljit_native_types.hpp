@@ -422,7 +422,6 @@ struct SljitNativePrimitiveRunInput {
 	idx_t input_offset = 0;
 	idx_t output_count = 0;
 	idx_t output_capacity = 0;
-	uint8_t output_groups_strictly_increasing = 0;
 };
 
 struct SljitNativePreaggregatedPrimitiveLaneInput {

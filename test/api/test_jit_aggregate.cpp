@@ -2041,7 +2041,6 @@ TEST_CASE("JIT sorted grouped sums preserve compact runs across scheduler yields
 	idx_t chunk_step_entries = 0;
 	idx_t lazy_codegen_code_size = 0;
 	bool proven_unique_append_enabled = false;
-	bool producer_order_proof = false;
 	bool final_combine_required = false;
 	idx_t grouped_aggregate_reserve_target = 0;
 	bool grouped_aggregate_reserve_resized = false;
@@ -2065,8 +2064,6 @@ TEST_CASE("JIT sorted grouped sums preserve compact runs across scheduler yields
 				generated_state_initializations += counter.count;
 			} else if (counter.counter.name == "aggregate_update.proven_unique_append.enabled") {
 				proven_unique_append_enabled = true;
-			} else if (counter.counter.name == "aggregate_update.proven_unique_append.producer_order_proof") {
-				producer_order_proof = true;
 			} else if (counter.counter.name == "aggregate_update.proven_unique_append.final_combine_required") {
 				final_combine_required = true;
 			} else if (counter.counter.name == "aggregate_update.grouped_aggregate_reserve_target") {
@@ -2083,7 +2080,6 @@ TEST_CASE("JIT sorted grouped sums preserve compact runs across scheduler yields
 	REQUIRE(flushed_rows == rows);
 	REQUIRE(generated_state_initializations > 0);
 	REQUIRE(proven_unique_append_enabled);
-	REQUIRE(producer_order_proof);
 	REQUIRE_FALSE(final_combine_required);
 	REQUIRE(grouped_aggregate_reserve_target <= STANDARD_VECTOR_SIZE);
 	REQUIRE_FALSE(grouped_aggregate_reserve_resized);
@@ -2583,8 +2579,6 @@ TEST_CASE("JIT generated sparse grouped runs preserve local uniqueness across th
 			                             "aggregate_update.generated_pending_primitive_group_runs=32768") &&
 			        StringUtil::Contains(runtime_paths,
 			                             "aggregate_update.generated_primitive_group_cast.integral_compress=32768") &&
-			        StringUtil::Contains(runtime_paths,
-			                             "aggregate_update.proven_unique_append.producer_order_proof=8192") &&
 			        StringUtil::Contains(runtime_paths, "aggregate_update.proven_unique_append.enabled=1") &&
 			        !StringUtil::Contains(runtime_paths,
 			                              "aggregate_update.proven_unique_append.final_combine_required");

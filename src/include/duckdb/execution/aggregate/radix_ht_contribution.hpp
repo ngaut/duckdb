@@ -46,7 +46,7 @@ public:
 	idx_t exported_bytes = 0;
 
 	//! Key ranges covering all native rows, if their groups are proven unique without having been indexed.
-	vector<GroupedAggregateProvenUniqueRange> proven_unique_ranges;
+	vector<AggregateProvenUniqueRange> proven_unique_ranges;
 
 private:
 	//! Groups indexed by the last table appended to this contribution.
