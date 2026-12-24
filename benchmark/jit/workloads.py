@@ -58,6 +58,17 @@ JOIN_STRING_COMPLEMENTARY_SETUP_SQL = (
 )
 
 
+# strings no dictionary brings, as a TEMP table holds them, matching at random beside NULLs
+FLAT_STRING_SETUP_SQL = (
+    "CREATE OR REPLACE TABLE __jit_generic_flat_string("
+    "id BIGINT NOT NULL, quantity INTEGER NOT NULL, status VARCHAR USING COMPRESSION uncompressed); "
+    "INSERT INTO __jit_generic_flat_string "
+    "SELECT i, (hash(i) % 100)::INTEGER, "
+    "[NULL, 'MAIL', 'SHIP', 'TRUCK', 'a string longer than twelve bytes', 'RAIL', 'AIR', 'REG AIR', 'FOB']"
+    "[1 + (hash(i * 5) % 9)::INTEGER] "
+    "FROM range(4000000) tbl(i);"
+)
+
 GENERIC_WORKLOADS = (
     {
         "name": "range_expr",
@@ -148,6 +159,28 @@ GENERIC_WORKLOADS = (
         ),
         "floor": {1: 1.32, 4: 1.35},
         "ceiling": {1: 194_000_000, 4: 197_400_000},
+        "compiled": {1: True, 4: True},
+    },
+    {
+        "name": "scan_flat_string_in_list",
+        "setup_sql": FLAT_STRING_SETUP_SQL,
+        "sql": (
+            "SELECT count(*), sum(id) FROM __jit_generic_flat_string "
+            "WHERE quantity >= 10 AND quantity < 90 AND status IN ('MAIL', 'SHIP')"
+        ),
+        "floor": {1: 1.01, 4: 1.02},
+        "ceiling": {1: 534_700_000, 4: 537_600_000},
+        "compiled": {1: True, 4: True},
+    },
+    {
+        "name": "scan_flat_string_prefix",
+        "setup_sql": FLAT_STRING_SETUP_SQL,
+        "sql": (
+            "SELECT count(*), sum(id) FROM __jit_generic_flat_string "
+            "WHERE quantity >= 10 AND quantity < 90 AND status LIKE 'REG%'"
+        ),
+        "floor": {1: 1.00, 4: 1.00},
+        "ceiling": {1: 572_800_000, 4: 575_800_000},
         "compiled": {1: True, 4: True},
     },
     {
@@ -759,7 +792,7 @@ ENCODINGS_THRESHOLDS = {
     "nullable_min_max": ({1: 1.47, 4: 1.47}, {1: 348_600_000, 4: 350_400_000}),
     "narrow_integers": ({1: 2.89, 4: 2.85}, {1: 97_100_000, 4: 99_100_000}),
     "double_filter": ({1: 1.13}, {1: 248_200_000}),
-    "double_range": ({1: 0.96, 4: 1.02}, {1: 147_600_000, 4: 150_300_000}),
+    "double_range": ({1: 0.96, 4: 1.02}, {1: 147_600_000, 4: 150_100_000}),
     "dimension_join": ({1: 0.98, 4: 0.99}, {1: 265_800_000, 4: 268_700_000}),
     "dimension_string_groups": ({1: 1.01, 4: 1.07}, {1: 342_700_000, 4: 349_800_000}),
     "semi_join": ({1: 1.00, 4: 1.03}, {1: 205_000_000, 4: 207_300_000}),
@@ -816,15 +849,15 @@ TPCH_THRESHOLDS = {
     "q05": ({1: 1.16, 8: 1.18}, {1: 2_770_400_000, 8: 2_858_700_000}),
     "q06": ({1: 1.46, 8: 1.48}, {1: 1_569_400_000, 8: 1_571_300_000}),
     "q07": ({1: 1.12, 8: 1.14}, {1: 3_014_700_000, 8: 3_099_700_000}),
-    "q08": ({1: 1.00, 8: 1.12}, {1: 2_717_800_000, 8: 2_742_000_000}),
+    "q08": ({1: 1.01, 8: 1.12}, {1: 2_717_800_000, 8: 2_715_300_000}),
     "q09": ({1: 1.25, 8: 1.20}, {1: 6_048_600_000, 8: 6_209_800_000}),
     "q10": ({1: 1.10, 8: 1.08}, {1: 4_445_100_000, 8: 4_828_300_000}),
-    "q11": ({1: 1.28, 8: 1.13}, {1: 522_600_000, 8: 686_200_000}),
+    "q11": ({1: 1.28, 8: 1.14}, {1: 522_600_000, 8: 686_200_000}),
     "q12": ({1: 1.21, 8: 1.25}, {1: 3_155_100_000, 8: 3_197_300_000}),
     "q13": ({1: 4.84, 8: 3.83}, {1: 3_306_000_000, 8: 4_378_500_000}),
     "q14": ({1: 1.09, 8: 1.13}, {1: 1_897_200_000, 8: 1_974_600_000}),
     "q15": ({1: 1.35, 8: 1.36}, {1: 1_231_200_000, 8: 1_300_000_000}),
-    "q16": ({1: 0.98, 8: 0.95}, {1: 1_419_900_000, 8: 2_484_100_000}),
+    "q16": ({1: 0.98, 8: 0.95}, {1: 1_419_900_000, 8: 2_478_600_000}),
     "q17": ({1: 1.00, 8: 1.00}, {1: 2_581_300_000, 8: 2_648_300_000}),
     "q18": ({1: 2.56, 8: 2.55}, {1: 5_798_300_000, 8: 5_955_500_000}),
     "q19": ({1: 1.50, 8: 1.57}, {1: 966_400_000, 8: 1_036_500_000}),

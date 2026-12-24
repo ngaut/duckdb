@@ -976,6 +976,44 @@ EmitSljitTypedExpressionTreeFastLeafJumps(struct sljit_compiler *compiler, const
 	return {sljit_emit_cmp(compiler, when ? SLJIT_NOT_EQUAL : SLJIT_EQUAL, SLJIT_R2, 0, SLJIT_IMM, 0)};
 }
 
+//! The end of the conjunction's children from begin on that match one string source by its string_t alone, such as the
+//! bounds a prefix LIKE becomes; begin + 1 where fewer than two do
+static idx_t SljitTypedExpressionTreeFoldedStringMatchesEnd(const ExecutionExpressionIR &node, idx_t begin) {
+	optional_idx source_index;
+	idx_t end = begin;
+	for (; end < node.children.size(); end++) {
+		SljitStringMatch match;
+		if (!TryReadSljitStringMatch(*node.children[end], match) || match.list_has_null ||
+		    !match.ReadsStringHeaderOnly() ||
+		    (source_index.IsValid() && source_index.GetIndex() != match.source_index)) {
+			break;
+		}
+		source_index = match.source_index;
+	}
+	return MaxValue<idx_t>(end, begin + 1);
+}
+
+//! Those children's outcome together, on one branch: each is computed without one, and the string is loaded already
+static vector<sljit_jump *>
+EmitSljitTypedExpressionTreeFoldedStringMatchJumps(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
+                                                   idx_t begin, idx_t end, bool when, idx_t &spill_index,
+                                                   SljitTypedExpressionTreeFastIndexMode index_mode,
+                                                   const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists) {
+	const auto fold = node.conjunction_op == ExecutionExpressionConjunctionOp::AND ? SLJIT_AND : SLJIT_OR;
+	const auto outcome_offset = NumericCast<sljit_sw>(spill_index++ * sizeof(sljit_sw));
+	for (idx_t child_idx = begin; child_idx < end; child_idx++) {
+		EmitSljitTypedExpressionTreeStringMatchReg(compiler, *node.children[child_idx],
+		                                           {index_mode, data_hoists, false});
+		if (child_idx > begin) {
+			sljit_emit_op2(compiler, fold, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_SP), outcome_offset);
+		}
+		if (child_idx + 1 < end) {
+			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), outcome_offset, SLJIT_R2, 0);
+		}
+	}
+	return {sljit_emit_cmp(compiler, when ? SLJIT_NOT_EQUAL : SLJIT_EQUAL, SLJIT_R2, 0, SLJIT_IMM, 0)};
+}
+
 static vector<sljit_jump *> EmitSljitTypedExpressionTreeFastJumpsInternal(
     struct sljit_compiler *compiler, const ExecutionExpressionIR &node, bool when, idx_t &spill_index,
     vector<SljitArithmeticOverflowSite> &overflows, SljitTypedExpressionTreeFastIndexMode index_mode,
@@ -988,14 +1026,20 @@ static vector<sljit_jump *> EmitSljitTypedExpressionTreeFastJumpsInternal(
 		const bool decisive = node.conjunction_op == ExecutionExpressionConjunctionOp::OR;
 		vector<sljit_jump *> decided;
 		const auto last = node.children.size() - 1;
-		for (idx_t child_idx = 0; child_idx < last; child_idx++) {
-			auto child = EmitSljitTypedExpressionTreeFastJumpsInternal(compiler, *node.children[child_idx], decisive,
-			                                                           spill_index, overflows, index_mode, data_hoists);
-			decided.insert(decided.end(), child.begin(), child.end());
+		vector<sljit_jump *> result;
+		for (idx_t begin = 0, end; begin <= last; begin = end) {
+			end = SljitTypedExpressionTreeFoldedStringMatchesEnd(node, begin);
+			// every child before the last left the outcome open: the last child's outcome is the conjunction's
+			const bool child_when = end > last ? when : decisive;
+			auto child =
+			    end - begin > 1
+			        ? EmitSljitTypedExpressionTreeFoldedStringMatchJumps(compiler, node, begin, end, child_when,
+			                                                             spill_index, index_mode, data_hoists)
+			        : EmitSljitTypedExpressionTreeFastJumpsInternal(compiler, *node.children[begin], child_when,
+			                                                        spill_index, overflows, index_mode, data_hoists);
+			auto &target = end > last ? result : decided;
+			target.insert(target.end(), child.begin(), child.end());
 		}
-		// every child before the last left the outcome open: the last child's outcome is the conjunction's
-		auto result = EmitSljitTypedExpressionTreeFastJumpsInternal(compiler, *node.children[last], when, spill_index,
-		                                                            overflows, index_mode, data_hoists);
 		if (when == decisive) {
 			result.insert(result.end(), decided.begin(), decided.end());
 		} else {
@@ -1264,19 +1308,19 @@ EmitSljitTypedExpressionTreeNullableBoolOutcomes(struct sljit_compiler *compiler
 	};
 	if (SljitTypedExpressionTreeNullableIsStrict(node)) {
 		D_ASSERT(SljitTypedExpressionTreeFastPathSupported(node));
+		if (null_as_false && SljitTypedExpressionTreeReadsStringMatchResults(node, row.hoists)) {
+			EmitSljitTypedExpressionTreeStringMatchReg(compiler, node, row);
+			outcome_jumps(!fallthrough)
+			    .push_back(
+			        sljit_emit_cmp(compiler, fallthrough ? SLJIT_EQUAL : SLJIT_NOT_EQUAL, SLJIT_R2, 0, SLJIT_IMM, 0));
+			return result;
+		}
 		if (null_as_false && SljitTypedExpressionTreeEvaluatesAnyBits(node)) {
 			// a NULL row's leftover value decides FALSE rightly, so only a row the node accepts tests its sources
 			result.false_jumps = EmitSljitTypedExpressionTreeFastJumpsInternal(compiler, node, false, spill_index,
 			                                                                   overflows, row.index_mode, row.hoists);
 			EmitSljitTypedExpressionTreeNullableSourceChecks(compiler, node, row, result.null_jumps);
 			jump_unless_fallthrough(true);
-			return result;
-		}
-		if (null_as_false && SljitTypedExpressionTreeReadsStringMatchResults(node, row.hoists)) {
-			EmitSljitTypedExpressionTreeStringMatchReg(compiler, node, row);
-			outcome_jumps(!fallthrough)
-			    .push_back(
-			        sljit_emit_cmp(compiler, fallthrough ? SLJIT_EQUAL : SLJIT_NOT_EQUAL, SLJIT_R2, 0, SLJIT_IMM, 0));
 			return result;
 		}
 		EmitSljitTypedExpressionTreeNullableSourceChecks(compiler, node, row, result.null_jumps);
@@ -1437,6 +1481,69 @@ vector<sljit_jump *> EmitSljitTypedExpressionTreeJumps(struct sljit_compiler *co
 	}
 	auto outcome = EmitSljitTypedExpressionTreeNullableBool(compiler, node, spill_index, overflows, row, true, !when);
 	return std::move(when ? outcome.true_jumps : outcome.false_jumps);
+}
+
+bool SljitTypedExpressionTreeAcceptsWithoutBranch(const ExecutionExpressionIR &predicate) {
+	return SljitTypedExpressionTreeNullDecidesFalse(predicate) &&
+	       SljitTypedExpressionTreeFastPathSupported(predicate) && SljitTypedExpressionTreeEvaluatesAnyBits(predicate);
+}
+
+void EmitSljitTypedExpressionTreeAcceptReg(struct sljit_compiler *compiler,
+                                           const vector<reference<const ExecutionExpressionIR>> &conjuncts,
+                                           idx_t &spill_index, vector<SljitArithmeticOverflowSite> &overflows,
+                                           const SljitTreeRowAccess &row) {
+	const auto outcome_offset = NumericCast<sljit_sw>(spill_index++ * sizeof(sljit_sw));
+	bool first = true;
+	auto fold = [&](sljit_s32 op) {
+		if (!first) {
+			sljit_emit_op2(compiler, op, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_SP), outcome_offset);
+		}
+		first = false;
+	};
+	auto keep = [&]() {
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), outcome_offset, SLJIT_R2, 0);
+	};
+	// the leaves' sources, each tested once
+	vector<idx_t> sources;
+	for (auto &conjunct_ref : conjuncts) {
+		auto &conjunct = conjunct_ref.get();
+		if (!first) {
+			keep();
+		}
+		if (conjunct.kind != ExecutionExpressionIRKind::CONJUNCTION ||
+		    SljitTypedExpressionTreeFastIsStringMatch(conjunct)) {
+			EmitSljitTypedExpressionTreeFastValueRegInternal(compiler, conjunct, spill_index, overflows, row.index_mode,
+			                                                 row.hoists);
+			CollectSljitTypedExpressionTreeReferences(conjunct, sources);
+		} else if (conjunct.conjunction_op == ExecutionExpressionConjunctionOp::AND) {
+			vector<reference<const ExecutionExpressionIR>> children;
+			for (auto &child : conjunct.children) {
+				children.push_back(*child);
+			}
+			EmitSljitTypedExpressionTreeAcceptReg(compiler, children, spill_index, overflows, row);
+		} else {
+			const auto any_offset = NumericCast<sljit_sw>(spill_index++ * sizeof(sljit_sw));
+			for (idx_t child_idx = 0; child_idx < conjunct.children.size(); child_idx++) {
+				EmitSljitTypedExpressionTreeAcceptReg(compiler, {*conjunct.children[child_idx]}, spill_index, overflows,
+				                                      row);
+				if (child_idx > 0) {
+					sljit_emit_op2(compiler, SLJIT_OR, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_SP), any_offset);
+				}
+				if (child_idx + 1 < conjunct.children.size()) {
+					sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), any_offset, SLJIT_R2, 0);
+				}
+			}
+		}
+		fold(SLJIT_AND);
+	}
+	if (!row.nullable) {
+		return;
+	}
+	for (auto source_index : sources) {
+		keep();
+		EmitSljitTypedExpressionTreeFastSourceValidBit(compiler, source_index, row.index_mode, row.hoists);
+		fold(SLJIT_AND);
+	}
 }
 
 bool SljitTypedExpressionTreeFoldsConjunction(const ExecutionExpressionIR &node) {

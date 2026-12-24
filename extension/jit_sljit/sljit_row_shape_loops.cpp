@@ -135,8 +135,7 @@ vector<sljit_jump *> SljitRowShapeLoops::EmitFlatNullAwareLoop(const std::functi
 	} else if (row_start) {
 		row_start(SljitRowShape::FLAT_NULLABLE);
 	}
-	if (SljitTypedExpressionTreeNullDecidesFalse(*predicate) && SljitTypedExpressionTreeFastPathSupported(*predicate) &&
-	    SljitTypedExpressionTreeEvaluatesAnyBits(*predicate)) {
+	if (SljitTypedExpressionTreeAcceptsWithoutBranch(*predicate)) {
 		auto raw_row = row;
 		raw_row.nullable = false;
 		idx_t raw_spill_index = 0;

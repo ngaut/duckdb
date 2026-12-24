@@ -125,6 +125,11 @@ struct SljitStringMatch {
 		return kind == SljitStringMatchKind::EQUALS || kind == SljitStringMatchKind::STARTS_WITH ||
 		       kind == SljitStringMatchKind::ENDS_WITH;
 	}
+	//! Whether a string_t alone decides the constant, without the pointer it may hold
+	bool ReadsStringHeaderOnly(const string &constant) const;
+	//! Whether it decides every constant, so the match runs on whatever bits a NULL row left there. Read with the
+	//! constants
+	bool ReadsStringHeaderOnly() const;
 	//! Whether the string matches a constant, or passes the search
 	bool Matches(const string_t &value) const;
 };
@@ -255,7 +260,8 @@ bool SljitTypedExpressionTreeIsNullOnNullSource(const ExecutionExpressionIR &nod
 //! computing the projections row by row stores and raises what DuckDB's projections one after another do
 bool SljitTypedExpressionTreeProjectionFuses(const ExecutionExpressionIR &root);
 //! Whether the expression can run on whatever bits its sources hold, such as the leftover value of a NULL row: it reads
-//! no string and neither divides integers nor checks for overflow, so it never faults or raises an error
+//! no string through a pointer and neither divides integers nor checks for overflow, so it never faults or raises an
+//! error
 bool SljitTypedExpressionTreeEvaluatesAnyBits(const ExecutionExpressionIR &node);
 //! The predicate's leaves are null-strict and meet only at AND and OR, which are monotone: a leaf with a NULL source
 //! can be decided as FALSE without changing which rows the predicate accepts (a NULL that a TRUE row reads is outvoted

@@ -463,9 +463,9 @@ static bool TryPlanSljitSelectPackedPrefix(const ExecutionExpressionIR &root, Sl
 	return true;
 }
 
-//! Appends row S1 to the output selection when the residual keeps it. A row without NULLs whose residual children
-//! after the first cannot throw evaluates them all and counts the outcome without a branch on it; others branch on
-//! each child in order
+//! Appends row S1 to the output selection when the residual keeps it. A residual whose children cannot throw, and run
+//! on a NULL row's bits where the row may be NULL, counts its outcome without a branch on it; others branch on each
+//! child in order
 static void EmitSljitSelectPackedPrefixResidualRow(struct sljit_compiler *compiler, const ExecutionExpressionIR &root,
                                                    const SljitSelectPackedPrefix &prefix,
                                                    vector<SljitArithmeticOverflowSite> &overflows,
@@ -474,40 +474,54 @@ static void EmitSljitSelectPackedPrefixResidualRow(struct sljit_compiler *compil
 		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S3, 0, SLJIT_S1, 0);
 	}
 	const auto begin = prefix.plan.residual_begin;
+	vector<reference<const ExecutionExpressionIR>> residual;
+	bool accepts_without_branch = access.nullable;
 	bool counts_outcome = !access.nullable;
-	for (idx_t child_idx = begin + 1; child_idx < root.children.size(); child_idx++) {
-		counts_outcome = counts_outcome && SljitExpressionIRCannotThrow(*root.children[child_idx]);
+	for (idx_t child_idx = begin; child_idx < root.children.size(); child_idx++) {
+		auto &child = *root.children[child_idx];
+		residual.push_back(child);
+		accepts_without_branch = accepts_without_branch && SljitTypedExpressionTreeAcceptsWithoutBranch(child);
+		counts_outcome = counts_outcome && (child_idx == begin || SljitExpressionIRCannotThrow(child));
 	}
-	if (counts_outcome) {
-		vector<sljit_jump *> null_exits;
-		for (idx_t child_idx = begin; child_idx < root.children.size(); child_idx++) {
-			idx_t spill_index = 0;
-			EmitSljitTypedExpressionTreeValueReg(compiler, *root.children[child_idx], spill_index, overflows, access,
-			                                     null_exits);
-			if (child_idx > begin) {
-				sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_SP),
-				               prefix.residual_value);
-			}
-			if (child_idx + 1 < root.children.size()) {
-				sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), prefix.residual_value, SLJIT_R2, 0);
-			}
-		}
+	auto append_outcome = [&]() {
 		sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_MEM2(prefix.output_selection, prefix.match_count), 2, SLJIT_S1,
 		               0);
 		sljit_emit_op2(compiler, SLJIT_ADD, prefix.match_count, 0, prefix.match_count, 0, SLJIT_R2, 0);
+	};
+	if (accepts_without_branch) {
+		idx_t spill_index = 0;
+		EmitSljitTypedExpressionTreeAcceptReg(compiler, residual, spill_index, overflows, access);
+		append_outcome();
+		return;
+	}
+	if (counts_outcome) {
+		vector<sljit_jump *> null_exits;
+		for (idx_t child_idx = 0; child_idx < residual.size(); child_idx++) {
+			idx_t spill_index = 0;
+			EmitSljitTypedExpressionTreeValueReg(compiler, residual[child_idx].get(), spill_index, overflows, access,
+			                                     null_exits);
+			if (child_idx > 0) {
+				sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_SP),
+				               prefix.residual_value);
+			}
+			if (child_idx + 1 < residual.size()) {
+				sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), prefix.residual_value, SLJIT_R2, 0);
+			}
+		}
+		append_outcome();
 		// a NULL outcome keeps no row
 		SetSljitJumpLabels(null_exits, sljit_emit_label(compiler));
 		return;
 	}
 	vector<sljit_jump *> rejected;
-	for (idx_t child_idx = begin; child_idx < root.children.size(); child_idx++) {
+	for (auto &child : residual) {
 		idx_t spill_index = 0;
-		auto child_rejected = EmitSljitTypedExpressionTreeJumps(compiler, *root.children[child_idx], false, spill_index,
-		                                                        overflows, access);
+		auto child_rejected =
+		    EmitSljitTypedExpressionTreeJumps(compiler, child.get(), false, spill_index, overflows, access);
 		rejected.insert(rejected.end(), child_rejected.begin(), child_rejected.end());
 	}
-	sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_MEM2(prefix.output_selection, prefix.match_count), 2, SLJIT_S1, 0);
-	sljit_emit_op2(compiler, SLJIT_ADD, prefix.match_count, 0, prefix.match_count, 0, SLJIT_IMM, 1);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM, 1);
+	append_outcome();
 	SetSljitJumpLabels(rejected, sljit_emit_label(compiler));
 }
 

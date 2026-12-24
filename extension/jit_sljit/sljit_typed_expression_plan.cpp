@@ -151,6 +151,28 @@ bool SljitTypedExpressionTreeReadsStrings(const ExecutionExpressionIR &node) {
 	return false;
 }
 
+bool SljitStringMatch::ReadsStringHeaderOnly(const string &constant) const {
+	switch (kind) {
+	case SljitStringMatchKind::EQUALS:
+		return constant.size() <= string_t::INLINE_LENGTH;
+	case SljitStringMatchKind::STARTS_WITH:
+	case SljitStringMatchKind::COMPARE:
+		// a zero byte could not be told from the padding past a short string's end
+		return constant.size() <= string_t::PREFIX_BYTES && constant.find('\0') == string::npos;
+	default:
+		return false;
+	}
+}
+
+bool SljitStringMatch::ReadsStringHeaderOnly() const {
+	for (auto &constant : constants) {
+		if (!ReadsStringHeaderOnly(constant)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 bool SljitStringMatch::Matches(const string_t &value) const {
 	const auto data = value.GetData();
 	const auto size = value.GetSize();
@@ -1168,6 +1190,10 @@ bool SljitTypedExpressionTreeProjectionFuses(const ExecutionExpressionIR &root) 
 }
 
 bool SljitTypedExpressionTreeEvaluatesAnyBits(const ExecutionExpressionIR &node) {
+	SljitStringMatch match;
+	if (TryReadSljitStringMatch(node, match)) {
+		return !match.list_has_null && match.ReadsStringHeaderOnly();
+	}
 	switch (node.kind) {
 	case ExecutionExpressionIRKind::CONSTANT:
 		return true;

@@ -1,0 +1,143 @@
+# name: test/sql/jit/test_jit_string_header_match.test
+# description: Generated string matches a string_t's length, prefix and inlined bytes decide give DuckDB's rows
+# group: [jit]
+
+# Constants at the lengths the match changes at (the 4-byte prefix, the 12 inlined bytes), zero bytes that look like a
+# short string's padding, bytes past 0x7F, and NULL rows, whose strings are never read. The in-memory table brings flat
+# strings, the stored one dictionaries. Each predicate runs alone and behind a packed range.
+
+require jit_sljit
+
+load {TEST_DIR}/jit_string_header_match.db
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+CREATE TABLE stored AS
+SELECT i::BIGINT AS id, (hash(i) % 100)::INTEGER AS d,
+       v[1 + (hash(i * 3) % len(v))::INTEGER] AS s, v[1 + (hash(i * 5) % len(v))::INTEGER] AS u
+FROM range(60000) t(i),
+     (SELECT ['', 'a', 'ab', 'abc', 'abcd', 'abcde', 'abcdefghijkl', 'abcdefghijklm', 'abcdefghijklmnop', 'é', 'éa',
+              'zz', 'b', 'ab' || chr(0), 'abcd' || chr(0), chr(0), 'a' || chr(0) || 'b', NULL, NULL] AS v)
+
+statement ok
+CHECKPOINT
+
+statement ok
+CREATE TEMP TABLE flat AS SELECT * FROM stored
+
+statement ok
+CREATE TEMP TABLE flat_valid AS SELECT id, d, coalesce(s, 'fob') AS s, coalesce(u, 'fob') AS u FROM stored
+
+foreach source stored flat flat_valid
+
+foreach range true (d>=10)AND(d<90)
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r_{policy} AS
+SELECT 0 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s = '')
+UNION ALL SELECT 1 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s <> '')
+UNION ALL SELECT 2 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s < '')
+UNION ALL SELECT 3 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s <= '')
+UNION ALL SELECT 4 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s > '')
+UNION ALL SELECT 5 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s >= '')
+UNION ALL SELECT 6 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s = 'a')
+UNION ALL SELECT 7 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s <> 'a')
+UNION ALL SELECT 8 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s < 'a')
+UNION ALL SELECT 9 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s <= 'a')
+UNION ALL SELECT 10 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s > 'a')
+UNION ALL SELECT 11 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s >= 'a')
+UNION ALL SELECT 12 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s = 'ab')
+UNION ALL SELECT 13 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s <> 'ab')
+UNION ALL SELECT 14 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s < 'ab')
+UNION ALL SELECT 15 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s <= 'ab')
+UNION ALL SELECT 16 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s > 'ab')
+UNION ALL SELECT 17 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s >= 'ab')
+UNION ALL SELECT 18 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s = 'abcd')
+UNION ALL SELECT 19 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s <> 'abcd')
+UNION ALL SELECT 20 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s < 'abcd')
+UNION ALL SELECT 21 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s <= 'abcd')
+UNION ALL SELECT 22 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s > 'abcd')
+UNION ALL SELECT 23 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s >= 'abcd')
+UNION ALL SELECT 24 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s = 'abcde')
+UNION ALL SELECT 25 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s <> 'abcde')
+UNION ALL SELECT 26 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s < 'abcde')
+UNION ALL SELECT 27 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s <= 'abcde')
+UNION ALL SELECT 28 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s > 'abcde')
+UNION ALL SELECT 29 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s >= 'abcde')
+UNION ALL SELECT 30 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s = 'abcdefghijkl')
+UNION ALL SELECT 31 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s <> 'abcdefghijkl')
+UNION ALL SELECT 32 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s < 'abcdefghijkl')
+UNION ALL SELECT 33 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s <= 'abcdefghijkl')
+UNION ALL SELECT 34 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s > 'abcdefghijkl')
+UNION ALL SELECT 35 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s >= 'abcdefghijkl')
+UNION ALL SELECT 36 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s = 'abcdefghijklm')
+UNION ALL SELECT 37 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s <> 'abcdefghijklm')
+UNION ALL SELECT 38 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s < 'abcdefghijklm')
+UNION ALL SELECT 39 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s <= 'abcdefghijklm')
+UNION ALL SELECT 40 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s > 'abcdefghijklm')
+UNION ALL SELECT 41 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s >= 'abcdefghijklm')
+UNION ALL SELECT 42 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s = 'é')
+UNION ALL SELECT 43 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s <> 'é')
+UNION ALL SELECT 44 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s < 'é')
+UNION ALL SELECT 45 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s <= 'é')
+UNION ALL SELECT 46 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s > 'é')
+UNION ALL SELECT 47 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s >= 'é')
+UNION ALL SELECT 48 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s = 'zz')
+UNION ALL SELECT 49 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s <> 'zz')
+UNION ALL SELECT 50 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s < 'zz')
+UNION ALL SELECT 51 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s <= 'zz')
+UNION ALL SELECT 52 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s > 'zz')
+UNION ALL SELECT 53 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s >= 'zz')
+UNION ALL SELECT 54 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s = 'ab' || chr(0))
+UNION ALL SELECT 55 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s <> 'ab' || chr(0))
+UNION ALL SELECT 56 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s < 'ab' || chr(0))
+UNION ALL SELECT 57 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s <= 'ab' || chr(0))
+UNION ALL SELECT 58 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s > 'ab' || chr(0))
+UNION ALL SELECT 59 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s >= 'ab' || chr(0))
+UNION ALL SELECT 60 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s = 'abcd' || chr(0))
+UNION ALL SELECT 61 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s <> 'abcd' || chr(0))
+UNION ALL SELECT 62 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s < 'abcd' || chr(0))
+UNION ALL SELECT 63 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s <= 'abcd' || chr(0))
+UNION ALL SELECT 64 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s > 'abcd' || chr(0))
+UNION ALL SELECT 65 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s >= 'abcd' || chr(0))
+UNION ALL SELECT 66 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s IN ('ab', 'abcd', 'abcdefghijkl'))
+UNION ALL SELECT 67 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s IN ('ab', 'abcdefghijklm', 'abcdefghijklmnop'))
+UNION ALL SELECT 68 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s IN ('abcdefghijklm', 'abcdefghijklmnop'))
+UNION ALL SELECT 69 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s NOT IN ('ab', 'abcd'))
+UNION ALL SELECT 70 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s NOT IN ('ab', 'abcdefghijklm'))
+UNION ALL SELECT 71 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s LIKE 'ab%')
+UNION ALL SELECT 72 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s LIKE 'abcd%')
+UNION ALL SELECT 73 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s LIKE 'abcde%')
+UNION ALL SELECT 74 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s LIKE 'é%')
+UNION ALL SELECT 75 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (starts_with(s, 'ab'))
+UNION ALL SELECT 76 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (starts_with(s, 'abcde'))
+UNION ALL SELECT 77 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (starts_with(s, 'ab' || chr(0)))
+UNION ALL SELECT 78 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (NOT starts_with(s, 'abc'))
+UNION ALL SELECT 79 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s >= 'ab' AND s < 'abd' AND s <> 'abc')
+UNION ALL SELECT 80 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s < 'ab' OR s > 'abcd')
+UNION ALL SELECT 81 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND ((s = 'ab' OR d < 3) AND s <> 'abcd')
+UNION ALL SELECT 82 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s = u)
+UNION ALL SELECT 83 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s >= 'ab' AND u < 'abcd')
+UNION ALL SELECT 84 AS q, count(*) AS n, sum(id) AS ids FROM {source} WHERE {range} AND (s IN ('ab', NULL))
+
+endloop
+
+query I
+SELECT count(*) FROM ((SELECT * FROM r_off EXCEPT ALL SELECT * FROM r_auto)
+                      UNION ALL (SELECT * FROM r_auto EXCEPT ALL SELECT * FROM r_off))
+----
+0
+
+endloop
+
+endloop

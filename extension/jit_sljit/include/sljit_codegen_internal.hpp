@@ -202,6 +202,15 @@ bool SljitTypedExpressionTreeReadsStringMatchResults(const ExecutionExpressionIR
 //! FALSE. Clobbers R0-R4
 void EmitSljitTypedExpressionTreeStringMatchReg(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
                                                 const SljitTreeRowAccess &row);
+//! Whether EmitSljitTypedExpressionTreeAcceptReg computes the predicate: NULL decides its leaves FALSE, and they run on
+//! whatever bits a NULL row holds
+bool SljitTypedExpressionTreeAcceptsWithoutBranch(const ExecutionExpressionIR &predicate);
+//! R2 = whether every conjunct is TRUE at the row, 1 or 0, NULL counting as FALSE, without a branch on a value or its
+//! validity: rows that pass, or are NULL, at random would mispredict one. Clobbers R0-R4
+void EmitSljitTypedExpressionTreeAcceptReg(struct sljit_compiler *compiler,
+                                           const vector<reference<const ExecutionExpressionIR>> &conjuncts,
+                                           idx_t &spill_index, vector<SljitArithmeticOverflowSite> &overflows,
+                                           const SljitTreeRowAccess &row);
 //! Loads a DOUBLE/FLOAT comparison's column value at the row (a FLOAT widened) into FR0
 void EmitLoadSljitTypedExpressionTreeFloatValue(struct sljit_compiler *compiler,
                                                 const SljitTypedExpressionTreeFloatCompare &compare, sljit_s32 data_reg,
