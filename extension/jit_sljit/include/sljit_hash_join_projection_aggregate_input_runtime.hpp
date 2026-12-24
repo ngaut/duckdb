@@ -101,7 +101,12 @@ static bool SljitTryMaterializeHashJoinProjectionAggregateInputsToChunk(
 			    join_input.data[source.input_idx].GetType() != source.type) {
 				return block("lhs_input");
 			}
-			target.Slice(join_input.data[source.input_idx], match_selection, count);
+			// a perfect probe matches a row at most once, in order: as many matches as rows are the rows themselves
+			if (perfect_hash_join && count == join_input.size()) {
+				target.Reference(join_input.data[source.input_idx]);
+			} else {
+				target.Slice(join_input.data[source.input_idx], match_selection, count);
+			}
 			referenced_direct_input = true;
 			continue;
 		}

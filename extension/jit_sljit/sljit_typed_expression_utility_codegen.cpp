@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "sljit_codegen_internal.hpp"
+#include "sljit_kernel_frame.hpp"
 #include "sljit_typed_expression_plan.hpp"
 
 #include "duckdb/common/exception.hpp"
@@ -413,18 +414,18 @@ static const sel_t *SljitIdentitySelection() {
 	return identity.data();
 }
 
-void EmitSljitLogicalSelectionHoist(struct sljit_compiler *compiler, sljit_sw slot_offset) {
+void EmitSljitLogicalSelectionHoist(struct sljit_compiler *compiler, const SljitOperand &location) {
 	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
 	               offsetof(SljitNativeVectorInput, execute_sel));
 	auto has_execute_selection = sljit_emit_cmp(compiler, SLJIT_NOT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
 	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_IMM, reinterpret_cast<sljit_sw>(SljitIdentitySelection()));
 	sljit_set_label(has_execute_selection, sljit_emit_label(compiler));
-	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_MEM1(SLJIT_SP), slot_offset, SLJIT_R0, 0);
+	sljit_emit_op1(compiler, SLJIT_MOV_P, location.operand, location.operand_w, SLJIT_R0, 0);
 }
 
-void EmitLoadSljitHoistedLogicalIndex(struct sljit_compiler *compiler, sljit_sw slot_offset) {
-	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_SP), slot_offset);
-	sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_S3, 0, SLJIT_MEM2(SLJIT_R0, SLJIT_S1), 2);
+void EmitLoadSljitHoistedLogicalIndex(struct sljit_compiler *compiler, const SljitOperand &location) {
+	const auto selection = SljitKernelFrameRegister(compiler, location, SLJIT_R0);
+	sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_S3, 0, SLJIT_MEM2(selection, SLJIT_S1), 2);
 }
 
 void AppendSljitTypedExpressionTreeSelectionHoists(const vector<idx_t> &sources,
@@ -527,8 +528,8 @@ void EmitLoadSljitTypedExpressionTreeFastSourceIndex(struct sljit_compiler *comp
 	if (hoists) {
 		for (auto &hoist : *hoists) {
 			if (hoist.selection_source == source_index) {
-				sljit_emit_op1(compiler, SLJIT_MOV_P, target, 0, hoist.location.operand, hoist.location.operand_w);
-				sljit_emit_op1(compiler, SLJIT_MOV_U32, target, 0, SLJIT_MEM2(target, SLJIT_S3), 2);
+				const auto selection = SljitKernelFrameRegister(compiler, hoist.location, target);
+				sljit_emit_op1(compiler, SLJIT_MOV_U32, target, 0, SLJIT_MEM2(selection, SLJIT_S3), 2);
 				return;
 			}
 		}

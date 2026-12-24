@@ -61,8 +61,8 @@ struct SljitRowShapeLoops {
 	bool flat_nullable_shape = true;
 	//! whether the runtime sets expression_tree_logical_all_valid and expression_tree_logical_no_selection
 	bool logical_shape = false;
-	//! the stack slot the logical selection is hoisted to, or -1: each row reads it from the input
-	sljit_sw logical_selection_offset = -1;
+	//! where the logical selection is hoisted to, or no operand: each row reads it from the input
+	SljitOperand logical_selection {};
 	SljitFlatNullStrategy flat_null_strategy = SljitFlatNullStrategy::NULL_AWARE;
 	//! COMBINED_MASK: every source a row reads, and the stack area the mask is built in
 	vector<idx_t> row_sources;

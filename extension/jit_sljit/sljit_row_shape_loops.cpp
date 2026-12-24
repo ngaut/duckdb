@@ -197,8 +197,8 @@ vector<sljit_jump *> SljitRowShapeLoops::EmitLogicalRowLoop(SljitRowShape shape,
                                                             const std::function<void()> &row_start_override) {
 	const auto row = Access(shape);
 	return EmitSljitRowLoop(compiler, [&]() {
-		if (logical_selection_offset >= 0) {
-			EmitLoadSljitHoistedLogicalIndex(compiler, logical_selection_offset);
+		if (logical_selection.operand) {
+			EmitLoadSljitHoistedLogicalIndex(compiler, logical_selection);
 		} else {
 			EmitLoadSljitExpressionTreeLogicalIndex(compiler);
 		}
@@ -353,8 +353,8 @@ vector<sljit_jump *> SljitRowShapeLoops::Emit() {
 		SetSljitJumpLabels(skips, sljit_emit_label(compiler));
 	}
 
-	if (logical_selection_offset >= 0) {
-		EmitSljitLogicalSelectionHoist(compiler, logical_selection_offset);
+	if (logical_selection.operand) {
+		EmitSljitLogicalSelectionHoist(compiler, logical_selection);
 	}
 	if (logical_shape) {
 		skip = EmitSljitSkipShapeUnless(compiler, offsetof(SljitNativeVectorInput, expression_tree_logical_all_valid));

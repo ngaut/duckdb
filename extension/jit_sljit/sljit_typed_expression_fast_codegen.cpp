@@ -315,7 +315,7 @@ EmitSljitTypedExpressionTreeFastStringMatchJumps(struct sljit_compiler *compiler
                                                  bool when, SljitTypedExpressionTreeFastIndexMode index_mode,
                                                  const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists) {
 	if (SljitTypedExpressionTreeReadsStringMatchResults(node, data_hoists)) {
-		EmitSljitTypedExpressionTreeStringMatchReg(compiler, node, index_mode, data_hoists);
+		EmitSljitTypedExpressionTreeStringMatchReg(compiler, node, {index_mode, data_hoists, false});
 		return {sljit_emit_cmp(compiler, when ? SLJIT_NOT_EQUAL : SLJIT_EQUAL, SLJIT_R2, 0, SLJIT_IMM, 0)};
 	}
 	return EmitSljitTypedExpressionTreeStringMatchRowJumps(compiler, node, when, index_mode, data_hoists);
@@ -763,7 +763,7 @@ EmitSljitTypedExpressionTreeFastValueRegInternal(struct sljit_compiler *compiler
                                                  SljitTypedExpressionTreeFastIndexMode index_mode,
                                                  const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists) {
 	if (SljitTypedExpressionTreeFastIsStringMatch(node)) {
-		EmitSljitTypedExpressionTreeStringMatchReg(compiler, node, index_mode, data_hoists);
+		EmitSljitTypedExpressionTreeStringMatchReg(compiler, node, {index_mode, data_hoists, false});
 		return;
 	}
 	switch (node.kind) {
@@ -1270,6 +1270,13 @@ EmitSljitTypedExpressionTreeNullableBoolOutcomes(struct sljit_compiler *compiler
 			                                                                   overflows, row.index_mode, row.hoists);
 			EmitSljitTypedExpressionTreeNullableSourceChecks(compiler, node, row, result.null_jumps);
 			jump_unless_fallthrough(true);
+			return result;
+		}
+		if (null_as_false && SljitTypedExpressionTreeReadsStringMatchResults(node, row.hoists)) {
+			EmitSljitTypedExpressionTreeStringMatchReg(compiler, node, row);
+			outcome_jumps(!fallthrough)
+			    .push_back(
+			        sljit_emit_cmp(compiler, fallthrough ? SLJIT_EQUAL : SLJIT_NOT_EQUAL, SLJIT_R2, 0, SLJIT_IMM, 0));
 			return result;
 		}
 		EmitSljitTypedExpressionTreeNullableSourceChecks(compiler, node, row, result.null_jumps);

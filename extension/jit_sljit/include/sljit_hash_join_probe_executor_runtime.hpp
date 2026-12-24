@@ -20,6 +20,8 @@
 
 #include "duckdb/common/exception.hpp"
 
+#include <numeric>
+
 namespace duckdb {
 
 //! Empty-build-side, LEFT-unmatched and MARK-null outputs are data-dependent
@@ -130,12 +132,17 @@ static void SljitExecutePerfectHashJoinProbe(
 	                                      source_key0_int64_to_int32_unchecked, prepared_input);
 	auto &native_input = prepared_input.native_input;
 	native_input.source_key0_cast.runtime = &runtime;
+	// the scan applied the build side's exact keys, but may skip the filter on some rows
+	native_input.expects_every_match = exact_membership_filter && state.input_offset == 0;
 
 	auto generated_stage_start = SljitRegionStageStart(runtime);
 	SljitExecuteNativeFunction(function, native_input);
 	RecordSljitRegionGeneratedWork(runtime, op.Kind(), input.size());
 	if (native_input.error) {
 		std::rethrow_exception(native_input.error);
+	}
+	if (native_input.expects_every_match && native_input.selected_count == input.size()) {
+		std::iota(match_selection.data(), match_selection.data() + input.size(), sel_t(0));
 	}
 	RecordSljitRegionStageRuntimePath(runtime, op_idx, op.Kind(), SljitGeneratedPerfectHashJoinProbeStage(),
 	                                  generated_stage_start);

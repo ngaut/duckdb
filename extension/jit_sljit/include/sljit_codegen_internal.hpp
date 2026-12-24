@@ -54,8 +54,8 @@ struct SljitOperand {
 };
 
 //! A loop-invariant operand a fast loop reads instead of rebuilding it for every row: a source's data pointer held in a
-//! register, or a wide constant held in a stack slot (an arm64 64-bit immediate takes up to four instructions; the
-//! slot is one load)
+//! register, or a wide constant, a selection or a string match's results held in a register the kernel has left, else
+//! in a stack slot (an arm64 64-bit immediate takes up to four instructions; the slot is one load)
 struct SljitTypedExpressionTreeLoopHoist {
 	//! the source whose data pointer this holds; INVALID_INDEX for a constant or a string match's results
 	idx_t source_index = DConstants::INVALID_INDEX;
@@ -106,11 +106,10 @@ void GetSljitTypedExpressionTreeNarrowSourceLoad(const ExecutionExpressionIR &re
 
 void EmitSljitTypedExpressionTreeConstantHoists(struct sljit_compiler *compiler,
                                                 const vector<SljitTypedExpressionTreeLoopHoist> &hoists);
-//! Stores into the stack slot the selection a batch's logical rows are read through: its execute selection, else the
-//! identity
-void EmitSljitLogicalSelectionHoist(struct sljit_compiler *compiler, sljit_sw slot_offset);
+//! Sets the location to the selection a batch's logical rows are read through: its execute selection, else the identity
+void EmitSljitLogicalSelectionHoist(struct sljit_compiler *compiler, const SljitOperand &location);
 //! SLJIT_S3 = the logical row of loop row SLJIT_S1, through the selection EmitSljitLogicalSelectionHoist stored
-void EmitLoadSljitHoistedLogicalIndex(struct sljit_compiler *compiler, sljit_sw slot_offset);
+void EmitLoadSljitHoistedLogicalIndex(struct sljit_compiler *compiler, const SljitOperand &location);
 enum class SljitTypedExpressionTreeFastIndexMode : uint8_t { FLAT, LOGICAL, SELECTED };
 //! How a row reads a tree's sources: at which row (index_mode), through which hoisted pointers, and whether a source
 //! may be NULL there
@@ -198,11 +197,11 @@ EmitSljitTypedExpressionTreeStringMatchRowJumps(struct sljit_compiler *compiler,
 //! Whether the kernel reads the batch's dictionary results for this string match
 bool SljitTypedExpressionTreeReadsStringMatchResults(const ExecutionExpressionIR &node,
                                                      const vector<SljitTypedExpressionTreeLoopHoist> *hoists);
-//! R2 = a string match's outcome, 1 or 0, at a row whose string is valid; its list holds no NULL. A dictionary result
-//! the batch computed loads without a jump on it. Clobbers R0-R4
+//! R2 = whether a string match is TRUE, 1 or 0, at a row read as `row` says; its list holds no NULL. A dictionary
+//! result the batch computed loads without a jump on it, nor a look at the row's validity: a NULL entry's result is
+//! FALSE. Clobbers R0-R4
 void EmitSljitTypedExpressionTreeStringMatchReg(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
-                                                SljitTypedExpressionTreeFastIndexMode index_mode,
-                                                const vector<SljitTypedExpressionTreeLoopHoist> *hoists);
+                                                const SljitTreeRowAccess &row);
 //! Loads a DOUBLE/FLOAT comparison's column value at the row (a FLOAT widened) into FR0
 void EmitLoadSljitTypedExpressionTreeFloatValue(struct sljit_compiler *compiler,
                                                 const SljitTypedExpressionTreeFloatCompare &compare, sljit_s32 data_reg,

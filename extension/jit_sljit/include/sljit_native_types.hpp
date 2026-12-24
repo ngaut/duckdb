@@ -583,6 +583,9 @@ struct SljitNativePerfectHashJoinProbeInput {
 	bool source_key0_int64_to_int32_unchecked = false;
 	//! source_key0_int64_to_int32: the elided cast, which raises a failed narrowing's error
 	SljitBoundIntegerCastChain source_key0_cast;
+	//! Every row of a batch probed from its first row is expected to match: rows write only their build positions until
+	//! one misses. Where all match, match_sel stays unwritten: the matches are the rows themselves
+	bool expects_every_match = false;
 	idx_t count = 0;
 	sel_t *match_sel = nullptr;
 	sel_t *build_sel = nullptr;

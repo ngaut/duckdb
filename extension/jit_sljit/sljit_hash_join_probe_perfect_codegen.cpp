@@ -311,34 +311,67 @@ static void EmitSljitPerfectHashJoinProbeLoop(struct sljit_compiler *compiler, S
                                               const SljitPerfectHashJoinProbeLoopShape &shape,
                                               vector<struct sljit_jump *> &finished) {
 	finished.push_back(sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_S1, 0, SLJIT_S2, 0));
+	// R0 = the row's one-based build position, 0 for a key without one; a row that can have none takes a jump
+	auto emit_position = [&]() {
+		vector<struct sljit_jump *> misses;
+		auto source_index = SLJIT_S1;
+		if (shape.source_selection) {
+			source_index = SLJIT_R1;
+			const auto source_selection = SljitKernelFrameRegister(compiler, invariants.source_selection, SLJIT_R1);
+			sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_R1, 0, SLJIT_MEM2(source_selection, SLJIT_S1), 2);
+		}
+		if (shape.source_validity) {
+			const auto source_validity = SljitKernelFrameRegister(compiler, invariants.source_validity, SLJIT_R3);
+			EmitLoadSljitValidityWord(compiler, source_validity, source_index, SLJIT_R2);
+			misses.push_back(EmitJumpIfSljitValidityWordBitClear(compiler, SLJIT_R2, source_index));
+		}
+		const auto source_data = SljitKernelFrameRegister(compiler, invariants.source_data, SLJIT_R0);
+		if (shape.int64_to_int32) {
+			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_MEM2(source_data, source_index), 3);
+			EmitCheckedPerfectHashJoinInt64ToInt32Range(compiler, SLJIT_R0, SLJIT_R2);
+		} else {
+			EmitLoadHashJoinKey(compiler, kind, SLJIT_R0, source_data, source_index, 0);
+		}
+		// a key below the minimum wraps above every position
+		auto &minimum = invariants.minimum;
+		auto &domain = invariants.domain;
+		sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R0, 0, SLJIT_R0, 0, minimum.operand, minimum.operand_w);
+		misses.push_back(sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_R0, 0, domain.operand, domain.operand_w));
+		const auto entries = SljitKernelFrameRegister(compiler, invariants.entries, SLJIT_R2);
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_MEM2(entries, SLJIT_R0), 3);
+		return misses;
+	};
+	auto emit_next_row = [&](struct sljit_label *loop) {
+		sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_S1, 0, SLJIT_S1, 0, SLJIT_IMM, 1);
+		sljit_set_label(sljit_emit_cmp(compiler, SLJIT_LESS, SLJIT_S1, 0, SLJIT_S2, 0), loop);
+	};
+	if (!shape.source_validity && !shape.int64_to_int32) {
+		sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_S0),
+		               offsetof(SljitNativePerfectHashJoinProbeInput, expects_every_match));
+		auto unexpected = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R2, 0, SLJIT_IMM, 0);
+		auto loop = EmitSljitLoopHeadLabel(compiler);
+		auto misses = emit_position();
+		misses.push_back(sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0));
+		sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_IMM, 1);
+		const auto build_selection = SljitKernelFrameRegister(compiler, invariants.build_selection, SLJIT_R2);
+		sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_MEM2(build_selection, SLJIT_S1), 2, SLJIT_R0, 0);
+		emit_next_row(loop);
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S3, 0, SLJIT_S2, 0);
+		finished.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
+		// a row misses: the rows before it are matches, and the probe goes on from it
+		SetSljitJumpLabels(misses, sljit_emit_label(compiler));
+		const auto match_selection = SljitKernelFrameRegister(compiler, invariants.match_selection, SLJIT_R2);
+		auto first_row = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_S1, 0, SLJIT_IMM, 0);
+		auto fill = EmitSljitLoopHeadLabel(compiler);
+		sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_MEM2(match_selection, SLJIT_S3), 2, SLJIT_S3, 0);
+		sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_S3, 0, SLJIT_S3, 0, SLJIT_IMM, 1);
+		sljit_set_label(sljit_emit_cmp(compiler, SLJIT_LESS, SLJIT_S3, 0, SLJIT_S1, 0), fill);
+		sljit_set_label(first_row, sljit_emit_label(compiler));
+		sljit_set_label(unexpected, sljit_emit_label(compiler));
+	}
 	auto loop = EmitSljitLoopHeadLabel(compiler);
-	vector<struct sljit_jump *> skips;
-	auto source_index = SLJIT_S1;
-	if (shape.source_selection) {
-		source_index = SLJIT_R1;
-		const auto source_selection = SljitKernelFrameRegister(compiler, invariants.source_selection, SLJIT_R1);
-		sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_R1, 0, SLJIT_MEM2(source_selection, SLJIT_S1), 2);
-	}
-	if (shape.source_validity) {
-		const auto source_validity = SljitKernelFrameRegister(compiler, invariants.source_validity, SLJIT_R3);
-		EmitLoadSljitValidityWord(compiler, source_validity, source_index, SLJIT_R2);
-		skips.push_back(EmitJumpIfSljitValidityWordBitClear(compiler, SLJIT_R2, source_index));
-	}
-	const auto source_data = SljitKernelFrameRegister(compiler, invariants.source_data, SLJIT_R0);
-	if (shape.int64_to_int32) {
-		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_MEM2(source_data, source_index), 3);
-		EmitCheckedPerfectHashJoinInt64ToInt32Range(compiler, SLJIT_R0, SLJIT_R2);
-	} else {
-		EmitLoadHashJoinKey(compiler, kind, SLJIT_R0, source_data, source_index, 0);
-	}
-	// a key below the minimum wraps above every position
-	auto &minimum = invariants.minimum;
-	auto &domain = invariants.domain;
-	sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R0, 0, SLJIT_R0, 0, minimum.operand, minimum.operand_w);
-	skips.push_back(sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_R0, 0, domain.operand, domain.operand_w));
+	auto skips = emit_position();
 	// the row and its build position go to the next match slot, which only a match keeps
-	const auto entries = SljitKernelFrameRegister(compiler, invariants.entries, SLJIT_R2);
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_MEM2(entries, SLJIT_R0), 3);
 	sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R1, 0, SLJIT_R0, 0, SLJIT_IMM, 1);
 	const auto build_selection = SljitKernelFrameRegister(compiler, invariants.build_selection, SLJIT_R2);
 	sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_MEM2(build_selection, SLJIT_S3), 2, SLJIT_R1, 0);
@@ -349,8 +382,7 @@ static void EmitSljitPerfectHashJoinProbeLoop(struct sljit_compiler *compiler, S
 	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_S3, 0, SLJIT_S3, 0, SLJIT_R0, 0);
 	auto next_row = sljit_emit_label(compiler);
 	SetSljitJumpLabels(skips, next_row);
-	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_S1, 0, SLJIT_S1, 0, SLJIT_IMM, 1);
-	sljit_set_label(sljit_emit_cmp(compiler, SLJIT_LESS, SLJIT_S1, 0, SLJIT_S2, 0), loop);
+	emit_next_row(loop);
 	finished.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
 }
 

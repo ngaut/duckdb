@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "sljit_codegen_internal.hpp"
+#include "sljit_kernel_frame.hpp"
 #include "sljit_string_chunk_codegen.hpp"
 #include "sljit_string_test_runtime.hpp"
 #include "sljit_typed_expression_plan.hpp"
@@ -306,9 +307,9 @@ static bool EmitSljitStringMatchDictionaryResult(struct sljit_compiler *compiler
 	// a dictionary source's row index is its dictionary entry. Loading the index uses R0, so the results pointer is
 	// loaded after it
 	EmitLoadSljitTypedExpressionTreeFastSourceIndex(compiler, match.source_index, SLJIT_R1, index_mode, hoists);
-	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, results->location.operand, results->location.operand_w);
-	compare_rows = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
-	sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R2, 0, SLJIT_MEM2(SLJIT_R0, SLJIT_R1), 0);
+	const auto entry_results = SljitKernelFrameRegister(compiler, results->location, SLJIT_R0);
+	compare_rows = sljit_emit_cmp(compiler, SLJIT_EQUAL, entry_results, 0, SLJIT_IMM, 0);
+	sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R2, 0, SLJIT_MEM2(entry_results, SLJIT_R1), 0);
 	return true;
 }
 
@@ -381,8 +382,9 @@ EmitSljitTypedExpressionTreeStringMatchRowJumps(struct sljit_compiler *compiler,
 }
 
 void EmitSljitTypedExpressionTreeStringMatchReg(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
-                                                SljitTypedExpressionTreeFastIndexMode index_mode,
-                                                const vector<SljitTypedExpressionTreeLoopHoist> *hoists) {
+                                                const SljitTreeRowAccess &row) {
+	const auto index_mode = row.index_mode;
+	const auto hoists = row.hoists;
 	const auto match = ReadSljitTypedExpressionTreeStringMatch(node);
 	D_ASSERT(!match.list_has_null);
 	// a looked-up result is the value, without a jump on it
@@ -394,14 +396,28 @@ void EmitSljitTypedExpressionTreeStringMatchReg(struct sljit_compiler *compiler,
 	}
 	vector<sljit_jump *> hit;
 	vector<sljit_jump *> miss;
+	sljit_jump *null_row = nullptr;
+	if (row.nullable) {
+		// without results, a NULL row holds no string to compare
+		null_row = EmitJumpIfSljitTypedExpressionTreeFastSourceNull(compiler, match.source_index, index_mode, hoists);
+	}
 	EmitSljitStringMatchRow(compiler, match, index_mode, hoists, hit, miss);
 	SetSljitJumpLabels(hit, sljit_emit_label(compiler));
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM, match.negated ? 0 : 1);
 	auto hit_done = sljit_emit_jump(compiler, SLJIT_JUMP);
 	SetSljitJumpLabels(miss, sljit_emit_label(compiler));
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM, match.negated ? 1 : 0);
+	sljit_jump *miss_done = nullptr;
+	if (null_row) {
+		miss_done = sljit_emit_jump(compiler, SLJIT_JUMP);
+		sljit_set_label(null_row, sljit_emit_label(compiler));
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM, 0);
+	}
 	auto done = sljit_emit_label(compiler);
 	sljit_set_label(hit_done, done);
+	if (miss_done) {
+		sljit_set_label(miss_done, done);
+	}
 	if (looked_up) {
 		sljit_set_label(looked_up, done);
 	}

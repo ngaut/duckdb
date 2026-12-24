@@ -1,0 +1,65 @@
+# name: test/sql/jit/test_jit_exact_filter_probe_misses.test
+# description: A probe behind its own exact scan filter expects every row to match; the scan can stop applying the filter
+# group: [jit]
+
+require jit_sljit
+
+load {TEST_DIR}/jit_exact_filter_probe_misses.db
+
+statement ok
+SET threads=1
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+CREATE TABLE facts AS SELECT i::BIGINT AS id, (i % 1000)::BIGINT AS k, ((i * 7919) % 1000)::BIGINT AS scattered,
+       CASE WHEN i % 11 = 0 THEN NULL ELSE ['AIR', 'SHIP', 'RAIL', 'TRUCK'][1 + (i // 3) % 4] END AS mode,
+       CASE WHEN i % 13 = 0 THEN NULL ELSE (i * 31) % 100 END::BIGINT AS nullable
+FROM range(600000) t(i)
+
+# every key but one, and keys whose rows miss only in the last vectors
+statement ok
+CREATE TABLE most AS SELECT i::BIGINT AS k, (i * 3)::BIGINT AS payload FROM range(1000) t(i) WHERE i <> 500
+
+statement ok
+CREATE TABLE few AS SELECT i::BIGINT AS k, (i * 3)::BIGINT AS payload FROM range(0, 1000, 7) t(i)
+
+statement ok
+CHECKPOINT
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+query II nosort most_probe
+SELECT sum(f.id), count(*) FROM facts f JOIN most d ON f.k = d.k
+
+query II nosort most_scattered
+SELECT sum(f.id), sum(d.payload) FROM facts f JOIN most d ON f.scattered = d.k
+
+query II nosort few_probe
+SELECT sum(f.id), sum(d.payload) FROM facts f JOIN few d ON f.k = d.k
+
+query II nosort few_filtered
+SELECT sum(f.id), sum(f.id + d.payload) FROM facts f JOIN few d ON f.scattered = d.k WHERE f.id < 555555
+
+query II nosort match_or_nullable
+SELECT sum(id), count(*) FROM facts WHERE mode = 'AIR' OR nullable < 50
+
+query II nosort match_and_nullable
+SELECT sum(id), count(*) FROM facts WHERE mode IN ('AIR', 'RAIL') AND nullable < 50
+
+query II nosort match_not_or
+SELECT sum(id), count(*) FROM facts WHERE mode <> 'AIR' OR nullable < 5 OR k = 3
+
+endloop
+
+statement ok
+SET jit_policy='auto'
+
+query II
+SELECT count(*), sum(f.id) FROM facts f JOIN most d ON f.k = d.k
+----
+599400	179819700000

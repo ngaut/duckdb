@@ -398,7 +398,7 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 		}
 		AppendSljitTypedExpressionTreeSelectionHoists(sources, data_hoists, local_size);
 	}
-	const auto logical_selection_offset = local_size;
+	auto logical_selection = SljitOperand::Stack(local_size);
 	local_size += NumericCast<sljit_sw>(sizeof(sljit_sw));
 	const auto guard_probe_offset = local_size;
 	if (guard_predicate) {
@@ -529,6 +529,22 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 		}
 	}
 	if (row_accumulators.fits || null_row_accumulators.fits) {
+		// the registers the accumulators leave hold what a selected row reads besides its values: the selections and
+		// the string matches' results
+		SljitKernelFrame left(accumulator_scratch_register_count, saved_register_count);
+		auto hold = [&](SljitOperand &location) {
+			if (auto reg = left.AllocateRegister()) {
+				location = SljitOperand::Register(reg);
+			}
+		};
+		hold(logical_selection);
+		for (auto &hoist : data_hoists) {
+			if (hoist.string_match || hoist.selection_source != DConstants::INVALID_INDEX) {
+				hold(hoist.location);
+			}
+		}
+		accumulator_scratch_register_count = left.ScratchCount();
+		saved_register_count = left.SavedCount();
 		simd_scratches = (simd_scratches & ~sljit_s32(0xff)) | accumulator_scratch_register_count;
 		if (double_sum_count != 0) {
 			simd_scratches = (simd_scratches & ~sljit_s32(0xff00)) |
@@ -782,7 +798,7 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 	}
 	loops.hoists = hoists;
 	loops.logical_shape = true;
-	loops.logical_selection_offset = logical_selection_offset;
+	loops.logical_selection = logical_selection;
 	loops.flat_null_strategy = null_checked ? SljitFlatNullStrategy::NULL_AWARE : SljitFlatNullStrategy::COMBINED_MASK;
 	loops.row_sources = row_source_refs;
 	loops.combined_validity_offset = combined_validity_offset;
