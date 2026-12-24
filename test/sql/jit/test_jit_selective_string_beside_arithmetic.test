@@ -1,0 +1,95 @@
+# name: test/sql/jit/test_jit_selective_string_beside_arithmetic.test
+# description: Storage keeps a selective string filter beside one over several columns; a generated filter runs both otherwise
+# group: [jit]
+
+require jit_sljit
+
+require vector_size 2048
+
+load {TEST_DIR}/jit_selective_string_beside_arithmetic.db
+
+statement ok
+SET threads=1
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_event_log_size=100000
+
+statement ok
+SET jit_trace_decisions=true
+
+statement ok
+CREATE TABLE facts AS
+SELECT i::BIGINT AS id, (hash(i) % 1000)::INTEGER AS a, (i % 997)::INTEGER AS v,
+       CASE WHEN i % 11 = 0 THEN NULL
+            ELSE ['AIR', 'SHIP', 'RAIL', 'TRUCK', 'MAIL', 'FOB', 'REG'][1 + (hash(i * 7) % 7)::INTEGER] END AS mode
+FROM range(600000) t(i)
+
+statement ok
+CHECKPOINT
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+query II nosort equality
+SELECT sum(id), count(*) FROM facts WHERE a + v < 1500 AND mode = 'AIR'
+
+query II nosort short_list
+SELECT sum(id), count(*) FROM facts WHERE a + v < 1500 AND mode IN ('AIR', 'RAIL')
+
+query II nosort long_list
+SELECT sum(id), count(*) FROM facts WHERE a + v < 1500 AND mode IN ('AIR', 'RAIL', 'MAIL', 'FOB', 'REG')
+
+query II nosort inequality
+SELECT sum(id), count(*) FROM facts WHERE a + v < 1500 AND mode <> 'AIR'
+
+query II nosort absent
+SELECT sum(id), count(*) FROM facts WHERE a + v < 1500 AND mode IN ('AIR', 'none', 'neither')
+
+query III rowsort grouped
+SELECT mode, sum(id), count(*) FROM facts WHERE a + v < 1500 AND mode IN ('AIR', 'RAIL') GROUP BY mode
+
+endloop
+
+# the string filter keeps one row in seven
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT sum(id), count(*) FROM facts WHERE a + v < 1500 AND mode = 'AIR'
+
+query I
+SELECT bool_or(reason LIKE '%source_strategy_reason=storage-sensitive-filter%')
+FROM duckdb_jit_events() WHERE status = 'compiled'
+----
+true
+
+# the string filter keeps most rows
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT sum(id), count(*) FROM facts WHERE a + v < 1500 AND mode <> 'AIR'
+
+query I
+SELECT bool_or(reason LIKE '%source_strategy_reason=storage-sensitive-filter%')
+FROM duckdb_jit_events() WHERE status = 'compiled'
+----
+false
+
+# a range of one column packs without reading another
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT sum(id), count(*) FROM facts WHERE a >= 10 AND a < 900 AND mode = 'AIR'
+
+query I
+SELECT bool_or(reason LIKE '%source_strategy_reason=storage-sensitive-filter%')
+FROM duckdb_jit_events() WHERE status = 'compiled'
+----
+false

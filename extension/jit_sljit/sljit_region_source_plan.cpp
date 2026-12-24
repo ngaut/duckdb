@@ -221,24 +221,163 @@ static bool SljitExpressionKeepsNullRows(const ExecutionExpressionIR &expression
 	}
 }
 
+//! The share of a column's rows that hold one of some constants, when every distinct value is as frequent
+static double SljitEqualityKeepFraction(idx_t column, idx_t constant_count,
+                                        const ExecutionRegionTableScanContract &contract) {
+	const auto distinct_count = column < contract.source_contract_input_distinct_counts.size()
+	                                ? contract.source_contract_input_distinct_counts[column]
+	                                : 0;
+	return distinct_count > constant_count ? double(constant_count) / double(distinct_count) : 1;
+}
+
+//! The share of a column's rows the comparison of its reference with a constant keeps, estimated from the column's
+//! statistics: an equality keeps one distinct value, a list one for each constant, a range compare its share of the
+//! column's range. A predicate of another form keeps every row
+static double SljitComparisonKeepFraction(const ExecutionExpressionIR &predicate, const vector<idx_t> &scan_columns,
+                                          const ExecutionRegionTableScanContract &contract) {
+	switch (predicate.kind) {
+	case ExecutionExpressionIRKind::CONJUNCTION: {
+		if (predicate.conjunction_op != ExecutionExpressionConjunctionOp::AND) {
+			return 1;
+		}
+		double result = 1;
+		for (auto &child : predicate.children) {
+			result *= child ? SljitComparisonKeepFraction(*child, scan_columns, contract) : 1;
+		}
+		return result;
+	}
+	case ExecutionExpressionIRKind::IN_LIST: {
+		if (predicate.not_in || predicate.children.size() < 2 || !predicate.children[0] ||
+		    predicate.children[0]->kind != ExecutionExpressionIRKind::REFERENCE) {
+			return 1;
+		}
+		return SljitEqualityKeepFraction(scan_columns[predicate.children[0]->ref_index], predicate.children.size() - 1,
+		                                 contract);
+	}
+	case ExecutionExpressionIRKind::BINARY:
+		break;
+	default:
+		return 1;
+	}
+	if (!predicate.left || !predicate.right) {
+		return 1;
+	}
+	auto op = predicate.binary_op;
+	const ExecutionExpressionIR *reference = predicate.left.get();
+	const ExecutionExpressionIR *constant = predicate.right.get();
+	if (predicate.left->kind == ExecutionExpressionIRKind::CONSTANT &&
+	    predicate.right->kind == ExecutionExpressionIRKind::REFERENCE) {
+		std::swap(reference, constant);
+		switch (op) {
+		case ExecutionExpressionBinaryOp::COMPARE_LESSTHAN:
+			op = ExecutionExpressionBinaryOp::COMPARE_GREATERTHAN;
+			break;
+		case ExecutionExpressionBinaryOp::COMPARE_GREATERTHAN:
+			op = ExecutionExpressionBinaryOp::COMPARE_LESSTHAN;
+			break;
+		case ExecutionExpressionBinaryOp::COMPARE_LESSTHANOREQUALTO:
+			op = ExecutionExpressionBinaryOp::COMPARE_GREATERTHANOREQUALTO;
+			break;
+		case ExecutionExpressionBinaryOp::COMPARE_GREATERTHANOREQUALTO:
+			op = ExecutionExpressionBinaryOp::COMPARE_LESSTHANOREQUALTO;
+			break;
+		default:
+			break;
+		}
+	} else if (predicate.left->kind != ExecutionExpressionIRKind::REFERENCE ||
+	           predicate.right->kind != ExecutionExpressionIRKind::CONSTANT) {
+		return 1;
+	}
+	if (constant->constant.IsNull()) {
+		return 1;
+	}
+	const auto column = scan_columns[reference->ref_index];
+	if (op == ExecutionExpressionBinaryOp::COMPARE_EQUAL) {
+		return SljitEqualityKeepFraction(column, 1, contract);
+	}
+	if (column >= contract.source_contract_input_min_values.size() ||
+	    column >= contract.source_contract_input_max_values.size()) {
+		return 1;
+	}
+	auto as_double = [](const Value &value, double &result) {
+		if (value.IsNull()) {
+			return false;
+		}
+		auto cast = value.DefaultTryCastAs(LogicalType::DOUBLE);
+		if (!cast || cast->IsNull()) {
+			return false;
+		}
+		result = cast->GetValue<double>();
+		return true;
+	};
+	double min = 0, max = 0, value = 0;
+	if (!as_double(contract.source_contract_input_min_values[column], min) ||
+	    !as_double(contract.source_contract_input_max_values[column], max) || !as_double(constant->constant, value)) {
+		return 1;
+	}
+	if (!(max > min)) {
+		return 1;
+	}
+	double below = (value - min) / (max - min);
+	below = below < 0 ? 0 : (below > 1 ? 1 : below);
+	switch (op) {
+	case ExecutionExpressionBinaryOp::COMPARE_LESSTHAN:
+	case ExecutionExpressionBinaryOp::COMPARE_LESSTHANOREQUALTO:
+		return below;
+	case ExecutionExpressionBinaryOp::COMPARE_GREATERTHAN:
+	case ExecutionExpressionBinaryOp::COMPARE_GREATERTHANOREQUALTO:
+		return 1 - below;
+	default:
+		return 1;
+	}
+}
+
+//! Whether a filter reads a string column
+static bool SljitSourceFilterReadsString(const ExecutionRegionSourceFilter &filter,
+                                         const ExecutionRegionTableScanContract &contract) {
+	return std::any_of(filter.scan_columns.begin(), filter.scan_columns.end(), [&](idx_t column) {
+		return column < contract.source_contract_input_types.size() &&
+		       contract.source_contract_input_types[column].InternalType() == PhysicalType::VARCHAR;
+	});
+}
+
 //! Source-local cost heuristic, not a dictionary-encoding capability or a whole-pipeline admission rule. Compressed
 //! storage evaluates a filter on a low-cardinality string column once per dictionary entry and scans the other
 //! filtered columns only for the rows it keeps. A generated filter reads that column row by row through the
-//! dictionary selection, which only pays when a packed SIMD prefix discards rows first. So storage keeps the
-//! filters when one of them searches a compressed string column, or matches the compressed strings of a column the
-//! pipeline does not read, or searches a low-cardinality one, or when one reads such a column, the storage compresses,
-//! the filters keep at least half the rows (a generated filter only sees the dynamic filters' survivors), and the
-//! generated filter has no packed prefix.
+//! dictionary selection, which only pays when a packed SIMD prefix discards rows first. The prefix still loses to a
+//! string filter that keeps at most a third of the rows, by the column's statistics, when every other filter reads
+//! several columns: storage then spares all of them for the rows the string filter drops. So storage keeps the filters
+//! when one of them searches a compressed string column, or matches the compressed strings of a column the pipeline
+//! does not read, or searches a low-cardinality one, or when one reads such a column, the storage compresses, the
+//! filters keep at least half the rows (a generated filter only sees the dynamic filters' survivors), and the
+//! generated filter has no prefix that pays.
 static bool SljitPreferStorageFilters(const ExecutionRegionNode &node, const ExecutionRegionTableScanContract &contract,
                                       const vector<SljitNativeRegionOpPlan> &generated_filter_ops) {
 	if (contract.estimated_source_cardinality < STANDARD_VECTOR_SIZE) {
 		return false;
 	}
+	double string_keep_fraction = 1;
+	bool other_filters_read_several_columns = true;
+	for (auto &filter : node.source->filters) {
+		if (SljitSourceFilterIsConstantTrue(filter)) {
+			continue;
+		}
+		if (!SljitSourceFilterReadsString(filter, contract)) {
+			other_filters_read_several_columns = other_filters_read_several_columns && filter.scan_columns.size() > 1;
+		} else if (filter.expression && filter.expression->root) {
+			string_keep_fraction *=
+			    SljitComparisonKeepFraction(*filter.expression->root, filter.scan_columns, contract);
+		}
+	}
+	static constexpr double SELECTIVE_STRING_KEEP_FRACTION = 1.0 / 3;
+	const bool selective_string_filter =
+	    string_keep_fraction <= SELECTIVE_STRING_KEEP_FRACTION && other_filters_read_several_columns;
 	const bool row_by_row_string_filter =
 	    contract.compressed_storage &&
 	    node.source->estimated_source_cardinality * 2 >= contract.estimated_source_cardinality &&
 	    // the generated filter is the first generated op; a projection repair may follow it
-	    (generated_filter_ops.empty() || !SljitStringFilterHasPackedPrefix(generated_filter_ops[0].Filter()));
+	    (selective_string_filter || generated_filter_ops.empty() ||
+	     !SljitStringFilterHasPackedPrefix(generated_filter_ops[0].Filter()));
 	const auto distinct_count_limit = contract.estimated_source_cardinality / STANDARD_VECTOR_SIZE;
 	for (auto &filter : node.source->filters) {
 		if (SljitSourceFilterIsConstantTrue(filter)) {
@@ -280,103 +419,6 @@ static bool SljitPreferStorageFilters(const ExecutionRegionNode &node, const Exe
 		}
 	}
 	return false;
-}
-
-//! The share of a column's rows the comparison of its reference with a constant keeps, estimated from the column's
-//! statistics: an equality keeps one distinct value, a range compare its share of the column's range. A predicate of
-//! another form keeps every row
-static double SljitComparisonKeepFraction(const ExecutionExpressionIR &predicate, const vector<idx_t> &scan_columns,
-                                          const ExecutionRegionTableScanContract &contract) {
-	switch (predicate.kind) {
-	case ExecutionExpressionIRKind::CONJUNCTION: {
-		if (predicate.conjunction_op != ExecutionExpressionConjunctionOp::AND) {
-			return 1;
-		}
-		double result = 1;
-		for (auto &child : predicate.children) {
-			result *= child ? SljitComparisonKeepFraction(*child, scan_columns, contract) : 1;
-		}
-		return result;
-	}
-	case ExecutionExpressionIRKind::BINARY:
-		break;
-	default:
-		return 1;
-	}
-	if (!predicate.left || !predicate.right) {
-		return 1;
-	}
-	auto op = predicate.binary_op;
-	const ExecutionExpressionIR *reference = predicate.left.get();
-	const ExecutionExpressionIR *constant = predicate.right.get();
-	if (predicate.left->kind == ExecutionExpressionIRKind::CONSTANT &&
-	    predicate.right->kind == ExecutionExpressionIRKind::REFERENCE) {
-		std::swap(reference, constant);
-		switch (op) {
-		case ExecutionExpressionBinaryOp::COMPARE_LESSTHAN:
-			op = ExecutionExpressionBinaryOp::COMPARE_GREATERTHAN;
-			break;
-		case ExecutionExpressionBinaryOp::COMPARE_GREATERTHAN:
-			op = ExecutionExpressionBinaryOp::COMPARE_LESSTHAN;
-			break;
-		case ExecutionExpressionBinaryOp::COMPARE_LESSTHANOREQUALTO:
-			op = ExecutionExpressionBinaryOp::COMPARE_GREATERTHANOREQUALTO;
-			break;
-		case ExecutionExpressionBinaryOp::COMPARE_GREATERTHANOREQUALTO:
-			op = ExecutionExpressionBinaryOp::COMPARE_LESSTHANOREQUALTO;
-			break;
-		default:
-			break;
-		}
-	} else if (predicate.left->kind != ExecutionExpressionIRKind::REFERENCE ||
-	           predicate.right->kind != ExecutionExpressionIRKind::CONSTANT) {
-		return 1;
-	}
-	if (constant->constant.IsNull()) {
-		return 1;
-	}
-	const auto column = scan_columns[reference->ref_index];
-	if (op == ExecutionExpressionBinaryOp::COMPARE_EQUAL) {
-		const auto distinct_count = column < contract.source_contract_input_distinct_counts.size()
-		                                ? contract.source_contract_input_distinct_counts[column]
-		                                : 0;
-		return distinct_count > 0 ? 1.0 / double(distinct_count) : 1;
-	}
-	if (column >= contract.source_contract_input_min_values.size() ||
-	    column >= contract.source_contract_input_max_values.size()) {
-		return 1;
-	}
-	auto as_double = [](const Value &value, double &result) {
-		if (value.IsNull()) {
-			return false;
-		}
-		auto cast = value.DefaultTryCastAs(LogicalType::DOUBLE);
-		if (!cast || cast->IsNull()) {
-			return false;
-		}
-		result = cast->GetValue<double>();
-		return true;
-	};
-	double min = 0, max = 0, value = 0;
-	if (!as_double(contract.source_contract_input_min_values[column], min) ||
-	    !as_double(contract.source_contract_input_max_values[column], max) || !as_double(constant->constant, value)) {
-		return 1;
-	}
-	if (!(max > min)) {
-		return 1;
-	}
-	double below = (value - min) / (max - min);
-	below = below < 0 ? 0 : (below > 1 ? 1 : below);
-	switch (op) {
-	case ExecutionExpressionBinaryOp::COMPARE_LESSTHAN:
-	case ExecutionExpressionBinaryOp::COMPARE_LESSTHANOREQUALTO:
-		return below;
-	case ExecutionExpressionBinaryOp::COMPARE_GREATERTHAN:
-	case ExecutionExpressionBinaryOp::COMPARE_GREATERTHANOREQUALTO:
-		return 1 - below;
-	default:
-		return 1;
-	}
 }
 
 //! Whether a scan whose finalized runtime join filters keep at most half of its rows (the source estimate then stays

@@ -146,7 +146,7 @@ GENERIC_WORKLOADS = (
             "WHERE event_date >= DATE '2024-04-01' AND event_date < DATE '2024-10-01' "
             "AND amount >= 200 AND status IN ('ACTIVE', 'PENDING')"
         ),
-        "floor": {1: 1.28, 4: 1.35},
+        "floor": {1: 1.32, 4: 1.35},
         "ceiling": {1: 194_000_000, 4: 197_400_000},
         "compiled": {1: True, 4: True},
     },
@@ -298,12 +298,9 @@ GENERIC_WORKLOADS = (
             "FROM __jit_generic_non_null_string_groups "
             "GROUP BY group_flag, group_status ORDER BY group_flag, group_status"
         ),
-        # A generated reference-only string perfect-hash update would replace an
-        # efficient vectorized primitive without removing expression work, so
-        # the CBO keeps this shape vectorized.
-        "floor": {1: 0.96, 4: 0.96},
-        "ceiling": {1: 732_900_000, 4: 736_900_000},
-        "compiled": {1: False, 4: False},
+        "floor": {1: 1.10, 4: 1.12},
+        "ceiling": {1: 522_900_000, 4: 526_700_000},
+        "compiled": {1: True, 4: True},
     },
     {
         "name": "grouped_selective_multi_aggregate",
@@ -618,6 +615,10 @@ ENCODINGS_QUERIES = {
         "SELECT count(*) FROM __jit_encodings_facts WHERE k NOT IN (SELECT k FROM __jit_encodings_dim WHERE cat = 2)",
         {1: True, 4: True},
     ),
+    "selective_string_beside_arithmetic": (
+        "SELECT sum(id), sum(g) FROM __jit_encodings_facts WHERE rv + ti < 1000 AND mode IN ('AIR', 'RAIL')",
+        {1: True, 4: True},
+    ),
     "integer_in_list": (
         "SELECT sum(id) FROM __jit_encodings_facts WHERE g IN (1, 5, 17, 33, 90)",
         {1: True, 4: True},
@@ -763,6 +764,7 @@ ENCODINGS_THRESHOLDS = {
     "dimension_string_groups": ({1: 1.01, 4: 1.07}, {1: 342_700_000, 4: 349_800_000}),
     "semi_join": ({1: 1.00, 4: 1.03}, {1: 205_000_000, 4: 207_300_000}),
     "anti_join": ({1: 1.37, 4: 1.44}, {1: 128_700_000, 4: 131_900_000}),
+    "selective_string_beside_arithmetic": ({1: 1.02, 4: 1.06}, {1: 298_700_000, 4: 301_500_000}),
     "integer_in_list": ({1: 1.00, 4: 1.00}, {1: 169_900_000, 4: 173_900_000}),
     "dictionary_or_nullable": ({1: 1.08, 4: 1.10}, {1: 184_200_000, 4: 186_500_000}),
     "nullable_coalesce": ({1: 1.78, 4: 1.81}, {1: 205_000_000, 4: 207_400_000}),
@@ -781,7 +783,7 @@ ENCODINGS_THRESHOLDS = {
     "aggregate_filter_random_groups": ({1: 1.56, 4: 1.58}, {1: 374_200_000, 4: 376_900_000}),
     "aggregate_filter_random_sums": ({1: 1.34, 4: 1.38}, {1: 112_500_000, 4: 114_600_000}),
     "validity_only_filter_sums": ({1: 1.29, 4: 1.30}, {1: 320_300_000, 4: 322_800_000}),
-    "random_filter_groups": ({1: 1.72, 4: 1.70}, {1: 284_400_000, 4: 287_500_000}),
+    "random_filter_groups": ({1: 1.72, 4: 1.70}, {1: 284_300_000, 4: 287_500_000}),
     "random_filter_distinct": ({1: 1.36, 4: 1.41}, {1: 253_500_000, 4: 255_600_000}),
     "random_filter_sums": ({1: 1.77, 4: 1.79}, {1: 157_500_000, 4: 159_900_000}),
     "expression_key_groups": ({1: 1.69, 4: 1.67}, {1: 288_000_000, 4: 307_300_000}),

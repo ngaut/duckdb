@@ -186,114 +186,6 @@ static bool SljitRegionPlanHasDirectSourceHashBuild(const vector<SljitNativeRegi
 	return true;
 }
 
-//! Whether a filter only tests string columns for equality with constants: = or IN, or an AND of them
-static bool SljitExpressionTreeContainsOnlyStringSets(const ExecutionExpressionIR &node) {
-	SljitStringMatch match;
-	if (TryReadSljitStringMatchShape(node, match)) {
-		return match.kind == SljitStringMatchKind::EQUALS && !match.negated && match.constant_count > 0;
-	}
-	if (node.kind != ExecutionExpressionIRKind::CONJUNCTION ||
-	    node.conjunction_op != ExecutionExpressionConjunctionOp::AND || node.children.empty()) {
-		return false;
-	}
-	for (auto &child : node.children) {
-		if (!SljitExpressionTreeContainsOnlyStringSets(*child)) {
-			return false;
-		}
-	}
-	return true;
-}
-
-static bool SljitRegionPlanHasWeakStringSetSourceHashBuild(const vector<SljitNativeRegionOpPlan> &ops) {
-	if (!SljitRegionPlanHasDirectSourceHashBuild(ops)) {
-		return false;
-	}
-	bool has_filter = false;
-	for (idx_t op_idx = 0; op_idx + 1 < ops.size(); op_idx++) {
-		auto &op = ops[op_idx];
-		if (op.Kind() == SljitNativeRegionOpKind::FILTER) {
-			has_filter = true;
-			if (op.Filter().kind != SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE ||
-			    !op.Filter().expression_tree ||
-			    !SljitExpressionTreeContainsOnlyStringSets(*op.Filter().expression_tree)) {
-				return false;
-			}
-		} else if (op.Kind() == SljitNativeRegionOpKind::PROJECTION &&
-		           SljitNativeRegionExpressionsGenerateCode(op.Projections())) {
-			return false;
-		}
-	}
-	return has_filter;
-}
-
-static bool SljitRegionPlanExpressionIsPerfectHashReferenceGlue(const SljitNativeRegionExpressionPlan &expression) {
-	switch (expression.kind) {
-	case SljitNativeRegionExpressionKind::REFERENCE:
-	case SljitNativeRegionExpressionKind::STRING_COMPRESS:
-		return true;
-	default: {
-		SljitColumnCast cast;
-		SljitColumnCompression compression;
-		return SljitTryReadColumnCast(expression, cast) ||
-		       (SljitTryReadColumnCompression(expression, compression) && compression.compress);
-	}
-	}
-}
-
-static bool
-SljitRegionPlanExpressionsArePerfectHashReferenceGlue(const vector<SljitNativeRegionExpressionPlan> &expressions) {
-	for (auto &expression : expressions) {
-		if (!SljitRegionPlanExpressionIsPerfectHashReferenceGlue(expression)) {
-			return false;
-		}
-	}
-	return true;
-}
-
-static bool SljitRegionPlanAggregateHasOnlyReferencePayloads(const SljitNativeAggregateUpdatePlan &aggregate) {
-	auto &aggregates = aggregate.sink_info.aggregates;
-	if (aggregate.payloads.size() != aggregates.size()) {
-		return false;
-	}
-	for (idx_t payload_idx = 0; payload_idx < aggregate.payloads.size(); payload_idx++) {
-		auto &payload = aggregate.payloads[payload_idx];
-		auto &aggregate_input = aggregates[payload_idx];
-		if (aggregate_input.primitive_update_kind == AggregatePrimitiveUpdateKind::COUNT_STAR) {
-			if (payload.kind != SljitNativeRegionExpressionKind::CONSTANT) {
-				return false;
-			}
-			continue;
-		}
-		if (payload.kind != SljitNativeRegionExpressionKind::REFERENCE) {
-			return false;
-		}
-	}
-	return true;
-}
-
-static bool SljitRegionPlanHasReferenceOnlyStringPerfectHashAggregate(const vector<SljitNativeRegionOpPlan> &ops) {
-	if (ops.empty() || ops.back().Kind() != SljitNativeRegionOpKind::AGGREGATE_UPDATE) {
-		return false;
-	}
-	for (idx_t op_idx = 0; op_idx + 1 < ops.size(); op_idx++) {
-		auto &op = ops[op_idx];
-		if (op.Kind() != SljitNativeRegionOpKind::PROJECTION ||
-		    !SljitRegionPlanExpressionsArePerfectHashReferenceGlue(op.Projections())) {
-			return false;
-		}
-	}
-	auto &aggregate = ops.back().AggregateUpdate();
-	bool has_string_group_compression = false;
-	for (auto &group_expression : aggregate.group_expressions) {
-		has_string_group_compression =
-		    has_string_group_compression || group_expression.kind == SljitNativeRegionExpressionKind::STRING_COMPRESS;
-	}
-	return aggregate.sink_info.contract.kind == ExecutionRegionAggregateOperatorKind::PERFECT_HASH &&
-	       aggregate.generated_update && has_string_group_compression &&
-	       SljitRegionPlanExpressionsArePerfectHashReferenceGlue(aggregate.group_expressions) &&
-	       SljitRegionPlanAggregateHasOnlyReferencePayloads(aggregate);
-}
-
 void DisableSljitRegionFlatNullableFastPath(SljitNativeRegionPlan &region) {
 	auto set_expression = [&](SljitNativeRegionExpressionPlan &expr) {
 		expr.emit_flat_nullable_fast_path = false;
@@ -344,12 +236,6 @@ bool SljitNativeRegionHasExecutableBodyGap(const SljitNativeRegionPlan &region, 
 void AddSljitNativeRegionCapabilityFacts(ExecutionRegionLoweringPlan &lowering_plan,
                                          const SljitNativeRegionPlan &native_region) {
 	const bool direct_source_hash_build = SljitRegionPlanHasDirectSourceHashBuild(native_region.ops);
-	if (SljitRegionPlanHasWeakStringSetSourceHashBuild(native_region.ops)) {
-		lowering_plan.AddBackendWeakAcceleratedWorkCapability();
-	}
-	if (SljitRegionPlanHasReferenceOnlyStringPerfectHashAggregate(native_region.ops)) {
-		lowering_plan.AddBackendReferenceOnlyStringPerfectHashAggregateCapability();
-	}
 	for (auto &scan_filter : native_region.scan_filters) {
 		if (scan_filter.matches_compressed_rows) {
 			lowering_plan.AddBackendCompressedStringFilterCapability();
