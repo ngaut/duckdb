@@ -146,6 +146,9 @@ struct SljitNativeHashJoinProbePlan {
 	//! The shared executable artifact never owns the identity itself.
 	idx_t exact_source_filter_binding = DConstants::INVALID_INDEX;
 	shared_ptr<ExecutionRuntimeFilterIdentity> exact_source_filter_identity;
+	//! Whether the operator behind the join may read a build output. A join always lists one: a plan without any is one
+	//! that outputs every build column
+	bool build_outputs_read = true;
 	idx_t found_match_offset = 0;
 	idx_t pointer_offset = 0;
 	ExecutionHashJoinProbeOutputMode output_mode = ExecutionHashJoinProbeOutputMode::NONE;
@@ -159,6 +162,17 @@ struct SljitNativeHashJoinProbePlan {
 	//! match: then the probe enumerates every key match and keeps each row's first match that passes the residual
 	bool ResidualDecidesProbeRows() const {
 		return output_mode == ExecutionHashJoinProbeOutputMode::MATCHED_PROBE_ONLY && residual_predicate;
+	}
+
+	//! Whether a source that tested every row for the build side's exact keys can answer the probe, given a table that
+	//! matches each row once: nothing reads the build row. The filter's binding is its slot in the kernel's
+	//! RequiredSourceFilters
+	bool ExactSourceFilterAnswersProbe() const {
+		return exact_source_filter_binding < 64 &&
+		       (output_mode == ExecutionHashJoinProbeOutputMode::MATCHED_PROBE_ONLY ||
+		        (output_mode == ExecutionHashJoinProbeOutputMode::MATCHED_PROBE_AND_BUILD && perfect_hash_probe &&
+		         !build_outputs_read)) &&
+		       keys.size() == 1 && equality_key_count == 1 && !residual_predicate && !mark_build_match;
 	}
 
 	SljitNativeHashJoinProbePlan Copy(bool copy_ir = true) const;

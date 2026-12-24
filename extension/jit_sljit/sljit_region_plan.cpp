@@ -12,6 +12,7 @@
 #include "sljit_executable_stats.hpp"
 #include "sljit_region_plan_internal.hpp"
 #include "sljit_native_util.hpp"
+#include "sljit_projection_source_runtime.hpp"
 #include "sljit_typed_expression_plan.hpp"
 
 #include "duckdb/common/constants.hpp"
@@ -510,7 +511,17 @@ private:
 			current_exact_filter_identities = std::move(projected);
 			return;
 		}
-		current_exact_filter_identities.assign(op.output_types.size(), nullptr);
+		vector<shared_ptr<ExecutionRuntimeFilterIdentity>> output(op.output_types.size());
+		if (op.Kind() == SljitNativeRegionOpKind::HASH_JOIN_PROBE) {
+			// a join's probe columns hold values of rows the source filtered
+			auto &probe_columns = op.HashJoinProbe().operator_info.HashJoin().contract.lhs_output_column_indices;
+			for (idx_t output_idx = 0; output_idx < probe_columns.size() && output_idx < output.size(); output_idx++) {
+				if (probe_columns[output_idx] < current_exact_filter_identities.size()) {
+					output[output_idx] = current_exact_filter_identities[probe_columns[output_idx]];
+				}
+			}
+		}
+		current_exact_filter_identities = std::move(output);
 	}
 
 	void AppendIfFusing(SljitRegionNodePlan &node_plan) {
@@ -684,6 +695,79 @@ static void SljitJoinSourceFilterWithNextFilter(SljitNativeRegionPlan &region, b
 	region.source_filter_reads_beyond_table_filters = true;
 }
 
+//! Which of its input columns an operator behind a join reads, given which of its results are read. Returns false when
+//! the operator does not say
+static bool SljitReadColumns(const SljitNativeRegionOpPlan &op, const vector<bool> &results_read,
+                             vector<bool> &columns_read) {
+	auto read_source = [&](idx_t source) {
+		if (source >= columns_read.size()) {
+			return false;
+		}
+		columns_read[source] = true;
+		return true;
+	};
+	if (op.Kind() == SljitNativeRegionOpKind::HASH_JOIN_PROBE) {
+		auto &probe = op.HashJoinProbe();
+		if (probe.residual_predicate) {
+			return false;
+		}
+		for (auto &key : probe.keys) {
+			if (!read_source(key.key_input_index)) {
+				return false;
+			}
+		}
+		auto &probe_columns = probe.operator_info.HashJoin().contract.lhs_output_column_indices;
+		for (idx_t output_idx = 0; output_idx < MinValue(probe_columns.size(), results_read.size()); output_idx++) {
+			if (results_read[output_idx] && !read_source(probe_columns[output_idx])) {
+				return false;
+			}
+		}
+		return true;
+	}
+	if (op.Kind() != SljitNativeRegionOpKind::PROJECTION) {
+		return false;
+	}
+	auto read_sources = [&](const vector<idx_t> &sources) {
+		return std::all_of(sources.begin(), sources.end(), read_source);
+	};
+	auto read_nothing = [](const SljitNativeRegionExpressionPlan &) {
+		return true;
+	};
+	auto &projections = op.Projections();
+	for (idx_t output_idx = 0; output_idx < projections.size(); output_idx++) {
+		// an expression whose result nothing reads still runs, and may raise an error
+		const auto computed = projections[output_idx].kind != SljitNativeRegionExpressionKind::REFERENCE;
+		if ((results_read[output_idx] || computed) &&
+		    !SljitTryApplyProjectionPlanSources(projections[output_idx], read_source, read_sources, read_nothing)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+//! Whether a join's build outputs may be read by the projections and joins behind it, and by what is behind those.
+//! Asked before the projections fuse with the operators behind them
+static bool SljitJoinBuildOutputsAreRead(const SljitNativeRegionPlan &region, idx_t join_idx) {
+	auto end = join_idx + 1;
+	while (end < region.ops.size() && (region.ops[end].Kind() == SljitNativeRegionOpKind::PROJECTION ||
+	                                   region.ops[end].Kind() == SljitNativeRegionOpKind::HASH_JOIN_PROBE)) {
+		end++;
+	}
+	// what is behind the last of them may read all of its results
+	vector<bool> read(region.ops[end - 1].output_types.size(), true);
+	for (auto op_idx = end - 1; op_idx > join_idx; op_idx--) {
+		vector<bool> columns_read(region.ops[op_idx - 1].output_types.size(), false);
+		if (!SljitReadColumns(region.ops[op_idx], read, columns_read)) {
+			return true;
+		}
+		read = std::move(columns_read);
+	}
+	const auto probe_columns =
+	    region.ops[join_idx].HashJoinProbe().operator_info.HashJoin().contract.lhs_output_column_indices.size();
+	return std::find(read.begin() + NumericCast<int64_t>(MinValue<idx_t>(probe_columns, read.size())), read.end(),
+	                 true) != read.end();
+}
+
 ExecutionRegionLoweringPlan BuildSljitRegionPlan(const ExecutionRegionIR &region_ir,
                                                  const ExecutionRegionCandidate &candidate, bool render_diagnostics,
                                                  optional_ptr<ClientContext> context) {
@@ -756,6 +840,12 @@ ExecutionRegionLoweringPlan BuildSljitRegionPlan(const ExecutionRegionIR &region
 		cursor.AcceptOperator(node, node_plan);
 	}
 	if (cursor.CanFuse() && !native_region.ops.empty()) {
+		for (idx_t op_idx = 0; op_idx < native_region.ops.size(); op_idx++) {
+			auto &op = native_region.ops[op_idx];
+			if (op.Kind() == SljitNativeRegionOpKind::HASH_JOIN_PROBE) {
+				op.HashJoinProbe().build_outputs_read = SljitJoinBuildOutputsAreRead(native_region, op_idx);
+			}
+		}
 		SljitJoinSourceFilterWithNextFilter(native_region, render_diagnostics);
 		FuseAdjacentNativeProjections(native_region, render_diagnostics);
 		UseSljitDenseHashAggregateSinks(native_region, candidate.estimated_cardinality);

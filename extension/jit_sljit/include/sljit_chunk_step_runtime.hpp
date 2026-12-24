@@ -66,8 +66,7 @@ public:
 
 	SinkResultType ExecuteChunk(DataChunk &input, ExecutionSourceChunkProof proof) override {
 		SljitCastErrorScope cast_errors(SljitCastErrorBindings(runtime));
-		return SljitChunkStepResult(executor.ExecuteChunk(input, proof.table_filters_hold, proof.deferred_columns),
-		                            result);
+		return SljitChunkStepResult(executor.ExecuteChunk(input, proof), result);
 	}
 
 	SinkResultType FlushChunks() override {

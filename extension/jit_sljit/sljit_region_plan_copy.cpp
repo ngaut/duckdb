@@ -57,6 +57,7 @@ SljitNativeHashJoinProbePlan SljitNativeHashJoinProbePlan::Copy(bool copy_ir) co
 	result.residual_predicate = residual_predicate;
 	result.perfect_hash_probe = perfect_hash_probe;
 	result.exact_source_filter_binding = exact_source_filter_binding;
+	result.build_outputs_read = build_outputs_read;
 	result.found_match_offset = found_match_offset;
 	result.pointer_offset = pointer_offset;
 	result.output_mode = output_mode;

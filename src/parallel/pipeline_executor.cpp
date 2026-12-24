@@ -1334,6 +1334,7 @@ SourceResultType PipelineExecutor::FetchFromCompiledSourceContract(SupportsSourc
 	const auto source_start = time_source ? ExecutionClockNanos() : 0;
 	auto res = fetch(source_input);
 	execution_source_chunk_proof.table_filters_hold = source_input.table_filters_hold;
+	execution_source_chunk_proof.skipped_required_filters = source_input.skipped_required_filters;
 	execution_source_chunk_proof.deferred_columns = source_input.deferred_columns;
 	execution_source_chunk_proof.source_nanos = time_source ? ExecutionClockNanos() - source_start : 0;
 	if (source_input.batch_index_state == SourceBatchIndexState::ADVANCED) {

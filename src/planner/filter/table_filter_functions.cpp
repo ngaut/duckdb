@@ -506,6 +506,39 @@ unique_ptr<Expression> ExpandOptionalFilterExpression(const BoundFunctionExpress
 	return result;
 }
 
+bool RequireRuntimeFilter(unique_ptr<Expression> &expression, const ExecutionRuntimeFilterIdentity &identity) {
+	if (expression->GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
+		for (auto &child : expression->Cast<BoundConjunctionExpression>().GetChildrenMutable()) {
+			if (RequireRuntimeFilter(child, identity)) {
+				return true;
+			}
+		}
+		return false;
+	}
+	if (expression->GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+		return false;
+	}
+	auto &function = expression->Cast<BoundFunctionExpression>();
+	auto &name = function.Function().GetName();
+	if (name == OptionalFilterScalarFun::NAME || name == SelectivityOptionalFilterScalarFun::NAME) {
+		auto predicate = ExpandOptionalFilterExpression(function);
+		if (!RequireRuntimeFilter(predicate, identity)) {
+			return false;
+		}
+		expression = std::move(predicate);
+		return true;
+	}
+	if (name != PrefixRangeScalarFun::NAME || !function.BindInfo()) {
+		return false;
+	}
+	auto &data = function.BindInfo()->Cast<PrefixRangeFunctionData>();
+	if (data.runtime_filter_identity.get() != &identity || !data.filter || !data.filter->IsInitialized()) {
+		return false;
+	}
+	function.BindInfoMutable().write().Cast<PrefixRangeFunctionData>().n_vectors_to_check = 0;
+	return true;
+}
+
 unique_ptr<Expression> CreateSelectivityOptionalFilterExpression(unique_ptr<Expression> child_expr,
                                                                  const LogicalType &target_type,
                                                                  float selectivity_threshold,

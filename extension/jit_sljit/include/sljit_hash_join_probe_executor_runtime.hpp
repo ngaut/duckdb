@@ -111,6 +111,41 @@ static void SljitExecuteEmptyHashJoinProbe(
 	}
 }
 
+//! The probe of rows that the source already filtered to the build side's keys (ExactSourceFilterAnswersProbe)
+static void SljitAnswerHashJoinProbeByExactSourceFilter(ExecutionRegionRuntime &runtime,
+                                                        const SljitNativeHashJoinProbePlan &plan,
+                                                        const ExecutionHashJoinProbeBinding &probe, DataChunk &input,
+                                                        DataChunk &output, SelectionVector &match_selection,
+                                                        SelectionVector &build_selection,
+                                                        SljitHashJoinProbeDrainState &state,
+                                                        SljitHashJoinProbeOutputContract output_contract) {
+	const auto count = input.size();
+	std::iota(match_selection.data(), match_selection.data() + count, sel_t(0));
+	// any build row serves as the source of outputs nothing reads
+	std::fill_n(build_selection.data(), count, sel_t(0));
+	state.input_offset = count;
+	state.resume_row_pointer = nullptr;
+	state.finished = true;
+	state.output_proof.source_key0_int64_to_int32 =
+	    count != 0 && SljitHashJoinKeyCanUseInt64SourceForInt32Key(
+	                      0, plan.keys[0].key_kind, input.data[plan.keys[0].key_input_index].GetType().InternalType());
+	state.output_proof.match_selection_is_identity = true;
+	runtime.RecordJitRuntimePath("hash_join_probe.answered_by_source_filter", count);
+	RecordSljitRegionBackendWork(runtime, count);
+	if (SljitHashJoinProbeProducesSelectedView(output_contract)) {
+		output.SetChildCardinality(count);
+		return;
+	}
+	output.Reset();
+	for (idx_t col_idx = 0; col_idx < probe.lhs_output_column_indices.size(); col_idx++) {
+		output.data[col_idx].Reference(input.data[probe.lhs_output_column_indices[col_idx]]);
+	}
+	for (idx_t col_idx = probe.lhs_output_column_indices.size(); col_idx < output.ColumnCount(); col_idx++) {
+		ConstantVector::SetNull(output.data[col_idx], count_t(count));
+	}
+	output.SetChildCardinality(count);
+}
+
 template <class OWNER>
 static void SljitExecutePerfectHashJoinProbe(
     OWNER &owner, ExecutionRegionRuntime &runtime, idx_t op_idx, SljitExecutableRegionOp &op,
@@ -361,6 +396,18 @@ static void SljitExecuteNativeHashJoinProbe(
 		                                      state, output_contract);
 	}
 	runtime.RecordHashJoinProbeLayout(SljitHashJoinProbeLayoutName(probe.layout_kind));
+	// a column holds the filter of one of the joins that probe it: the others still probe
+	const auto perfect_hash_table = probe.layout_kind == ExecutionHashJoinProbeLayoutKind::PERFECT_HASH_TABLE;
+	auto &build_identity =
+	    perfect_hash_table ? probe.perfect_layout.runtime_filter_identity : probe.table_layout.runtime_filter_identity;
+	// a table built for a perfect hash join may turn out to repeat keys: only the perfect one holds each key once
+	const auto one_match_per_row =
+	    perfect_hash_table || plan.output_mode == ExecutionHashJoinProbeOutputMode::MATCHED_PROBE_ONLY;
+	if (plan.ExactSourceFilterAnswersProbe() && one_match_per_row && exact_source_filter_identity == build_identity &&
+	    !(scratch.skipped_required_filters >> plan.exact_source_filter_binding & 1)) {
+		return SljitAnswerHashJoinProbeByExactSourceFilter(runtime, plan, probe, input, output, match_selection,
+		                                                   build_selection, state, output_contract);
+	}
 	switch (probe.layout_kind) {
 	case ExecutionHashJoinProbeLayoutKind::PERFECT_HASH_TABLE:
 		return SljitExecutePerfectHashJoinProbe(owner, runtime, op_idx, op, plan, exact_source_filter_identity, probe,

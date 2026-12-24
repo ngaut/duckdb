@@ -66,6 +66,7 @@ public:
 	bool EntryReady(ExecutionRegionRuntime &runtime, string &blocker) override;
 	unique_ptr<ExecutionRegionChunkStep> CreateChunkStep(ExecutionRegionRuntime &runtime) override;
 	idx_t MinPassthroughRows() const override;
+	vector<shared_ptr<ExecutionRuntimeFilterIdentity>> RequiredSourceFilters() const override;
 
 	//! Hands the rows the storage scan's compiled filters processed since the last call to the runtime's trace
 	void RecordExecutedFilterRows(ExecutionRegionRuntime &runtime) const;

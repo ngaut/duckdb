@@ -1523,8 +1523,6 @@ private:
 			if (filter.IsAlwaysTrue()) {
 				continue;
 			}
-			auto &table_filter_state = *filter.filter_state;
-
 			const auto scan_idx = filter.scan_column_index;
 			const auto &column_idx = filter.table_column_index;
 
@@ -1535,8 +1533,24 @@ private:
 				continue;
 			}
 			auto &col_data = group.GetColumn(column_idx);
-			col_data.Filter(options.transaction, state.vector_index, state.column_scans[scan_idx], result_vector,
-			                physical_rows, count, filter.filter, table_filter_state);
+			auto filter_rows = [&](TableFilter &table_filter, TableFilterState &table_filter_state) {
+				col_data.Filter(options.transaction, state.vector_index, state.column_scans[scan_idx], result_vector,
+				                physical_rows, count, table_filter, table_filter_state);
+			};
+			if (!filter.required) {
+				filter_rows(filter.filter, *filter.filter_state);
+				continue;
+			}
+			auto &required = *filter.required;
+			if (required.selectivity.IsActive()) {
+				const auto input_count = count;
+				filter_rows(*required.filter, *required.filter_state);
+				required.Update(count, input_count);
+			} else {
+				filter_rows(filter.filter, *filter.filter_state);
+				required.selectivity.Update(0, 0);
+				filters.SkipRequiredFilters(required.slots);
+			}
 		}
 	}
 

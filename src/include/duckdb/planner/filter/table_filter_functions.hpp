@@ -41,6 +41,9 @@ unique_ptr<Expression> CreateOptionalFilterExpression(unique_ptr<Expression> chi
                                                       const LogicalType &target_type);
 //! Substitute an optional predicate's argument-local references with its actual input expressions.
 unique_ptr<Expression> ExpandOptionalFilterExpression(const BoundFunctionExpression &expression);
+//! Makes the join filter published under the identity a plain predicate, which every row must pass, where an optional
+//! filter may skip rows. Returns whether the expression holds that filter
+bool RequireRuntimeFilter(unique_ptr<Expression> &expression, const ExecutionRuntimeFilterIdentity &identity);
 unique_ptr<Expression> CreateSelectivityOptionalFilterExpression(unique_ptr<Expression> child_expr,
                                                                  const LogicalType &target_type,
                                                                  float selectivity_threshold, idx_t n_vectors_to_check);

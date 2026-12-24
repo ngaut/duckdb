@@ -108,11 +108,16 @@ public:
 	virtual unique_ptr<TableFilterKernelState> CreateTableFilterKernelState(idx_t filter_index) const;
 };
 
+enum class SelectivityOptionalFilterType : uint8_t;
+
 //! Thread-local policy that pauses an optional filter while it rejects too few rows.
 struct FilterSelectivityState {
 	enum class Status : uint8_t { ACTIVE, PAUSED_DUE_TO_HIGH_SELECTIVITY };
 
 	FilterSelectivityState(idx_t n_vectors_to_check, float selectivity_threshold);
+
+	//! The policy of the join filters of a type
+	static FilterSelectivityState Create(SelectivityOptionalFilterType type);
 
 	void Update(idx_t accepted, idx_t processed);
 	bool IsActive() const;

@@ -143,12 +143,41 @@ ScanFilter::ScanFilter(ClientContext &context, idx_t filter_index_p, ProjectionI
 	}
 }
 
+RequiredScanFilter::RequiredScanFilter(ClientContext &context, unique_ptr<ExpressionFilter> filter_p, uint64_t slots)
+    : filter(std::move(filter_p)), filter_state(TableFilterState::Initialize(context, *filter)),
+      selectivity(FilterSelectivityState::Create(SelectivityOptionalFilterType::PRF)), slots(slots) {
+}
+
+void ScanFilter::Require(ClientContext &context,
+                         const vector<shared_ptr<ExecutionRuntimeFilterIdentity>> &required_filters) {
+	D_ASSERT(required_filters.size() <= 64);
+	if (ExpressionFilter::IsRootNonSelectivityOptionalFilter(filter)) {
+		// it only prunes: no row group applies it to its rows
+		return;
+	}
+	auto &expression_filter = ExpressionFilter::GetExpressionFilter(filter, "ScanFilter::Require");
+	auto mandatory = unique_ptr_cast<TableFilter, ExpressionFilter>(expression_filter.Copy());
+	uint64_t slots = 0;
+	for (idx_t slot = 0; slot < required_filters.size(); slot++) {
+		if (required_filters[slot] && RequireRuntimeFilter(mandatory->expr, *required_filters[slot])) {
+			slots |= uint64_t(1) << slot;
+		}
+	}
+	if (slots) {
+		required = make_uniq<RequiredScanFilter>(context, std::move(mandatory), slots);
+	}
+}
+
 void ScanFilterInfo::MarkUnreadColumns(const vector<idx_t> &returned_columns) {
 	for (auto list : {&pruning_filter_list, &residual_filter_list}) {
 		for (auto &filter : *list) {
 			const auto column = filter.scan_column_index.GetIndex();
-			filter.filter_state->Cast<ExpressionFilterState>().values_unread =
+			const auto unread =
 			    std::find(returned_columns.begin(), returned_columns.end(), column) == returned_columns.end();
+			filter.filter_state->Cast<ExpressionFilterState>().values_unread = unread;
+			if (filter.required) {
+				filter.required->filter_state->Cast<ExpressionFilterState>().values_unread = unread;
+			}
 		}
 	}
 }
@@ -292,6 +321,8 @@ void ScanFilterInfo::Initialize(optional_ptr<ClientContext> context, TableScanIn
 	column_has_filter.clear();
 	base_column_has_filter.clear();
 	always_true_filters = 0;
+	missing_required_filters = ~uint64_t(0);
+	skipped_required_filters = missing_required_filters;
 	vector_probes_initialized = false;
 	vector_probe_filters.clear();
 	column_is_probed.clear();
@@ -320,7 +351,13 @@ void ScanFilterInfo::Initialize(optional_ptr<ClientContext> context, TableScanIn
 	auto &row_filters = input.residual_filters ? *input.residual_filters : *input.filters;
 	adaptive_filter = make_uniq<AdaptiveFilter>(row_filters);
 	vector<idx_t> filter_identities;
-	for (auto &filter : GetResidualFilterList()) {
+	for (auto &filter : separate_residual_filters ? residual_filter_list : pruning_filter_list) {
+		if (!input.required_filters.empty()) {
+			filter.Require(*context, input.required_filters);
+		}
+		if (filter.required) {
+			missing_required_filters &= ~filter.required->slots;
+		}
 		const auto column = filter.scan_column_index.GetIndex();
 		filter_identities.push_back(
 		    filter.table_column_index.HasPrimaryIndex() ? filter.table_column_index.GetPrimaryIndex() : column);
@@ -451,6 +488,7 @@ idx_t ScanFilterInfo::SelectRows(DataChunk &input, SelectionVector &selection, i
 
 void ScanFilterInfo::CheckAllFilters() {
 	always_true_filters = 0;
+	skipped_required_filters = missing_required_filters;
 	// reset the "column_has_filter" bitmask to the original
 	for (idx_t col_idx = 0; col_idx < column_has_filter.size(); col_idx++) {
 		column_has_filter[col_idx] = base_column_has_filter[col_idx];
@@ -489,6 +527,7 @@ void ScanFilterInfo::MarkRowLevelFilterAlwaysTrue(ScanFilter &filter) {
 }
 
 AdaptiveFilterState ScanFilterInfo::BeginFilter() {
+	skipped_required_filters = missing_required_filters;
 	if (!adaptive_filter) {
 		return AdaptiveFilterState();
 	}

@@ -58,6 +58,8 @@ struct ExecutionSourceChunkProof {
 	//! The zone maps of the row groups the rows come from prove each table filter for every row: the filters need no
 	//! row-level check
 	bool table_filters_hold = false;
+	//! The slots of RequiredSourceFilters that some row was not tested for, a bit for each
+	uint64_t skipped_required_filters = ~uint64_t(0);
 	//! The chunk's columns the source has not read yet
 	optional_ptr<ExecutionDeferredColumns> deferred_columns;
 	//! The time the source took to produce the chunk, when the step times its chunks (TimesSourceChunks)
@@ -65,7 +67,8 @@ struct ExecutionSourceChunkProof {
 
 	//! The proof of chunks merged into one: their deferred columns were read before the merge
 	ExecutionSourceChunkProof Merge(const ExecutionSourceChunkProof &other) const {
-		return {table_filters_hold && other.table_filters_hold, nullptr, source_nanos + other.source_nanos};
+		return {table_filters_hold && other.table_filters_hold,
+		        skipped_required_filters | other.skipped_required_filters, nullptr, source_nanos + other.source_nanos};
 	}
 };
 
@@ -140,6 +143,9 @@ public:
 	//! The fewest rows of a source chunk the kernel takes as it is. Batching smaller chunks copies every row of every
 	//! column; it pays where each step costs more than that copy, such as a step ending in DuckDB's own sink
 	virtual idx_t MinPassthroughRows() const;
+	//! The exact join filters that answer the kernel's probes, at most 64 slots of which some may be empty. The source
+	//! may still leave out one that removes few rows: ExecutionSourceChunkProof::skipped_required_filters
+	virtual vector<shared_ptr<ExecutionRuntimeFilterIdentity>> RequiredSourceFilters() const;
 	//! A kernel whose source is not chunks (an aggregate-state scan) fetches from the source contract itself, up to
 	//! the runtime's chunk budget per entry, and reports how the pipeline stopped
 	virtual bool TryExecuteFullPipeline(ExecutionRegionRuntime &runtime, ExecutionRegionResult &result);

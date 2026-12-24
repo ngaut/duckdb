@@ -216,6 +216,9 @@ struct OperatorSourceInput {
 	optional_ptr<ExecutionOperatorStageRecorder> stage_recorder;
 	//! Set by a source contract scan whose zone maps prove each table filter for every row of the chunk it returned
 	bool table_filters_hold = false;
+	//! The join filters required of the source (ExecutionRegionOpenRequest::required_source_filters) that some row of
+	//! the chunk was not tested for, a bit for each
+	uint64_t skipped_required_filters = ~uint64_t(0);
 	//! Set by a source contract scan that left columns of the chunk it returned unread
 	optional_ptr<ExecutionDeferredColumns> deferred_columns;
 };

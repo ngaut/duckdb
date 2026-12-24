@@ -43,6 +43,7 @@ struct TableScanExecutionSourceConfig {
 	vector<idx_t> read_columns;
 	//! The fewest rows of a vector the region takes as it is; smaller vectors are copied into one chunk
 	idx_t min_passthrough_rows = 0;
+	vector<shared_ptr<ExecutionRuntimeFilterIdentity>> required_filters;
 };
 
 struct TableScanExecutionSourceContractGlobalState {
@@ -78,6 +79,7 @@ BuildTableScanExecutionSourceConfig(const PhysicalTableScan &op, optional_ptr<Ta
 	result.use_source_contract = open_request.UsesSourceContract() && capability.IsReady();
 	result.min_passthrough_rows = open_request.min_passthrough_rows;
 	result.read_columns = open_request.read_source_columns;
+	result.required_filters = open_request.required_source_filters;
 	if (result.use_source_contract && open_request.UsesSourceContractInputLayout()) {
 		result.source_contract_input_types = open_request.source_contract_input_types;
 		result.return_source_contract_input = true;
@@ -197,6 +199,7 @@ InitializeExecutionSourceContractTableScanGlobalState(ClientContext &context, co
 	scan_input = TableScanInput(std::move(storage_ids), execution_source_config.filters);
 	scan_input.filter_execution_mode = execution_source_config.filter_execution_mode;
 	scan_input.residual_filters = execution_source_config.residual_filters;
+	scan_input.required_filters = execution_source_config.required_filters;
 	if (execution_source_config.filter_kernel_provider) {
 		scan_input.kernel_provider = execution_source_config.filter_kernel_provider;
 		scan_input.kernel_filter_indices = execution_source_config.filter_kernel_indices;
@@ -353,6 +356,7 @@ public:
 	bool execution_source_contract_vector_pending = false;
 	//! Whether the zone maps of the vector's row group prove each table filter for every row
 	bool execution_source_contract_vector_filters_hold = false;
+	uint64_t execution_source_contract_vector_skipped_filters = 0;
 	//! The batch index of the rows in the chunk a region source returns. The scan state moves past an assignment's
 	//! end before the chunk is returned, so the index is taken when each vector is scanned
 	idx_t execution_source_contract_batch_index = 0;
@@ -492,8 +496,10 @@ SourceResultType PhysicalTableScan::GetExecutionSourceContractDataInternal(Execu
 
 	// the chunk's rows hold the table filters when every vector it takes holds them
 	input.table_filters_hold = true;
+	input.skipped_required_filters = 0;
 	auto take_vector = [&]() {
 		input.table_filters_hold = input.table_filters_hold && l_state.execution_source_contract_vector_filters_hold;
+		input.skipped_required_filters |= l_state.execution_source_contract_vector_skipped_filters;
 		l_state.execution_source_contract_vector_pending = false;
 	};
 	do {
@@ -511,6 +517,8 @@ SourceResultType PhysicalTableScan::GetExecutionSourceContractDataInternal(Execu
 				l_state.execution_source_contract_vector_pending = true;
 				l_state.execution_source_contract_vector_filters_hold =
 				    scan_state.GetFilterInfo().AllFiltersAlwaysTrue();
+				l_state.execution_source_contract_vector_skipped_filters =
+				    scan_state.GetFilterInfo().SkippedRequiredFilters();
 				l_state.execution_source_contract_batch_index =
 				    GetExecutionSourceContractTableScanBatchIndex(scan_state);
 			}

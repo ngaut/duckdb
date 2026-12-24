@@ -26,6 +26,7 @@
 #include "duckdb/planner/table_filter_state.hpp"
 
 namespace duckdb {
+struct ExecutionRuntimeFilterIdentity;
 class AdaptiveFilter;
 class BlockAllocator;
 struct PrefetchState;
@@ -183,11 +184,32 @@ struct ColumnFetchState {
 	optional_ptr<SegmentNode<RowGroup>> row_group;
 };
 
+//! A column's filter with the join filters its consumer relies on made mandatory. It runs in place of the column's own
+//! filter while it is worth its selection; the vectors it does not run for are reported to the consumer, which then
+//! tests their rows itself
+struct RequiredScanFilter {
+	RequiredScanFilter(ClientContext &context, unique_ptr<ExpressionFilter> filter, uint64_t slots);
+
+	//! A filter that keeps every row costs no selection; one that keeps nearly every row does, for little
+	void Update(idx_t accepted, idx_t processed) {
+		selectivity.Update(accepted == processed ? 0 : accepted, processed);
+	}
+
+	unique_ptr<ExpressionFilter> filter;
+	unique_ptr<TableFilterState> filter_state;
+	FilterSelectivityState selectivity;
+	//! The required filters it holds, a bit for each (TableScanInput::required_filters)
+	const uint64_t slots;
+};
+
 struct ScanFilter {
 	ScanFilter(ClientContext &context, idx_t filter_index, ProjectionIndex index,
 	           const vector<StorageIndex> &column_ids, TableFilter &filter,
 	           optional_ptr<const TableFilterKernelProvider> kernel_provider = nullptr,
 	           idx_t kernel_filter_index = DConstants::INVALID_INDEX);
+
+	//! Prepares the filter's mandatory form if it holds a join filter of the slots
+	void Require(ClientContext &context, const vector<shared_ptr<ExecutionRuntimeFilterIdentity>> &required_filters);
 
 	idx_t filter_index;
 	ProjectionIndex scan_column_index;
@@ -195,6 +217,7 @@ struct ScanFilter {
 	TableFilter &filter;
 	bool always_true;
 	unique_ptr<TableFilterState> filter_state;
+	unique_ptr<RequiredScanFilter> required;
 
 	bool IsAlwaysTrue() const {
 		return always_true;
@@ -255,6 +278,9 @@ public:
 	//! Compiled kernels for the single-column filters, and the kernel of each filter
 	optional_ptr<const TableFilterKernelProvider> kernel_provider;
 	optional_ptr<const vector<idx_t>> kernel_filter_indices;
+	//! The join filters the scan's consumer relies on, at most 64 slots of which some may be empty: the scan tells for
+	//! each vector which of them it did not apply (ScanFilterInfo::SkippedRequiredFilters)
+	vector<shared_ptr<ExecutionRuntimeFilterIdentity>> required_filters;
 
 private:
 	friend class TableScanState;
@@ -331,6 +357,10 @@ public:
 	//! Whether no filter needs a row-level check in the current row group: its zone maps prove each filter for every
 	//! row, or the filter only prunes
 	bool AllFiltersAlwaysTrue() const;
+	//! The required filters that some row of the current vector was not tested for, a bit for each slot
+	uint64_t SkippedRequiredFilters() const {
+		return skipped_required_filters;
+	}
 
 	//! Resets any SetFilterAlwaysTrue flags
 	void CheckAllFilters();
@@ -343,6 +373,9 @@ public:
 private:
 	friend class TableScanState;
 	friend class RowGroup;
+	void SkipRequiredFilters(uint64_t slots) {
+		skipped_required_filters |= slots;
+	}
 	idx_t RowFilterPosition(const vector<idx_t> &column_order) const;
 	idx_t SelectFromColumns(DataChunk &result, idx_t input_count, SelectionVector &rows, idx_t count);
 	void Initialize(optional_ptr<ClientContext> context, TableScanInput &input);
@@ -374,6 +407,9 @@ private:
 	unsafe_vector<bool> base_column_has_filter;
 	//! The amount of row-level (residual) filters that are always true currently
 	idx_t always_true_filters = 0;
+	//! The slots of required filters no filter of the scan holds
+	uint64_t missing_required_filters = ~uint64_t(0);
+	uint64_t skipped_required_filters = ~uint64_t(0);
 	//! The vector probes, resolved against the scanned types on the first vector
 	bool vector_probes_initialized = false;
 	vector<idx_t> vector_probe_filters;

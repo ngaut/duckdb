@@ -954,6 +954,7 @@ unique_ptr<ExecutionRegionPlan> ExecutionRegionPlanner::Build(ClientContext &con
 			    optional_ptr<const TableFilterKernelProvider>(kernel.get());
 		}
 		plan->source_open_request.min_passthrough_rows = kernel->MinPassthroughRows();
+		plan->source_open_request.required_source_filters = kernel->RequiredSourceFilters();
 	}
 	if (plan->HasExecutableFullPipeline() && !settings.trace_vectorized_baseline) {
 		plan->SelectRunner(selected_region->physical_runner.SelectedRunner());

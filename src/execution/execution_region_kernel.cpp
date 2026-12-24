@@ -125,6 +125,10 @@ unique_ptr<ExecutionRegionChunkStep> ExecutionRegionKernel::CreateChunkStep(Exec
 	throw InternalException("execution region kernel does not support chunk-step execution");
 }
 
+vector<shared_ptr<ExecutionRuntimeFilterIdentity>> ExecutionRegionKernel::RequiredSourceFilters() const {
+	return {};
+}
+
 idx_t ExecutionRegionKernel::MinPassthroughRows() const {
 	return ExecutionChunkCoalescer::MIN_PASSTHROUGH_ROWS;
 }

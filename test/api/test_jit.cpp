@@ -4426,8 +4426,7 @@ TEST_CASE("JIT CBO uses finalized perfect-hash dynamic filter cardinality", "[ap
 	    manager,
 	    [](const ExecutionRegionEvent &event) {
 		    return EventPhase(event) == "runtime" && EventStatus(event) == "executed" &&
-		           StringUtil::Contains(EventJitRuntimePathCounts(event),
-		                                "hash_join_probe.perfect_probe.exact_source_filter=");
+		           StringUtil::Contains(EventJitRuntimePathCounts(event), "hash_join_probe.answered_by_source_filter=");
 	    },
 	    [](const ExecutionRegionEvent &event) {
 		    REQUIRE(StringUtil::Contains(EventJitRuntimeProofCounts(event), "backend_owned_work="));
@@ -4480,8 +4479,7 @@ TEST_CASE("JIT exact dynamic filters compose with bitpacked storage scans", "[ap
 	    manager,
 	    [](const ExecutionRegionEvent &event) {
 		    return EventPhase(event) == "runtime" && EventStatus(event) == "executed" &&
-		           StringUtil::Contains(EventJitRuntimePathCounts(event),
-		                                "hash_join_probe.perfect_probe.exact_source_filter=");
+		           StringUtil::Contains(EventJitRuntimePathCounts(event), "hash_join_probe.answered_by_source_filter=");
 	    },
 	    [](const ExecutionRegionEvent &event) {
 		    REQUIRE(StringUtil::Contains(EventJitRuntimeProofCounts(event), "backend_owned_work="));

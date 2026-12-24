@@ -548,6 +548,7 @@ static void AppendOpKey(SljitArtifactKeyWriter &key, const SljitNativeRegionOpPl
 		key.Field("residual_predicate", probe.residual_predicate);
 		key.Field("perfect_hash_probe", probe.perfect_hash_probe);
 		key.Field("exact_source_filter_binding", probe.exact_source_filter_binding);
+		key.Field("build_outputs_read", probe.build_outputs_read);
 		key.Field("found_match_offset", probe.found_match_offset);
 		key.Field("pointer_offset", probe.pointer_offset);
 		key.Field("output_mode", probe.output_mode);

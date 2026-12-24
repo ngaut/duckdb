@@ -226,6 +226,9 @@ struct SljitRegionExecutionScratch {
 		return SljitExactSourceFilterIdentity(exact_source_filter_bindings, binding);
 	}
 
+	//! The kernel's RequiredSourceFilters that some row now in the steps was not tested for, a bit for each
+	uint64_t skipped_required_filters = 0;
+
 	bool HasOperatorBinding(idx_t op_idx) const {
 		return binding_scratch.HasOperator(op_idx);
 	}

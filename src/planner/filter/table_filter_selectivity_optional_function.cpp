@@ -23,6 +23,13 @@ FilterSelectivityState::FilterSelectivityState(const idx_t n_vectors_to_check, c
       tuples_processed(0), vectors_processed(0), status(Status::ACTIVE), pause_multiplier(0) {
 }
 
+FilterSelectivityState FilterSelectivityState::Create(SelectivityOptionalFilterType type) {
+	float selectivity_threshold;
+	idx_t n_vectors_to_check;
+	GetThresholdAndVectorsToCheck(type, selectivity_threshold, n_vectors_to_check);
+	return FilterSelectivityState(n_vectors_to_check, selectivity_threshold);
+}
+
 void FilterSelectivityState::Update(idx_t accepted, idx_t processed) {
 	vectors_processed++;
 	tuples_accepted += accepted;

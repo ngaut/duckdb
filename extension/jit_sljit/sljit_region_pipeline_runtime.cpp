@@ -211,6 +211,22 @@ idx_t SljitNativeRegionKernel::MinPassthroughRows() const {
 	return ExecutionRegionKernel::MinPassthroughRows();
 }
 
+vector<shared_ptr<ExecutionRuntimeFilterIdentity>> SljitNativeRegionKernel::RequiredSourceFilters() const {
+	vector<shared_ptr<ExecutionRuntimeFilterIdentity>> result;
+	for (auto &op : artifact->ops) {
+		if (op.Kind() != SljitNativeRegionOpKind::HASH_JOIN_PROBE ||
+		    !op.HashJoinProbe().plan.ExactSourceFilterAnswersProbe()) {
+			continue;
+		}
+		const auto binding = op.HashJoinProbe().plan.exact_source_filter_binding;
+		if (binding >= result.size()) {
+			result.resize(binding + 1);
+		}
+		result[binding] = ExactSourceFilterIdentity(binding);
+	}
+	return result;
+}
+
 void SljitNativeRegionKernel::RecordExecutedFilterRows(ExecutionRegionRuntime &runtime) const {
 	auto filter_rows = executed_filter_rows.exchange(0, std::memory_order_relaxed);
 	if (filter_rows > 0) {

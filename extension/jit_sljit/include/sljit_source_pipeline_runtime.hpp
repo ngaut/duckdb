@@ -63,15 +63,18 @@ public:
 	//! Chunk step: runs one source chunk, which the pipeline executor fetched and advanced the sink's batch for,
 	//! through the steps. Rows the steps batch wait for later chunks. Returns true when the pipeline stopped. A chunk
 	//! whose zone maps prove the source's filter for every row takes the steps that skip it
-	bool ExecuteChunk(DataChunk &source_chunk, bool source_filters_hold,
-	                  optional_ptr<ExecutionDeferredColumns> deferred_columns) {
+	bool ExecuteChunk(DataChunk &source_chunk, const ExecutionSourceChunkProof &proof) {
 		if (source_chunk.size() == 0) {
 			return false;
 		}
 		if (runtime.TraceRuntime()) {
 			runtime.RecordJitRuntimeProof(ExecutionRegionJitRuntimeProof::FULL_PIPELINE_OWNERSHIP, source_chunk.size());
 		}
-		const auto skips_source_filter = source_filters_hold && recipe.filters_hold_sequence.Count() > 0;
+		// a batch holds the rows of earlier chunks too
+		const auto batched_skips = BatchesRows() ? scratch.skipped_required_filters : 0;
+		scratch.skipped_required_filters = proof.skipped_required_filters | batched_skips;
+		auto deferred_columns = proof.deferred_columns;
+		const auto skips_source_filter = proof.table_filters_hold && recipe.filters_hold_sequence.Count() > 0;
 		if (skips_source_filter && runtime.TraceRuntime()) {
 			runtime.RecordJitRuntimePath("source.storage_scan.zone_maps_hold_filter", source_chunk.size());
 		}
@@ -173,6 +176,19 @@ private:
 	bool FiltersBeforeReading(const SljitFullPipelinePrimitiveSequence &steps) const {
 		return steps.Count() > 2 && steps.Step(1).kind == SljitFullPipelinePrimitiveKind::GENERATED_FILTER &&
 		       steps.Step(1).generated_filter.filter_idx == recipe.source_filter_idx;
+	}
+
+	//! Whether a step before the terminal keeps rows of one chunk to run them with those of later chunks
+	bool BatchesRows() const {
+		auto &steps = recipe.primitive_sequence;
+		for (idx_t step_idx = 1; step_idx + 1 < steps.Count(); step_idx++) {
+			const auto kind = steps.Step(step_idx).kind;
+			if (kind == SljitFullPipelinePrimitiveKind::HASH_JOIN_PROBE_MATERIALIZE ||
+			    kind == SljitFullPipelinePrimitiveKind::PROJECTION_CHAIN) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	bool ExecuteStep(idx_t step_idx, const SljitRuntimeBatchView &input) {
