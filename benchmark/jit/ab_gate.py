@@ -14,7 +14,7 @@
 # instruction count; a floor rises to 90% of its lowest speedup. A floor falls to that only where the native engine
 # got faster in every round (median at least 5% fewer cycles), which lowers the speedup without the JIT doing worse, and
 # never below 1.0: a workload the faster native engine wins is the JIT's to win back. A ceiling the new build exceeds
-# rises only where the JIT's cycles moved no worse than shared code explains: at the median they are within 5% of the
+# in every round rises only where the JIT's cycles moved no worse than shared code explains: at the median they are within 5% of the
 # base build's, or of what they would be had they risen as much as the native engine's. Code both engines share may trade
 # instructions for cycles, or cost both more.
 
@@ -104,7 +104,8 @@ def thresholds(comparison: Comparison) -> tuple[float, int]:
     jit_change = statistics.median(s["auto_cycles"] for s in comparison.new) / statistics.median(
         s["auto_cycles"] for s in comparison.base
     )
-    if highest <= ceiling or jit_change > 1.05 * max(1.0, native_change):
+    lowest = min(summary["auto_instructions"] for summary in comparison.new)
+    if lowest <= ceiling or jit_change > 1.05 * max(1.0, native_change):
         new_ceiling = min(ceiling, new_ceiling)
     return new_floor, new_ceiling
 

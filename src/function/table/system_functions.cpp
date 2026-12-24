@@ -36,8 +36,7 @@ void BuiltinFunctions::RegisterSQLiteFunctions() {
 	DuckDBIndexTypesFun::RegisterFunction(*this);
 	DuckDBReplacementScansFun::RegisterFunction(*this);
 	DuckDBJitBackendsFun::RegisterFunction(*this);
-	DuckDBJitClearEventsFun::RegisterFunction(*this);
-	DuckDBJitClearCountersFun::RegisterFunction(*this);
+	DuckDBJitClearFun::RegisterFunction(*this);
 	DuckDBJitEventsFun::RegisterFunction(*this);
 	DuckDBJitCountersFun::RegisterFunction(*this);
 	DuckDBSchemasFun::RegisterFunction(*this);

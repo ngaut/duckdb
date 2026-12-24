@@ -67,6 +67,8 @@ public:
 	             shared_ptr<ExecutionRegionCachedArtifact> artifact);
 	void Abort(ExecutionRegionArtifactCacheReservation &reservation);
 
+	//! Drops the ready artifacts; builds in flight still publish
+	void Clear();
 	idx_t ReadyCount() const;
 	idx_t WaitingCount(const string &key) const;
 

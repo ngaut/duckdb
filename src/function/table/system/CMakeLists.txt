@@ -27,8 +27,7 @@ add_library_unity(
   duckdb_storage_extensions.cpp
   duckdb_indexes.cpp
   duckdb_jit_backends.cpp
-  duckdb_jit_clear_counters.cpp
-  duckdb_jit_clear_events.cpp
+  duckdb_jit_clear.cpp
   duckdb_jit_counters.cpp
   duckdb_jit_events.cpp
   duckdb_live_query_metrics.cpp

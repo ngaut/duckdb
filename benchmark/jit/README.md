@@ -131,7 +131,10 @@ dimension, randomly ordered keys), including shapes the JIT must decline;
 Every sample is a fresh shell on a read-only fixture database. The shell first
 runs the query on the native engine, which loads the fixture into the buffer
 pool and produces the result the sample must reproduce. It then runs the query
-under the sampled policy; only that statement is measured. The policies
+twice under the sampled policy, and measures only the second run. The first
+leaves the memory the policy's own query frees, so that the measured run does
+not depend on how much the native engine left. The compiled code of the first
+run is dropped, so that the measured run compiles again. The policies
 alternate in which is sampled first. After the timed samples, one more JIT
 sample traces the runtime for the counter checks.
 
@@ -226,8 +229,8 @@ screen and measures the named workloads.
 `--apply` writes those thresholds to `workloads.py`: a ceiling falls to 5% above the new build's highest JIT instruction
 count and a floor rises to 90% of its lowest speedup. A floor falls only where the native engine took fewer cycles in
 every round, by at least 5% at the median: the speedup then drops without the JIT doing worse. It never falls below 1.0:
-a workload the faster native engine wins is the JIT's to win back. A ceiling the new build exceeds rises only where the
-JIT's cycles stay within 5% of the baseline's, or rose within 5% of as much as the native engine's: code both engines
+a workload the faster native engine wins is the JIT's to win back. A ceiling rises only where the
+new build exceeds it in every round and the JIT's cycles stay within 5% of the baseline's, or rose within 5% of as much as the native engine's: code both engines
 share may trade instructions for cycles, or cost both more.
 
 Both builds read fixtures the base build writes, so a change to how storage writes data needs `--fixtures-per-build`.

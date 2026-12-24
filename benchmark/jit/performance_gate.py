@@ -4,8 +4,10 @@
 # results, its counters and its cost against the thresholds checked in with the workload (see workloads.py).
 #
 # Every sample runs in its own shell on a read-only fixture database. It first runs the query on the native engine,
-# which loads the fixture into the buffer pool and gives the result the sample must reproduce, then runs it under
-# the sampled policy and reads what that run did (see process_usage.py). The speedup is the native engine's cycles over
+# which loads the fixture into the buffer pool and gives the result the sample must reproduce, and then twice under the
+# sampled policy. The first of these runs leaves the memory the policy's own query frees, so that the second does not
+# depend on how much the native engine left; the compiled code of the first is dropped, so that the second compiles
+# again, and the sample reads what the second did (see process_usage.py). The speedup is the native engine's cycles over
 # the JIT's: the cycles show the work a fused loop saves in memory stalls as well as in instructions. The ceiling bounds
 # the JIT's median instruction count, which does not move with the host. One more JIT sample traces the runtime for
 # the counter checks and is not counted. A workload that misses only its floor or its ceiling is measured once more and
@@ -93,6 +95,8 @@ def run_sample(
         shell.run(f".open --readonly {duckdb_shell_quote(database)}")
         shell.run(f"{settings_sql('off', threads)}\nCREATE TEMP TABLE expected AS\n{workload['sql']};")
         shell.run(settings_sql(policy, threads, repeat == TRACED))
+        shell.run(f"CREATE TEMP TABLE warm AS\n{workload['sql']};\nDROP TABLE warm;")
+        shell.run("SELECT * FROM duckdb_jit_clear_artifacts(); SELECT * FROM duckdb_jit_clear_counters();")
         usage = shell.measure(f"CREATE TEMP TABLE result AS\n{workload['sql']};")
         # an empty text counter is NULL
         counters = [

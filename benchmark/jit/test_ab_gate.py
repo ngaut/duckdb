@@ -89,6 +89,11 @@ class ThresholdsTest(unittest.TestCase):
 
 
 class ApplyTest(unittest.TestCase):
+    def test_a_ceiling_a_round_stays_under_does_not_rise(self) -> None:
+        base = [summary(auto_instructions=500) for _ in range(3)]
+        once_above = [summary(auto_instructions=count) for count in (90_000_000, 500, 500)]
+        self.assertEqual(thresholds(comparison(1.0, 600, base, once_above))[1], 600)
+
     def test_applied_thresholds_come_from_fixtures_the_gated_build_writes(self) -> None:
         self.assertTrue(ab_gate.parse_args(["--base", "duckdb", "--apply"]).fixtures_per_build)
         self.assertFalse(ab_gate.parse_args(["--base", "duckdb"]).fixtures_per_build)

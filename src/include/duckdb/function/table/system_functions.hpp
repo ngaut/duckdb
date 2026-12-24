@@ -187,11 +187,7 @@ struct DuckDBJitBackendsFun {
 	static void RegisterFunction(BuiltinFunctions &set);
 };
 
-struct DuckDBJitClearEventsFun {
-	static void RegisterFunction(BuiltinFunctions &set);
-};
-
-struct DuckDBJitClearCountersFun {
+struct DuckDBJitClearFun {
 	static void RegisterFunction(BuiltinFunctions &set);
 };
 

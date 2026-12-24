@@ -63,14 +63,14 @@ GENERIC_WORKLOADS = (
         "name": "range_expr",
         "sql": "SELECT sum(i * 31 + (i % 97)) AS value FROM range(50000000) tbl(i)",
         "floor": {1: 3.39, 4: 3.40},
-        "ceiling": {1: 1_631_300_000, 4: 1_631_600_000},
+        "ceiling": {1: 1_631_200_000, 4: 1_631_000_000},
         "compiled": {1: True, 4: True},
     },
     {
         "name": "range_filter",
         "sql": "SELECT sum(i * 31 + (i % 97)) AS value FROM range(50000000) tbl(i) WHERE i % 7 = 3",
         "floor": {1: 2.68, 4: 2.66},
-        "ceiling": {1: 1_079_700_000, 4: 1_082_200_000},
+        "ceiling": {1: 1_079_500_000, 4: 1_080_600_000},
         "compiled": {1: True, 4: True},
     },
     {
@@ -80,7 +80,7 @@ GENERIC_WORKLOADS = (
             "ELSE i * 7 - i % 29 END) AS value FROM range(50000000) tbl(i)"
         ),
         "floor": {1: 4.16, 4: 4.19},
-        "ceiling": {1: 2_242_500_000, 4: 2_243_000_000},
+        "ceiling": {1: 2_242_500_000, 4: 2_242_900_000},
         "compiled": {1: True, 4: True},
     },
     {
@@ -90,8 +90,8 @@ GENERIC_WORKLOADS = (
             "sum(CASE WHEN i % 7 = 3 THEN i ELSE 0 END) AS selected, "
             "count(*) AS row_count FROM range(50000000) tbl(i)"
         ),
-        "floor": {1: 3.30, 4: 3.29},
-        "ceiling": {1: 2_734_700_000, 4: 2_732_800_000},
+        "floor": {1: 3.32, 4: 3.32},
+        "ceiling": {1: 2_734_400_000, 4: 2_732_800_000},
         "compiled": {1: True, 4: True},
     },
     {
@@ -108,16 +108,16 @@ GENERIC_WORKLOADS = (
         "name": "scan_expr",
         "setup_sql": "CREATE OR REPLACE TABLE __jit_generic_input AS SELECT i FROM range(20000000) tbl(i);",
         "sql": "SELECT sum(i * 31 + (i % 97)) AS value FROM __jit_generic_input",
-        "floor": {1: 1.33, 4: 1.35},
-        "ceiling": {1: 502_000_000, 4: 503_600_000},
+        "floor": {1: 1.36, 4: 1.40},
+        "ceiling": {1: 501_300_000, 4: 502_900_000},
         "compiled": {1: True, 4: True},
     },
     {
         "name": "grouped_scan",
         "setup_sql": "CREATE OR REPLACE TABLE __jit_generic_input AS SELECT i FROM range(20000000) tbl(i);",
         "sql": "SELECT i % 1000 AS key, sum(i * 31) AS value FROM __jit_generic_input GROUP BY key ORDER BY key",
-        "floor": {1: 2.01, 4: 2.01},
-        "ceiling": {1: 725_200_000, 4: 727_800_000},
+        "floor": {1: 2.06, 4: 2.09},
+        "ceiling": {1: 724_600_000, 4: 727_000_000},
         "compiled": {1: True, 4: True},
     },
     {
@@ -126,8 +126,8 @@ GENERIC_WORKLOADS = (
         "sql": "SELECT sum(i * 31 + (i % 97)) AS value FROM __jit_generic_input WHERE i % 7 = 3",
         # The source contract owns this exception-free modulo predicate, so the
         # filter runs fused with the aggregate instead of as a vectorized filter.
-        "floor": {1: 2.18, 4: 2.21},
-        "ceiling": {1: 830_200_000, 4: 831_600_000},
+        "floor": {1: 2.19, 4: 2.25},
+        "ceiling": {1: 829_400_000, 4: 831_100_000},
         "compiled": {1: True, 4: True},
     },
     {
@@ -146,8 +146,8 @@ GENERIC_WORKLOADS = (
             "WHERE event_date >= DATE '2024-04-01' AND event_date < DATE '2024-10-01' "
             "AND amount >= 200 AND status IN ('ACTIVE', 'PENDING')"
         ),
-        "floor": {1: 1.28, 4: 1.32},
-        "ceiling": {1: 195_600_000, 4: 202_700_000},
+        "floor": {1: 1.28, 4: 1.34},
+        "ceiling": {1: 194_000_000, 4: 198_300_000},
         "compiled": {1: True, 4: True},
     },
     {
@@ -166,8 +166,8 @@ GENERIC_WORKLOADS = (
         ),
         # Multi-fragment LIKE patterns: exact-candidate verification, selection
         # compaction and paired vector scans with an overlapping tail.
-        "floor": {1: 3.94, 4: 3.90},
-        "ceiling": {1: 570_700_000, 4: 573_200_000},
+        "floor": {1: 3.98, 4: 3.91},
+        "ceiling": {1: 570_200_000, 4: 573_200_000},
         "compiled": {1: True, 4: True},
     },
     {
@@ -187,8 +187,8 @@ GENERIC_WORKLOADS = (
         ),
         # The native dictionary filter evaluates the pattern once per distinct comment, which leaves a compiled
         # filter nothing to save: the floor bounds what compiling this shape may cost.
-        "floor": {1: 1.31, 4: 1.34},
-        "ceiling": {1: 330_900_000, 4: 332_700_000},
+        "floor": {1: 1.36, 4: 1.39},
+        "ceiling": {1: 329_900_000, 4: 332_200_000},
         "compiled": {1: True, 4: True},
     },
     {
@@ -200,8 +200,8 @@ GENERIC_WORKLOADS = (
             "FROM range(30000000) tbl(i);"
         ),
         "sql": ("SELECT sum(a) AS value FROM __jit_generic_compare_input " "WHERE a < b"),
-        "floor": {1: 1.42, 4: 1.43},
-        "ceiling": {1: 463_100_000, 4: 464_600_000},
+        "floor": {1: 1.42, 4: 1.46},
+        "ceiling": {1: 451_400_000, 4: 452_800_000},
         "compiled": {1: True, 4: True},
     },
     {
@@ -215,8 +215,8 @@ GENERIC_WORKLOADS = (
             "SELECT sum(coalesce(value, 7) * 31 + coalesce(value % 97, 0)) AS value "
             "FROM __jit_generic_nullable_input"
         ),
-        "floor": {1: 3.70, 4: 3.71},
-        "ceiling": {1: 719_400_000, 4: 721_800_000},
+        "floor": {1: 3.78, 4: 3.76},
+        "ceiling": {1: 718_000_000, 4: 721_200_000},
         "compiled": {1: True, 4: True},
     },
     {
@@ -232,8 +232,8 @@ GENERIC_WORKLOADS = (
             "coalesce(b % 97, fallback % 97)) AS value "
             "FROM __jit_generic_nullable_multi"
         ),
-        "floor": {1: 3.13, 4: 3.12},
-        "ceiling": {1: 914_700_000, 4: 917_100_000},
+        "floor": {1: 3.14, 4: 3.15},
+        "ceiling": {1: 913_200_000, 4: 916_200_000},
         "compiled": {1: True, 4: True},
     },
     {
@@ -248,8 +248,8 @@ GENERIC_WORKLOADS = (
             "count(*) AS row_count "
             "FROM __jit_generic_dense_multi GROUP BY key ORDER BY key"
         ),
-        "floor": {1: 1.95, 4: 1.95},
-        "ceiling": {1: 1_621_800_000, 4: 1_624_500_000},
+        "floor": {1: 1.99, 4: 2.00},
+        "ceiling": {1: 1_621_600_000, 4: 1_623_800_000},
         "compiled": {1: True, 4: True},
     },
     {
@@ -276,7 +276,7 @@ GENERIC_WORKLOADS = (
             "GROUP BY group_flag, group_status ORDER BY group_flag, group_status"
         ),
         "floor": {1: 1.72, 4: 1.71},
-        "ceiling": {1: 587_500_000, 4: 592_200_000},
+        "ceiling": {1: 586_800_000, 4: 590_600_000},
         "compiled": {1: True, 4: True},
     },
     {
@@ -302,7 +302,7 @@ GENERIC_WORKLOADS = (
         # efficient vectorized primitive without removing expression work, so
         # the CBO keeps this shape vectorized.
         "floor": {1: 0.96, 4: 0.96},
-        "ceiling": {1: 734_300_000, 4: 737_800_000},
+        "ceiling": {1: 732_900_000, 4: 736_900_000},
         "compiled": {1: False, 4: False},
     },
     {
@@ -316,8 +316,8 @@ GENERIC_WORKLOADS = (
             "FROM __jit_generic_selective_groups WHERE event_date <= DATE '2024-01-04' "
             "GROUP BY group_flag, group_status ORDER BY group_flag, group_status"
         ),
-        "floor": {1: 1.65, 4: 1.63},
-        "ceiling": {1: 492_000_000, 4: 497_200_000},
+        "floor": {1: 1.67, 4: 1.66},
+        "ceiling": {1: 489_700_000, 4: 494_900_000},
         "compiled": {1: True, 4: True},
     },
     {
@@ -333,7 +333,7 @@ GENERIC_WORKLOADS = (
             "GROUP BY group_flag, group_status ORDER BY group_flag, group_status"
         ),
         "floor": {1: 1.73, 4: 1.69},
-        "ceiling": {1: 396_600_000, 4: 401_400_000},
+        "ceiling": {1: 394_000_000, 4: 399_200_000},
         "compiled": {1: True, 4: True},
     },
     {
@@ -351,7 +351,7 @@ GENERIC_WORKLOADS = (
             "GROUP BY group_flag, group_status ORDER BY group_flag, group_status"
         ),
         "floor": {1: 1.75, 4: 1.71},
-        "ceiling": {1: 365_400_000, 4: 370_100_000},
+        "ceiling": {1: 363_200_000, 4: 367_700_000},
         "compiled": {1: True, 4: True},
     },
     {
@@ -363,8 +363,8 @@ GENERIC_WORKLOADS = (
             "FROM __jit_generic_sorted_runs GROUP BY group_id"
             ") grouped"
         ),
-        "floor": {1: 3.39, 4: 3.85},
-        "ceiling": {1: 424_300_000, 4: 444_100_000},
+        "floor": {1: 3.59, 4: 3.85},
+        "ceiling": {1: 412_600_000, 4: 425_800_000},
         "compiled": {1: True, 4: True},
     },
     {
@@ -376,8 +376,8 @@ GENERIC_WORKLOADS = (
             "FROM __jit_generic_sorted_runs GROUP BY group_id + group_offset"
             ") grouped"
         ),
-        "floor": {1: 2.74, 4: 3.26},
-        "ceiling": {1: 536_200_000, 4: 552_200_000},
+        "floor": {1: 3.47, 4: 3.78},
+        "ceiling": {1: 422_300_000, 4: 435_400_000},
         "compiled": {1: True, 4: True},
     },
     {
@@ -394,8 +394,8 @@ GENERIC_WORKLOADS = (
         # rehash a locally monotonic stream during finalization.
         # Producer-owned monotonic summaries and progression-boundary publication
         # keep parallel finalization from rehashing.
-        "floor": {1: 3.40, 4: 3.80},
-        "ceiling": {1: 418_700_000, 4: 439_000_000},
+        "floor": {1: 3.51, 4: 3.81},
+        "ceiling": {1: 413_200_000, 4: 427_400_000},
         "compiled": {1: True, 4: True},
     },
     {
@@ -408,8 +408,8 @@ GENERIC_WORKLOADS = (
             "FROM __jit_generic_sorted_runs GROUP BY group_id"
             ") grouped"
         ),
-        "floor": {1: 2.99, 4: 3.23},
-        "ceiling": {1: 535_400_000, 4: 557_800_000},
+        "floor": {1: 3.13, 4: 3.41},
+        "ceiling": {1: 523_200_000, 4: 538_100_000},
         "compiled": {1: True, 4: True},
     },
     {
@@ -427,7 +427,7 @@ GENERIC_WORKLOADS = (
         # exact general path. Append-only ownership skips pointer-table resize
         # and capacity-abandon work once uniqueness is proven.
         "floor": {1: 7.05, 4: 6.68},
-        "ceiling": {1: 887_100_000, 4: 897_700_000},
+        "ceiling": {1: 874_900_000, 4: 882_300_000},
         "compiled": {1: True, 4: True},
     },
     {
@@ -445,8 +445,8 @@ GENERIC_WORKLOADS = (
             "WHERE value_id NOT IN (SELECT value_id FROM __jit_generic_distinct_blocked) "
             "GROUP BY group_id ORDER BY group_id"
         ),
-        "floor": {1: 1.46, 4: 1.94},
-        "ceiling": {1: 228_900_000, 4: 356_200_000},
+        "floor": {1: 1.46, 4: 1.97},
+        "ceiling": {1: 227_900_000, 4: 356_200_000},
         "compiled": {1: True, 4: True},
     },
     {
@@ -471,8 +471,8 @@ GENERIC_WORKLOADS = (
         # into the ungrouped aggregate state: no match selection, RHS gather,
         # projection, or payload vector is published. The finalized filter view
         # is bound once and holds no owning materialization state.
-        "floor": {1: 1.38, 4: 1.31},
-        "ceiling": {1: 81_500_000, 4: 88_100_000},
+        "floor": {1: 1.38, 4: 1.39},
+        "ceiling": {1: 80_500_000, 4: 86_800_000},
         "compiled": {1: True, 4: True},
         "required_runtime_paths": (
             "hash_join_probe.regular_probe.all_valid.flat.single_key.no_chain." "direct_ungrouped_aggregate_consumer=",
@@ -497,7 +497,7 @@ GENERIC_WORKLOADS = (
         # counts read each match's string through its row pointer: no match
         # selection, RHS gather or payload vector is published.
         "floor": {1: 1.51, 4: 1.46},
-        "ceiling": {1: 677_600_000, 4: 702_600_000},
+        "ceiling": {1: 674_300_000, 4: 696_100_000},
         "compiled": {1: True, 4: True},
         "required_runtime_paths": (
             "hash_join_probe.regular_probe.all_valid.selected.single_key.unchecked_int64_to_int32.no_chain."
@@ -521,8 +521,8 @@ GENERIC_WORKLOADS = (
         # Nine recurring groups cross the direct-tier boundary and prove that
         # the runtime-observed ninth key switches the exact accumulator to hash
         # lookup even when persisted NDV statistics underestimate the domain.
-        "floor": {1: 1.44, 4: 1.41},
-        "ceiling": {1: 764_100_000, 4: 789_200_000},
+        "floor": {1: 1.45, 4: 1.45},
+        "ceiling": {1: 761_500_000, 4: 783_100_000},
         "compiled": {1: True, 4: True},
     },
 )
@@ -746,51 +746,51 @@ ENCODINGS_QUERIES = {
 
 # name -> (floor, ceiling) per thread count
 ENCODINGS_THRESHOLDS = {
-    "decimal_double_product": ({1: 1.90}, {1: 289_100_000}),
-    "decimal_grouped": ({1: 1.65}, {1: 509_500_000}),
-    "date_range": ({1: 1.62, 4: 1.53}, {1: 90_000_000, 4: 92_300_000}),
-    "date_year_groups": ({1: 1.61, 4: 1.61}, {1: 257_700_000, 4: 260_100_000}),
-    "dictionary_case": ({1: 1.12, 4: 1.11}, {1: 171_500_000, 4: 173_400_000}),
-    "dictionary_contains": ({1: 4.73, 4: 4.50}, {1: 475_000_000, 4: 477_600_000}),
-    "dictionary_groups": ({1: 1.31, 4: 1.33}, {1: 212_900_000, 4: 216_300_000}),
-    "dictionary_groups_filtered": ({1: 1.02, 4: 1.02}, {1: 308_300_000, 4: 312_800_000}),
-    "nullable_groups": ({1: 1.46, 4: 1.48}, {1: 324_700_000, 4: 328_100_000}),
-    "nullable_min_max": ({1: 1.41, 4: 1.40}, {1: 349_400_000, 4: 351_500_000}),
-    "narrow_integers": ({1: 2.89, 4: 2.54}, {1: 98_900_000, 4: 101_500_000}),
-    "double_filter": ({1: 1.13}, {1: 249_100_000}),
-    "double_range": ({1: 0.93, 4: 0.95}, {1: 148_500_000, 4: 150_800_000}),
-    "dimension_join": ({1: 0.90, 4: 0.91}, {1: 301_300_000, 4: 314_400_000}),
-    "dimension_string_groups": ({1: 1.00, 4: 1.05}, {1: 343_900_000, 4: 350_300_000}),
-    "semi_join": ({1: 1.00, 4: 1.00}, {1: 206_200_000, 4: 208_500_000}),
-    "anti_join": ({1: 1.28, 4: 1.28}, {1: 129_700_000, 4: 132_500_000}),
-    "integer_in_list": ({1: 1.00, 4: 1.00}, {1: 177_500_000, 4: 181_100_000}),
-    "dictionary_or_nullable": ({1: 1.04, 4: 1.05}, {1: 185_300_000, 4: 187_300_000}),
-    "nullable_coalesce": ({1: 1.71, 4: 1.73}, {1: 206_100_000, 4: 208_100_000}),
-    "modulo_groups": ({1: 1.60, 4: 1.57}, {1: 284_300_000, 4: 287_400_000}),
-    "distinct_count": ({1: 1.40, 4: 1.39}, {1: 281_200_000, 4: 284_000_000}),
-    "filtered_top_n": ({1: 0.91, 4: 0.90}, {1: 266_700_000, 4: 269_100_000}),
-    "dictionary_prefix": ({1: 3.60, 4: 3.60}, {1: 450_900_000, 4: 453_800_000}),
-    "integer_case": ({1: 1.55, 4: 1.57}, {1: 173_000_000, 4: 173_800_000}),
-    "double_case": ({1: 1.56, 4: 1.59}, {1: 261_900_000, 4: 257_400_000}),
-    "case_null_sums": ({1: 1.48, 4: 1.50}, {1: 176_700_000, 4: 177_900_000}),
-    "case_null_groups": ({1: 1.26, 4: 1.30}, {1: 328_100_000, 4: 328_200_000}),
-    "case_null_counts": ({1: 1.43, 4: 1.51}, {1: 244_700_000, 4: 245_200_000}),
-    "case_null_count_sums": ({1: 1.48, 4: 1.51}, {1: 135_800_000, 4: 136_800_000}),
-    "aggregate_filter_groups": ({1: 1.51, 4: 1.51}, {1: 380_100_000, 4: 380_800_000}),
-    "aggregate_filter_sums": ({1: 1.49, 4: 1.51}, {1: 135_300_000, 4: 136_500_000}),
-    "aggregate_filter_random_groups": ({1: 1.52, 4: 1.54}, {1: 377_300_000, 4: 377_800_000}),
-    "aggregate_filter_random_sums": ({1: 1.24, 4: 1.26}, {1: 114_800_000, 4: 115_500_000}),
-    "validity_only_filter_sums": ({1: 1.23, 4: 1.24}, {1: 324_800_000, 4: 323_500_000}),
-    "random_filter_groups": ({1: 1.72, 4: 1.70}, {1: 287_900_000, 4: 288_700_000}),
-    "random_filter_distinct": ({1: 1.19, 4: 1.33}, {1: 256_100_000, 4: 257_000_000}),
-    "random_filter_sums": ({1: 1.76, 4: 1.75}, {1: 157_800_000, 4: 160_400_000}),
-    "expression_key_groups": ({1: 1.62, 4: 1.60}, {1: 288_000_000, 4: 307_700_000}),
-    "expression_key_filter_counts": ({1: 1.74, 4: 1.73}, {1: 392_400_000, 4: 409_900_000}),
-    "narrow_between": ({1: 1.76, 4: 1.69}, {1: 55_900_000, 4: 55_500_000}),
-    "nullable_key_join": ({1: 1.68, 4: 1.67}, {1: 1_387_000_000, 4: 1_390_400_000}),
-    "random_key_groups": ({1: 1.38, 4: 1.32}, {1: 253_900_000, 4: 284_500_000}),
-    "random_key_counts": ({1: 1.57, 4: 1.54}, {1: 181_700_000, 4: 204_400_000}),
-    "random_multi_key_groups": ({1: 1.16, 4: 0.89}, {1: 1_578_000_000, 4: 3_292_300_000}),
+    "decimal_double_product": ({1: 1.92}, {1: 289_100_000}),
+    "decimal_grouped": ({1: 1.67}, {1: 508_500_000}),
+    "date_range": ({1: 1.62, 4: 1.53}, {1: 89_300_000, 4: 91_600_000}),
+    "date_year_groups": ({1: 1.65, 4: 1.61}, {1: 257_000_000, 4: 259_500_000}),
+    "dictionary_case": ({1: 1.14, 4: 1.16}, {1: 170_700_000, 4: 172_500_000}),
+    "dictionary_contains": ({1: 4.79, 4: 4.66}, {1: 474_700_000, 4: 476_900_000}),
+    "dictionary_groups": ({1: 1.40, 4: 1.40}, {1: 212_900_000, 4: 216_300_000}),
+    "dictionary_groups_filtered": ({1: 1.07, 4: 1.08}, {1: 307_400_000, 4: 311_200_000}),
+    "nullable_groups": ({1: 1.47, 4: 1.54}, {1: 324_000_000, 4: 326_900_000}),
+    "nullable_min_max": ({1: 1.47, 4: 1.43}, {1: 348_600_000, 4: 351_200_000}),
+    "narrow_integers": ({1: 2.89, 4: 2.85}, {1: 97_100_000, 4: 99_100_000}),
+    "double_filter": ({1: 1.13}, {1: 248_200_000}),
+    "double_range": ({1: 0.96, 4: 1.02}, {1: 147_600_000, 4: 150_300_000}),
+    "dimension_join": ({1: 0.90, 4: 0.91}, {1: 300_000_000, 4: 303_200_000}),
+    "dimension_string_groups": ({1: 1.01, 4: 1.07}, {1: 342_700_000, 4: 349_800_000}),
+    "semi_join": ({1: 1.00, 4: 1.03}, {1: 205_000_000, 4: 207_300_000}),
+    "anti_join": ({1: 1.37, 4: 1.44}, {1: 128_700_000, 4: 131_900_000}),
+    "integer_in_list": ({1: 1.00, 4: 1.00}, {1: 176_400_000, 4: 180_100_000}),
+    "dictionary_or_nullable": ({1: 1.08, 4: 1.10}, {1: 184_200_000, 4: 186_500_000}),
+    "nullable_coalesce": ({1: 1.78, 4: 1.81}, {1: 205_000_000, 4: 207_400_000}),
+    "modulo_groups": ({1: 1.60, 4: 1.60}, {1: 283_800_000, 4: 286_600_000}),
+    "distinct_count": ({1: 1.40, 4: 1.42}, {1: 280_700_000, 4: 282_700_000}),
+    "filtered_top_n": ({1: 0.91, 4: 0.90}, {1: 256_200_000, 4: 258_200_000}),
+    "dictionary_prefix": ({1: 3.72, 4: 3.67}, {1: 447_700_000, 4: 452_900_000}),
+    "integer_case": ({1: 1.65, 4: 1.60}, {1: 170_800_000, 4: 173_100_000}),
+    "double_case": ({1: 1.64, 4: 1.62}, {1: 254_100_000, 4: 256_600_000}),
+    "case_null_sums": ({1: 1.56, 4: 1.58}, {1: 174_700_000, 4: 176_800_000}),
+    "case_null_groups": ({1: 1.37, 4: 1.36}, {1: 325_100_000, 4: 327_300_000}),
+    "case_null_counts": ({1: 1.56, 4: 1.58}, {1: 242_100_000, 4: 244_200_000}),
+    "case_null_count_sums": ({1: 1.60, 4: 1.61}, {1: 133_800_000, 4: 135_800_000}),
+    "aggregate_filter_groups": ({1: 1.53, 4: 1.56}, {1: 377_400_000, 4: 380_100_000}),
+    "aggregate_filter_sums": ({1: 1.59, 4: 1.65}, {1: 133_500_000, 4: 135_800_000}),
+    "aggregate_filter_random_groups": ({1: 1.56, 4: 1.58}, {1: 374_200_000, 4: 376_900_000}),
+    "aggregate_filter_random_sums": ({1: 1.34, 4: 1.38}, {1: 112_500_000, 4: 114_600_000}),
+    "validity_only_filter_sums": ({1: 1.29, 4: 1.30}, {1: 320_300_000, 4: 322_800_000}),
+    "random_filter_groups": ({1: 1.72, 4: 1.70}, {1: 284_400_000, 4: 287_500_000}),
+    "random_filter_distinct": ({1: 1.36, 4: 1.41}, {1: 253_500_000, 4: 255_600_000}),
+    "random_filter_sums": ({1: 1.77, 4: 1.79}, {1: 157_500_000, 4: 159_900_000}),
+    "expression_key_groups": ({1: 1.69, 4: 1.67}, {1: 288_000_000, 4: 307_300_000}),
+    "expression_key_filter_counts": ({1: 1.82, 4: 1.78}, {1: 389_500_000, 4: 408_600_000}),
+    "narrow_between": ({1: 1.76, 4: 1.82}, {1: 54_900_000, 4: 55_500_000}),
+    "nullable_key_join": ({1: 1.69, 4: 1.70}, {1: 1_385_000_000, 4: 1_389_600_000}),
+    "random_key_groups": ({1: 1.51, 4: 1.44}, {1: 225_200_000, 4: 253_900_000}),
+    "random_key_counts": ({1: 1.59, 4: 1.59}, {1: 179_400_000, 4: 203_500_000}),
+    "random_multi_key_groups": ({1: 1.18, 4: 0.89}, {1: 1_509_800_000, 4: 3_184_800_000}),
 }
 
 ENCODINGS_WORKLOADS = tuple(
@@ -807,28 +807,28 @@ ENCODINGS_WORKLOADS = tuple(
 
 # TPC-H at scale factor 10: query -> (floors, ceilings) by thread count
 TPCH_THRESHOLDS = {
-    "q01": ({1: 2.02, 8: 1.97}, {1: 5_043_700_000, 8: 5_060_000_000}),
-    "q02": ({1: 0.98, 8: 0.88}, {1: 362_400_000, 8: 430_400_000}),
-    "q03": ({1: 1.04, 8: 1.03}, {1: 3_191_300_000, 8: 3_291_700_000}),
-    "q04": ({1: 1.12, 8: 1.16}, {1: 2_400_800_000, 8: 2_422_700_000}),
-    "q05": ({1: 1.16, 8: 1.16}, {1: 2_840_600_000, 8: 2_925_400_000}),
-    "q06": ({1: 1.46, 8: 1.42}, {1: 1_583_200_000, 8: 1_602_600_000}),
-    "q07": ({1: 1.12, 8: 1.09}, {1: 3_071_900_000, 8: 3_192_700_000}),
-    "q08": ({1: 1.00, 8: 1.12}, {1: 2_769_700_000, 8: 2_802_400_000}),
-    "q09": ({1: 1.23, 8: 1.16}, {1: 6_148_300_000, 8: 6_309_900_000}),
-    "q10": ({1: 1.10, 8: 1.08}, {1: 4_513_800_000, 8: 4_893_400_000}),
-    "q11": ({1: 1.26, 8: 1.12}, {1: 543_300_000, 8: 704_100_000}),
-    "q12": ({1: 1.02, 8: 1.02}, {1: 3_322_800_000, 8: 3_374_200_000}),
-    "q13": ({1: 4.84, 8: 3.59}, {1: 3_343_700_000, 8: 4_487_000_000}),
-    "q14": ({1: 1.07, 8: 1.13}, {1: 1_946_600_000, 8: 2_010_100_000}),
-    "q15": ({1: 1.35, 8: 1.36}, {1: 1_278_400_000, 8: 1_329_800_000}),
-    "q16": ({1: 0.98, 8: 0.95}, {1: 1_422_700_000, 8: 2_513_100_000}),
+    "q01": ({1: 2.05, 8: 2.01}, {1: 4_998_400_000, 8: 5_008_900_000}),
+    "q02": ({1: 0.98, 8: 0.89}, {1: 357_700_000, 8: 422_400_000}),
+    "q03": ({1: 1.04, 8: 1.04}, {1: 3_066_700_000, 8: 3_177_000_000}),
+    "q04": ({1: 1.12, 8: 1.16}, {1: 2_372_800_000, 8: 2_393_800_000}),
+    "q05": ({1: 1.16, 8: 1.18}, {1: 2_770_400_000, 8: 2_858_700_000}),
+    "q06": ({1: 1.46, 8: 1.48}, {1: 1_569_400_000, 8: 1_571_300_000}),
+    "q07": ({1: 1.12, 8: 1.14}, {1: 3_014_700_000, 8: 3_099_700_000}),
+    "q08": ({1: 1.00, 8: 1.12}, {1: 2_717_800_000, 8: 2_743_900_000}),
+    "q09": ({1: 1.25, 8: 1.20}, {1: 6_048_600_000, 8: 6_209_800_000}),
+    "q10": ({1: 1.10, 8: 1.08}, {1: 4_445_100_000, 8: 4_828_300_000}),
+    "q11": ({1: 1.28, 8: 1.13}, {1: 522_600_000, 8: 686_200_000}),
+    "q12": ({1: 1.21, 8: 1.25}, {1: 3_155_100_000, 8: 3_197_300_000}),
+    "q13": ({1: 4.84, 8: 3.83}, {1: 3_306_000_000, 8: 4_378_500_000}),
+    "q14": ({1: 1.09, 8: 1.13}, {1: 1_897_200_000, 8: 1_974_600_000}),
+    "q15": ({1: 1.35, 8: 1.36}, {1: 1_233_000_000, 8: 1_300_000_000}),
+    "q16": ({1: 0.98, 8: 0.95}, {1: 1_419_900_000, 8: 2_484_100_000}),
     "q17": ({1: 1.00, 8: 1.00}, {1: 2_581_300_000, 8: 2_648_300_000}),
-    "q18": ({1: 2.56, 8: 2.55}, {1: 5_907_800_000, 8: 6_002_100_000}),
-    "q19": ({1: 1.44, 8: 1.43}, {1: 1_002_100_000, 8: 1_085_700_000}),
-    "q20": ({1: 1.10, 8: 1.03}, {1: 1_861_600_000, 8: 2_048_100_000}),
-    "q21": ({1: 0.98, 8: 0.97}, {1: 7_277_300_000, 8: 7_403_700_000}),
-    "q22": ({1: 1.00, 8: 1.00}, {1: 2_027_200_000, 8: 2_057_900_000}),
+    "q18": ({1: 2.56, 8: 2.55}, {1: 5_798_300_000, 8: 5_955_500_000}),
+    "q19": ({1: 1.50, 8: 1.57}, {1: 966_400_000, 8: 1_036_500_000}),
+    "q20": ({1: 1.13, 8: 1.04}, {1: 1_820_600_000, 8: 2_048_100_000}),
+    "q21": ({1: 0.98, 8: 0.97}, {1: 7_248_900_000, 8: 7_369_600_000}),
+    "q22": ({1: 1.00, 8: 1.00}, {1: 2_022_800_000, 8: 2_050_800_000}),
 }
 # Queries the cost model leaves to DuckDB's operators on a thread count: held to native instructions instead of a floor
 TPCH_DECLINED: set[tuple[str, int]] = set()

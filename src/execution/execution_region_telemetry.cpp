@@ -205,6 +205,10 @@ vector<ExecutionRegionCounter> ExecutionRegionManager::GetCounters() const {
 	return event_log.GetCounters();
 }
 
+void ExecutionRegionManager::ClearArtifacts() {
+	artifact_cache.Clear();
+}
+
 void ExecutionRegionManager::ClearEvents() {
 	event_log.ClearEvents();
 }

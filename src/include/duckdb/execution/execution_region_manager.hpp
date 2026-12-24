@@ -30,6 +30,8 @@ public:
 	              ExecutionRunnerKind runner_kind = ExecutionRunnerKind::COMPILED_VECTORIZED) const;
 	DUCKDB_API vector<ExecutionRegionEvent> GetEvents() const;
 	DUCKDB_API vector<ExecutionRegionCounter> GetCounters() const;
+	//! Drops the ready artifacts, so that the next plans compile again; running kernels keep theirs
+	DUCKDB_API void ClearArtifacts();
 	DUCKDB_API void ClearEvents();
 	DUCKDB_API void ClearCounters();
 	DUCKDB_API void ApplyEventRetentionLimit(idx_t event_log_size);

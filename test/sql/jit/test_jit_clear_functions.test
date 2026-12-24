@@ -1,0 +1,65 @@
+# name: test/sql/jit/test_jit_clear_functions.test
+# description: Clearing the compiled artifacts makes a cached query compile again; clearing events and counters empties them
+# group: [jit]
+
+require jit_sljit
+
+statement ok
+SET threads=1
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_event_log_size=1000
+
+statement ok
+CREATE TABLE numbers AS SELECT i, i % 7 AS g FROM range(100000) t(i)
+
+loop i 0 2
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+query I
+SELECT sum(i * 2) FROM numbers WHERE g < 3
+----
+4285671426
+
+query I
+SELECT bool_or(contains(reason, 'compiled artifact cache hit')) = ({i} = 1) FROM duckdb_jit_events()
+----
+true
+
+endloop
+
+query I
+SELECT * FROM duckdb_jit_clear_artifacts()
+----
+true
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+query I
+SELECT sum(i * 2) FROM numbers WHERE g < 3
+----
+4285671426
+
+query II
+SELECT count(*) > 0, bool_or(contains(reason, 'compiled artifact cache hit')) FROM duckdb_jit_events()
+----
+true	false
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_counters()
+----
+true
+
+statement ok
+SELECT * FROM duckdb_jit_clear_counters()
+
+query I
+SELECT count(*) FROM duckdb_jit_counters()
+----
+0

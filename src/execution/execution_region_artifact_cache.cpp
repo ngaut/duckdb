@@ -127,6 +127,11 @@ void ExecutionRegionArtifactCache::Abort(ExecutionRegionArtifactCacheReservation
 	state->ready.notify_all();
 }
 
+void ExecutionRegionArtifactCache::Clear() {
+	lock_guard<mutex> guard(lock);
+	ready.Clear();
+}
+
 idx_t ExecutionRegionArtifactCache::ReadyCount() const {
 	lock_guard<mutex> guard(lock);
 	return NumericCast<idx_t>(ready.Size());
