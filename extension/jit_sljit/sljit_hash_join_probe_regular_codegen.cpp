@@ -27,7 +27,10 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitRegularHashJoinProbe(const Sljit
 	const bool mark_build_only = plan.output_mode == ExecutionHashJoinProbeOutputMode::MARK_BUILD_ONLY;
 	const bool mark_probe = plan.output_mode == ExecutionHashJoinProbeOutputMode::MARK_PROBE;
 	const bool mark_match_selection = mark_probe && config.EmitsMarkMatchesAsSelection();
-	const bool mark_nonmatch_selection = mark_probe && config.EmitsMarkNonMatchesAsSelection();
+	// an anti join emits a row whose key is NULL, whose mark would be NULL
+	const bool unmatched_probe_only = plan.output_mode == ExecutionHashJoinProbeOutputMode::UNMATCHED_PROBE_ONLY;
+	const bool mark_nonmatch_selection =
+	    unmatched_probe_only || (mark_probe && config.EmitsMarkNonMatchesAsSelection());
 	const bool first_match_decides_row =
 	    plan.output_mode == ExecutionHashJoinProbeOutputMode::MATCHED_PROBE_ONLY && !plan.ResidualDecidesProbeRows();
 	auto compiler = sljit_create_compiler(nullptr);
@@ -61,28 +64,37 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitRegularHashJoinProbe(const Sljit
 	if (mark_probe && !config.EmitsMarkSelection()) {
 		EmitStoreHashJoinMarkProbeFlag(compiler, 0);
 	}
-	auto hash_jumps = EmitRegularHashJoinProbeHash(compiler, plan, config, registers);
+	auto hash_jumps = config.LooksUpDirectory() ? EmitHashJoinDirectoryPosition(compiler, plan, config, registers)
+	                                            : EmitRegularHashJoinProbeHash(compiler, plan, config, registers);
 
 	auto probe_loop = sljit_emit_label(compiler);
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_MEM2(SLJIT_S4, SLJIT_R1), 3);
-	auto empty_slot = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
+	struct sljit_jump *empty_slot;
+	struct sljit_jump *salt_mismatch = nullptr;
+	if (config.LooksUpDirectory()) {
+		empty_slot = EmitHashJoinDirectoryLookup(compiler, config);
+	} else {
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_MEM2(SLJIT_S4, SLJIT_R1), 3);
+		empty_slot = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
 
-	auto salt_mismatch = EmitRegularHashJoinSaltMismatch(compiler, config, pointer_mask_reg);
+		salt_mismatch = EmitRegularHashJoinSaltMismatch(compiler, config, pointer_mask_reg);
 
-	EmitLoadHashJoinPointerMask(compiler, SLJIT_R4, pointer_mask_reg);
-	sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_R4, 0);
-	sljit_emit_op_src(compiler, SLJIT_PREFETCH_L1, SLJIT_MEM1(SLJIT_R0),
-	                  NumericCast<sljit_sw>(keys[0].key_layout_offset));
-	if (!assume_all_keys_valid) {
-		EmitSaveHashJoinProbeOffset(compiler);
+		EmitLoadHashJoinPointerMask(compiler, SLJIT_R4, pointer_mask_reg);
+		sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_R4, 0);
+		sljit_emit_op_src(compiler, SLJIT_PREFETCH_L1, SLJIT_MEM1(SLJIT_R0),
+		                  NumericCast<sljit_sw>(keys[0].key_layout_offset));
+		if (!assume_all_keys_valid) {
+			EmitSaveHashJoinProbeOffset(compiler);
+		}
 	}
 	auto row_pointer_ready = sljit_emit_label(compiler);
 	if (resume_row_pointer_ready) {
 		sljit_set_label(resume_row_pointer_ready, row_pointer_ready);
 	}
-	auto key_jumps = EmitRegularHashJoinKeyChecks(compiler, plan, registers);
+	auto key_jumps = EmitRegularHashJoinKeyChecks(compiler, plan, config, registers);
 	if (plan.mark_build_match) {
-		if (mark_build_only) {
+		if (config.lookup == ExecutionHashJoinLookup::BITMAP) {
+			EmitMarkHashJoinDirectoryMatch(compiler);
+		} else if (mark_build_only) {
 			EmitMarkHashJoinBuildChain(compiler, SLJIT_R0, SLJIT_R2, SLJIT_R4, plan.found_match_offset,
 			                           plan.pointer_offset, config, aux_next_ptrs_reg);
 		} else {
@@ -103,14 +115,15 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitRegularHashJoinProbe(const Sljit
 		                                                !assume_all_keys_valid);
 	}
 
-	if (mark_probe) {
+	if (mark_probe || unmatched_probe_only) {
 		if (mark_match_selection) {
 			return FinishRegularHashJoinMarkMatchSelectionOutput(compiler, function, error, control, hash_jumps,
 			                                                     key_jumps, !assume_all_keys_valid);
 		}
 		if (mark_nonmatch_selection) {
 			return FinishRegularHashJoinMarkNonMatchSelectionOutput(compiler, function, error, control, hash_jumps,
-			                                                        key_jumps, !assume_all_keys_valid);
+			                                                        key_jumps, !assume_all_keys_valid,
+			                                                        unmatched_probe_only);
 		}
 		return FinishRegularHashJoinMarkProbeOutput(compiler, function, error, control, hash_jumps, key_jumps,
 		                                            !assume_all_keys_valid);

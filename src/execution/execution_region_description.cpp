@@ -49,6 +49,8 @@ static string ExecutionHashJoinProbeOutputModeToString(ExecutionHashJoinProbeOut
 		return "left_probe_and_build";
 	case ExecutionHashJoinProbeOutputMode::MATCHED_PROBE_ONLY:
 		return "matched_probe_only";
+	case ExecutionHashJoinProbeOutputMode::UNMATCHED_PROBE_ONLY:
+		return "unmatched_probe_only";
 	case ExecutionHashJoinProbeOutputMode::MARK_PROBE:
 		return "mark_probe";
 	case ExecutionHashJoinProbeOutputMode::MARK_BUILD_ONLY:
@@ -127,8 +129,7 @@ static string BuildExecutionRegionComparisonTypeList(const vector<ExecutionRegio
 
 static string DescribeExecutionRegionSourceFilter(const ExecutionRegionSourceFilter &filter) {
 	string result = "filter<index=" + std::to_string(filter.filter_index);
-	result += ",scan_column=" + std::to_string(filter.scan_column_index);
-	result += ",table_column=" + std::to_string(filter.table_column_index);
+	result += ",scan_columns=" + BuildExecutionRegionIdxList(filter.scan_columns);
 	result += ",generated_source_stage_candidate=";
 	result += ExecutionRegionBool(filter.generated_source_stage_candidate);
 	result += ">(";

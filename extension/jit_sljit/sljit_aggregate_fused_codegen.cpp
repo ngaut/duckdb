@@ -147,6 +147,10 @@ bool SljitAggregateTypedPayloadPlanSupported(const SljitTypedExpressionTreePlan 
 	if (!payload_plan.supported) {
 		return false;
 	}
+	if (descriptor.primitive_kind == AggregatePrimitiveUpdateKind::COUNT) {
+		// it reads only whether the tree's value is NULL
+		return true;
+	}
 	if (descriptor.typed_payload_kind == SljitAggregateTypedPayloadKind::DOUBLE) {
 		return descriptor.primitive_kind == AggregatePrimitiveUpdateKind::SUM_DOUBLE &&
 		       payload_plan.result.value_class == SljitTypedValueClass::DOUBLE;
@@ -193,7 +197,8 @@ bool SljitFusedGroupedAggregatePayloadSupported(const SljitNativeRegionExpressio
 	if (descriptor.primitive_kind == AggregatePrimitiveUpdateKind::SUM_DOUBLE) {
 		return payload.kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE && payload.expression_tree;
 	}
-	if (!descriptor.IsMachineWord() || !AggregatePrimitiveFacts(descriptor.primitive_kind).IsIntegerSum()) {
+	if (descriptor.primitive_kind != AggregatePrimitiveUpdateKind::COUNT &&
+	    (!descriptor.IsMachineWord() || !AggregatePrimitiveFacts(descriptor.primitive_kind).IsIntegerSum())) {
 		return false;
 	}
 	return payload.kind == SljitNativeRegionExpressionKind::REFERENCE ||
@@ -217,9 +222,6 @@ bool SljitPerfectHashAggregatePayloadSupported(const SljitNativeRegionExpression
 		return reference;
 	}
 	switch (descriptor.primitive_kind) {
-	case AggregatePrimitiveUpdateKind::COUNT:
-		// COUNT reads whether a column or a typed tree is NULL
-		return reference || typed_tree;
 	case AggregatePrimitiveUpdateKind::SUM_DOUBLE:
 		// a perfect hash's states take a DOUBLE column's sum in the typed kernel too: it has no group runs to
 		// preaggregate

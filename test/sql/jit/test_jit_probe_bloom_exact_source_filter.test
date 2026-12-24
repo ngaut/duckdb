@@ -2,7 +2,7 @@
 # description: A regular probe whose source already applied the build side's exact membership filter to its key skips
 # group: [jit]
 
-#              the bloom filter; a probe over keys too sparse for that exact filter still builds one. Both match the
+#              the bloom filter; a probe over keys too sparse for that exact filter takes no such proof. Both match the
 #              vectorized plan
 
 statement ok
@@ -96,8 +96,8 @@ statement ok
 CREATE OR REPLACE TABLE actual AS SELECT p.id * 3 + 1 AS id, b.w FROM probe p JOIN build b USING (dense)
 
 query II
-SELECT count(*) FILTER (jit_runtime_path_counts LIKE '%hash_join_probe.bloom_filter.skipped_exact_source_filter%'),
-       count(*) FILTER (jit_runtime_path_counts LIKE '%hash_join_probe.bloom_filter.built%')
+SELECT count(*) FILTER (jit_runtime_path_counts LIKE '%hash_join_probe.regular_probe.exact_source_filter_candidate%'),
+       count(*) FILTER (jit_runtime_path_counts LIKE '%hash_join_probe.bloom_filter.%')
 FROM duckdb_jit_events() WHERE phase = 'runtime'
 ----
 1	0
@@ -109,8 +109,8 @@ statement ok
 CREATE OR REPLACE TABLE actual AS SELECT p.id * 3 + 1 AS id, b.w FROM probe p JOIN build b USING (sparse)
 
 query II
-SELECT count(*) FILTER (jit_runtime_path_counts LIKE '%hash_join_probe.bloom_filter.skipped_exact_source_filter%'),
-       count(*) FILTER (jit_runtime_path_counts LIKE '%hash_join_probe.bloom_filter.built%')
+SELECT count(*) FILTER (jit_runtime_path_counts LIKE '%hash_join_probe.regular_probe.exact_source_filter_candidate%'),
+       count(*) FILTER (jit_runtime_path_counts LIKE '%hash_join_probe.regular_probe.%')
 FROM duckdb_jit_events() WHERE phase = 'runtime'
 ----
 0	1

@@ -11,6 +11,7 @@
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/mutex.hpp"
+#include "duckdb/common/no_destructor.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/storage/buffer/buffer_handle.hpp"
 #include "duckdb/storage/storage_lock.hpp"
@@ -26,6 +27,8 @@
 
 namespace duckdb {
 class AdaptiveFilter;
+class BlockAllocator;
+struct PrefetchState;
 class AsyncTask;
 class ColumnSegment;
 class LocalTableStorage;
@@ -43,8 +46,12 @@ class ColumnData;
 class DuckTransaction;
 class RowGroupSegmentTree;
 class TableFilter;
+class ExpressionFilter;
+class ExpressionExecutor;
+class ScanFilterExecutor;
 struct AdaptiveFilterState;
 struct TableScanOptions;
+struct TransactionData;
 struct ScanSamplingInfo;
 struct TableFilterState;
 template <class T>
@@ -98,12 +105,13 @@ public:
 };
 
 struct ColumnScanState {
-	explicit ColumnScanState(optional_ptr<CollectionScanState> parent_p) : parent(parent_p) {
+	ColumnScanState(optional_ptr<CollectionScanState> parent_p, Context &context_p)
+	    : parent(parent_p), context(context_p) {
 	}
 
 	optional_ptr<CollectionScanState> parent;
-	//! The query context for this scan
-	QueryContext context;
+	//! The context for this scan
+	reference<Context> context;
 	//! The column segment that is currently being scanned
 	optional_ptr<SegmentNode<ColumnSegment>> current;
 	//! Column segment tree
@@ -142,9 +150,9 @@ public:
 	void PushDownCast(const LogicalType &original_type, const LogicalType &cast_type);
 
 public:
-	void Initialize(const QueryContext &context_p, const LogicalType &type, const StorageIndex &column_id,
+	void Initialize(Context &context_p, const LogicalType &type, const StorageIndex &column_id,
 	                optional_ptr<TableScanOptions> options);
-	void Initialize(const QueryContext &context_p, const LogicalType &type, optional_ptr<TableScanOptions> options);
+	void Initialize(Context &context_p, const LogicalType &type, optional_ptr<TableScanOptions> options);
 	//! Move the scan state forward by "count" rows (including all child states)
 	void Next(idx_t count);
 	//! Move ONLY this state forward by "count" rows (i.e. not the child states)
@@ -163,9 +171,12 @@ enum class FetchType {
 };
 
 struct ColumnFetchState {
+	explicit ColumnFetchState(Context &context_p) : context(context_p) {
+	}
+
 	FetchType fetch_type = FetchType::TRANSACTIONAL_FETCH;
-	//! The query context for this fetch
-	QueryContext context;
+	//! The context for this fetch
+	reference<Context> context;
 	//! Any child states of the fetch
 	vector<unique_ptr<ColumnFetchState>> child_states;
 	//! The current row group we are fetching from
@@ -205,19 +216,63 @@ private:
 	vector<idx_t> kept_order;
 };
 
+//! A statistics predicate bound to storage columns for the lifetime of a scan.
+struct ScanFilterPruningState {
+	ScanFilterPruningState(const ExpressionFilter &filter, const vector<StorageIndex> &scan_columns);
+
+	unique_ptr<const Expression> expression;
+	vector<StorageIndex> column_ids;
+};
+
+//! Immutable mapped filter programs shared by the readers of one scan execution.
+struct PreparedScanFilters {
+	vector<ScanFilterPruningState> pruning_filters;
+	unique_ptr<const Expression> row_expression;
+	//! Referenced scan columns, in projection order.
+	vector<ProjectionIndex> row_inputs;
+	//! Scan columns whose filters must run first. An empty mask keeps the row predicate last.
+	vector<bool> row_filter_predecessors;
+};
+
+//! Final scan filters and their storage projection.
+class TableScanInput {
+public:
+	TableScanInput() = default;
+	explicit TableScanInput(vector<StorageIndex> column_ids, optional_ptr<TableFilterSet> filters = nullptr);
+
+	const vector<StorageIndex> &GetColumnIds() const {
+		return column_ids;
+	}
+
+	const shared_ptr<const PreparedScanFilters> &GetPreparedFilters() const {
+		return prepared_filters;
+	}
+
+	//! Whether the scan also evaluates its filters per row, or leaves the rows to its consumer
+	TableFilterExecutionMode filter_execution_mode = TableFilterExecutionMode::FILTER_AND_PRUNE;
+	//! The filters evaluated per row when they are not the pruning filters, each of a single column
+	optional_ptr<TableFilterSet> residual_filters;
+	//! Compiled kernels for the single-column filters, and the kernel of each filter
+	optional_ptr<const TableFilterKernelProvider> kernel_provider;
+	optional_ptr<const vector<idx_t>> kernel_filter_indices;
+
+private:
+	friend class TableScanState;
+	friend class ScanFilterInfo;
+
+	vector<StorageIndex> column_ids;
+	//! The physical scan owns these definitions for the lifetime of its readers.
+	optional_ptr<TableFilterSet> filters;
+	shared_ptr<const PreparedScanFilters> prepared_filters;
+	//! Shared by every copy of this input, and so by the scan states of one scan
+	shared_ptr<ScanFilterOrder> filter_order;
+};
+
 class ScanFilterInfo {
 public:
 	~ScanFilterInfo();
 
-	//! A scan state that passes no filter order learns one of its own
-	void Initialize(ClientContext &context, TableFilterSet &filters, const vector<StorageIndex> &column_ids,
-	                TableFilterExecutionMode execution_mode = TableFilterExecutionMode::FILTER_AND_PRUNE,
-	                optional_ptr<const TableFilterKernelProvider> kernel_provider = nullptr,
-	                optional_ptr<const vector<idx_t>> kernel_filter_indices = nullptr,
-	                shared_ptr<ScanFilterOrder> filter_order = nullptr);
-	void Initialize(ClientContext &context, TableFilterSet &pruning_filters, TableFilterSet &residual_filters,
-	                const vector<StorageIndex> &column_ids, shared_ptr<ScanFilterOrder> filter_order = nullptr);
-
+	//! The single-column filters used for pruning
 	const vector<ScanFilter> &GetPruningFilterList() const {
 		return pruning_filter_list;
 	}
@@ -226,6 +281,9 @@ public:
 	void MarkUnreadColumns(const vector<idx_t> &returned_columns);
 	//! Marks the filters of columns outside the kept columns: the scan drops their vectors after filtering
 	void MarkDroppedColumns(const vector<idx_t> &kept_columns);
+	bool ColumnIsDropped(idx_t col_idx) const {
+		return col_idx < column_is_dropped.size() && column_is_dropped[col_idx];
+	}
 	//! The filters evaluated per row: the pruning filters, unless the scan carries a separate residual subset
 	const vector<ScanFilter> &GetResidualFilterList() const {
 		return separate_residual_filters ? residual_filter_list : pruning_filter_list;
@@ -233,12 +291,13 @@ public:
 	bool HasSeparateResidualFilters() const {
 		return separate_residual_filters;
 	}
-	//! The filter set used for pruning (including the multi-column filters, which only prune)
-	optional_ptr<const TableFilterSet> GetTableFilters() const {
-		return pruning_filters.get();
-	}
-	optional_ptr<const vector<StorageIndex>> GetColumnIds() const {
-		return column_ids;
+	//! This view is valid until the scan is reinitialized.
+	const vector<ScanFilterPruningState> &GetPruningFilters() const {
+		if (prepared_filters) {
+			return prepared_filters->pruning_filters;
+		}
+		static const NoDestructor<vector<ScanFilterPruningState>> empty;
+		return *empty;
 	}
 
 	//! Starts filtering a vector; the filters run in the order GetFilterOrder returns until EndFilter
@@ -247,8 +306,16 @@ public:
 	const vector<idx_t> &GetFilterOrder() const;
 	void EndFilter(AdaptiveFilterState state);
 
-	//! Whether or not there is any filter we need to execute
-	bool HasFilters() const;
+	//! Whether rows are filtered by single columns at all, also when the current row group's zone maps prove every such
+	//! filter: rows fetched by their ids come from any row group
+	bool HasSingleColumnRowFilters() const;
+	//! Whether any single-column filter still needs evaluation in the current row group.
+	bool HasActiveSingleColumnFilters() const;
+	//! Whether a prepared multi-column row predicate remains to be evaluated.
+	bool HasMultiColumnRowFilters() const;
+	//! Refine a selection in the input chunk's row positions without slicing the chunk.
+	//! Retained results share selection storage; the reader detaches it before subsequent writes.
+	idx_t SelectRows(DataChunk &input, SelectionVector &selection, idx_t count);
 
 	//! Whether or not there is a filter we need to execute for this column currently
 	bool ColumnHasFilters(idx_t col_idx);
@@ -274,19 +341,23 @@ public:
 	void SetResidualFilterAlwaysTrue(idx_t filter_idx);
 
 private:
-	void InitializeFilterList(ClientContext &context, TableFilterSet &filters, const vector<StorageIndex> &column_ids,
-	                          vector<ScanFilter> &result,
-	                          optional_ptr<const TableFilterKernelProvider> kernel_provider = nullptr,
-	                          optional_ptr<const vector<idx_t>> kernel_filter_indices = nullptr);
-	void InitializeResidualFilterMetadata(ClientContext &context, TableFilterSet &filters,
-	                                      const vector<StorageIndex> &column_ids,
-	                                      shared_ptr<ScanFilterOrder> filter_order);
+	friend class TableScanState;
+	friend class RowGroup;
+	idx_t RowFilterPosition(const vector<idx_t> &column_order) const;
+	idx_t SelectFromColumns(DataChunk &result, idx_t input_count, SelectionVector &rows, idx_t count);
+	void Initialize(optional_ptr<ClientContext> context, TableScanInput &input);
 	void MarkRowLevelFilterAlwaysTrue(ScanFilter &filter);
+	//! Drop retained input vectors and function state before a reader returns to the pool.
+	void ReleaseInputs();
 
-	//! The filters used to skip row groups and column segments.
-	optional_ptr<TableFilterSet> pruning_filters;
-	//! Maps scan projection indexes to storage column indexes
-	optional_ptr<const vector<StorageIndex>> column_ids;
+	//! Immutable statistics predicates and storage inputs, shared by states of one scan execution
+	shared_ptr<const PreparedScanFilters> prepared_filters;
+	//! The scan context used to create or resume the reader-local row evaluator.
+	optional_ptr<Context> row_context;
+	//! Readers own their mutable executor and selection scratch; the prepared bundle outlives both.
+	unique_ptr<ScanFilterExecutor> row_executor;
+	//! References the predicate columns of the most recent vector until reuse or ReleaseInputs().
+	DataChunk predicate_input;
 	//! Learns the order of the residual filters on the vectors this scan state scans
 	unique_ptr<AdaptiveFilter> adaptive_filter;
 	//! The order learned with the other scan states of the scan that passed it, and the version this one last took
@@ -307,6 +378,8 @@ private:
 	bool vector_probes_initialized = false;
 	vector<idx_t> vector_probe_filters;
 	unsafe_vector<bool> column_is_probed;
+	//! Whether the scan drops the vector of a filtered column after filtering
+	unsafe_vector<bool> column_is_dropped;
 };
 
 enum class VectorPrepareState : uint8_t {
@@ -316,6 +389,27 @@ enum class VectorPrepareState : uint8_t {
 	PREPARED,
 	//! A vector is prepared and its I/O has been registered
 	IO_REGISTERED
+};
+
+//! Worker-owned scratch and the ordered scan columns exposed by a projected persistent scan.
+class ProjectedScanColumns {
+public:
+	ProjectedScanColumns(ClientContext &context, const vector<LogicalType> &types, const vector<idx_t> &column_ids);
+
+	DataChunk scratch;
+	const vector<idx_t> &column_ids;
+
+public:
+	bool ReturnsColumn(idx_t scan_index) const {
+		return returned[scan_index];
+	}
+	bool NeedsFullValidation() const {
+		return needs_full_validation;
+	}
+
+private:
+	vector<bool> returned;
+	bool needs_full_validation = false;
 };
 
 //! Eligibility state of one vector, computed by RowGroup::PrepareScan and consumed by ProcessPreparedScan
@@ -338,11 +432,39 @@ struct PreparedScanVector {
 	void Reset();
 };
 
+//! An unordered native scan range with its tree and exact row-group payload kept alive.
+class RowGroupScanAssignment {
+	friend class CollectionScanState;
+
+public:
+	idx_t RowCount() const;
+
+private:
+	//! The context the scan runs in; not part of the assignment itself
+	mutable optional_ptr<Context> context;
+	shared_ptr<RowGroupSegmentTree> row_groups;
+	optional_ptr<SegmentNode<RowGroup>> row_group;
+	shared_ptr<RowGroup> pinned_row_group;
+	idx_t vector_index = 0;
+	idx_t max_row_group_row = 0;
+};
+
+enum class TableScanSource { PERSISTENT, TRANSACTION_LOCAL };
+
+//! A claimed table range with its source recorded by the storage claim.
+struct TableScanAssignment {
+	TableScanAssignment() = default;
+	TableScanAssignment(const CollectionScanState &scan_state, TableScanSource source);
+
+	RowGroupScanAssignment row_group;
+	TableScanSource source = TableScanSource::PERSISTENT;
+};
+
 class CollectionScanState {
 public:
 	explicit CollectionScanState(TableScanState &parent_p);
-	//! The query context for this scan
-	QueryContext context;
+	//! The context for this scan
+	optional_ptr<Context> context;
 	//! The vector index within the row_group
 	idx_t vector_index;
 	//! The maximum row within the row group
@@ -360,6 +482,8 @@ public:
 	optional_idx row_number_base;
 	//! The valid selection
 	SelectionVector valid_sel;
+	//! Reusable visibility buffer when the previous scan output still holds valid_sel.
+	SelectionVector spare_valid_sel;
 	//! The currently prepared vector (see RowGroup::PrepareScan)
 	PreparedScanVector prepared_vector;
 	//! Whether scan I/O for the current row group assignment has been registered
@@ -374,6 +498,7 @@ public:
 	unique_ptr<RowGroupReorderer> reorderer;
 	//! The flat vectors that receive the rows a filter keeps when the scan compacts filtered columns
 	DataChunk filter_compaction;
+	vector<bool> compacted_columns;
 	//! The vector scanned last, whose deferred columns no consumer has read yet (see RowGroup::ReadDeferredColumns)
 	struct DeferredVector {
 		optional_ptr<RowGroup> row_group;
@@ -419,11 +544,18 @@ public:
 		}
 	};
 	vector<DeferredColumnReads> deferred_reads;
+	//! Keeps the transaction-local storage that is scanned alive (it can be replaced by an ALTER meanwhile)
+	shared_ptr<LocalTableStorage> local_storage;
+	//! Keeps the transaction-local row groups from being replaced while they are scanned
+	StorageLockKey local_row_groups_lock;
 
 public:
-	void Initialize(const QueryContext &context_p, const vector<LogicalType> &types);
+	void Initialize(Context &context_p, const vector<LogicalType> &types);
+	bool CanFilterBeforeFetch(UpdateScanType update_type) const;
 	const vector<StorageIndex> &GetColumnIds();
 	ScanFilterInfo &GetFilterInfo();
+	//! Records the vector whose columns the scan deferred, and the rows it kept of it (every row without a selection)
+	void SetDeferredVector(RowGroup &group, idx_t vector_count, idx_t count, optional_ptr<const SelectionVector> rows);
 	ScanSamplingInfo &GetSamplingInfo();
 	RandomEngine &GetRandomEngine();
 	TableScanOptions &GetOptions();
@@ -442,8 +574,21 @@ public:
 	idx_t RemainingAssignmentRows() const;
 	//! Initializes the column scans a claim deferred
 	void InitializeColumnScans();
+	//! Initializes a claimed range using its pinned payload, which may predate a checkpoint.
+	bool InitializeRowGroupScan(SegmentNode<RowGroup> &node, shared_ptr<RowGroup> payload, idx_t vector_offset,
+	                            idx_t end_row);
+	//! Captures an unprepared assignment without transferring decoding or filter state.
+	RowGroupScanAssignment GetAssignment() const;
+	//! Starts the assignment in this worker's scan state, rechecking its current filters.
+	bool SetAssignment(const RowGroupScanAssignment &assignment);
+	//! Whether this projection supports metadata-only assignment block discovery.
+	static bool SupportsAssignmentBlockDiscovery(const vector<StorageIndex> &column_ids,
+	                                             const vector<LogicalType> &types);
+	//! Collects assignment block handles and optionally prepares prefetch tasks.
+	void PrepareAssignmentBlocks(PrefetchState &blocks, vector<unique_ptr<AsyncTask>> &tasks, bool prefetch);
 	//! Processes the vector prepared by PrepareScanIO
-	void ProcessPreparedScan(DuckTransaction &transaction, DataChunk &result);
+	void ProcessPreparedScan(DuckTransaction &transaction, DataChunk &result,
+	                         optional_ptr<ProjectedScanColumns> projection = nullptr);
 	//! Drops the prepared row group and returns false when the current filters prune it
 	bool RecheckPreparedRowGroup();
 	//! Releases the row group and the blocks the column scans pin, the next assignment initializes them again
@@ -454,6 +599,8 @@ private:
 	vector<unique_ptr<AsyncTask>> RegisterAssignmentIO();
 
 private:
+	//! The projection allows the row predicate to run before fetching the remaining columns.
+	bool filter_before_fetch = false;
 	//! The segment node is the traversal cursor, while the shared pointer pins its replaceable payload
 	optional_ptr<SegmentNode<RowGroup>> row_group;
 	shared_ptr<RowGroup> pinned_row_group;
@@ -486,6 +633,8 @@ struct TableScanOptions {
 	//! The columns a consumer reads only for the rows it selects: a vector read whole without deleted rows leaves
 	//! them unread, for the consumer to read (TableScanState::ReadDeferredColumns) before the next scan
 	vector<bool> deferred_columns;
+	//! Optional transaction for merging updates in ColumnData::ScanCount
+	optional_ptr<const TransactionData> scan_transaction;
 };
 
 class TableScanState {
@@ -507,16 +656,9 @@ public:
 public:
 	void Initialize(vector<StorageIndex> column_ids, optional_ptr<ClientContext> context = nullptr,
 	                optional_ptr<TableFilterSet> table_filters = nullptr,
-	                optional_ptr<SampleOptions> table_sampling = nullptr, idx_t estimated_table_row_count = 0,
-	                TableFilterExecutionMode filter_execution_mode = TableFilterExecutionMode::FILTER_AND_PRUNE,
-	                optional_ptr<const TableFilterKernelProvider> kernel_provider = nullptr,
-	                optional_ptr<const vector<idx_t>> kernel_filter_indices = nullptr,
-	                shared_ptr<ScanFilterOrder> filter_order = nullptr);
-	void InitializeWithSeparateResidualFilters(vector<StorageIndex> column_ids, ClientContext &context,
-	                                           TableFilterSet &pruning_filters, TableFilterSet &residual_filters,
-	                                           optional_ptr<SampleOptions> table_sampling = nullptr,
-	                                           idx_t estimated_table_row_count = 0,
-	                                           shared_ptr<ScanFilterOrder> filter_order = nullptr);
+	                optional_ptr<SampleOptions> table_sampling = nullptr, idx_t estimated_table_row_count = 0);
+	void Initialize(TableScanInput input, optional_ptr<ClientContext> context = nullptr,
+	                optional_ptr<SampleOptions> table_sampling = nullptr, idx_t estimated_table_row_count = 0);
 
 	const vector<StorageIndex> &GetColumnIds();
 
@@ -533,15 +675,18 @@ public:
 	void InitializeColumnScans();
 	//! Rows scanned from persistent and transaction-local storage
 	idx_t RowsScanned() const;
+	//! Starts a captured assignment in its source and releases the inactive collection's pins
+	bool StartAssignment(const TableScanAssignment &assignment, bool prefetch_attempted);
 	//! Releases what the scans of both storages pin, for a state that is kept around between assignments
 	void ReleasePins();
 
 private:
-	void InitializeSampling(optional_ptr<SampleOptions> table_sampling, idx_t estimated_table_row_count);
-
 	//! The column identifiers of the scan
 	vector<StorageIndex> column_ids;
 };
+
+//! How workers claim assignments from a collection.
+enum class ParallelScanClaimMode { LOCKED, ATOMIC };
 
 struct ParallelCollectionScanState {
 	ParallelCollectionScanState();
@@ -561,6 +706,12 @@ struct ParallelCollectionScanState {
 	atomic<idx_t> skipped_rows;
 	optional_idx row_number_base;
 	mutex lock;
+	//! Fixed during initialization; ordered, partitioned and row-number scans require LOCKED.
+	ParallelScanClaimMode claim_mode = ParallelScanClaimMode::LOCKED;
+	//! Each atomic ticket owns one entry of claim_nodes.
+	PaddedAtomic<idx_t> claim_index {0};
+	//! Immutable after initialization; row_groups keeps the referenced nodes alive.
+	vector<reference<SegmentNode<RowGroup>>> claim_nodes;
 
 	//! Optional state for custom row group ordering
 	unique_ptr<RowGroupReorderer> reorderer;
@@ -584,6 +735,7 @@ struct PrefetchState {
 	~PrefetchState();
 
 	void AddBlock(shared_ptr<BlockHandle> block);
+	optional_idx GetCachedShard(BlockAllocator &allocator);
 
 	vector<shared_ptr<BlockHandle>> blocks;
 };
@@ -591,7 +743,7 @@ struct PrefetchState {
 class CreateIndexScanState : public TableScanState {
 public:
 	shared_ptr<RowGroupSegmentTree> row_groups;
-	vector<unique_ptr<StorageLockKey>> locks;
+	vector<StorageLockKey> locks;
 	unique_lock<mutex> append_lock;
 	SegmentLock segment_lock;
 };

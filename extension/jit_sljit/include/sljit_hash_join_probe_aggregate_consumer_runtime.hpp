@@ -15,7 +15,7 @@
 #include "sljit_hash_join_probe_executor_runtime.hpp"
 #include "sljit_hash_join_probe_input_filter_runtime.hpp"
 #include "sljit_hash_join_probe_ungrouped_aggregate_consumer_runtime.hpp"
-#include "sljit_join_input_row_pointer_complementary_sum_runtime.hpp"
+#include "sljit_join_input_row_pointer_complementary_count_runtime.hpp"
 #include "sljit_native_binding_runtime.hpp"
 #include "sljit_region_runtime_trace.hpp"
 
@@ -23,145 +23,172 @@
 
 namespace duckdb {
 
-template <class GROUP_TYPE, class LOAD_GROUP, class PREDICATE_MATCHER, class FLUSH_ACCUMULATOR>
-struct SljitJoinInputComplementarySumProbeConsumer {
-	SljitJoinInputComplementarySumProbeConsumer(
-	    SljitTypedJoinInputComplementarySumAccumulator<GROUP_TYPE> &accumulator_p, LOAD_GROUP &load_group_p,
-	    PREDICATE_MATCHER &predicate_matcher_p, FLUSH_ACCUMULATOR &flush_accumulator_p)
-	    : accumulator(accumulator_p), load_group(load_group_p), predicate_matcher(predicate_matcher_p),
-	      flush_accumulator(flush_accumulator_p) {
+//! A dictionary group vector resolves each dictionary entry its rows reference to an accumulator group once, so a row
+//! costs a dictionary-index load instead of a string transform and a group lookup. Every referenced entry is proven
+//! convertible and fits the accumulator before any group is created: a declined vector leaves no state behind, and no
+//! group is ever created without a row.
+template <class GROUP_TYPE, bool PREDICATE_ALL_VALID, class FLUSH_ACCUMULATOR>
+static bool SljitTryResolveDictionaryStringGroups(
+    SljitTypedJoinInputComplementaryCountAccumulator<GROUP_TYPE, PREDICATE_ALL_VALID> &accumulator, Vector &group_input,
+    const SelectionVector &match_selection, const ExecutionRowPointerGroupKeySource &group_source,
+    FLUSH_ACCUMULATOR &flush_accumulator, idx_t count, std::array<uint16_t, STANDARD_VECTOR_SIZE> &entry_groups) {
+	if (group_source.cast_kind != ExecutionRowPointerGroupKeyCastKind::STRING_COMPRESS ||
+	    group_source.source_physical_type != PhysicalType::VARCHAR ||
+	    group_input.GetVectorType() != VectorType::DICTIONARY_VECTOR || count > STANDARD_VECTOR_SIZE) {
+		return false;
 	}
-
-	void Consume(const sel_t *row_indices, data_ptr_t const *row_pointers, idx_t count) {
-		for (idx_t match_idx = 0; match_idx < count; match_idx++) {
-			ConsumeOne(row_indices[match_idx], row_pointers[match_idx]);
-		}
+	const auto dictionary_size = DictionaryVector::DictionarySize(group_input);
+	if (!dictionary_size.IsValid() || dictionary_size.GetIndex() > STANDARD_VECTOR_SIZE) {
+		return false;
 	}
+	auto &entry_selection = DictionaryVector::SelVector(group_input);
+	UnifiedVectorFormat dictionary_format;
+	DictionaryVector::Child(group_input).ToUnifiedFormat(dictionary_format);
+	auto dictionary_data = UnifiedVectorFormat::GetData<string_t>(dictionary_format);
 
-private:
-	inline void ConsumeOne(idx_t row_idx, data_ptr_t row_location) {
-		GROUP_TYPE key {};
-		bool group_is_valid;
-		if (!load_group(row_idx, key, group_is_valid)) {
-			throw InternalException("SLJIT direct probe consumer group transform failed after successful preflight");
+	static constexpr uint16_t UNREFERENCED = NumericLimits<uint16_t>::Maximum();
+	static_assert(SLJIT_JOIN_INPUT_COMPLEMENTARY_ACCUMULATOR_MAX_GROUPS < UNREFERENCED,
+	              "a dictionary entry's group index must fit its uint16_t slot");
+	std::fill_n(entry_groups.begin(), dictionary_size.GetIndex(), UNREFERENCED);
+	std::array<sel_t, STANDARD_VECTOR_SIZE> referenced_entries;
+	idx_t referenced_count = 0;
+	SljitSelectedInputGroupStringCompress<GROUP_TYPE> convert;
+	for (idx_t match_idx = 0; match_idx < count; match_idx++) {
+		const auto entry = entry_selection.get_index(match_selection.get_index(match_idx));
+		if (entry_groups[entry] != UNREFERENCED) {
+			continue;
 		}
-		bool predicate_is_valid;
-		const bool predicate_matches = predicate_matcher.Match(row_location, predicate_is_valid);
-		if (!accumulator.Accumulate(group_is_valid, key, predicate_is_valid, predicate_matches)) {
-			if (!flush_accumulator()) {
-				throw InternalException("SLJIT direct probe consumer accumulator overflow flush failed");
-			}
-			if (!accumulator.Accumulate(group_is_valid, key, predicate_is_valid, predicate_matches)) {
-				throw InternalException("SLJIT direct probe consumer accumulator remained full after flush");
-			}
-		}
-	}
-
-	SljitTypedJoinInputComplementarySumAccumulator<GROUP_TYPE> &accumulator;
-	LOAD_GROUP &load_group;
-	PREDICATE_MATCHER &predicate_matcher;
-	FLUSH_ACCUMULATOR &flush_accumulator;
-};
-
-template <bool SELECTED, class GROUP_TYPE, class LOAD_GROUP, class FLUSH_ACCUMULATOR>
-static bool SljitTryExecuteComplementarySumProbeConsumerWithGroupLoader(
-    const SljitNativeHashJoinProbePlan &plan, SljitNativeRegularHashJoinProbeInput &input,
-    SljitDirectJoinOutputAggregateStrategy &strategy, LOAD_GROUP &load_group,
-    const SljitComplementarySumRHSField &predicate_field,
-    const SljitStringSetComplementarySumDescriptor &classification, FLUSH_ACCUMULATOR &flush_accumulator,
-    idx_t &matched_count, bool &used_unchecked_narrowing) {
-	auto &accumulator = SljitGetJoinInputComplementarySumAccumulator<GROUP_TYPE>(strategy);
-	auto execute_with_predicate = [&](auto &predicate_matcher) {
-		SljitJoinInputComplementarySumProbeConsumer<GROUP_TYPE, LOAD_GROUP, decltype(predicate_matcher),
-		                                            FLUSH_ACCUMULATOR>
-		    typed_consumer(accumulator, load_group, predicate_matcher, flush_accumulator);
-		if (!SljitTryListAllValidSingleKeyNoChainMatches(SELECTED, plan, input)) {
+		const auto source_idx = dictionary_format.sel->get_index(entry);
+		if (dictionary_format.validity.RowIsValid(source_idx) && !convert.CanConvert(dictionary_data[source_idx])) {
 			return false;
 		}
-		matched_count = input.selected_count;
-		typed_consumer.Consume(input.probe_rows, input.probe_pointers, matched_count);
-		used_unchecked_narrowing = input.source_key0_int64_to_int32_unchecked;
-		return true;
-	};
-	return SljitWithComplementarySumRHSMatcher(predicate_field, classification, execute_with_predicate);
+		entry_groups[entry] = 0;
+		referenced_entries[referenced_count++] = UnsafeNumericCast<sel_t>(entry);
+	}
+	if (referenced_count > SLJIT_JOIN_INPUT_COMPLEMENTARY_ACCUMULATOR_MAX_GROUPS) {
+		return false;
+	}
+	if (accumulator.Count() + referenced_count > SLJIT_JOIN_INPUT_COMPLEMENTARY_ACCUMULATOR_MAX_GROUPS &&
+	    !flush_accumulator()) {
+		throw InternalException("SLJIT direct probe consumer accumulator overflow flush failed");
+	}
+	for (idx_t referenced_idx = 0; referenced_idx < referenced_count; referenced_idx++) {
+		const auto entry = referenced_entries[referenced_idx];
+		const auto source_idx = dictionary_format.sel->get_index(entry);
+		const bool valid = dictionary_format.validity.RowIsValid(source_idx);
+		GROUP_TYPE key {};
+		if (valid) {
+			convert.ConvertPreflighted(dictionary_data[source_idx], key);
+		}
+		idx_t group_idx;
+		bool created;
+		if (!accumulator.groups.FindOrCreate(valid, key, group_idx, created)) {
+			throw InternalException("SLJIT direct probe consumer accumulator full after reserving dictionary groups");
+		}
+		entry_groups[entry] = UnsafeNumericCast<uint16_t>(group_idx);
+	}
+	return true;
 }
 
-template <bool SELECTED, class FLUSH_ACCUMULATOR>
-struct SljitComplementarySumProbeConsumerGroupDispatch {
-	ExecutionRegionRuntime &runtime;
-	idx_t hash_join_idx;
-	SljitNativeRegionOpKind hash_join_kind;
-	const SljitNativeHashJoinProbePlan &plan;
+template <class FLUSH_ACCUMULATOR>
+struct SljitComplementaryCountProbeConsumerGroupDispatch {
 	SljitNativeRegularHashJoinProbeInput &input;
 	SljitDirectJoinOutputAggregateStrategy &strategy;
 	Vector &group_input;
 	const ExecutionRowPointerGroupKeySource &group_source;
-	const SljitComplementarySumRHSField &predicate_field;
-	const SljitStringSetComplementarySumDescriptor &classification;
+	const SljitComplementaryCountRowClass *classes;
 	FLUSH_ACCUMULATOR &flush_accumulator;
-	idx_t &matched_count;
-	bool &used_unchecked_narrowing;
+	bool &used_dictionary_groups;
 
 	template <class GROUP_TYPE>
 	bool Execute() {
+		auto &accumulator = SljitGetJoinInputComplementaryCountAccumulator<GROUP_TYPE>(strategy);
+		std::array<uint16_t, STANDARD_VECTOR_SIZE> entry_groups;
+		if (SljitTryResolveDictionaryStringGroups(accumulator, group_input,
+		                                          SelectionVector(input.probe_rows, input.selected_count), group_source,
+		                                          flush_accumulator, input.selected_count, entry_groups)) {
+			auto &entry_selection = DictionaryVector::SelVector(group_input);
+			for (idx_t match_idx = 0; match_idx < input.selected_count; match_idx++) {
+				accumulator.AddRow(entry_groups[entry_selection.get_index(input.probe_rows[match_idx])],
+				                   classes[match_idx] != SljitComplementaryCountRowClass::NULL_VALUE,
+				                   classes[match_idx] == SljitComplementaryCountRowClass::MATCHING);
+			}
+			used_dictionary_groups = true;
+			return true;
+		}
 		auto consume_group_loader = [&](auto &&, auto &&preflight, auto &&preflighted_load_group, auto &&prepare,
 		                                auto stage_prepared_keys) {
 			if constexpr (decltype(stage_prepared_keys)::value) {
-				auto &accumulator = SljitGetJoinInputComplementarySumAccumulator<GROUP_TYPE>(strategy);
 				if (!prepare(input.count, accumulator.prepared_group_keys.data(),
 				             accumulator.prepared_group_validity.data())) {
 					return false;
 				}
-				auto prepared_load_group = [&](idx_t row_idx, GROUP_TYPE &key, bool &valid) {
+				ConsumeRows(accumulator, [&](idx_t row_idx, GROUP_TYPE &key, bool &valid) {
 					key = accumulator.prepared_group_keys[row_idx];
 					valid = accumulator.prepared_group_validity[row_idx] != 0;
 					return true;
-				};
-				return SljitTryExecuteComplementarySumProbeConsumerWithGroupLoader<SELECTED, GROUP_TYPE>(
-				    plan, input, strategy, prepared_load_group, predicate_field, classification, flush_accumulator,
-				    matched_count, used_unchecked_narrowing);
+				});
+				return true;
 			}
 			if (!preflight(input.count)) {
 				return false;
 			}
-			return SljitTryExecuteComplementarySumProbeConsumerWithGroupLoader<SELECTED, GROUP_TYPE>(
-			    plan, input, strategy, preflighted_load_group, predicate_field, classification, flush_accumulator,
-			    matched_count, used_unchecked_narrowing);
+			ConsumeRows(accumulator, preflighted_load_group);
+			return true;
 		};
 		return SljitDispatchSelectedInputVectorGroupKey<GROUP_TYPE>(
 		    group_input, *FlatVector::IncrementalSelectionVector(), group_source, input.source_key0_int64_to_int32,
 		    consume_group_loader);
 	}
+
+private:
+	template <class GROUP_TYPE, class LOAD_GROUP>
+	void ConsumeRows(SljitTypedJoinInputComplementaryCountAccumulator<GROUP_TYPE> &accumulator,
+	                 LOAD_GROUP &&load_group) {
+		for (idx_t match_idx = 0; match_idx < input.selected_count; match_idx++) {
+			GROUP_TYPE key {};
+			bool group_is_valid;
+			if (!load_group(input.probe_rows[match_idx], key, group_is_valid)) {
+				throw InternalException(
+				    "SLJIT direct probe consumer group transform failed after successful preflight");
+			}
+			const bool predicate_is_valid = classes[match_idx] != SljitComplementaryCountRowClass::NULL_VALUE;
+			const bool predicate_matches = classes[match_idx] == SljitComplementaryCountRowClass::MATCHING;
+			if (!accumulator.Accumulate(group_is_valid, key, predicate_is_valid, predicate_matches)) {
+				if (!flush_accumulator()) {
+					throw InternalException("SLJIT direct probe consumer accumulator overflow flush failed");
+				}
+				if (!accumulator.Accumulate(group_is_valid, key, predicate_is_valid, predicate_matches)) {
+					throw InternalException("SLJIT direct probe consumer accumulator remained full after flush");
+				}
+			}
+		}
+	}
 };
 
-template <bool SELECTED, class FLUSH_ACCUMULATOR>
-static bool SljitTryExecuteComplementarySumProbeConsumer(
-    ExecutionRegionRuntime &runtime, idx_t hash_join_idx, SljitNativeRegionOpKind hash_join_kind,
-    const SljitNativeHashJoinProbePlan &plan, SljitNativeRegularHashJoinProbeInput &input,
+template <class FLUSH_ACCUMULATOR>
+static bool SljitTryExecuteComplementaryCountProbeConsumer(
+    bool selected, const SljitNativeHashJoinProbePlan &plan, SljitNativeRegularHashJoinProbeInput &input,
     SljitDirectJoinOutputAggregateStrategy &strategy, Vector &group_input,
-    const ExecutionRowPointerGroupKeySource &group_source, const SljitComplementarySumRHSField &predicate_field,
-    const SljitStringSetComplementarySumDescriptor &classification, FLUSH_ACCUMULATOR &flush_accumulator,
-    idx_t &matched_count, bool &used_unchecked_narrowing) {
-	SljitComplementarySumProbeConsumerGroupDispatch<SELECTED, FLUSH_ACCUMULATOR> dispatch {runtime,
-	                                                                                       hash_join_idx,
-	                                                                                       hash_join_kind,
-	                                                                                       plan,
-	                                                                                       input,
-	                                                                                       strategy,
-	                                                                                       group_input,
-	                                                                                       group_source,
-	                                                                                       predicate_field,
-	                                                                                       classification,
-	                                                                                       flush_accumulator,
-	                                                                                       matched_count,
-	                                                                                       used_unchecked_narrowing};
+    const ExecutionRowPointerGroupKeySource &group_source, const SljitComplementaryCountRHSField &predicate_field,
+    const SljitStringSetComplementaryCountDescriptor &classification, FLUSH_ACCUMULATOR &flush_accumulator,
+    bool &used_dictionary_groups) {
+	if (!SljitTryListAllValidSingleKeyNoChainMatches(selected, plan, input)) {
+		return false;
+	}
+	D_ASSERT(input.selected_count <= STANDARD_VECTOR_SIZE);
+	std::array<SljitComplementaryCountRowClass, STANDARD_VECTOR_SIZE> classes;
+	SljitClassifyComplementaryCountRows(predicate_field, classification, input.probe_pointers, input.selected_count,
+	                                    classes.data());
+	SljitComplementaryCountProbeConsumerGroupDispatch<FLUSH_ACCUMULATOR> dispatch {
+	    input, strategy, group_input, group_source, classes.data(), flush_accumulator, used_dictionary_groups};
 	return SljitDispatchPreaggregatedInputVectorGroupTargetType(group_source.target_physical_type, dispatch);
 }
 
-struct SljitPerfectHashDictionaryComplementarySumRHSMatcher {
-	SljitPerfectHashDictionaryComplementarySumRHSMatcher(
-	    Vector &dictionary, const SljitComplementarySumRHSField &field_p,
-	    const SljitStringSetComplementarySumDescriptor &classification_p)
+struct SljitPerfectHashDictionaryComplementaryCountRHSMatcher {
+	SljitPerfectHashDictionaryComplementaryCountRHSMatcher(
+	    Vector &dictionary, const SljitComplementaryCountRHSField &field_p,
+	    const SljitStringSetComplementaryCountDescriptor &classification_p)
 	    : field(field_p), classification(classification_p) {
 		D_ASSERT(dictionary.GetVectorType() == VectorType::FLAT_VECTOR);
 		data = FlatVector::GetData(dictionary);
@@ -190,12 +217,12 @@ struct SljitPerfectHashDictionaryComplementarySumRHSMatcher {
 private:
 	bool MatchKnownValid(idx_t dictionary_idx) const {
 		const auto value_size = field.compressed_size != 0 ? field.compressed_size : sizeof(string_t);
-		return SljitComplementarySumValueMatches(data + dictionary_idx * value_size, field, classification);
+		return SljitComplementaryCountValueMatches(data + dictionary_idx * value_size, field, classification);
 	}
 
 public:
-	const SljitComplementarySumRHSField &field;
-	const SljitStringSetComplementarySumDescriptor &classification;
+	const SljitComplementaryCountRHSField &field;
+	const SljitStringSetComplementaryCountDescriptor &classification;
 	const_data_ptr_t data = nullptr;
 	optional_ptr<const ValidityMask> validity;
 	bool all_valid = false;
@@ -206,7 +233,7 @@ public:
 //! consumer so its hot loop only loads and compares the physical value.
 template <class STORAGE>
 struct SljitPerfectHashAllValidCompressedRHSMatcher {
-	SljitPerfectHashAllValidCompressedRHSMatcher(Vector &dictionary, const SljitComplementarySumRHSField &field) {
+	SljitPerfectHashAllValidCompressedRHSMatcher(Vector &dictionary, const SljitComplementaryCountRHSField &field) {
 		D_ASSERT(dictionary.GetVectorType() == VectorType::FLAT_VECTOR);
 		D_ASSERT(field.compressed_size == sizeof(STORAGE));
 		D_ASSERT(FlatVector::Validity(dictionary).CannotHaveNull());
@@ -243,7 +270,7 @@ static uint8_t SljitPerfectHashPredicateClassificationCode(bool valid, bool matc
 	                                  : SljitPerfectHashPredicateClassification::NULL_VALUE);
 }
 
-static bool SljitPerfectHashPredicateNeedsDictionaryClassification(const SljitComplementarySumRHSField &field) {
+static bool SljitPerfectHashPredicateNeedsDictionaryClassification(const SljitComplementaryCountRHSField &field) {
 	// The shared cache activates only after direct probe volume covers this RHS
 	// dictionary. At that point a byte classification replaces every remaining
 	// uncompressed string fetch and equality check, including the packed inline
@@ -251,8 +278,8 @@ static bool SljitPerfectHashPredicateNeedsDictionaryClassification(const SljitCo
 	return field.compressed_size == 0;
 }
 
-struct SljitSharedPerfectHashDictionaryComplementarySumRHSMatcher {
-	explicit SljitSharedPerfectHashDictionaryComplementarySumRHSMatcher(
+struct SljitSharedPerfectHashDictionaryComplementaryCountRHSMatcher {
+	explicit SljitSharedPerfectHashDictionaryComplementaryCountRHSMatcher(
 	    const SljitPerfectHashPredicateClassificationArtifact &artifact_p)
 	    : artifact(artifact_p) {
 	}
@@ -277,13 +304,13 @@ struct SljitSharedPerfectHashDictionaryComplementarySumRHSMatcher {
 };
 
 template <class GROUP_TYPE, bool PREDICATE_ALL_VALID, class LOAD_GROUP, class PREDICATE_MATCHER,
-          class FLUSH_ACCUMULATOR, class BUILD_INDEX>
-struct SljitPerfectHashComplementarySumProbeConsumer {
-	SljitPerfectHashComplementarySumProbeConsumer(
-	    SljitTypedJoinInputComplementarySumAccumulator<GROUP_TYPE, PREDICATE_ALL_VALID> &accumulator_p,
-	    LOAD_GROUP &load_group_p, const BUILD_INDEX &build_index_p, PREDICATE_MATCHER &predicate_matcher_p,
+          class FLUSH_ACCUMULATOR>
+struct SljitPerfectHashComplementaryCountProbeConsumer {
+	SljitPerfectHashComplementaryCountProbeConsumer(
+	    SljitTypedJoinInputComplementaryCountAccumulator<GROUP_TYPE, PREDICATE_ALL_VALID> &accumulator_p,
+	    LOAD_GROUP &load_group_p, const SelectionVector &build_selection_p, PREDICATE_MATCHER &predicate_matcher_p,
 	    FLUSH_ACCUMULATOR &flush_accumulator_p)
-	    : accumulator(accumulator_p), load_group(load_group_p), build_index(build_index_p),
+	    : accumulator(accumulator_p), load_group(load_group_p), build_selection(build_selection_p),
 	      predicate_matcher(predicate_matcher_p), flush_accumulator(flush_accumulator_p) {
 	}
 
@@ -332,7 +359,7 @@ private:
 				}
 				return true;
 			}
-			const auto build_idx = build_index.Get(match_idx);
+			const auto build_idx = build_selection.get_index(match_idx);
 			if (predicate_matcher.MatchAllValid(build_idx)) {
 				matching_counts[group_idx]++;
 			} else {
@@ -349,12 +376,12 @@ private:
 		if (!load_group(match_idx, key, group_is_valid)) {
 			throw InternalException("SLJIT direct perfect probe group transform failed after successful preflight");
 		}
-		const auto build_idx = build_index.Get(match_idx);
+		const auto build_idx = build_selection.get_index(match_idx);
 		bool predicate_matches;
 		bool accumulated;
 		if constexpr (PREDICATE_ALL_VALID) {
 			predicate_matches = predicate_matcher.MatchAllValid(build_idx);
-			accumulated = accumulator.AccumulateAllValid(group_is_valid, key, predicate_matches);
+			accumulated = accumulator.Accumulate(group_is_valid, key, true, predicate_matches);
 		} else {
 			bool predicate_is_valid;
 			predicate_matches = predicate_matcher.Match(build_idx, predicate_is_valid);
@@ -365,7 +392,7 @@ private:
 				throw InternalException("SLJIT direct perfect probe accumulator overflow flush failed");
 			}
 			if constexpr (PREDICATE_ALL_VALID) {
-				accumulated = accumulator.AccumulateAllValid(group_is_valid, key, predicate_matches);
+				accumulated = accumulator.Accumulate(group_is_valid, key, true, predicate_matches);
 			} else {
 				bool predicate_is_valid;
 				predicate_matches = predicate_matcher.Match(build_idx, predicate_is_valid);
@@ -377,87 +404,24 @@ private:
 		}
 	}
 
-	SljitTypedJoinInputComplementarySumAccumulator<GROUP_TYPE, PREDICATE_ALL_VALID> &accumulator;
+	SljitTypedJoinInputComplementaryCountAccumulator<GROUP_TYPE, PREDICATE_ALL_VALID> &accumulator;
 	LOAD_GROUP &load_group;
-	const BUILD_INDEX &build_index;
+	const SelectionVector &build_selection;
 	PREDICATE_MATCHER &predicate_matcher;
 	FLUSH_ACCUMULATOR &flush_accumulator;
 };
 
-struct SljitPerfectHashMaterializedBuildIndex {
-	explicit SljitPerfectHashMaterializedBuildIndex(const SelectionVector &selection_p) : selection(selection_p) {
-	}
-
-	inline sel_t Get(idx_t match_idx) const {
-		return selection.get_index(match_idx);
-	}
-
-	const SelectionVector &selection;
-};
-
-struct SljitPerfectHashIdentityBuildIndex {
-	SljitPerfectHashIdentityBuildIndex(const int64_t *source_p, const SelectionVector &source_selection_p,
-	                                   int64_t minimum_p)
-	    : source(source_p), source_selection(source_selection_p), minimum(minimum_p) {
-	}
-
-	inline sel_t Get(idx_t match_idx) const {
-		const auto source_idx = source_selection.get_index(match_idx);
-		return UnsafeNumericCast<sel_t>(source[source_idx] - minimum);
-	}
-
-	const int64_t *source;
-	const SelectionVector &source_selection;
-	int64_t minimum;
-};
-
-//! The direct-consumer output proof keeps probe rows contiguous. When its key
-//! vector is contiguous too, the perfect-hash build index is just key-minus-min.
-struct SljitPerfectHashContiguousIdentityBuildIndex {
-	SljitPerfectHashContiguousIdentityBuildIndex(const int64_t *source_p, int64_t minimum_p)
-	    : source(source_p), minimum(minimum_p) {
-	}
-
-	inline sel_t Get(idx_t match_idx) const {
-		return UnsafeNumericCast<sel_t>(source[match_idx] - minimum);
-	}
-
-	const int64_t *source;
-	int64_t minimum;
-};
-
-template <class EXECUTE>
-static bool SljitWithPerfectHashIdentityBuildIndex(const SljitNativeHashJoinProbeKeyPlan &key,
-                                                   const ExecutionPerfectHashJoinTableLayout &layout, DataChunk &input,
-                                                   EXECUTE &execute, bool &used_contiguous_source) {
-	D_ASSERT(SljitCanDerivePerfectHashBuildSelectionFromIdentity(key, layout, input));
-	UnifiedVectorFormat source_format;
-	input.data[key.key_input_index].ToUnifiedFormat(source_format);
-	D_ASSERT(source_format.sel);
-	const auto minimum = key.key_kind == SljitNativeHashJoinKeyKind::INT32
-	                         ? NumericCast<int64_t>(SljitPerfectHashJoinBound<int32_t>(layout.build_min))
-	                         : SljitPerfectHashJoinBound<int64_t>(layout.build_min);
-	const auto source = UnifiedVectorFormat::GetData<int64_t>(source_format);
-	if (source_format.sel == FlatVector::IncrementalSelectionVector()) {
-		SljitPerfectHashContiguousIdentityBuildIndex build_index(source, minimum);
-		used_contiguous_source = true;
-		return execute(build_index);
-	}
-	SljitPerfectHashIdentityBuildIndex build_index(source, *source_format.sel, minimum);
-	return execute(build_index);
-}
-
-template <class GROUP_TYPE, class PREDICATE_MATCHER, class BUILD_INDEX>
+template <class GROUP_TYPE, class PREDICATE_MATCHER>
 static bool SljitTryExecutePerfectHashInlineStringKnownGroupConsumer(
     SljitDirectJoinOutputAggregateStrategy &strategy, Vector &group_input, const SelectionVector &match_selection,
-    const BUILD_INDEX &build_index, const ExecutionRowPointerGroupKeySource &group_source,
+    const SelectionVector &build_selection, const ExecutionRowPointerGroupKeySource &group_source,
     PREDICATE_MATCHER &predicate_matcher, idx_t count, bool &used_identity_selection) {
 	if (group_source.cast_kind != ExecutionRowPointerGroupKeyCastKind::STRING_COMPRESS ||
 	    group_source.source_physical_type != PhysicalType::VARCHAR ||
 	    group_input.GetType().id() != LogicalTypeId::VARCHAR) {
 		return false;
 	}
-	auto &accumulator = SljitGetJoinInputComplementarySumAccumulator<GROUP_TYPE, true>(strategy);
+	auto &accumulator = SljitGetJoinInputComplementaryCountAccumulator<GROUP_TYPE, true>(strategy);
 	if (!accumulator.HasOneOrTwoGroups()) {
 		return false;
 	}
@@ -489,7 +453,7 @@ static bool SljitTryExecutePerfectHashInlineStringKnownGroupConsumer(
 			                                                           group_signatures, group_count, group_idx)) {
 				return false;
 			}
-			const auto build_idx = build_index.Get(match_idx);
+			const auto build_idx = build_selection.get_index(match_idx);
 			if (predicate_matcher.MatchAllValid(build_idx)) {
 				matching_counts[group_idx]++;
 			} else {
@@ -515,7 +479,7 @@ static bool SljitTryExecutePerfectHashInlineStringKnownGroupConsumer(
 		        group_count, group_idx)) {
 			return false;
 		}
-		const auto build_idx = build_index.Get(match_idx);
+		const auto build_idx = build_selection.get_index(match_idx);
 		if (predicate_matcher.MatchAllValid(build_idx)) {
 			matching_counts[group_idx]++;
 		} else {
@@ -528,88 +492,32 @@ static bool SljitTryExecutePerfectHashInlineStringKnownGroupConsumer(
 	return true;
 }
 
-//! A dictionary group vector resolves each dictionary entry its rows reference to an accumulator group once, so a row
-//! costs a dictionary-index load instead of a string transform and a group lookup. Every referenced entry is proven
-//! convertible and fits the accumulator before any group is created: a declined vector leaves no state behind, and no
-//! group is ever created without a row.
-template <class GROUP_TYPE, class PREDICATE_MATCHER, class BUILD_INDEX, class FLUSH_ACCUMULATOR>
+template <class GROUP_TYPE, class PREDICATE_MATCHER, class FLUSH_ACCUMULATOR>
 static bool SljitTryExecutePerfectHashDictionaryStringGroupConsumer(
     SljitDirectJoinOutputAggregateStrategy &strategy, Vector &group_input, const SelectionVector &match_selection,
-    const BUILD_INDEX &build_index, const ExecutionRowPointerGroupKeySource &group_source,
+    const SelectionVector &build_selection, const ExecutionRowPointerGroupKeySource &group_source,
     PREDICATE_MATCHER &predicate_matcher, FLUSH_ACCUMULATOR &flush_accumulator, idx_t count) {
-	if (group_source.cast_kind != ExecutionRowPointerGroupKeyCastKind::STRING_COMPRESS ||
-	    group_source.source_physical_type != PhysicalType::VARCHAR ||
-	    group_input.GetVectorType() != VectorType::DICTIONARY_VECTOR || count > STANDARD_VECTOR_SIZE) {
-		return false;
-	}
-	const auto dictionary_size = DictionaryVector::DictionarySize(group_input);
-	if (!dictionary_size.IsValid() || dictionary_size.GetIndex() > STANDARD_VECTOR_SIZE) {
+	auto &accumulator = SljitGetJoinInputComplementaryCountAccumulator<GROUP_TYPE, true>(strategy);
+	std::array<uint16_t, STANDARD_VECTOR_SIZE> entry_groups;
+	if (!SljitTryResolveDictionaryStringGroups(accumulator, group_input, match_selection, group_source,
+	                                           flush_accumulator, count, entry_groups)) {
 		return false;
 	}
 	auto &entry_selection = DictionaryVector::SelVector(group_input);
-	UnifiedVectorFormat dictionary_format;
-	DictionaryVector::Child(group_input).ToUnifiedFormat(dictionary_format);
-	auto dictionary_data = UnifiedVectorFormat::GetData<string_t>(dictionary_format);
-
-	static constexpr uint16_t UNREFERENCED = NumericLimits<uint16_t>::Maximum();
-	static_assert(SLJIT_JOIN_INPUT_COMPLEMENTARY_ACCUMULATOR_MAX_GROUPS < UNREFERENCED,
-	              "a dictionary entry's group index must fit its uint16_t slot");
-	std::array<uint16_t, STANDARD_VECTOR_SIZE> entry_groups;
-	std::fill_n(entry_groups.begin(), dictionary_size.GetIndex(), UNREFERENCED);
-	std::array<sel_t, STANDARD_VECTOR_SIZE> referenced_entries;
-	idx_t referenced_count = 0;
-	SljitSelectedInputGroupStringCompress<GROUP_TYPE> convert;
 	for (idx_t match_idx = 0; match_idx < count; match_idx++) {
 		const auto entry = entry_selection.get_index(match_selection.get_index(match_idx));
-		if (entry_groups[entry] != UNREFERENCED) {
-			continue;
-		}
-		const auto source_idx = dictionary_format.sel->get_index(entry);
-		if (dictionary_format.validity.RowIsValid(source_idx) && !convert.CanConvert(dictionary_data[source_idx])) {
-			return false;
-		}
-		entry_groups[entry] = 0;
-		referenced_entries[referenced_count++] = UnsafeNumericCast<sel_t>(entry);
-	}
-	auto &accumulator = SljitGetJoinInputComplementarySumAccumulator<GROUP_TYPE, true>(strategy);
-	if (referenced_count > SLJIT_JOIN_INPUT_COMPLEMENTARY_ACCUMULATOR_MAX_GROUPS) {
-		return false;
-	}
-	if (accumulator.Count() + referenced_count > SLJIT_JOIN_INPUT_COMPLEMENTARY_ACCUMULATOR_MAX_GROUPS &&
-	    !flush_accumulator()) {
-		throw InternalException("SLJIT direct perfect probe accumulator overflow flush failed");
-	}
-	for (idx_t referenced_idx = 0; referenced_idx < referenced_count; referenced_idx++) {
-		const auto entry = referenced_entries[referenced_idx];
-		const auto source_idx = dictionary_format.sel->get_index(entry);
-		const bool valid = dictionary_format.validity.RowIsValid(source_idx);
-		GROUP_TYPE key {};
-		if (valid) {
-			convert.ConvertPreflighted(dictionary_data[source_idx], key);
-		}
-		idx_t group_idx;
-		bool created;
-		if (!accumulator.groups.FindOrCreate(valid, key, group_idx, created)) {
-			throw InternalException("SLJIT direct perfect probe accumulator full after reserving dictionary groups");
-		}
-		entry_groups[entry] = UnsafeNumericCast<uint16_t>(group_idx);
-	}
-	for (idx_t match_idx = 0; match_idx < count; match_idx++) {
-		const auto group_idx = entry_groups[entry_selection.get_index(match_selection.get_index(match_idx))];
-		auto *counts = predicate_matcher.MatchAllValid(build_index.Get(match_idx))
-		                   ? accumulator.matching_counts.data()
-		                   : accumulator.non_matching_counts.data();
-		counts[group_idx]++;
+		accumulator.AddRow(entry_groups[entry], true,
+		                   predicate_matcher.MatchAllValid(build_selection.get_index(match_idx)));
 	}
 	return true;
 }
 
-template <bool PREDICATE_ALL_VALID, class PREDICATE_MATCHER, class FLUSH_ACCUMULATOR, class BUILD_INDEX>
-struct SljitPerfectHashComplementarySumProbeConsumerGroupDispatch {
+template <bool PREDICATE_ALL_VALID, class PREDICATE_MATCHER, class FLUSH_ACCUMULATOR>
+struct SljitPerfectHashComplementaryCountProbeConsumerGroupDispatch {
 	SljitDirectJoinOutputAggregateStrategy &strategy;
 	Vector &group_input;
 	const SelectionVector &match_selection;
-	const BUILD_INDEX &build_index;
+	const SelectionVector &build_selection;
 	const ExecutionRowPointerGroupKeySource &group_source;
 	PREDICATE_MATCHER &predicate_matcher;
 	idx_t count;
@@ -624,7 +532,7 @@ struct SljitPerfectHashComplementarySumProbeConsumerGroupDispatch {
 	bool Execute() {
 		if constexpr (PREDICATE_ALL_VALID && SljitInlineStringStorageSignatureSupported<GROUP_TYPE>::value) {
 			if (SljitTryExecutePerfectHashInlineStringKnownGroupConsumer<GROUP_TYPE>(
-			        strategy, group_input, match_selection, build_index, group_source, predicate_matcher, count,
+			        strategy, group_input, match_selection, build_selection, group_source, predicate_matcher, count,
 			        used_inline_string_identity_selection)) {
 				used_one_or_two_known_groups = true;
 				used_inline_string_known_groups = true;
@@ -634,7 +542,7 @@ struct SljitPerfectHashComplementarySumProbeConsumerGroupDispatch {
 		// one or two inline groups compare their storage signatures directly; more groups resolve per dictionary entry
 		if constexpr (PREDICATE_ALL_VALID) {
 			if (SljitTryExecutePerfectHashDictionaryStringGroupConsumer<GROUP_TYPE>(
-			        strategy, group_input, match_selection, build_index, group_source, predicate_matcher,
+			        strategy, group_input, match_selection, build_selection, group_source, predicate_matcher,
 			        flush_accumulator, count)) {
 				used_dictionary_groups = true;
 				return true;
@@ -644,7 +552,7 @@ struct SljitPerfectHashComplementarySumProbeConsumerGroupDispatch {
 		                                auto stage_prepared_keys) {
 			if constexpr (decltype(stage_prepared_keys)::value) {
 				auto &accumulator =
-				    SljitGetJoinInputComplementarySumAccumulator<GROUP_TYPE, PREDICATE_ALL_VALID>(strategy);
+				    SljitGetJoinInputComplementaryCountAccumulator<GROUP_TYPE, PREDICATE_ALL_VALID>(strategy);
 				if (!prepare(count, accumulator.prepared_group_keys.data(),
 				             accumulator.prepared_group_validity.data())) {
 					return false;
@@ -654,21 +562,21 @@ struct SljitPerfectHashComplementarySumProbeConsumerGroupDispatch {
 					valid = accumulator.prepared_group_validity[match_idx] != 0;
 					return true;
 				};
-				SljitPerfectHashComplementarySumProbeConsumer<GROUP_TYPE, PREDICATE_ALL_VALID,
-				                                              decltype(prepared_load_group), PREDICATE_MATCHER,
-				                                              FLUSH_ACCUMULATOR, BUILD_INDEX>
-				    consumer(accumulator, prepared_load_group, build_index, predicate_matcher, flush_accumulator);
+				SljitPerfectHashComplementaryCountProbeConsumer<GROUP_TYPE, PREDICATE_ALL_VALID,
+				                                                decltype(prepared_load_group), PREDICATE_MATCHER,
+				                                                FLUSH_ACCUMULATOR>
+				    consumer(accumulator, prepared_load_group, build_selection, predicate_matcher, flush_accumulator);
 				used_one_or_two_known_groups |= consumer.Consume(count);
 				return true;
 			}
 			if (!preflight(count)) {
 				return false;
 			}
-			auto &accumulator = SljitGetJoinInputComplementarySumAccumulator<GROUP_TYPE, PREDICATE_ALL_VALID>(strategy);
-			SljitPerfectHashComplementarySumProbeConsumer<GROUP_TYPE, PREDICATE_ALL_VALID,
-			                                              decltype(preflighted_load_group), PREDICATE_MATCHER,
-			                                              FLUSH_ACCUMULATOR, BUILD_INDEX>
-			    consumer(accumulator, preflighted_load_group, build_index, predicate_matcher, flush_accumulator);
+			auto &accumulator =
+			    SljitGetJoinInputComplementaryCountAccumulator<GROUP_TYPE, PREDICATE_ALL_VALID>(strategy);
+			SljitPerfectHashComplementaryCountProbeConsumer<
+			    GROUP_TYPE, PREDICATE_ALL_VALID, decltype(preflighted_load_group), PREDICATE_MATCHER, FLUSH_ACCUMULATOR>
+			    consumer(accumulator, preflighted_load_group, build_selection, predicate_matcher, flush_accumulator);
 			used_one_or_two_known_groups |= consumer.Consume(count);
 			return true;
 		};
@@ -677,19 +585,19 @@ struct SljitPerfectHashComplementarySumProbeConsumerGroupDispatch {
 	}
 };
 
-template <bool PREDICATE_ALL_VALID, class PREDICATE_MATCHER, class FLUSH_ACCUMULATOR, class BUILD_INDEX>
-static bool SljitExecutePerfectHashComplementarySumProbeConsumer(
+template <bool PREDICATE_ALL_VALID, class PREDICATE_MATCHER, class FLUSH_ACCUMULATOR>
+static bool SljitExecutePerfectHashComplementaryCountProbeConsumer(
     SljitDirectJoinOutputAggregateStrategy &strategy, Vector &group_input, const SelectionVector &match_selection,
-    const BUILD_INDEX &build_index, const ExecutionRowPointerGroupKeySource &group_source,
+    const SelectionVector &build_selection, const ExecutionRowPointerGroupKeySource &group_source,
     PREDICATE_MATCHER &predicate_matcher, idx_t count, bool source_key0_int64_to_int32_unchecked,
     FLUSH_ACCUMULATOR &flush_accumulator, bool &used_one_or_two_known_groups, bool &used_inline_string_known_groups,
     bool &used_inline_string_identity_selection, bool &used_dictionary_groups) {
-	SljitPerfectHashComplementarySumProbeConsumerGroupDispatch<PREDICATE_ALL_VALID, PREDICATE_MATCHER,
-	                                                           FLUSH_ACCUMULATOR, BUILD_INDEX>
+	SljitPerfectHashComplementaryCountProbeConsumerGroupDispatch<PREDICATE_ALL_VALID, PREDICATE_MATCHER,
+	                                                             FLUSH_ACCUMULATOR>
 	    dispatch {strategy,
 	              group_input,
 	              match_selection,
-	              build_index,
+	              build_selection,
 	              group_source,
 	              predicate_matcher,
 	              count,
@@ -702,15 +610,15 @@ static bool SljitExecutePerfectHashComplementarySumProbeConsumer(
 	return SljitDispatchPreaggregatedInputVectorGroupTargetType(group_source.target_physical_type, dispatch);
 }
 
-template <class BUILD_INDEX, class FLUSH_ACCUMULATOR>
-static bool SljitTryExecutePerfectHashComplementarySumProbeConsumer(
+template <class FLUSH_ACCUMULATOR>
+static bool SljitTryExecutePerfectHashComplementaryCountProbeConsumer(
     ExecutionRegionRuntime &runtime, SljitDirectJoinOutputAggregateStrategy &strategy, Vector &group_input,
-    const SelectionVector &match_selection, const BUILD_INDEX &build_index,
+    const SelectionVector &match_selection, const SelectionVector &build_selection,
     const ExecutionRowPointerGroupKeySource &group_source,
     const buffer_ptr<DictionaryEntry> &predicate_dictionary_entry, Vector &predicate_dictionary,
     SljitSharedPerfectHashPredicateClassificationCache &shared_predicate_classification,
-    const SljitComplementarySumRHSField &predicate_field,
-    const SljitStringSetComplementarySumDescriptor &classification, idx_t count,
+    const SljitComplementaryCountRHSField &predicate_field,
+    const SljitStringSetComplementaryCountDescriptor &classification, idx_t count,
     bool source_key0_int64_to_int32_unchecked, FLUSH_ACCUMULATOR &flush_accumulator) {
 	if (predicate_dictionary.GetVectorType() != VectorType::FLAT_VECTOR) {
 		return false;
@@ -723,8 +631,8 @@ static bool SljitTryExecutePerfectHashComplementarySumProbeConsumer(
 		if (active_predicate_matcher.AllValid()) {
 			runtime.RecordJitRuntimePath("hash_join_probe.perfect_probe.direct_aggregate_consumer.all_valid_rhs",
 			                             count);
-			const bool executed = SljitExecutePerfectHashComplementarySumProbeConsumer<true>(
-			    strategy, group_input, match_selection, build_index, group_source, active_predicate_matcher, count,
+			const bool executed = SljitExecutePerfectHashComplementaryCountProbeConsumer<true>(
+			    strategy, group_input, match_selection, build_selection, group_source, active_predicate_matcher, count,
 			    source_key0_int64_to_int32_unchecked, flush_accumulator, used_one_or_two_known_groups,
 			    used_inline_string_known_groups, used_inline_string_identity_selection, used_dictionary_groups);
 			if (used_dictionary_groups) {
@@ -746,8 +654,8 @@ static bool SljitTryExecutePerfectHashComplementarySumProbeConsumer(
 			}
 			return executed;
 		}
-		return SljitExecutePerfectHashComplementarySumProbeConsumer<false>(
-		    strategy, group_input, match_selection, build_index, group_source, active_predicate_matcher, count,
+		return SljitExecutePerfectHashComplementaryCountProbeConsumer<false>(
+		    strategy, group_input, match_selection, build_selection, group_source, active_predicate_matcher, count,
 		    source_key0_int64_to_int32_unchecked, flush_accumulator, used_one_or_two_known_groups,
 		    used_inline_string_known_groups, used_inline_string_identity_selection, used_dictionary_groups);
 	};
@@ -765,8 +673,8 @@ static bool SljitTryExecutePerfectHashComplementarySumProbeConsumer(
 		    "hash_join_probe.perfect_probe.direct_aggregate_consumer.compressed_byte_predicate", count);
 		return execute(byte_predicate_matcher);
 	}
-	SljitPerfectHashDictionaryComplementarySumRHSMatcher predicate_matcher(predicate_dictionary, predicate_field,
-	                                                                       classification);
+	SljitPerfectHashDictionaryComplementaryCountRHSMatcher predicate_matcher(predicate_dictionary, predicate_field,
+	                                                                         classification);
 	if (!SljitPerfectHashPredicateNeedsDictionaryClassification(predicate_field)) {
 		return execute(predicate_matcher);
 	}
@@ -792,7 +700,7 @@ static bool SljitTryExecutePerfectHashComplementarySumProbeConsumer(
 	if (classification_observation.artifact) {
 		runtime.RecordJitRuntimePath("hash_join_probe.perfect_probe.direct_aggregate_consumer.shared_predicate_cache",
 		                             count);
-		SljitSharedPerfectHashDictionaryComplementarySumRHSMatcher shared_predicate_matcher(
+		SljitSharedPerfectHashDictionaryComplementaryCountRHSMatcher shared_predicate_matcher(
 		    *classification_observation.artifact);
 		return execute(shared_predicate_matcher);
 	}
@@ -818,22 +726,32 @@ SljitHashJoinAggregateConsumerResult SljitTryExecuteHashJoinAggregateConsumer(
 	}
 	auto &plan = SljitBindHashJoinProbeExecutionPlan(
 	    hash_join_op, optional_ptr<const SljitNativeHashJoinProbePlan>(probe_primitive.input_plan.get()),
-	    SljitHashJoinProbeOutputContract::IDENTITY_PREFERRED_DIRECT_CONSUMER);
+	    SljitHashJoinProbeOutputContract::SELECTED_VIEW);
 	auto &binding =
 	    SljitBindRecordedNativeOperator(runtime, native_runtime, scratch, hash_join_idx, hash_join_op, join_input,
 	                                    plan.operator_info, "SLJIT direct hash join aggregate consumer", &plan);
 	auto &probe = binding.hash_join_probe;
 	const bool regular_hash_join = probe.layout_kind == ExecutionHashJoinProbeLayoutKind::REGULAR_HASH_TABLE;
 	const bool perfect_hash_join = probe.layout_kind == ExecutionHashJoinProbeLayoutKind::PERFECT_HASH_TABLE;
-	if (probe.empty_build_side) {
+	if (probe_input_filter_idx == DConstants::INVALID_INDEX &&
+	    SljitTryCountHashJoinMembership(runtime, native_runtime, scratch, hash_join_idx, hash_join_op, plan, probe,
+	                                    strategy, ops[strategy.aggregate_idx], join_input,
+	                                    probe_primitive.source_key0_int64_to_int32_unchecked, result.matched_count)) {
 		result.status = SljitHashJoinAggregateConsumerStatus::EXECUTED;
 		return result;
 	}
-	if ((!regular_hash_join && !perfect_hash_join) ||
-	    probe.output_mode != ExecutionHashJoinProbeOutputMode::MATCHED_PROBE_AND_BUILD ||
-	    plan.output_mode != ExecutionHashJoinProbeOutputMode::MATCHED_PROBE_AND_BUILD || plan.residual_predicate ||
-	    plan.mark_build_match || plan.mark_build_match_after_residual || plan.keys.size() != 1 ||
-	    plan.equality_key_count != 1 || probe.probe_key_input_indices.size() != plan.keys.size() ||
+	if (probe.output_mode != ExecutionHashJoinProbeOutputMode::MATCHED_PROBE_AND_BUILD ||
+	    plan.output_mode != ExecutionHashJoinProbeOutputMode::MATCHED_PROBE_AND_BUILD) {
+		return result;
+	}
+	if (probe.empty_build_side) {
+		// no match, so nothing to aggregate
+		result.status = SljitHashJoinAggregateConsumerStatus::EXECUTED;
+		return result;
+	}
+	if ((!regular_hash_join && !perfect_hash_join) || plan.residual_predicate || plan.mark_build_match ||
+	    plan.mark_build_match_after_residual || plan.keys.size() != 1 || plan.equality_key_count != 1 ||
+	    probe.probe_key_input_indices.size() != plan.keys.size() ||
 	    (probe_input_filter_idx != DConstants::INVALID_INDEX && bool(probe_primitive.output_layout))) {
 		return result;
 	}
@@ -842,7 +760,8 @@ SljitHashJoinAggregateConsumerResult SljitTryExecuteHashJoinAggregateConsumer(
 	if (regular_hash_join) {
 		auto &layout = probe.table_layout;
 		table_layout_kind = SljitHashJoinTableLayoutKind(layout);
-		if (layout.needs_chain_matcher || SljitHashJoinProbeLayoutChainsLongerThanOne(table_layout_kind)) {
+		if (layout.needs_chain_matcher || layout.lookup == ExecutionHashJoinLookup::BITMAP ||
+		    SljitHashJoinProbeLayoutChainsLongerThanOne(table_layout_kind)) {
 			return result;
 		}
 		rhs_keys_have_null = layout.stored_keys_have_null;
@@ -884,25 +803,23 @@ SljitHashJoinAggregateConsumerResult SljitTryExecuteHashJoinAggregateConsumer(
 		        runtime, native_runtime, scratch, hash_join_idx, hash_join_op, plan, direct_input.native_input,
 		        direct_input.input_kind == SljitHashJoinProbeInputKind::SELECTED_ALL_VALID, strategy, aggregate_op,
 		        probe_input, result.matched_count)) {
-			SljitRecordUnfilteredHashJoinProbe(probe, scratch.HashJoinSources(hash_join_idx),
-			                                   direct_input.native_input.count, result.matched_count);
 			runtime.RecordHashJoinProbeLayout(SljitHashJoinProbeLayoutName(probe.layout_kind));
 			result.status = SljitHashJoinAggregateConsumerStatus::EXECUTED;
 			return result;
 		}
 	}
-	SljitPreparedJoinInputComplementarySumUpdate prepared_aggregate;
+	SljitPreparedJoinInputComplementaryCountUpdate prepared_aggregate;
 	string aggregate_failure;
-	if (!SljitTryPrepareJoinInputComplementarySumUpdate(runtime, native_runtime, scratch, hash_join_idx, aggregate_op,
-	                                                    strategy, probe_input, probe_input.size(), prepared_aggregate,
-	                                                    optional_ptr<string>(&aggregate_failure)) ||
+	if (!SljitTryPrepareJoinInputComplementaryCountUpdate(runtime, native_runtime, scratch, hash_join_idx, aggregate_op,
+	                                                      strategy, probe_input, probe_input.size(), prepared_aggregate,
+	                                                      optional_ptr<string>(&aggregate_failure)) ||
 	    !prepared_aggregate.pipeline_accumulator_enabled) {
 		return result;
 	}
-	auto &complementary_plan = strategy.join_input_complementary_sum_plan;
+	auto &complementary_plan = strategy.join_input_complementary_count_plan;
 	const auto expected_predicate_storage = perfect_hash_join
-	                                            ? SljitComplementarySumPredicateStorage::PERFECT_HASH_DICTIONARY
-	                                            : SljitComplementarySumPredicateStorage::REGULAR_ROW_POINTER;
+	                                            ? SljitComplementaryCountPredicateStorage::PERFECT_HASH_DICTIONARY
+	                                            : SljitComplementaryCountPredicateStorage::REGULAR_ROW_POINTER;
 	if (complementary_plan.predicate_storage != expected_predicate_storage) {
 		return result;
 	}
@@ -910,7 +827,7 @@ SljitHashJoinAggregateConsumerResult SljitTryExecuteHashJoinAggregateConsumer(
 		throw InternalException("SLJIT direct hash join aggregate consumer group input is out of range");
 	}
 	auto flush_accumulator = [&]() {
-		return SljitFlushJoinInputComplementarySumAccumulator(runtime, aggregate_op, strategy);
+		return SljitFlushJoinInputComplementaryCountAccumulator(runtime, aggregate_op, strategy);
 	};
 	if (perfect_hash_join) {
 		if (complementary_plan.perfect_hash_rhs_output_idx >= probe.perfect_layout.rhs_dictionary_buffers.size() ||
@@ -922,7 +839,7 @@ SljitHashJoinAggregateConsumerResult SljitTryExecuteHashJoinAggregateConsumer(
 		SljitHashJoinProbeDrainState state;
 		execute_hash_join_probe(scratch, hash_join_idx, hash_join_op, probe_input, join_output, state,
 		                        probe_primitive.source_key0_int64_to_int32_unchecked,
-		                        SljitHashJoinProbeOutputContract::IDENTITY_PREFERRED_DIRECT_CONSUMER,
+		                        SljitHashJoinProbeOutputContract::SELECTED_VIEW,
 		                        optional_ptr<const SljitNativeHashJoinProbePlan>(probe_primitive.input_plan.get()));
 		if (!state.finished) {
 			return result;
@@ -938,31 +855,12 @@ SljitHashJoinAggregateConsumerResult SljitTryExecuteHashJoinAggregateConsumer(
 		                                  ? *FlatVector::IncrementalSelectionVector()
 		                                  : scratch.FilterSelection(hash_join_idx);
 		auto accumulate_start = SljitRegionStageStart(runtime);
-		auto execute_consumer = [&](const auto &build_index) {
-			return SljitTryExecutePerfectHashComplementarySumProbeConsumer(
-			    runtime, strategy, probe_input.data[complementary_plan.join_input_group_column_idx], match_selection,
-			    build_index, prepared_aggregate.group_source, predicate_dictionary_entry, predicate_dictionary,
-			    shared_predicate_classification, complementary_plan.predicate_field, complementary_plan.classification,
-			    join_output.size(), state.output_proof.source_key0_int64_to_int32, flush_accumulator);
-		};
-		bool executed;
-		if (state.output_proof.perfect_build_selection_is_key_offset) {
-			bool used_contiguous_source = false;
-			executed = SljitWithPerfectHashIdentityBuildIndex(plan.keys[0], probe.perfect_layout, probe_input,
-			                                                  execute_consumer, used_contiguous_source);
-			if (executed) {
-				runtime.RecordJitRuntimePath(
-				    "hash_join_probe.perfect_probe.direct_aggregate_consumer.derived_build_index", join_output.size());
-				if (used_contiguous_source) {
-					runtime.RecordJitRuntimePath(
-					    "hash_join_probe.perfect_probe.direct_aggregate_consumer.derived_build_index.contiguous_source",
-					    join_output.size());
-				}
-			}
-		} else {
-			SljitPerfectHashMaterializedBuildIndex build_index(scratch.HashJoinBuildSelection(hash_join_idx));
-			executed = execute_consumer(build_index);
-		}
+		const bool executed = SljitTryExecutePerfectHashComplementaryCountProbeConsumer(
+		    runtime, strategy, probe_input.data[complementary_plan.join_input_group_column_idx], match_selection,
+		    scratch.HashJoinBuildSelection(hash_join_idx), prepared_aggregate.group_source, predicate_dictionary_entry,
+		    predicate_dictionary, shared_predicate_classification, complementary_plan.predicate_field,
+		    complementary_plan.classification, join_output.size(), state.output_proof.source_key0_int64_to_int32,
+		    flush_accumulator);
 		RecordSljitRegionStageRuntime(runtime, hash_join_idx, hash_join_op.Kind(),
 		                              "perfect_direct_aggregate_consumer_accumulate", accumulate_start);
 		if (!executed) {
@@ -971,7 +869,7 @@ SljitHashJoinAggregateConsumerResult SljitTryExecuteHashJoinAggregateConsumer(
 		result.matched_count = join_output.size();
 		runtime.RecordJitRuntimePath("hash_join_probe.perfect_probe.direct_aggregate_consumer", result.matched_count);
 		RecordSljitRegionMaterializationElision(runtime, aggregate_op.Kind(),
-		                                        "join_input_perfect_hash_probe_consumer_complementary_sum",
+		                                        "join_input_perfect_hash_probe_consumer_complementary_count",
 		                                        result.matched_count);
 		result.status = SljitHashJoinAggregateConsumerStatus::EXECUTED;
 		return result;
@@ -989,25 +887,19 @@ SljitHashJoinAggregateConsumerResult SljitTryExecuteHashJoinAggregateConsumer(
 	auto &native_input = prepared_input.native_input;
 	auto probe_start = SljitRegionStageStart(runtime);
 	const bool selected = prepared_input.input_kind == SljitHashJoinProbeInputKind::SELECTED_ALL_VALID;
-	bool used_unchecked_narrowing = false;
-	const bool executed =
-	    selected
-	        ? SljitTryExecuteComplementarySumProbeConsumer<true>(
-	              runtime, hash_join_idx, hash_join_op.Kind(), plan, native_input, strategy,
-	              probe_input.data[complementary_plan.join_input_group_column_idx], prepared_aggregate.group_source,
-	              complementary_plan.predicate_field, complementary_plan.classification, flush_accumulator,
-	              result.matched_count, used_unchecked_narrowing)
-	        : SljitTryExecuteComplementarySumProbeConsumer<false>(
-	              runtime, hash_join_idx, hash_join_op.Kind(), plan, native_input, strategy,
-	              probe_input.data[complementary_plan.join_input_group_column_idx], prepared_aggregate.group_source,
-	              complementary_plan.predicate_field, complementary_plan.classification, flush_accumulator,
-	              result.matched_count, used_unchecked_narrowing);
+	bool used_dictionary_groups = false;
+	const bool executed = SljitTryExecuteComplementaryCountProbeConsumer(
+	    selected, plan, native_input, strategy, probe_input.data[complementary_plan.join_input_group_column_idx],
+	    prepared_aggregate.group_source, complementary_plan.predicate_field, complementary_plan.classification,
+	    flush_accumulator, used_dictionary_groups);
 	if (!executed) {
 		return result;
 	}
 	if (native_input.error) {
 		std::rethrow_exception(native_input.error);
 	}
+	result.matched_count = native_input.selected_count;
+	const bool used_unchecked_narrowing = native_input.source_key0_int64_to_int32_unchecked;
 	runtime.RecordHashJoinProbeLayout(SljitHashJoinProbeLayoutName(probe.layout_kind));
 	RecordSljitRegionStageRuntimePath(
 	    runtime, hash_join_idx, hash_join_op.Kind(),
@@ -1020,13 +912,15 @@ SljitHashJoinAggregateConsumerResult SljitTryExecuteHashJoinAggregateConsumer(
 	                                      "direct_aggregate_consumer"
 	                                    : "regular_probe.all_valid.flat.single_key.no_chain.direct_aggregate_consumer"),
 	    probe_start);
-	RecordSljitRegionMaterializationElision(runtime, aggregate_op.Kind(), "join_input_probe_consumer_complementary_sum",
-	                                        result.matched_count);
+	if (used_dictionary_groups) {
+		RecordSljitRegionMaterializationElision(runtime, aggregate_op.Kind(),
+		                                        "join_input_probe_consumer_dictionary_groups", result.matched_count);
+	}
 	RecordSljitRegionMaterializationElision(runtime, aggregate_op.Kind(),
-	                                        "join_input_row_pointer_preaggregated_complementary_sum_update",
+	                                        "join_input_probe_consumer_complementary_count", result.matched_count);
+	RecordSljitRegionMaterializationElision(runtime, aggregate_op.Kind(),
+	                                        "join_input_row_pointer_preaggregated_complementary_count_update",
 	                                        result.matched_count);
-	SljitRecordUnfilteredHashJoinProbe(probe, scratch.HashJoinSources(hash_join_idx), native_input.count,
-	                                   result.matched_count);
 	result.status = SljitHashJoinAggregateConsumerStatus::EXECUTED;
 	return result;
 }

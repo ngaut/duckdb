@@ -66,14 +66,14 @@ static SljitHashJoinOutputSource SljitBindHashJoinOutputSource(ExecutionRegionRu
 	auto &output_probe = output_binding.hash_join_probe;
 	// The projected input holds the keys in their joined type, so no source-key reinterpretation applies
 	output_proof.source_key0_int64_to_int32 = false;
-	if (output_proof.ExactSourceFilterMatches()) {
+	if (output_proof.BuildOutputsAreProbeColumns()) {
 		for (auto alias : output_probe.exact_rhs_output_probe_input_indices) {
 			if (alias == DConstants::INVALID_INDEX) {
 				throw InternalException("SLJIT hash join output source has no projected alias for an exact RHS column");
 			}
 		}
-		output_proof.SetExactSourceFilterMatches(output_probe.exact_rhs_output_probe_input_indices,
-		                                         output_proof.match_selection_is_identity);
+		output_proof.SetBuildOutputsAreProbeColumns(output_probe.exact_rhs_output_probe_input_indices,
+		                                            output_proof.match_selection_is_identity);
 	}
 	return SljitHashJoinOutputSource {projected_input, output_probe, output_proof};
 }

@@ -5,6 +5,7 @@
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/string_vector.hpp"
 #include "duckdb/planner/table_filter_state.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/storage/table/column_segment.hpp"
 #include "fsst.h"
 
@@ -182,26 +183,17 @@ void CompressedStringScanState::LoadStringLengths() {
 	}
 	constexpr auto group_size = BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
 	string_lengths.resize(AlignValue<idx_t, group_size>(layout.dict_count));
+	BitpackingPrimitives::UnPackBufferWithFrame<uint32_t>(data_ptr_cast(string_lengths.data()),
+	                                                      layout.string_lengths.data(), string_lengths.size(),
+	                                                      layout.string_lengths_width, 0);
 
 	// Both the entry count and each length fit in uint32_t, so their sum fits in uint64_t.
 	uint64_t total_bytes = 0;
-	for (idx_t i = 0; i < layout.dict_count; i += group_size) {
-		BitpackingPrimitives::UnPackBlock<uint32_t>(
-		    data_ptr_cast(string_lengths.data() + i),
-		    layout.string_lengths.data() + (i * layout.string_lengths_width) / 8, layout.string_lengths_width);
-
-		// Validate only real entries, not the final group's padding.
-		const auto end = MinValue<idx_t>(i + group_size, layout.dict_count);
-		uint64_t group_bytes = 0;
-		for (idx_t j = i; j < end; j++) {
-			group_bytes += string_lengths[j];
-		}
-
-		// Each string offset sums earlier lengths, so bounding the total keeps all offsets in range.
-		total_bytes += group_bytes;
-		if (total_bytes > layout.dictionary.Size()) {
-			ThrowStringLengthsOutOfBounds();
-		}
+	for (idx_t i = 0; i < layout.dict_count; i++) {
+		total_bytes += string_lengths[i];
+	}
+	if (total_bytes > layout.dictionary.Size()) {
+		ThrowStringLengthsOutOfBounds();
 	}
 
 	// Index 0 represents NULL, so its length must be 0
@@ -258,6 +250,11 @@ bool CompressedStringScanState::EnsureDictionary() {
 	LoadStringLengths();
 	dictionary = DictionaryVector::CreateReusableDictionary(segment.GetType(), layout.dict_count);
 	auto &dict_data = dictionary->data;
+	if (layout.mode == DictFSSTMode::DICTIONARY && !all_values_inlined) {
+		// Out-of-line plain strings borrow bytes from the block, and the dictionary can outlive this scan.
+		auto &buffer_manager = BufferManager::GetBufferManager(segment.GetDatabase());
+		StringVector::AddHandle(dict_data, buffer_manager.Pin(segment.GetBlockHandle()));
+	}
 	auto dict_child_data = FlatVector::GetDataMutable<string_t>(dict_data);
 	auto &validity = FlatVector::ValidityMutable(dict_data);
 	D_ASSERT(layout.dict_count >= 1);
@@ -332,8 +329,8 @@ const SelectionVector &CompressedStringScanState::GetSelVec(idx_t start, idx_t s
 		}
 
 		sel_t *sel_vec_ptr = sel_vec->data();
-		BitpackingPrimitives::UnPackBuffer<sel_t>(data_ptr_cast(sel_vec_ptr), indices.data(), decompress_count,
-		                                          layout.dictionary_indices_width);
+		BitpackingPrimitives::UnPackBufferWithFrame<sel_t>(data_ptr_cast(sel_vec_ptr), indices.data(), decompress_count,
+		                                                   layout.dictionary_indices_width, 0);
 
 		sel_vec->ShiftLeft(start_offset, scan_count);
 
@@ -465,33 +462,31 @@ bool CompressedStringScanState::TryFilterCompressed(ExpressionFilterState &filte
 		sel_count = approved_count;
 		return true;
 	}
-	if (!filter_result) {
-		// every dictionary entry is matched once; entry zero is NULL, whose result SelectDictionaryMatches decides
-		filter_result = make_unsafe_uniq_array<bool>(layout.dict_count);
+	if (!compressed_matches) {
+		// every dictionary entry is matched once
+		compressed_matches = make_unsafe_uniq_array<bool>(layout.dict_count);
 		const auto codes = layout.dictionary.GetBytes(0, SumStringLengths(0, layout.dict_count));
 		compressed_matcher->Match(codes.data(), string_lengths.data() + 1, layout.dict_count - 1,
-		                          filter_result.get() + 1);
-	}
-	SelectDictionaryMatches(filter_state, start, scan_count, sel, sel_count);
-	return true;
-}
-
-void CompressedStringScanState::SelectDictionaryMatches(TableFilterState &filter_state, idx_t start, idx_t scan_count,
-                                                        SelectionVector &sel, idx_t &sel_count) {
-	D_ASSERT(filter_result && layout.mode != DictFSSTMode::FSST_ONLY);
-	if (!null_filter_result_initialized) {
-		// entry zero is NULL: the filter decides its result once, as for any other entry
+		                          compressed_matches.get() + 1);
+		// entry zero is NULL, which the filter decides itself
 		Vector null_value(Value(LogicalType::VARCHAR), count_t(1));
 		SelectionVector null_sel;
 		idx_t null_count = 1;
 		ColumnSegment::FilterSelection(null_sel, null_value, filter_state, 1, null_count);
-		filter_result[0] = null_count == 1;
-		null_filter_result_initialized = true;
+		compressed_matches[0] = null_count == 1;
 	}
+	SelectDictionaryMatches(array_ptr<const bool>(compressed_matches.get(), layout.dict_count), start, scan_count, sel,
+	                        sel_count);
+	return true;
+}
+
+void CompressedStringScanState::SelectDictionaryMatches(array_ptr<const bool> entry_matches, idx_t start,
+                                                        idx_t scan_count, SelectionVector &sel, idx_t &sel_count) {
+	D_ASSERT(layout.mode != DictFSSTMode::FSST_ONLY && entry_matches.size() == layout.dict_count);
 	if (!matching_rows.IsSet()) {
 		matching_rows.Initialize(STANDARD_VECTOR_SIZE);
 	}
-	const auto matches = filter_result.get();
+	const auto matches = entry_matches.data();
 	const auto result = matching_rows.data();
 	const auto group_size = BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
 	const auto width = layout.dictionary_indices_width;
@@ -521,7 +516,8 @@ void CompressedStringScanState::SelectDictionaryMatches(TableFilterState &filter
 			approved_count += matches[entries.get_index(row)];
 		}
 	} else {
-		approved_count = SelectAllDictionaryMatches(start, scan_count, array_ptr<sel_t>(result, STANDARD_VECTOR_SIZE));
+		approved_count = SelectAllDictionaryMatches(entry_matches, start, scan_count,
+		                                            array_ptr<sel_t>(result, STANDARD_VECTOR_SIZE));
 	}
 	if (approved_count < scan_count) {
 		sel.Initialize(matching_rows);
@@ -529,8 +525,9 @@ void CompressedStringScanState::SelectDictionaryMatches(TableFilterState &filter
 	sel_count = approved_count;
 }
 
-idx_t CompressedStringScanState::SelectAllDictionaryMatches(idx_t start, idx_t scan_count, array_ptr<sel_t> result) {
-	const auto matches = filter_result.get();
+idx_t CompressedStringScanState::SelectAllDictionaryMatches(array_ptr<const bool> entry_matches, idx_t start,
+                                                            idx_t scan_count, array_ptr<sel_t> result) {
+	const auto matches = entry_matches.data();
 #if defined(__aarch64__) && defined(__ARM_NEON)
 	if (layout.dict_count <= 16) {
 		// the indices unpack as bytes, and one table lookup maps sixteen of them to their results laid out by row
@@ -581,6 +578,37 @@ bool CompressedStringScanState::AllowDictionaryScan(idx_t scan_count) {
 		return false;
 	}
 	return EnsureDictionary();
+}
+
+void CompressedStringScanState::SelectToDictionaryVector(Vector &result, idx_t start, idx_t vector_count,
+                                                         const SelectionVector &sel, idx_t sel_count) {
+	D_ASSERT(layout.mode != DictFSSTMode::FSST_ONLY);
+	D_ASSERT(sel_count <= vector_count / 64);
+	EnsureDictionary();
+	SelectionVector selected_indices(MaxValue<idx_t>(sel_count, 1));
+	constexpr auto group_size = BitpackingPrimitives::BITPACKING_ALGORITHM_GROUP_SIZE;
+	uint32_t group[group_size];
+	idx_t loaded_group = NumericLimits<idx_t>::Maximum();
+	bool invalid_index = false;
+	for (idx_t i = 0; i < sel_count; i++) {
+		const auto row = start + sel.get_index(i);
+		const auto group_start = row - row % group_size;
+		if (group_start != loaded_group) {
+			const auto byte_offset = (group_start / group_size) * (group_size * layout.dictionary_indices_width / 8);
+			const auto byte_count = group_size * layout.dictionary_indices_width / 8;
+			auto bytes = layout.dictionary_indices.SubArray(byte_offset, byte_count);
+			BitpackingPrimitives::UnPackBlock<uint32_t>(data_ptr_cast(group), bytes.data(),
+			                                            layout.dictionary_indices_width);
+			loaded_group = group_start;
+		}
+		const auto index = group[row - group_start];
+		invalid_index |= index >= layout.dict_count;
+		selected_indices.set_index(i, index);
+	}
+	if (invalid_index) {
+		ThrowDictionaryIndexOutOfBounds();
+	}
+	result.Dictionary(dictionary, selected_indices, sel_count);
 }
 
 void CompressedStringScanState::ScanToDictionaryVector(ColumnSegment &segment, Vector &result, idx_t result_offset,

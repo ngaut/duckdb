@@ -12,6 +12,7 @@
 #include "sljit_region_runtime_trace.hpp"
 
 #include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/execution/chunk_hasher.hpp"
 #include "duckdb/execution/execution_operator_runtime.hpp"
 #include "duckdb/storage/table/direct_append_stats.hpp"
 
@@ -120,7 +121,7 @@ static void SljitHashDirectProjectionBatch(ExecutionRegionRuntime &runtime, idx_
                                            SljitExecutableRegionOp &projection_op, bool remapped_projection,
                                            DataChunk &batch, Vector &hashes) {
 	auto hash_start = SljitRegionStageStart(runtime);
-	batch.Hash(hashes);
+	ChunkHasher::HashColumns(batch, hashes);
 	RecordSljitRegionStageRuntime(
 	    runtime, projection_idx, projection_op.Kind(),
 	    remapped_projection ? "post_join_remap_batch_projection_hash" : "post_join_batch_projection_hash", hash_start);

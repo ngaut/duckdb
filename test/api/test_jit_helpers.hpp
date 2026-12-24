@@ -1,5 +1,6 @@
 #pragma once
 
+#include "test_exception_matcher.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
 

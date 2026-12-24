@@ -20,9 +20,9 @@
 
 namespace duckdb {
 
-static bool SljitIsIntegerConstantValue(const ExecutionExpressionIR &node, int32_t expected) {
-	return node.kind == ExecutionExpressionIRKind::CONSTANT && node.return_type.id() == LogicalTypeId::INTEGER &&
-	       !node.constant.IsNull() && node.constant.GetValue<int32_t>() == expected;
+static bool SljitIsTrueConstant(const ExecutionExpressionIR &node) {
+	return node.kind == ExecutionExpressionIRKind::CONSTANT && node.return_type.id() == LogicalTypeId::BOOLEAN &&
+	       !node.constant.IsNull() && BooleanValue::Get(node.constant);
 }
 
 static bool SljitTryReadStringReferenceCompareConstant(const ExecutionExpressionIR &node, idx_t reference_index,
@@ -47,17 +47,18 @@ static bool SljitSameStringConstantSet(const std::array<string, 2> &left, const 
 	return (left[0] == right[0] && left[1] == right[1]) || (left[0] == right[1] && left[1] == right[0]);
 }
 
+//! Reads the payload of count(*) FILTER (WHERE a string is, or is not, one of two constants): CASE WHEN f THEN TRUE END
 static bool SljitTryReadStringSetCaseExpression(const SljitExecutableRegionExpression &expr, idx_t reference_index,
                                                 bool match_values, std::array<string, 2> &constants) {
 	auto &plan = expr.plan;
 	if (plan.kind != SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE || !plan.expression_tree ||
-	    plan.return_type.id() != LogicalTypeId::INTEGER) {
+	    plan.return_type.id() != LogicalTypeId::BOOLEAN) {
 		return false;
 	}
 	auto &root = *plan.expression_tree;
 	if (root.kind != ExecutionExpressionIRKind::CASE || root.children.size() != 2 || !root.children[0] ||
-	    !root.children[1] || !root.else_node || !SljitIsIntegerConstantValue(*root.children[1], 1) ||
-	    !SljitIsIntegerConstantValue(*root.else_node, 0)) {
+	    !root.children[1] || !root.else_node || !SljitIsTrueConstant(*root.children[1]) ||
+	    root.else_node->kind != ExecutionExpressionIRKind::CONSTANT || !root.else_node->constant.IsNull()) {
 		return false;
 	}
 	auto &predicate = *root.children[0];

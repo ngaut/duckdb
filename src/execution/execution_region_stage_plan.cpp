@@ -76,8 +76,7 @@ static bool ExecutionRegionSourceHasGeneratedFilterLayout(const ExecutionRegionN
 static ExecutionRegionStageExecutionKind ExecutionRegionSourceFilterExecution(const ExecutionRegionNode &node,
                                                                               const ExecutionRegionSourceFilter &filter,
                                                                               bool has_generated_filter_layout) {
-	if (has_generated_filter_layout && ExecutionRegionSourceFilterHasGeneratedExpression(filter) &&
-	    filter.scan_column_index < node.source->table_scan_contract.source_contract_input_types.size()) {
+	if (has_generated_filter_layout && ExecutionRegionSourceFilterHasGeneratedExpression(filter)) {
 		return ExecutionRegionStageExecutionKind::GENERATED_IR;
 	}
 	if (node.source->table_scan_contract.present && node.source->table_scan_contract.filter_pushdown) {

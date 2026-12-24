@@ -127,7 +127,7 @@ static inline unique_ptr<ExecutionRegionCodeHandle> FinishRegularHashJoinMarkMat
 static inline unique_ptr<ExecutionRegionCodeHandle> FinishRegularHashJoinMarkNonMatchSelectionOutput(
     struct sljit_compiler *compiler, SljitNativeRegularHashJoinProbeFunction &function, string &error,
     const SljitRegularHashJoinProbeControlFlow &control, const SljitRegularHashJoinProbeHashJumps &hash_jumps,
-    const SljitRegularHashJoinProbeKeyJumps &key_jumps, bool restore_probe_offset) {
+    const SljitRegularHashJoinProbeKeyJumps &key_jumps, bool restore_probe_offset, bool null_keys_unmatched) {
 	auto advance_matched_row = sljit_emit_jump(compiler, SLJIT_JUMP);
 
 	EmitRetryRegularHashJoinProbeSlot(compiler, control, key_jumps, restore_probe_offset, true);
@@ -139,7 +139,7 @@ static inline unique_ptr<ExecutionRegionCodeHandle> FinishRegularHashJoinMarkNon
 	auto advance_nonmatch_row = sljit_emit_jump(compiler, SLJIT_JUMP);
 
 	auto skip_row = sljit_emit_label(compiler);
-	SetSljitJumpLabels(hash_jumps.source_is_null, skip_row);
+	SetSljitJumpLabels(hash_jumps.source_is_null, null_keys_unmatched ? no_match : skip_row);
 	sljit_set_label(advance_matched_row, skip_row);
 	sljit_set_label(advance_nonmatch_row, skip_row);
 	EmitRepeatHashJoinProbeRow(compiler, control.row_loop);

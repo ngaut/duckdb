@@ -76,7 +76,7 @@ static const char *SljitExecuteAllValidRegularHashJoinProbePath(OWNER &owner, Ex
 		}
 	}
 	auto key = SljitHashJoinProbeAllValidSpecializationKey::FromLayoutKind(SELECTED, native_input.layout_kind);
-	auto function = owner.EnsureAllValidRegularHashJoinProbeCode(runtime, hash_join_probe, key);
+	auto function = owner.EnsureAllValidRegularHashJoinProbeCode(runtime, hash_join_probe, native_input.lookup, key);
 	SljitExecuteNativeFunction(function, native_input);
 	RecordSljitRegionGeneratedWork(runtime, SljitNativeRegionOpKind::HASH_JOIN_PROBE, native_input.count);
 	return SljitGeneratedAllValidRegularHashJoinProbeStage(SELECTED);
@@ -96,7 +96,8 @@ static const char *SljitExecuteAllValidRegularHashJoinMarkSelectionProbePath(
 		}
 	}
 	auto key = SljitHashJoinProbeAllValidSpecializationKey::FromLayoutKind(SELECTED, native_input.layout_kind);
-	auto function = owner.EnsureAllValidRegularHashJoinProbeCode(runtime, hash_join_probe, key, mark_selection_mode);
+	auto function = owner.EnsureAllValidRegularHashJoinProbeCode(runtime, hash_join_probe, native_input.lookup, key,
+	                                                             mark_selection_mode);
 	SljitExecuteNativeFunction(function, native_input);
 	RecordSljitRegionGeneratedWork(runtime, SljitNativeRegionOpKind::HASH_JOIN_PROBE, native_input.count);
 	return SljitGeneratedAllValidRegularHashJoinProbeStage(SELECTED, mark_selection_mode);
@@ -125,39 +126,11 @@ static const char *SljitExecuteRegularHashJoinProbePath(
 		    owner, runtime, hash_join_probe, plan, needs_chain_matcher, native_input, mark_selection_mode);
 	}
 	const bool uses_bloom_filter = native_input.bloom_filter_bits != nullptr;
-	auto function =
-	    owner.EnsureRegularHashJoinProbeCode(runtime, hash_join_probe, uses_bloom_filter, mark_selection_mode);
+	auto function = owner.EnsureRegularHashJoinProbeCode(runtime, hash_join_probe, native_input.lookup,
+	                                                     uses_bloom_filter, mark_selection_mode);
 	SljitExecuteNativeFunction(function, native_input);
 	RecordSljitRegionGeneratedWork(runtime, SljitNativeRegionOpKind::HASH_JOIN_PROBE, native_input.count);
 	return SljitGeneratedRegularHashJoinProbeStage(uses_bloom_filter, mark_selection_mode);
-}
-
-//! A probe that may ask for a bloom filter and has none counts its rows that found no build row: the binding builds
-//! the filter once enough miss
-static bool SljitHashJoinProbeCountsMisses(const ExecutionHashJoinProbeBinding &probe) {
-	return probe.bloom_filter_requested && !probe.use_bloom_filter;
-}
-
-//! Records a probe that lists each probe row at most once: the fused consumers over single-row chains
-static void SljitRecordUnfilteredHashJoinProbe(const ExecutionHashJoinProbeBinding &probe,
-                                               SljitHashJoinProbeSourceScratch &source_scratch, idx_t probed_rows,
-                                               idx_t matched_rows) {
-	if (SljitHashJoinProbeCountsMisses(probe)) {
-		source_scratch.BloomFilterVerdict().RecordUnfiltered(probed_rows,
-		                                                     probed_rows - MinValue(matched_rows, probed_rows));
-	}
-}
-
-static idx_t SljitCountDistinctSelectedRows(const SelectionVector &selection, idx_t count) {
-	uint64_t seen[STANDARD_VECTOR_SIZE / 64] = {};
-	idx_t distinct = 0;
-	for (idx_t i = 0; i < count; i++) {
-		const auto row = selection.get_index(i);
-		const auto bit = uint64_t(1) << (row % 64);
-		distinct += (seen[row / 64] & bit) == 0;
-		seen[row / 64] |= bit;
-	}
-	return distinct;
 }
 
 static SljitPreparedRegularHashJoinProbeInput SljitPrepareRegularHashJoinProbeInput(
@@ -190,7 +163,12 @@ static SljitPreparedRegularHashJoinProbeInput SljitPrepareRegularHashJoinProbeIn
 	native_input.source_key0_cast = {source_key0_int64_to_int32 ? &plan.keys[0].source_cast : nullptr, &runtime};
 	native_input.source_key0_hashes = source_scratch.Key0Hashes();
 	native_input.count = input.size();
-	native_input.entries = layout.entries.words;
+	native_input.lookup = layout.lookup;
+	native_input.entries =
+	    layout.lookup == ExecutionHashJoinLookup::HASH ? layout.entries.words : layout.directory.words;
+	native_input.directory_min = layout.directory.min;
+	native_input.directory_size = layout.directory.domain_size;
+	native_input.directory_matches = layout.directory.match_words;
 	native_input.bitmask = layout.entries.bitmask;
 	native_input.bucket_shift = layout.entries.bucket_shift;
 	native_input.pointer_mask = layout.entries.pointer_mask;
@@ -200,8 +178,9 @@ static SljitPreparedRegularHashJoinProbeInput SljitPrepareRegularHashJoinProbeIn
 	native_input.aux_next_ptrs = layout.entries.aux_next_ptrs;
 	auto &bloom_filter_verdict = source_scratch.BloomFilterVerdict();
 	const bool tests_bloom_filter = use_bloom_filter && bloom_filter_verdict.TestsNextChunk();
-	if (use_bloom_filter && !tests_bloom_filter) {
-		runtime.RecordJitRuntimePath("hash_join_probe.bloom_filter.untested_chunk");
+	if (use_bloom_filter) {
+		runtime.RecordJitRuntimePath(tests_bloom_filter ? "hash_join_probe.bloom_filter.tested_chunk"
+		                                                : "hash_join_probe.bloom_filter.untested_chunk");
 	}
 	native_input.bloom_filter_bits = tests_bloom_filter ? layout.bloom_filter.words : nullptr;
 	native_input.bloom_filter_bitmask = tests_bloom_filter ? layout.bloom_filter.bitmask : 0;

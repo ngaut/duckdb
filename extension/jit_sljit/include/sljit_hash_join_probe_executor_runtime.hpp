@@ -86,6 +86,19 @@ static void SljitExecuteEmptyHashJoinProbe(
 		ExecutionMaterializeHashJoinProbe(probe, input, row_pointers, match_selection, input.size(), output, &recorder);
 		RecordSljitRegionStageRuntime(runtime, op_idx, op.Kind(), "materialize_output", materialize_stage_start);
 	} break;
+	case ExecutionHashJoinProbeOutputMode::UNMATCHED_PROBE_ONLY: {
+		for (idx_t row_idx = 0; row_idx < input.size(); row_idx++) {
+			match_selection.set_index(row_idx, row_idx);
+		}
+		state.output_proof.match_selection_is_identity = true;
+		if (SljitHashJoinProbeProducesSelectedView(output_contract)) {
+			output.SetChildCardinality(input.size());
+			break;
+		}
+		SljitRegionStageRecorder recorder(runtime, op_idx, op.Kind(), "materialize_output");
+		ExecutionMaterializeHashJoinProbe(probe, input, row_pointers, match_selection, input.size(), output, &recorder);
+		break;
+	}
 	case ExecutionHashJoinProbeOutputMode::MATCHED_PROBE_AND_BUILD:
 	case ExecutionHashJoinProbeOutputMode::MATCHED_PROBE_ONLY:
 	case ExecutionHashJoinProbeOutputMode::MARK_BUILD_ONLY:
@@ -105,52 +118,24 @@ static void SljitExecutePerfectHashJoinProbe(
     SelectionVector &build_selection, SljitHashJoinProbeDrainState &state,
     bool source_key0_int64_to_int32_unchecked = false,
     SljitHashJoinProbeOutputContract output_contract = SljitHashJoinProbeOutputContract::MATERIALIZED_OUTPUT) {
-	state.output_proof.perfect_build_selection_is_key_offset = false;
 	const bool exact_membership_filter =
 	    exact_source_filter_identity && exact_source_filter_identity == probe.perfect_layout.runtime_filter_identity;
 	if (exact_source_filter_identity) {
 		runtime.RecordJitRuntimePath("hash_join_probe.perfect_probe.exact_source_filter_candidate");
 	}
 	auto &key = plan.keys[0];
-	const bool prefer_identity_selection = SljitHashJoinProbePrefersIdentitySelection(output_contract);
-	const bool direct_consumer_output =
-	    SljitHashJoinProbePrefersDirectConsumerOutput(output_contract) &&
-	    SljitCanDerivePerfectHashBuildSelectionFromIdentity(key, probe.perfect_layout, input);
-	auto function = owner.EnsurePerfectHashJoinProbeCode(runtime, op.HashJoinProbe(), prefer_identity_selection,
-	                                                     direct_consumer_output);
+	auto function = owner.EnsurePerfectHashJoinProbeCode(runtime, op.HashJoinProbe());
 	SljitPreparedPerfectHashJoinProbeInput prepared_input;
 	SljitPreparePerfectHashJoinProbeInput(key, probe.perfect_layout, input, match_selection, build_selection, state,
 	                                      source_key0_int64_to_int32_unchecked, prepared_input);
 	auto &native_input = prepared_input.native_input;
 	native_input.source_key0_cast.runtime = &runtime;
-	const auto initial_input_offset = native_input.input_offset;
 
 	auto generated_stage_start = SljitRegionStageStart(runtime);
 	SljitExecuteNativeFunction(function, native_input);
 	RecordSljitRegionGeneratedWork(runtime, op.Kind(), input.size());
 	if (native_input.error) {
 		std::rethrow_exception(native_input.error);
-	}
-	if (prefer_identity_selection && native_input.selected_count != input.size()) {
-		// The identity kernel intentionally does not materialize match indices.
-		// A miss makes that compact representation necessary, so rerun the same
-		// probe with the normal kernel. The first pass has no externally visible
-		// state and its compact build selection is overwritten by this retry.
-		native_input.input_offset = initial_input_offset;
-		native_input.selected_count = 0;
-		native_input.finished = false;
-		auto compact_function = owner.EnsurePerfectHashJoinProbeCode(runtime, op.HashJoinProbe(), false);
-		SljitExecuteNativeFunction(compact_function, native_input);
-		if (native_input.error) {
-			std::rethrow_exception(native_input.error);
-		}
-		runtime.RecordJitRuntimePath("hash_join_probe.perfect_probe.identity_selection_retry", input.size());
-	} else if (prefer_identity_selection) {
-		runtime.RecordJitRuntimePath("hash_join_probe.perfect_probe.identity_selection_elided", input.size());
-		if (direct_consumer_output) {
-			state.output_proof.perfect_build_selection_is_key_offset = true;
-			runtime.RecordJitRuntimePath("hash_join_probe.perfect_probe.build_selection_elided", input.size());
-		}
 	}
 	RecordSljitRegionStageRuntimePath(runtime, op_idx, op.Kind(), SljitGeneratedPerfectHashJoinProbeStage(),
 	                                  generated_stage_start);
@@ -252,36 +237,23 @@ static void SljitExecuteRegularHashJoinProbe(
 		state.finished = true;
 		state.output_proof.source_key0_int64_to_int32 =
 		    native_input.selected_count != 0 && native_input.source_key0_int64_to_int32;
-		state.output_proof.SetExactSourceFilterMatches(probe.exact_rhs_output_probe_input_indices,
-		                                               native_input.selected_count == input.size());
+		state.output_proof.SetBuildOutputsAreProbeColumns(probe.exact_rhs_output_probe_input_indices,
+		                                                  native_input.selected_count == input.size());
 		output.SetChildCardinality(native_input.selected_count);
 		runtime.RecordJitRuntimePath("hash_join_probe.regular_probe.exact_source_filter", native_input.selected_count);
 		RecordSljitRegionBackendWork(runtime, native_input.selected_count);
 		return;
 	}
-	const auto mark_selection_mode = SljitHashJoinMarkSelectionModeForOutputContract(output_contract);
+	const auto mark_selection_mode = plan.output_mode == ExecutionHashJoinProbeOutputMode::UNMATCHED_PROBE_ONLY
+	                                     ? SljitHashJoinMarkSelectionMode::NON_MATCHES
+	                                     : SljitHashJoinMarkSelectionModeForOutputContract(output_contract);
 
 	auto generated_stage_start = SljitRegionStageStart(runtime);
-	const auto probe_start_offset = native_input.input_offset;
 	const auto executed_probe_stage =
 	    SljitExecuteRegularHashJoinProbePath(owner, runtime, prepared_input.input_kind, op.HashJoinProbe(), plan,
 	                                         layout.needs_chain_matcher, native_input, mark_selection_mode);
 	if (native_input.error) {
 		std::rethrow_exception(native_input.error);
-	}
-	if (SljitHashJoinProbeCountsMisses(probe)) {
-		const auto probed_rows = native_input.input_offset - probe_start_offset;
-		idx_t matched_rows;
-		if (mark_selection_mode == SljitHashJoinMarkSelectionMode::NON_MATCHES) {
-			matched_rows = probed_rows - MinValue(native_input.selected_count, probed_rows);
-		} else if (layout.chains_longer_than_one) {
-			// a row matching several build rows is listed once per match
-			matched_rows = SljitCountDistinctSelectedRows(match_selection, native_input.selected_count);
-		} else {
-			matched_rows = native_input.selected_count;
-		}
-		source_scratch.BloomFilterVerdict().RecordUnfiltered(probed_rows,
-		                                                     probed_rows - MinValue(matched_rows, probed_rows));
 	}
 	RecordSljitRegionStageRuntimePath(runtime, op_idx, op.Kind(), executed_probe_stage, generated_stage_start);
 	state.input_offset = native_input.input_offset;
@@ -324,6 +296,12 @@ static void SljitExecuteRegularHashJoinProbe(
 		output.Reset();
 		return;
 	}
+	if (layout.lookup == ExecutionHashJoinLookup::BITMAP &&
+	    plan.output_mode == ExecutionHashJoinProbeOutputMode::MATCHED_PROBE_AND_BUILD) {
+		// the build outputs are the join's key, which the probe rows hold as well
+		state.output_proof.SetBuildOutputsAreProbeColumns(probe.exact_rhs_output_probe_input_indices,
+		                                                  selected_count == input.size());
+	}
 	const bool mark_probe = plan.output_mode == ExecutionHashJoinProbeOutputMode::MARK_PROBE;
 	if (!mark_probe) {
 		FlatVector::SetSize(row_pointers, count_t(selected_count));
@@ -334,7 +312,8 @@ static void SljitExecuteRegularHashJoinProbe(
 	}
 	auto materialize_stage_start = SljitRegionStageStart(runtime);
 	SljitRegionStageRecorder recorder(runtime, op_idx, op.Kind(), "materialize_output");
-	ExecutionMaterializeHashJoinProbe(probe, input, row_pointers, match_selection, selected_count, output, &recorder);
+	ExecutionMaterializeHashJoinProbe(probe, input, row_pointers, match_selection, selected_count, output, &recorder,
+	                                  state.output_proof);
 	RecordSljitRegionStageRuntime(runtime, op_idx, op.Kind(), "materialize_output", materialize_stage_start);
 }
 

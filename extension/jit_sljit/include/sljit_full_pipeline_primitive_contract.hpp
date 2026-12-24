@@ -30,7 +30,6 @@ idx_t SljitNativeTailOperatorIndex(const vector<SljitExecutableRegionOp> &ops, i
 //! Whether running the region executes generated code: a recipe step runs an op that carries code, or DuckDB's scan
 //! runs the region's compiled filters. A region that does neither is DuckDB's pipeline and runs as one
 bool SljitRegionRunsGeneratedCode(const vector<SljitExecutableRegionOp> &ops, const SljitFullPipelineRecipe &recipe,
-                                  ExecutionRegionScanFilterMode scan_filter_mode,
                                   const vector<SljitExecutableScanFilter> &scan_filters);
 
 } // namespace duckdb

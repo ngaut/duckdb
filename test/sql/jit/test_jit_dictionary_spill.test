@@ -81,16 +81,14 @@ SET jit_dump_ir=true
 statement ok
 SET jit_event_log_size=10000
 
-statement ok
-SET debug_force_external=true
-
+# The limits hold every small build side and spill the join that builds on big's rows
 foreach mode serial_spill serial_pressure parallel_spill
 
 statement ok
 SET threads=CASE WHEN '{mode}'='parallel_spill' THEN 4 ELSE 1 END
 
 statement ok
-SET memory_limit=CASE WHEN '{mode}'='serial_pressure' THEN '48MB' ELSE '1GB' END
+SET memory_limit=CASE WHEN '{mode}'='serial_pressure' THEN '48MB' ELSE '64MB' END
 
 foreach policy off auto
 
@@ -140,35 +138,6 @@ SELECT '{policy}'='off' OR '{path}'='safe' OR count(*) > 0 FROM duckdb_jit_event
 WHERE ir LIKE '%hash_join_dict_index_widths=[0|0|0|0|0|0|0|0|0|0|0]%'
 ----
 true
-
-endloop
-
-endloop
-
-endloop
-
-# Real memory pressure exercises the same path without debug-forced spilling.
-statement ok
-SET debug_force_external=false
-
-foreach threads 1 4
-
-statement ok
-SET threads={threads}
-
-statement ok
-SET memory_limit=CASE WHEN {threads}=1 THEN '48MB' ELSE '96MB' END
-
-foreach policy off auto
-
-statement ok
-SET jit_policy='{policy}'
-
-foreach path unsafe safe
-
-query IIIIIIIIIIII nosort dictionary_{path}
-SELECT * FROM {path}_result
-----
 
 endloop
 

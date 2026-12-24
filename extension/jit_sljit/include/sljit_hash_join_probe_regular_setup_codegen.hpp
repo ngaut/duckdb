@@ -29,6 +29,8 @@ struct SljitRegularHashJoinProbeRegisters {
 	sljit_s32 pointer_mask_reg = 0;
 	sljit_s32 bitmask_reg = 0;
 	sljit_s32 hash_multiplier_reg = 0;
+	sljit_s32 directory_min_reg = 0;
+	sljit_s32 directory_size_reg = 0;
 	sljit_s32 common_source_index_reg = 0;
 	sljit_s32 source_index_reg = SLJIT_R1;
 	vector<sljit_s32> source_data_regs;
@@ -64,9 +66,14 @@ static inline bool PrepareRegularHashJoinProbeRegisters(const SljitNativeHashJoi
 			return false;
 		}
 	}
-	registers.pointer_mask_reg = allocate_saved_register();
-	registers.bitmask_reg = allocate_saved_register();
-	registers.hash_multiplier_reg = allocate_saved_register();
+	if (config.LooksUpDirectory()) {
+		registers.directory_min_reg = allocate_saved_register();
+		registers.directory_size_reg = allocate_saved_register();
+	} else {
+		registers.pointer_mask_reg = allocate_saved_register();
+		registers.bitmask_reg = allocate_saved_register();
+		registers.hash_multiplier_reg = allocate_saved_register();
+	}
 	if (registers.assume_all_keys_valid) {
 		for (idx_t key_idx = 0; key_idx < keys.size(); key_idx++) {
 			auto reg = allocate_saved_register();
@@ -117,6 +124,14 @@ static inline void EmitEnterRegularHashJoinProbe(struct sljit_compiler *compiler
 	               offsetof(SljitNativeRegularHashJoinProbeInput, count));
 	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_S4, 0, SLJIT_MEM1(SLJIT_S0),
 	               offsetof(SljitNativeRegularHashJoinProbeInput, entries));
+	if (registers.directory_min_reg != 0) {
+		sljit_emit_op1(compiler, SLJIT_MOV, registers.directory_min_reg, 0, SLJIT_MEM1(SLJIT_S0),
+		               offsetof(SljitNativeRegularHashJoinProbeInput, directory_min));
+	}
+	if (registers.directory_size_reg != 0) {
+		sljit_emit_op1(compiler, SLJIT_MOV, registers.directory_size_reg, 0, SLJIT_MEM1(SLJIT_S0),
+		               offsetof(SljitNativeRegularHashJoinProbeInput, directory_size));
+	}
 	if (registers.pointer_mask_reg != 0) {
 		sljit_emit_op1(compiler, SLJIT_MOV, registers.pointer_mask_reg, 0, SLJIT_MEM1(SLJIT_S0),
 		               offsetof(SljitNativeRegularHashJoinProbeInput, pointer_mask));

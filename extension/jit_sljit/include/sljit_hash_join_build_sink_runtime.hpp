@@ -40,10 +40,8 @@ struct SljitHashJoinBuildSinkRuntimeState {
 			}
 		}
 		auto &native_runtime = runtime.ExecutionOperators();
-		auto build_result = SljitExecuteNativeHashJoinBuild(runtime, native_runtime, scratch, sink_idx, sink_op,
-		                                                    *sink_input, scratch.HashJoinBuildSourceChunk(sink_idx),
-		                                                    scratch.HashJoinBuildHashValues(sink_idx),
-		                                                    scratch.HashJoinBuildSelection(sink_idx));
+		auto build_result =
+		    SljitExecuteNativeHashJoinBuild(runtime, native_runtime, scratch, sink_idx, sink_op, *sink_input);
 		// the region's build protocol ingests the rows: backend-owned work whichever steps produced them
 		RecordSljitRegionBackendWork(runtime, sink_input->size());
 		auto sink_result = native_runtime.RecordSinkResult(sink_input->size(), build_result);

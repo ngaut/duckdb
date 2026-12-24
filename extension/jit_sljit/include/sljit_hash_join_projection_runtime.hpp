@@ -110,15 +110,15 @@ static bool SljitTryMaterializeHashJoinRequiredProjectionViews(
 	if (!binding.ready || (!regular_hash_join && !perfect_hash_join) || (regular_hash_join && !binding.hash_table) ||
 	    (perfect_hash_join && !binding.perfect_layout.ready) ||
 	    (binding.output_mode != ExecutionHashJoinProbeOutputMode::MATCHED_PROBE_AND_BUILD &&
-	     binding.output_mode != ExecutionHashJoinProbeOutputMode::MATCHED_PROBE_ONLY)) {
+	     binding.output_mode != ExecutionHashJoinProbeOutputMode::MATCHED_PROBE_ONLY &&
+	     binding.output_mode != ExecutionHashJoinProbeOutputMode::UNMATCHED_PROBE_ONLY)) {
 		return false;
 	}
 
 	const auto lhs_column_count = binding.lhs_output_column_indices.size();
-	const auto rhs_column_count =
-	    binding.output_mode == ExecutionHashJoinProbeOutputMode::MATCHED_PROBE_AND_BUILD
-	        ? (regular_hash_join ? binding.rhs_output_column_count : binding.perfect_layout.rhs_output_column_count)
-	        : 0;
+	const auto rhs_column_count = binding.output_mode == ExecutionHashJoinProbeOutputMode::MATCHED_PROBE_AND_BUILD
+	                                  ? binding.rhs_output_column_count
+	                                  : 0;
 	const auto join_output_column_count = lhs_column_count + rhs_column_count;
 	auto stage_start = SljitRegionStageStart(runtime);
 	for (idx_t projected_idx = 0; projected_idx < projection_op.Projections().size(); projected_idx++) {
@@ -147,7 +147,7 @@ static bool SljitTryMaterializeHashJoinRequiredProjectionViews(
 			}
 			const auto rhs_col_idx = join_output_source_index - lhs_column_count;
 			if (regular_hash_join) {
-				if (output_proof.ExactSourceFilterMatches()) {
+				if (output_proof.BuildOutputsAreProbeColumns()) {
 					auto &rhs_aliases = output_proof.ExactRHSOutputProbeInputIndices();
 					if (rhs_col_idx >= rhs_aliases.size()) {
 						return false;
@@ -162,9 +162,8 @@ static bool SljitTryMaterializeHashJoinRequiredProjectionViews(
 					SljitGatherHashJoinRHSColumn(binding, row_pointers, count, rhs_col_idx, target);
 				}
 			} else {
-				if (binding.perfect_layout.rhs_dictionary_buffers.size() !=
-				        binding.perfect_layout.rhs_output_column_count ||
-				    rhs_col_idx >= binding.perfect_layout.rhs_output_column_count ||
+				if (binding.perfect_layout.rhs_dictionary_buffers.size() != binding.rhs_output_column_count ||
+				    rhs_col_idx >= binding.rhs_output_column_count ||
 				    target.GetType() != binding.perfect_layout.rhs_output_types[rhs_col_idx]) {
 					return false;
 				}

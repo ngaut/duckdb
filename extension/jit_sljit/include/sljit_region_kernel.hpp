@@ -71,14 +71,13 @@ public:
 	void RecordExecutedFilterRows(ExecutionRegionRuntime &runtime) const;
 	const shared_ptr<ExecutionRuntimeFilterIdentity> &ExactSourceFilterIdentity(idx_t binding) const;
 	SljitNativePerfectHashJoinProbeFunction EnsurePerfectHashJoinProbeCode(ExecutionRegionRuntime &runtime,
-	                                                                       SljitExecutableHashJoinProbe &probe,
-	                                                                       bool prefer_identity_selection,
-	                                                                       bool direct_consumer = false);
+	                                                                       SljitExecutableHashJoinProbe &probe);
 	SljitNativeRegularHashJoinProbeFunction EnsureRegularHashJoinProbeCode(
-	    ExecutionRegionRuntime &runtime, SljitExecutableHashJoinProbe &probe, bool uses_bloom_filter = false,
+	    ExecutionRegionRuntime &runtime, SljitExecutableHashJoinProbe &probe, ExecutionHashJoinLookup lookup,
+	    bool uses_bloom_filter = false,
 	    SljitHashJoinMarkSelectionMode mark_selection_mode = SljitHashJoinMarkSelectionMode::NONE);
 	SljitNativeRegularHashJoinProbeFunction EnsureAllValidRegularHashJoinProbeCode(
-	    ExecutionRegionRuntime &runtime, SljitExecutableHashJoinProbe &probe,
+	    ExecutionRegionRuntime &runtime, SljitExecutableHashJoinProbe &probe, ExecutionHashJoinLookup lookup,
 	    const SljitHashJoinProbeAllValidSpecializationKey &key,
 	    SljitHashJoinMarkSelectionMode mark_selection_mode = SljitHashJoinMarkSelectionMode::NONE);
 

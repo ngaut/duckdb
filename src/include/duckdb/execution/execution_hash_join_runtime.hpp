@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include "duckdb/common/atomic.hpp"
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/prefix_range_lookup.hpp"
@@ -22,7 +23,25 @@ class JoinHashTable;
 
 enum class ExecutionHashJoinProbeLayoutKind : uint8_t { NONE, REGULAR_HASH_TABLE, PERFECT_HASH_TABLE };
 
-enum class ExecutionHashJoinTableLayoutStatus : uint8_t { INVALID, READY, NOT_FINALIZED, EMPTY, POINTER_TABLE_MISSING };
+enum class ExecutionHashJoinTableLayoutStatus : uint8_t {
+	INVALID,
+	READY,
+	NOT_FINALIZED,
+	EMPTY,
+	POINTER_TABLE_MISSING,
+	//! The keys are looked up in a direct integer table generated code cannot read
+	DIRECT_LOOKUP
+};
+
+//! How a probe key leads to its build rows.
+enum class ExecutionHashJoinLookup : uint8_t {
+	//! The key's hash picks a bucket of entry words; an entry's row still has to compare equal
+	HASH,
+	//! The key's position in the directory holds its first build row, null for none
+	ROWS,
+	//! The key's bit in the directory tells whether a build row has it; no build row is found
+	BITMAP
+};
 
 //! Physical encoding of one regular hash-table entry word.
 //!
@@ -44,6 +63,8 @@ static inline const char *ExecutionHashJoinTableLayoutBlocker(ExecutionHashJoinT
 		return "hash-join-native-empty-build-side";
 	case ExecutionHashJoinTableLayoutStatus::POINTER_TABLE_MISSING:
 		return "hash-join-native-pointer-table-missing";
+	case ExecutionHashJoinTableLayoutStatus::DIRECT_LOOKUP:
+		return "hash-join-native-direct-lookup";
 	default:
 		return "hash-join-native-table-layout-invalid";
 	}
@@ -63,6 +84,17 @@ struct ExecutionHashJoinEntryView {
 	uint64_t pointer_mask = 0;
 	uint64_t salt_mask = 0;
 	const data_ptr_t *aux_next_ptrs = nullptr;
+};
+
+//! Non-owning view of a direct lookup of integer keys: the key's position is its distance from min, and the NULL key's
+//! is domain_size. Keys are widened to 64 bits.
+struct ExecutionHashJoinDirectoryView {
+	const uint64_t *words = nullptr;
+	uint64_t min = 0;
+	//! Number of positions of valid keys; zero when every build key is NULL
+	uint64_t domain_size = 0;
+	//! BITMAP: the bits of the keys a probe matched, where the join outputs build rows by them
+	atomic<uint64_t> *match_words = nullptr;
 };
 
 //! Non-owning read-only Bloom view. Its owner is the bound JoinHashTable.
@@ -91,7 +123,11 @@ struct ExecutionHashJoinTableLayout {
 	idx_t tuple_size = 0;
 	idx_t pointer_offset = 0;
 	bool found_match_column_present = false;
+	ExecutionHashJoinLookup lookup = ExecutionHashJoinLookup::HASH;
+	//! HASH
 	ExecutionHashJoinEntryView entries;
+	//! ROWS and BITMAP
+	ExecutionHashJoinDirectoryView directory;
 	ExecutionHashJoinBloomFilterView bloom_filter;
 	//! Exact membership bitmap owned by the hash table. A backend may use this to replace a unique single-key probe,
 	//! but must execute the membership test itself; scan-side adaptive filters are not an execution proof.
@@ -108,33 +144,39 @@ struct ExecutionHashJoinTableLayout {
 		return status == ExecutionHashJoinTableLayoutStatus::EMPTY;
 	}
 
+	//! Whether DuckDB's operators run the pipeline instead: a build side that is not ready, or one that chose a lookup
+	//! generated code does not implement. A recursive query rebuilds its table, so one kernel may meet both kinds.
 	bool CanDefer() const {
 		return status == ExecutionHashJoinTableLayoutStatus::NOT_FINALIZED ||
-		       status == ExecutionHashJoinTableLayoutStatus::POINTER_TABLE_MISSING;
+		       status == ExecutionHashJoinTableLayoutStatus::POINTER_TABLE_MISSING ||
+		       status == ExecutionHashJoinTableLayoutStatus::DIRECT_LOOKUP;
 	}
 };
 
-//! Allocation-free membership data published by perfect-hash finalization; full table bindings extend it.
-struct ExecutionPerfectHashJoinMembershipLayout {
-	bool ready = false;
+//! Non-owning view of a direct integer lookup, whose owner is the bound JoinHashTable. Entry key - min is zero for a
+//! miss, and otherwise a build row or a one-based dictionary position; a bitmap holds one bit per key instead.
+struct ExecutionPerfectHashDirectory {
 	PhysicalType key_physical_type = PhysicalType::INVALID;
-	bool is_build_dense = false;
-	idx_t build_range = 0;
-	idx_t build_capacity = 0;
-	uint64_t build_min = 0;
-	uint64_t build_max = 0;
-	//! build_min and build_max carry keys up to 64 bits; wider integral keys carry their bounds here.
-	hugeint_t build_min_128;
-	hugeint_t build_max_128;
-	uhugeint_t build_min_u128;
-	uhugeint_t build_max_u128;
-	const validity_t *build_validity = nullptr;
+	const uint64_t *entries = nullptr;
+	//! Number of keys in [min, max]; zero when every build key is NULL
+	idx_t domain_size = 0;
+	uint64_t min = 0;
+	uint64_t max = 0;
+	//! min and max carry keys up to 64 bits; wider integral keys carry their bounds here.
+	hugeint_t min_128;
+	hugeint_t max_128;
+	uhugeint_t min_u128;
+	uhugeint_t max_u128;
+	//! BITMAP tables that track matches: one bit per position
+	atomic<uint64_t> *match_words = nullptr;
 };
 
-struct ExecutionPerfectHashJoinTableLayout : public ExecutionPerfectHashJoinMembershipLayout {
+//! A direct lookup whose positions index the dictionaries of the RHS output columns.
+struct ExecutionPerfectHashJoinTableLayout {
+	bool ready = false;
+	ExecutionPerfectHashDirectory directory;
 	LogicalType key_type;
 	shared_ptr<ExecutionRuntimeFilterIdentity> runtime_filter_identity;
-	idx_t rhs_output_column_count = 0;
 	vector<LogicalType> rhs_output_types;
 	vector<buffer_ptr<DictionaryEntry>> rhs_dictionary_buffers;
 	string blocker;
@@ -187,36 +229,30 @@ struct ExecutionHashJoinRHSFixedColumnSource {
 struct ExecutionHashJoinProbeOutputProof {
 	bool source_key0_int64_to_int32 = false;
 	bool match_selection_is_identity = false;
-	//! A perfect-hash probe matched the complete input, so the consumer can
-	//! derive its build row as the normalized key minus the table minimum.
-	bool perfect_build_selection_is_key_offset = false;
 	optional_ptr<const vector<idx_t>> exact_rhs_output_probe_input_indices;
 
 	void Reset() {
 		source_key0_int64_to_int32 = false;
 		match_selection_is_identity = false;
-		perfect_build_selection_is_key_offset = false;
 		exact_rhs_output_probe_input_indices = nullptr;
 	}
 
-	void SetExactSourceFilterMatches(const vector<idx_t> &rhs_output_probe_input_indices,
-	                                 bool match_selection_is_identity_p) {
+	void SetBuildOutputsAreProbeColumns(const vector<idx_t> &rhs_output_probe_input_indices,
+	                                    bool match_selection_is_identity_p) {
 		match_selection_is_identity = match_selection_is_identity_p;
-		perfect_build_selection_is_key_offset = false;
 		exact_rhs_output_probe_input_indices = optional_ptr<const vector<idx_t>>(&rhs_output_probe_input_indices);
 	}
 
 	void SetExplicitMatchSelection() {
 		match_selection_is_identity = false;
-		perfect_build_selection_is_key_offset = false;
 	}
 
-	bool ExactSourceFilterMatches() const {
+	bool BuildOutputsAreProbeColumns() const {
 		return exact_rhs_output_probe_input_indices != nullptr;
 	}
 
 	const vector<idx_t> &ExactRHSOutputProbeInputIndices() const {
-		D_ASSERT(ExactSourceFilterMatches());
+		D_ASSERT(BuildOutputsAreProbeColumns());
 		return *exact_rhs_output_probe_input_indices;
 	}
 };

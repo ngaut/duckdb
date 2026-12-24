@@ -8,16 +8,19 @@
 
 #pragma once
 
+#include "duckdb/execution/aggregate/aggregate_data.hpp"
+#include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/row_operations/row_matcher.hpp"
 #include "duckdb/common/types/row/partitioned_tuple_data.hpp"
 #include "duckdb/execution/base_aggregate_hashtable.hpp"
-#include "duckdb/execution/aggregate_ht_adaptivity_state.hpp"
+#include "duckdb/execution/aggregate/aggregate_ht_adaptivity_state.hpp"
 #include "duckdb/execution/execution_aggregate_runtime.hpp"
 #include "duckdb/execution/ht_entry.hpp"
 #include "duckdb/storage/arena_allocator.hpp"
 #include "duckdb/common/row_operations/row_operations.hpp"
 #include "duckdb/common/clustered_aggregate.hpp"
 #include "duckdb/common/atomic.hpp"
+#include "duckdb/execution/expression_executor.hpp"
 
 namespace duckdb {
 
@@ -26,7 +29,7 @@ class GroupedAggregateHashTable;
 struct ExecutionOperatorStageRecorder;
 struct ExecutionPrimitiveAggregateUpdateLane;
 
-struct FlushMoveState;
+struct AggregateHTCombineState;
 
 struct GroupedAggregateProvenUniqueRange {
 	//! A conservative interval covering observed integral keys. The bounded local summary keeps exact dense
@@ -43,27 +46,25 @@ struct GroupedAggregateProvenUniqueRange {
 	idx_t collection = DConstants::INVALID_INDEX;
 };
 
-//! GroupedAggregateHashTable is a linear probing HT that is used for computing
-//! aggregates
-/*!
-    GroupedAggregateHashTable is a HT that is used for computing aggregates. It takes
-   as input the set of groups and the types of the aggregates to compute and
-   stores them in the HT. It uses linear probing for collision resolution.
-*/
+//! Position for scanning materialized aggregate groups.
 struct AggregateHTScanState {
 public:
 	AggregateHTScanState() {
 	}
 
+public:
+	//! Current partition and scan position.
 	idx_t partition_idx = 0;
 	TupleDataScanState scan_states;
 };
 
-//! Scratch shared by mutable append probes and task-local read-only lookups.
+//! Probe buffers shared by mutable appends and read-only lookups.
 struct AggregateHTProbeState {
 public:
 	AggregateHTProbeState();
 
+public:
+	//! Hashes, candidate rows and group comparisons.
 	Vector hashes;
 	Vector ht_offsets;
 	Vector hash_salts;
@@ -71,22 +72,34 @@ public:
 	SelectionVector group_compare_vector;
 	SelectionVector no_match_vector;
 	DataChunk group_chunk;
+
+	//! Executes the hash table's hash expression over the groups
+	unique_ptr<ExpressionExecutor> hash_executor;
+
+	//! Table whose layout and hash expression initialized these buffers.
 	optional_ptr<const GroupedAggregateHashTable> owner;
 	bool initialized = false;
 };
 
-//! Task-local scratch state for read-only group lookups.
+//! Task-local state for read-only group lookups.
 struct AggregateHTLookupState : public AggregateHTProbeState {
 public:
 	AggregateHTLookupState();
 
+public:
+	//! Missing groups and buffers for matching and gathering existing rows.
 	SelectionVector missing_vector;
 	TupleDataChunkState chunk_state;
 	RowMatcher row_matcher;
 	vector<TupleDataGatherFunction> gather_functions;
 };
 
+//! A linear probing hash table for grouped aggregate states.
 class GroupedAggregateHashTable : public BaseAggregateHashTable {
+public:
+	using before_update_callback_t =
+	    std::function<void(const Vector &group_addresses, const SelectionVector &new_groups, idx_t new_group_count)>;
+
 public:
 	GroupedAggregateHashTable(ClientContext &context, Allocator &allocator, vector<LogicalType> group_types,
 	                          vector<LogicalType> payload_types, const vector<BoundAggregateExpression *> &aggregates,
@@ -101,24 +114,26 @@ public:
 	                          TupleDataValidityType group_validity = TupleDataValidityType::CAN_HAVE_NULL_VALUES);
 	~GroupedAggregateHashTable() override;
 
-public:
-	//! The hash table load factor, when a resize is triggered
-	constexpr static double LOAD_FACTOR = 1.5;
+private:
+	//! Disabled the copy constructor
+	GroupedAggregateHashTable(const GroupedAggregateHashTable &) = delete;
 
-	//! Get the layout of this HT
+public:
+	//! Native aggregate row layout.
 	shared_ptr<TupleDataLayout> GetLayoutPtr();
 	const TupleDataLayout &GetLayout() const;
-	//! Number of groups in the HT
+
+	//! Group count and pointer table capacity.
 	idx_t Count() const;
-	//! Initial capacity of the HT
 	static idx_t InitialCapacity();
-	//! Capacity that can hold 'count' entries without resizing
 	static idx_t GetCapacityForCount(idx_t count);
-	//! Current capacity of the HT
 	idx_t Capacity() const;
-	//! Threshold at which to resize the HT
 	idx_t ResizeThreshold() const;
 	static idx_t ResizeThreshold(idx_t capacity);
+	//! Whether adding "count" new groups doubles the pointer table
+	bool ResizeRequired(idx_t count) const;
+	//! Capacity of the pointer table after the next resize
+	idx_t GetResizeCapacity() const;
 
 	//! Add the given data to the HT, computing the aggregates grouped by the
 	//! data in the group chunk. When resize = true, aggregates will not be
@@ -126,8 +141,6 @@ public:
 	idx_t AddChunk(DataChunk &groups, DataChunk &payload, const unsafe_vector<idx_t> &filter);
 	idx_t AddChunk(DataChunk &groups, Vector &group_hashes, DataChunk &payload, const unsafe_vector<idx_t> &filter);
 	idx_t AddChunk(DataChunk &groups, DataChunk &payload, AggregateType filter);
-	using before_update_callback_t =
-	    std::function<void(const Vector &group_addresses, const SelectionVector &new_groups, idx_t new_group_count)>;
 	//! Adds a chunk and invokes a callback with stable row-start addresses before updating the aggregate states.
 	idx_t AddChunk(DataChunk &groups, DataChunk &payload, AggregateType filter,
 	               const before_update_callback_t &before_update);
@@ -192,33 +205,41 @@ public:
 	                                              optional_ptr<ExecutionOperatorStageRecorder> recorder = nullptr,
 	                                              optional_ptr<const ExecutionDenseGroupDomain> dense_domain = nullptr);
 
+	//! Physical storage and its materialized size.
 	const PartitionedTupleData &GetPartitionedData() const;
-	//! Retained tuple blocks, allocator metadata, aggregate arena, and pointer table
+	//! Retained tuple blocks, allocator metadata, aggregate arena, and pointer table.
 	idx_t GetSizeInBytes() const;
-	unique_ptr<PartitionedTupleData> AcquirePartitionedData();
-	//! Transfers append-only rows without radix repartitioning. This succeeds only while all materialized rows are in
-	//! the deferred unpartitioned collection owned by a still-valid uniqueness proof.
-	unique_ptr<PartitionedTupleData> TryAcquireProvenUniqueAppendData();
-	void Abandon();
-	void Repartition();
-	shared_ptr<ArenaAllocator> GetAggregateAllocator();
+	idx_t GetTupleAllocationSize() const;
+	idx_t GetMaterializedCount() const;
+	idx_t GetMaterializedSize() const;
 
+	//! Transfer the materialized states and their arena lifetimes to owned contributions.
+	vector<AggregateDataPartition> AcquireData(optional_idx next_radix_bits = optional_idx());
+	//! Retain an arena before importing states that can reference it.
+	void RetainAllocator(shared_ptr<ArenaAllocator> allocator);
+	shared_ptr<ArenaAllocator> GetAggregateAllocator();
+	//! Release the producer arena without invalidating detached states. Requires no materialized rows.
+	void ReleaseAggregateAllocator();
+
+	//! Combine states into this table, updating the optional chunk progress counter.
+	void Combine(GroupedAggregateHashTable &other);
+	void Combine(AggregateData &data, optional_ptr<atomic<idx_t>> combined_chunks = nullptr);
+	void Combine(TupleDataCollection &other_data, optional_ptr<atomic<idx_t>> combined_chunks = nullptr);
+
+	//! Start a new lookup cycle or a new execution while reusing allocations where possible.
+	void Abandon();
+	void ResetForNewIteration(idx_t radix_bits, idx_t combined_group_count = 0);
 	//! Resize an empty HT, or grow an HT with no abandoned groups.
 	void Resize(idx_t size);
 	//! Resize the HT so the requested total group count and one append vector fit the load-factor threshold.
 	bool ReserveGroups(idx_t group_count);
-	//! Resize the HT so the current count plus the incoming groups fits the load-factor threshold.
-	void ResizeForAdditionalGroups(idx_t additional_count);
-	//! Resets the pointer table of the HT to all 0's
+	//! Resets the pointer table of the HT to all 0's.
 	void ClearPointerTable();
-	//! Set the radix bits for this HT
-	void SetRadixBits(idx_t radix_bits);
-	//! Get the radix bits for this HT
+
+	//! Partition width for new materialized rows.
 	idx_t GetRadixBits() const;
 	//! Record state-address updates that bypass group lookup but still consume sink input
 	void RecordSinkCount(idx_t count);
-	//! Get the total number of tuples materialized currently in this HT
-	idx_t GetMaterializedCount() const;
 	//! Read-only adaptivity observations; mutations follow the HT's lifecycle.
 	const AggregateHTAdaptivityState &GetAdaptivityState() const {
 		return adaptivity;
@@ -233,30 +254,69 @@ public:
 	//! Continue a producer-proven fixed-width strictly increasing stream. This HT validates the published endpoints
 	//! and owns conservative key bounds so the proof survives backend/runtime and local pointer-table boundaries.
 	bool TryContinueProvenUniqueAppend(DataChunk &groups, ExecutionGroupedAggregateAppendProof append_proof = {});
-	//! Whether append-only rows require final duplicate reconciliation.
-	bool LookupsSkippedRequireFinalCombine() const;
+	//! Whether the lookups are skipped because the stream is proven unique: retrying them would void the proof.
+	bool AppendsProvenUnique() const;
 	//! Return bounded local covering intervals when the append-only uniqueness proof is still intact.
 	optional_ptr<const vector<GroupedAggregateProvenUniqueRange>> GetProvenUniqueAppendRanges() const;
-	//! Enable/disable HLL; a fresh sketch must start before inserting groups
+	//! Enable a fresh sketch before inserting groups, or disable the current sketch.
 	void EnableHLL(bool enable);
 
-	//! Executes the filter(if any) and update the aggregates
-	void Combine(GroupedAggregateHashTable &other);
-	//! Combines the data into this HT - combined_chunks (if set) is incremented for every combined chunk
-	void Combine(TupleDataCollection &other_data, optional_ptr<atomic<idx_t>> combined_chunks = nullptr);
-	//! Reset the HT for a new execution while reusing internal allocations where possible
-	void ResetForNewIteration(idx_t radix_bits);
-
 private:
-	ClientContext &context;
 	//! Zeroes the layout's trailing region of freshly created rows so owners find defined bytes
 	void ZeroTrailingRegion(Vector &row_locations, idx_t count) const;
-	//! Efficiently matches groups
-	RowMatcher row_matcher;
+	//! Hash the groups into hashes, with the executor of the given probe state
+	void HashGroups(DataChunk &groups, AggregateHTProbeState &probe_state, Vector &hashes) const;
 
+	struct AggregateHTAppendTarget {
+		PartitionedTupleData &data;
+		PartitionedTupleDataAppendState &state;
+	};
+
+	//! Destroy the HT
+	void Destroy();
+	void CombineInternal(TupleDataCollection &data, optional_ptr<AggregateData> owner,
+	                     optional_ptr<atomic<idx_t>> combined_chunks);
+	void InitializeAggregateAllocator();
+	void DestroyAggregateData(PartitionedTupleData &data, PartitionedTupleDataAppendState &append_state);
+	//! Initializes the PartitionedTupleData
+	void InitializePartitionedData();
+	//! Initializes the PartitionedTupleData that only has 1 partition
+	void InitializeUnpartitionedData();
+	//! Selects and prepares the canonical row-storage target. Append-only ownership can defer radix partitioning.
+	AggregateHTAppendTarget PrepareAppendTarget(DataChunk &groups, idx_t group_count, bool defer_partitioning = false);
+	//! Apply bitmask to get the entry in the HT
+	inline idx_t ApplyBitMask(hash_t hash) const;
+	//! Reinserts tuples (triggered by Resize)
+	void ReinsertTuples(PartitionedTupleData &data);
+
+	void UpdateAggregates(DataChunk &payload, const unsafe_vector<idx_t> &filter, idx_t count,
+	                      bool ht_offsets_valid = true);
+	bool UpdateAggregatesClustered(DataChunk &payload, const unsafe_vector<idx_t> &filter, idx_t count,
+	                               bool ht_offsets_valid);
+
+	//! Append new groups and commit ownership of their aggregate states.
+	void AppendGroups(PartitionedTupleData &data, PartitionedTupleDataAppendState &append_state,
+	                  const SelectionVector &selection, idx_t count, optional_ptr<TupleDataChunkState> source_rows);
+	//! Does the actual group matching / creation
+	idx_t AppendGroupsSkippingLookups(DataChunk &groups, Vector &group_hashes, Vector &addresses,
+	                                  optional_ptr<ExecutionOperatorStageRecorder> recorder,
+	                                  optional_ptr<TupleDataChunkState> source_rows);
+	idx_t FindOrCreateGroupsInternal(DataChunk &groups, Vector &group_hashes, Vector &addresses,
+	                                 SelectionVector &new_groups, optional_ptr<ExecutionOperatorStageRecorder> recorder,
+	                                 optional_ptr<TupleDataChunkState> source_rows = nullptr);
+	void InitializeLookupState(AggregateHTLookupState &lookup_state) const;
+
+	//! Verify every entry after rebuilding the pointer table.
+	void Verify();
+	//! Verify the entries of the rows of a chunk after FindOrCreateGroups
+	void VerifyEntries(const Vector &group_hashes, const Vector &addresses, idx_t count);
+
+private:
 	struct AggregateCompressedGroupState {
+	public:
 		AggregateCompressedGroupState();
 
+	public:
 		//! The current dictionary vector id (if any)
 		string dictionary_id;
 		DataChunk unique_values;
@@ -266,9 +326,11 @@ private:
 		unique_ptr<Vector> dictionary_addresses;
 		unsafe_unique_array<bool> found_entry;
 		idx_t capacity = 0;
+
 		//! Cumulative count of dict slots added to found_entry under the current id; the
 		//! unique-entries walk is skipped once it reaches dict_size.
 		idx_t resolved_count = 0;
+
 		//! For the clustered-aggregate fast path: track whether every state pointer added to this
 		//! dictionary shares the same high (64 - SLOT_GID_BITS) bits. The clustered path stores only
 		//! the low SLOT_GID_BITS of each pointer, so if any two pointers differ in their high bits
@@ -278,59 +340,6 @@ private:
 		uint64_t address_high_bits = ~uint64_t(0);
 		bool address_high_bits_uniform = true;
 	};
-
-	//! If we have this many or more radix bits, we use the unpartitioned data collection too
-	static constexpr idx_t UNPARTITIONED_RADIX_BITS_THRESHOLD = 3;
-	//! The number of radix bits to partition by
-	idx_t radix_bits;
-	//! The data of the HT
-	unique_ptr<PartitionedTupleData> partitioned_data;
-	unique_ptr<PartitionedTupleData> unpartitioned_data;
-	//! Cache tuple allocations while the materialized groups and their storage stay unchanged.
-	struct TupleSizeCache {
-		optional_idx count;
-		idx_t size = 0;
-	};
-	mutable TupleSizeCache tuple_size_cache;
-
-	//! Predicates for matching groups (always ExpressionType::COMPARE_EQUAL)
-	vector<ExpressionType> predicates;
-
-	//! The number of groups in the HT
-	idx_t count;
-	//! The capacity of the HT. This can be increased using GroupedAggregateHashTable::Resize
-	idx_t capacity;
-	//! The hash map (pointer table) of the HT: allocated data and pointer into it
-	HugeAllocation hash_map;
-	ht_entry_t *entries;
-	//! Offset of the hash column in the rows
-	idx_t hash_offset;
-	//! Bitmask for getting relevant bits from the hashes to determine the position
-	hash_t bitmask;
-
-	AggregateHTAdaptivityState adaptivity;
-
-	//! The active arena allocator used by the aggregates for their internal state
-	shared_ptr<ArenaAllocator> aggregate_allocator;
-	//! Owning arena allocators that this HT has data from
-	vector<shared_ptr<ArenaAllocator>> stored_allocators;
-
-	//! Append state
-	struct AggregateHTAppendState : public AggregateHTProbeState {
-		explicit AggregateHTAppendState(ArenaAllocator &allocator);
-
-		PartitionedTupleDataAppendState partitioned_append_state;
-		PartitionedTupleDataAppendState unpartitioned_append_state;
-
-		SelectionVector new_groups;
-		SelectionVector existing_groups;
-		Vector descriptor_group_hashes;
-		DataChunk descriptor_group_chunk;
-		DataChunk input_vector_group_chunk;
-		AggregateCompressedGroupState compressed_group_state;
-
-		RowOperationsState row_state;
-	} state;
 
 	struct AggregateDenseSingleFieldTargetCache {
 		void Reset();
@@ -353,8 +362,6 @@ private:
 		bool disabled = false;
 		vector<uintptr_t> addresses;
 	};
-
-	AggregateDenseSingleFieldTargetCache dense_single_field_target_cache;
 
 	struct AggregateRowPointerDescriptorTargetCache {
 		static constexpr idx_t CAPACITY = 16384;
@@ -400,9 +407,97 @@ private:
 		vector<uintptr_t> addresses;
 	};
 
-	AggregateRowPointerDescriptorTargetCache row_pointer_descriptor_target_cache;
+	struct TupleSizeCache {
+		optional_idx count;
+		idx_t size = 0;
+	};
 
+	struct AggregateHTAppendState : public AggregateHTProbeState {
+	public:
+		explicit AggregateHTAppendState(ArenaAllocator &allocator);
+
+	public:
+		//! Append buffers for the two physical row collections.
+		unique_ptr<PartitionedTupleDataAppendState> partitioned_append_state;
+		unique_ptr<PartitionedTupleDataAppendState> unpartitioned_append_state;
+
+		//! Rows owned before an incomplete append to a table with destructors.
+		optional_ptr<PartitionedTupleData> incomplete_append;
+		vector<idx_t> prior_partition_counts;
+
+		//! Newly created groups and compressed group lookup state.
+		SelectionVector new_groups;
+		AggregateCompressedGroupState compressed_group_state;
+
+		//! Group keys gathered from the sources a caller describes.
+		SelectionVector existing_groups;
+		Vector descriptor_group_hashes;
+		DataChunk descriptor_group_chunk;
+		DataChunk input_vector_group_chunk;
+
+		//! Aggregate operations using the active arena.
+		unique_ptr<RowOperationsState> row_state;
+	};
+
+public:
+	//! The hash table load factor, when a resize is triggered
+	constexpr static double LOAD_FACTOR = 1.5;
+
+private:
+	//! Query context and group matching.
+	ClientContext &context;
+	//! Efficiently matches groups
+	RowMatcher row_matcher;
+	//! "hash(#0, #1, ...)" over the groups
+	unique_ptr<Expression> hash_expression;
+
+	//! If we have this many or more radix bits, we use the unpartitioned data collection too
+	static constexpr idx_t UNPARTITIONED_RADIX_BITS_THRESHOLD = 3;
+
+	//! Physical partition width and row collections.
+	idx_t radix_bits;
+	unique_ptr<PartitionedTupleData> partitioned_data;
+	unique_ptr<PartitionedTupleData> unpartitioned_data;
+
+	//! Cache tuple allocations while the materialized groups and their storage stay unchanged.
+	mutable TupleSizeCache tuple_size_cache;
+
+	//! Predicates for matching groups (always ExpressionType::COMPARE_EQUAL)
+	vector<ExpressionType> predicates;
+
+	//! Group count, pointer table capacity and allocation.
+	idx_t count;
+	idx_t capacity;
+	HugeAllocation hash_map;
+	ht_entry_t *entries;
+
+	//! Offset of the hash column in the rows
+	idx_t hash_offset;
+	//! Bitmask for getting relevant bits from the hashes to determine the position
+	hash_t bitmask;
+
+	//! Adaptive lookup and growth policy.
+	AggregateHTAdaptivityState adaptivity;
+
+	//! The active arena allocator used by the aggregates for their internal state
+	shared_ptr<ArenaAllocator> aggregate_allocator;
+
+	//! Owning arena allocators that this HT has data from
+	vector<shared_ptr<ArenaAllocator>> stored_allocators;
+	reference_set_t<ArenaAllocator> stored_allocator_set;
+
+	//! Append state
+	AggregateHTAppendState state;
+
+	//! Lazily allocated working buffers for combining contributions.
+	unique_ptr<AggregateHTCombineState> combine_state;
+
+	//! Clustered aggregate updates.
 	ClusteredAggrState clustered_state;
+
+	//! Row addresses of groups already found, by key value or by the row their key is read from.
+	AggregateDenseSingleFieldTargetCache dense_single_field_target_cache;
+	AggregateRowPointerDescriptorTargetCache row_pointer_descriptor_target_cache;
 
 	//! Cold append-only proof state is kept after the existing hot hash-table members so adding the
 	//! contract does not shift descriptor lookup, aggregate update, or cache state.
@@ -416,50 +511,6 @@ private:
 	uint64_t proven_unique_append_last_unsigned_key;
 	vector<GroupedAggregateProvenUniqueRange> proven_unique_append_ranges;
 	bool proven_unique_append_ranges_coalesced;
-
-private:
-	struct AggregateHTAppendTarget {
-		PartitionedTupleData &data;
-		PartitionedTupleDataAppendState &state;
-	};
-
-	//! Disabled the copy constructor
-	GroupedAggregateHashTable(const GroupedAggregateHashTable &) = delete;
-	//! Destroy the HT
-	void Destroy();
-	void DestroyAggregateData(PartitionedTupleData &data, PartitionedTupleDataAppendState &append_state);
-	//! Initializes the PartitionedTupleData
-	void InitializePartitionedData();
-	//! Initializes the PartitionedTupleData that only has 1 partition
-	void InitializeUnpartitionedData();
-	//! Selects and prepares the canonical row-storage target. Append-only ownership can defer radix partitioning.
-	AggregateHTAppendTarget PrepareAppendTarget(DataChunk &groups, idx_t group_count, bool defer_partitioning = false);
-	//! Apply bitmask to get the entry in the HT
-	inline idx_t ApplyBitMask(hash_t hash) const;
-	//! Reinserts tuples (triggered by Resize)
-	void ReinsertTuples(PartitionedTupleData &data);
-
-	void UpdateAggregates(DataChunk &payload, const unsafe_vector<idx_t> &filter, idx_t count,
-	                      bool ht_offsets_valid = true);
-	bool UpdateAggregatesClustered(DataChunk &payload, const unsafe_vector<idx_t> &filter, idx_t count,
-	                               bool ht_offsets_valid);
-
-	//! Does the actual group matching / creation
-	idx_t AppendGroupsSkippingLookups(DataChunk &groups, Vector &group_hashes, Vector &addresses,
-	                                  optional_ptr<ExecutionOperatorStageRecorder> recorder,
-	                                  optional_ptr<TupleDataChunkState> source_rows);
-	idx_t FindOrCreateGroupsInternal(DataChunk &groups, Vector &group_hashes, Vector &addresses,
-	                                 SelectionVector &new_groups, optional_ptr<ExecutionOperatorStageRecorder> recorder,
-	                                 optional_ptr<TupleDataChunkState> source_rows = nullptr);
-	bool TryAppendNewGroupsFastInternal(DataChunk &groups, optional_ptr<Vector> addresses_out,
-	                                    ExecutionGroupedAggregateStateAddressUpdateFunction address_update_function,
-	                                    void *address_update_state,
-	                                    optional_ptr<ExecutionOperatorStageRecorder> recorder,
-	                                    optional_ptr<const ExecutionDenseGroupDomain> dense_domain = nullptr);
-	void InitializeLookupState(AggregateHTLookupState &lookup_state) const;
-
-	//! Verify the pointer table of the HT
-	void Verify();
 };
 
 } // namespace duckdb

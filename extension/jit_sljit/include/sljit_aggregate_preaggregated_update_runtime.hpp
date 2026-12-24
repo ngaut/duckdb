@@ -837,12 +837,8 @@ static void ExecuteSljitPreaggregatedPrimitiveUpdate(const uintptr_t *addresses,
 }
 
 static void ExecuteSljitPreaggregatedPrimitiveAddressUpdate(const uintptr_t *addresses, const sel_t *address_sel,
-                                                            idx_t count,
-                                                            ExecutionGroupedAggregateStateAddressUpdateMode mode,
-                                                            void *state_p) {
-	ExecuteSljitPreaggregatedPrimitiveUpdateInternal(
-	    addresses, address_sel, nullptr, count,
-	    mode == ExecutionGroupedAggregateStateAddressUpdateMode::INITIALIZE_AND_UPDATE, state_p);
+                                                            idx_t count, void *state_p) {
+	ExecuteSljitPreaggregatedPrimitiveUpdateInternal(addresses, address_sel, nullptr, count, true, state_p);
 }
 
 static void ExecuteSljitPreaggregatedPrimitiveTargetSpan(const ExecutionGroupedAggregateStateTargetSpan &span,

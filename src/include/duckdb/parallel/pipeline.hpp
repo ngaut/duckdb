@@ -11,6 +11,7 @@
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/set.hpp"
+#include "duckdb/common/enums/pipeline_execution_order.hpp"
 #include "duckdb/execution/physical_operator.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/common/reference_map.hpp"
@@ -51,9 +52,21 @@ enum class ExternalInputEventState : uint8_t {
 };
 
 class PipelineTask : public ExecutorTask {
+public:
 	static constexpr const idx_t PARTIAL_CHUNK_COUNT = 50;
 
-public:
+	//! Bounds the chunks per PROCESS_PARTIAL slice of the result collector pipeline tasks the constructing thread
+	//! executes, for the lifetime of the scope. Other pipelines, and any thread outside a scope, process
+	//! PARTIAL_CHUNK_COUNT chunks per slice
+	class PartialChunkBound {
+	public:
+		explicit PartialChunkBound(idx_t chunk_count);
+		~PartialChunkBound();
+
+	private:
+		idx_t previous;
+	};
+
 	explicit PipelineTask(Pipeline &pipeline_p, shared_ptr<Event> event_p);
 
 	Pipeline &pipeline;
@@ -66,6 +79,10 @@ public:
 
 public:
 	TaskExecutionResult ExecuteTask(TaskExecutionMode mode) override;
+
+private:
+	//! The chunks this task's PROCESS_PARTIAL slice processes on the current thread
+	idx_t PartialChunkCount() const;
 };
 
 class PipelineBuildState {
@@ -100,12 +117,9 @@ public:
 	                         shared_ptr<Pipeline> cte_dependency, PhysicalCTE &cte, idx_t consumer_idx);
 	void AddCTEPipelineSelection(PhysicalCTE &cte, Pipeline &pipeline, shared_ptr<Pipeline> cte_dependency,
 	                             bool dependency_added);
-	//! model_runtime_filter_edges must mirror the executor's runtime-filter scheduling condition (initial
-	//! schedule without recursive CTEs), so the analysis sees the edges the executor will add.
-	//! Returns the validated schedule (with runtime-filter edges modeled when requested) so the executor can
-	//! reuse it instead of rebuilding and re-deriving the edges, or nullptr when nothing needed resolution.
-	unique_ptr<PipelineSchedule> ResolveExternalInputs(const vector<shared_ptr<MetaPipeline>> &meta_pipelines,
-	                                                   bool model_runtime_filter_edges);
+	//! Return the validated initial schedule, including runtime-filter edges, or nullptr when no inputs need
+	//! resolution.
+	unique_ptr<PipelineSchedule> ResolveExternalInputs(const vector<shared_ptr<MetaPipeline>> &meta_pipelines);
 
 private:
 	unique_ptr<PipelineBuildStateData> data;
@@ -223,6 +237,8 @@ public:
 
 	//! Returns whether any of the operators in the pipeline care about preserving order
 	bool IsOrderDependent() const;
+	//! Execution order required by the pipeline, independent of operator caching.
+	PipelineExecutionOrder GetExecutionOrder() const;
 	//! Marks this pipeline as fed externally instead of by scheduled source tasks
 	void SetExternalInput(const vector<reference<Pipeline>> &producer_pipelines);
 	bool IsExternalInput() const {
@@ -276,6 +292,8 @@ private:
 	mutex execution_region_plan_lock;
 	//! Selected runner for this pipeline. Vectorized execution is an explicit runner beside compiled regions.
 	ExecutionRunnerKind execution_runner;
+	//! Intermediate operator that finished this run of the pipeline, or nullptr
+	atomic<optional_ptr<PhysicalOperator>> finished_operator {nullptr};
 
 	//! The parent pipelines (i.e. pipelines that are dependent on this pipeline to finish)
 	vector<weak_ptr<Pipeline>> parents;

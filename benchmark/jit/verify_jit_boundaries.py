@@ -173,15 +173,15 @@ def verify_dependency_boundaries() -> None:
     )
     reject_regex(
         "join-input complementary row-loop graph outside aggregate-consumer implementation",
-        (r'#include\s+"sljit_join_input_row_pointer_complementary_sum_runtime\.hpp"',),
+        (r'#include\s+"sljit_join_input_row_pointer_complementary_count_runtime\.hpp"',),
         BACKEND_SOURCES,
         ("extension/jit_sljit/include/sljit_hash_join_probe_aggregate_consumer_runtime.hpp",),
     )
     reject_regex(
         "join-input complementary accumulator templates outside their row-loop implementation",
-        (r'#include\s+"sljit_join_input_complementary_sum_accumulator\.hpp"',),
+        (r'#include\s+"sljit_join_input_complementary_count_accumulator\.hpp"',),
         BACKEND_SOURCES,
-        ("extension/jit_sljit/include/sljit_join_input_row_pointer_complementary_sum_runtime.hpp",),
+        ("extension/jit_sljit/include/sljit_join_input_row_pointer_complementary_count_runtime.hpp",),
     )
     reject_regex(
         "artifact-cache policy below the planner/manager layer",
@@ -253,15 +253,16 @@ def verify_backend_and_platform_abi() -> None:
             "class DUCKDB_API ExecutionRegionBackend",
             "EXECUTION_REGION_BACKEND_ABI_VERSION",
             "uint64_t backend_abi_version",
-            "EXECUTION_REGION_BACKEND_ABI_VERSION = 25",
+            "EXECUTION_REGION_BACKEND_ABI_VERSION = 26",
         ),
     )
     require_text(
         "src/include/duckdb/execution/execution_hash_join_runtime.hpp",
-        "perfect-hash table bindings must extend the published membership layout",
+        "the bindings of every direct-lookup join table must share one directory layout",
         (
-            "struct ExecutionPerfectHashJoinMembershipLayout",
-            "struct ExecutionPerfectHashJoinTableLayout : public ExecutionPerfectHashJoinMembershipLayout",
+            "struct ExecutionPerfectHashDirectory",
+            "struct ExecutionPerfectHashJoinTableLayout",
+            "ExecutionPerfectHashDirectory directory;",
         ),
     )
     require_regex_count(
@@ -375,7 +376,7 @@ def verify_runtime_abi_ownership() -> None:
             "extension/jit_sljit/include/sljit_grouped_reduction_lane.hpp",
             "extension/jit_sljit/include/sljit_grouped_aggregate_direct_update_capability_runtime.hpp",
             "extension/jit_sljit/include/sljit_grouped_aggregate_preaggregated_update_runtime.hpp",
-            "extension/jit_sljit/include/sljit_string_set_complementary_sum_runtime.hpp",
+            "extension/jit_sljit/include/sljit_string_set_complementary_count_runtime.hpp",
             "extension/jit_sljit/sljit_aggregate_perfect_hash_commit_codegen.cpp",
         ),
     )

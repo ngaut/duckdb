@@ -15,9 +15,9 @@
 #include "duckdb/execution/operator/scan/physical_table_scan.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/execution/execution_hash_join_runtime.hpp"
-#include "duckdb/execution/operator/join/perfect_hash_join_executor.hpp"
 #include "duckdb/execution/physical_operator.hpp"
 #include "duckdb/function/table_function.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/parallel/pipeline.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
@@ -28,6 +28,7 @@
 #include "duckdb/storage/statistics/base_statistics.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 namespace duckdb {
@@ -305,7 +306,7 @@ static bool TryGetExecutionRegionRuntimeMembershipFilterUniqueCount(const Expres
 		// An exact prefix range (one bucket per key) counts the distinct build keys exactly; a coarser one bounds them.
 		if (function.Function().GetName() == PrefixRangeScalarFun::NAME && function.BindInfo()) {
 			auto &data = function.BindInfo()->Cast<PrefixRangeFunctionData>();
-			if (!data.filter || !data.filter->IsInitialized()) {
+			if (!data.filter || !data.filter->IsInitialized() || data.mode == PrefixRangeFilterMode::EXACT_MISSES) {
 				return false;
 			}
 			unique_count = data.filter->DistinctCountUpperBound();
@@ -382,7 +383,7 @@ static void AddExecutionRegionExactMembershipFilterProofs(const Expression &expr
 	}
 	auto &data = function.BindInfo()->Cast<PrefixRangeFunctionData>();
 	PrefixRangeLookupData lookup;
-	if (!data.filter || !data.runtime_filter_identity || !data.filters_null_values ||
+	if (!data.filter || !data.runtime_filter_identity || data.mode != PrefixRangeFilterMode::MATCHES ||
 	    !TypeIsInteger(data.key_type.InternalType()) || !data.filter->GetSignedLookupData(lookup) ||
 	    lookup.shift != 0) {
 		return;
@@ -417,7 +418,7 @@ static void ApplyExecutionRegionFinalizedDynamicFilterEstimate(const PhysicalTab
 		return;
 	}
 	if (auto dynamic_filters = scan.dynamic_filters->GetFinalTableFilters(scan, nullptr)) {
-		for (auto &filter_entry : *dynamic_filters) {
+		for (auto &filter_entry : dynamic_filters->ColumnFilters()) {
 			contract.dynamic_filter_columns.push_back(filter_entry.GetIndex().GetIndex());
 		}
 	}
@@ -429,7 +430,7 @@ static void ApplyExecutionRegionFinalizedDynamicFilterEstimate(const PhysicalTab
 	auto source_cardinality = contract.estimated_source_cardinality;
 	auto estimated_cardinality = source_cardinality;
 	bool used_finalized_filter_estimate = false;
-	for (auto &filter_entry : *filters) {
+	for (auto &filter_entry : filters->ColumnFilters()) {
 		auto filter_idx = filter_entry.GetIndex().GetIndex();
 		if (filter_idx >= scan.column_ids.size() || filter_idx >= contract.source_contract_input_types.size()) {
 			continue;
@@ -636,8 +637,8 @@ static vector<bool> ExecutionRegionPipelineReadsSourceColumns(Pipeline &pipeline
 	return read;
 }
 
-//! Narrows the scan columns the pipeline reads to those its operators reference: a scan that returns no column the
-//! query needs still returns its filter columns
+//! Narrows the scan columns whose values are read to those the pipeline's operators and the filters of several columns
+//! reference: a scan that returns no column the query needs still returns its filter columns
 static void NarrowExecutionRegionSourceReadColumns(Pipeline &pipeline, ExecutionRegionOperatorEntry &source) {
 	auto &contract = source.source_payload.table_scan_contract;
 	if (!contract.present) {
@@ -649,6 +650,17 @@ static void NarrowExecutionRegionSourceReadColumns(Pipeline &pipeline, Execution
 	for (idx_t output_idx = 0; output_idx < outputs.size(); output_idx++) {
 		if (read[output_idx]) {
 			contract.read_columns.push_back(outputs[output_idx]);
+		}
+	}
+	for (auto &filter : source.source_payload.filters) {
+		if (filter.scan_columns.size() == 1) {
+			continue;
+		}
+		for (auto column : filter.scan_columns) {
+			if (std::find(contract.read_columns.begin(), contract.read_columns.end(), column) ==
+			    contract.read_columns.end()) {
+				contract.read_columns.push_back(column);
+			}
 		}
 	}
 }

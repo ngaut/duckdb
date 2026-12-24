@@ -12,6 +12,7 @@
 #include "duckdb/storage/arena_allocator.hpp"
 #include "duckdb/common/clustered_aggregate.hpp"
 #include "duckdb/execution/execution_operator_runtime.hpp"
+#include "duckdb/common/row_operations/row_operations.hpp"
 
 namespace duckdb {
 

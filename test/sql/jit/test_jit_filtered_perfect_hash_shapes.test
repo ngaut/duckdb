@@ -779,11 +779,12 @@ N	O	31715	32046997.00	-2218998879.7500	2065999.25	4757434997
 R	F	32571	32877704.00	-2267132684.0000	2112426.00	4885849704
 R	O	32571	32883869.00	-2268800370.7500	2113342.25	4886281869
 
+# the comparison decides whole lanes and the string only the rows it keeps, so the filter stays apart from the update
 query I
 SELECT count(*) FROM duckdb_jit_events()
 WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%aggregate_update.filtered_perfect_hash_update=%'
 ----
-1
+0
 
 statement ok
 SELECT * FROM duckdb_jit_clear_events()

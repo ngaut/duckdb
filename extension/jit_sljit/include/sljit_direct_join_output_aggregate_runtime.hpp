@@ -13,7 +13,7 @@
 #include "sljit_direct_join_output_aggregate_trace.hpp"
 #include "sljit_grouped_aggregate_input_vector_groups.hpp"
 #include "sljit_hash_join_projection_aggregate_input_runtime.hpp"
-#include "sljit_join_input_complementary_sum_api.hpp"
+#include "sljit_join_input_complementary_count_api.hpp"
 #include "sljit_post_join_projection_strategy.hpp"
 #include "sljit_projection_aggregate_descriptor.hpp"
 #include "sljit_region_runtime_state.hpp"
@@ -175,7 +175,7 @@ static bool SljitTryExecuteDirectJoinOutputAggregate(
 	               aggregate_input)) {
 	} else {
 		string materialize_failure;
-		if (output_proof.ExactSourceFilterMatches() ||
+		if (output_proof.BuildOutputsAreProbeColumns() ||
 		    !SljitTryMaterializeHashJoinProjectionAggregateInputsToChunk(
 		        runtime, scratch, post_join_projection.hash_join_idx, aggregate_projection_idx, descriptor.Projection(),
 		        join_input, match_selection, build_selection, row_pointers, descriptor.input_sources,

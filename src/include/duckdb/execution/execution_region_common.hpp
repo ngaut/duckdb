@@ -67,7 +67,9 @@ enum class ExecutionRegionScanFilterMode : uint8_t {
 	NONE,
 	ALL,
 	STATIC_PRUNING_ONLY,
-	DYNAMIC_FILTERS_WITH_STATIC_PRUNING
+	DYNAMIC_FILTERS_WITH_STATIC_PRUNING,
+	//! The scan runs the filters of single columns, the region those of several columns on the rows they keep
+	COLUMN_FILTERS
 };
 enum class ExecutionRegionSourceContractStatus : uint8_t { NONE, READY, BLOCKED };
 enum class ExecutionRegionStateContractStatus : uint8_t { NONE, READY, MISSING, BLOCKED };
@@ -321,8 +323,8 @@ struct ExecutionRegionOpenRequest {
 	//! The source contract input columns the region reads only for the rows its source filter keeps: the source may
 	//! defer reading them to the region (ExecutionDeferredColumns)
 	vector<idx_t> deferrable_source_columns;
-	//! The scan columns the pipeline reads (ExecutionRegionTableScanContract::read_columns): a scan filter on any other
-	//! column may match its values in compressed form and return none
+	//! The scan columns whose values are read (ExecutionRegionTableScanContract::read_columns): a scan filter on any
+	//! other column may match its values in compressed form and return none
 	vector<idx_t> read_source_columns;
 	optional_ptr<const TableFilterKernelProvider> table_filter_kernel_provider;
 	//! The fewest rows of a source chunk the region's kernel takes as it is
@@ -345,9 +347,13 @@ struct ExecutionRegionOpenRequest {
 		return scan_filter_mode == ExecutionRegionScanFilterMode::DYNAMIC_FILTERS_WITH_STATIC_PRUNING;
 	}
 
-	//! Whether the region evaluates the table's static filters on the rows the scan returns
+	bool UsesColumnFiltersOnly() const {
+		return scan_filter_mode == ExecutionRegionScanFilterMode::COLUMN_FILTERS;
+	}
+
+	//! Whether the region evaluates static filters of the table on the rows the scan returns
 	bool FiltersAfterScan() const {
-		return UsesStaticPruningOnly() || UsesDynamicFiltersWithStaticPruning();
+		return UsesStaticPruningOnly() || UsesDynamicFiltersWithStaticPruning() || UsesColumnFiltersOnly();
 	}
 
 	bool UsesSourceContractInputLayout() const {

@@ -290,10 +290,7 @@ struct ExecutionHashJoinProbeBinding {
 	ExecutionHashJoinTableLayout table_layout;
 	ExecutionPerfectHashJoinTableLayout perfect_layout;
 	bool empty_build_side = false;
-	//! The probe is expected to meet few matches, so rejecting rows with a bloom filter pays: a backend that probes
-	//! keys its source has not already checked against the build side's exact membership filter calls
-	//! ExecutionUseHashJoinProbeBloomFilter, which builds the filter and sets use_bloom_filter
-	bool bloom_filter_requested = false;
+	//! The finished build published a bloom filter worth testing before the table lookup
 	bool use_bloom_filter = false;
 	bool build_side_has_filtered_null = false;
 	vector<bool> condition_null_values_are_equal;
@@ -377,8 +374,6 @@ DUCKDB_API void ExecutionMaterializeHashJoinProbe(const ExecutionHashJoinProbeBi
                                                   optional_ptr<ExecutionOperatorStageRecorder> recorder = nullptr,
                                                   ExecutionHashJoinProbeOutputProof output_proof = {});
 
-//! Builds the bloom filter a probe binding requested and publishes it in the binding's table layout
-DUCKDB_API void ExecutionUseHashJoinProbeBloomFilter(ExecutionHashJoinProbeBinding &binding);
 //! The binding's own reference to the perfect-hash dictionary of an RHS output column; dictionary vectors the
 //! binding's thread emits wrap this entry
 DUCKDB_API const buffer_ptr<DictionaryEntry> &
@@ -424,16 +419,8 @@ DUCKDB_API bool ExecutionBindHashJoinBuild(ExecutionContext &context, OperatorSi
                                            const ExecutionRegionHashJoinInfo &sink_info, ExecutionSinkBinding &binding);
 
 DUCKDB_API void ExecutionHashJoinBuildReferenceKeys(const ExecutionHashJoinBuildBinding &binding, DataChunk &input);
-//! Records the build chunk's keys (join-filter min/max, perfect-hash build bounds) exactly as the native Sink does
-DUCKDB_API void ExecutionHashJoinBuildRecordKeys(const ExecutionHashJoinBuildBinding &binding);
 DUCKDB_API void ExecutionHashJoinBuildReferencePayload(const ExecutionHashJoinBuildBinding &binding, DataChunk &input);
-DUCKDB_API idx_t ExecutionHashJoinBuildPrepare(const ExecutionHashJoinBuildBinding &binding, DataChunk &source_chunk,
-                                               Vector &hash_values, SelectionVector &build_sel,
-                                               optional_ptr<const SelectionVector> &build_selection);
-DUCKDB_API void ExecutionHashJoinBuildHash(const ExecutionHashJoinBuildBinding &binding, DataChunk &source_chunk,
-                                           Vector &hash_values, const SelectionVector &build_selection,
-                                           idx_t build_count);
-DUCKDB_API void ExecutionHashJoinBuildAppend(const ExecutionHashJoinBuildBinding &binding, DataChunk &source_chunk,
-                                             const SelectionVector &build_selection, idx_t build_count);
+//! Sinks the referenced keys and payload exactly as the native Sink does
+DUCKDB_API void ExecutionHashJoinBuildSink(const ExecutionHashJoinBuildBinding &binding);
 
 } // namespace duckdb

@@ -988,13 +988,17 @@ ExecutionRegionExecutionMode ExecutionRegionLoweringPlan::ExpectedCompiledExecut
 	return compiled_execution_mode;
 }
 
+bool ExecutionRegionScanRunsFilter(ExecutionRegionScanFilterMode mode, const ExecutionRegionSourceFilter &filter) {
+	return mode == ExecutionRegionScanFilterMode::ALL ||
+	       (mode == ExecutionRegionScanFilterMode::COLUMN_FILTERS && filter.scan_columns.size() == 1);
+}
+
 bool ExecutionRegionLoweringPlan::UsesScanFilters() const {
 	return source_recipe.scan_filter_mode != ExecutionRegionScanFilterMode::NONE;
 }
 
 bool ExecutionRegionLoweringPlan::UsesResidualScanFilters() const {
-	return source_recipe.scan_filter_mode == ExecutionRegionScanFilterMode::ALL ||
-	       source_recipe.scan_filter_mode == ExecutionRegionScanFilterMode::DYNAMIC_FILTERS_WITH_STATIC_PRUNING;
+	return UsesScanFilters() && source_recipe.scan_filter_mode != ExecutionRegionScanFilterMode::STATIC_PRUNING_ONLY;
 }
 
 ExecutionRegionScanFilterMode ExecutionRegionLoweringPlan::ScanFilterMode() const {

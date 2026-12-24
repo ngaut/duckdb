@@ -141,6 +141,10 @@ static inline void EmitRetryHashJoinProbeSlot(struct sljit_compiler *compiler, s
                                               const vector<struct sljit_jump *> &equality_key_mismatches,
                                               bool restore_probe_offset, sljit_s32 bitmask_reg,
                                               const vector<struct sljit_jump *> *predicate_key_mismatches = nullptr) {
+	if (!salt_mismatch && equality_key_mismatches.empty() &&
+	    (!predicate_key_mismatches || predicate_key_mismatches->empty())) {
+		return;
+	}
 	auto restore_hash_offset = sljit_emit_label(compiler);
 	SetSljitJumpLabels(equality_key_mismatches, restore_hash_offset);
 	if (predicate_key_mismatches) {

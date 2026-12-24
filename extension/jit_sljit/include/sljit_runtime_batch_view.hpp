@@ -65,8 +65,8 @@ struct SljitRuntimeHashJoinSelection {
 		return output_layout;
 	}
 
-	bool ExactSourceFilterMatches() const {
-		return output_proof.ExactSourceFilterMatches();
+	bool BuildOutputsAreProbeColumns() const {
+		return output_proof.BuildOutputsAreProbeColumns();
 	}
 };
 

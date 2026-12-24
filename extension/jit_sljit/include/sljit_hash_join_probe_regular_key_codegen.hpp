@@ -33,6 +33,84 @@ struct SljitRegularHashJoinProbeHashJumps {
 	vector<struct sljit_jump *> no_match;
 };
 
+//! Leaves the probe row's position in the directory in R1; a key outside the directory has no match
+static inline SljitRegularHashJoinProbeHashJumps
+EmitHashJoinDirectoryPosition(struct sljit_compiler *compiler, const SljitNativeHashJoinProbePlan &plan,
+                              const SljitHashJoinProbeCodegenConfig &config,
+                              const SljitRegularHashJoinProbeRegisters &registers) {
+	auto &key = plan.keys[0];
+	const auto source_index_reg = registers.source_index_reg;
+	const auto min = registers.directory_min_reg ? registers.directory_min_reg : SLJIT_MEM1(SLJIT_S0);
+	const auto min_offset =
+	    registers.directory_min_reg ? 0 : offsetof(SljitNativeRegularHashJoinProbeInput, directory_min);
+	const auto size = registers.directory_size_reg ? registers.directory_size_reg : SLJIT_MEM1(SLJIT_S0);
+	const auto size_offset =
+	    registers.directory_size_reg ? 0 : offsetof(SljitNativeRegularHashJoinProbeInput, directory_size);
+
+	SljitRegularHashJoinProbeHashJumps jumps;
+	EmitLoadRegularHashJoinRowSourceIndex(compiler, config, registers, SLJIT_R0);
+	if (!registers.assume_all_keys_valid) {
+		EmitLoadRegularHashJoinSourceIndex(compiler, 0, SLJIT_R1, SLJIT_R0);
+	}
+	auto source_null = EmitJumpIfRegularHashJoinSourceNull(compiler, 0, source_index_reg, SLJIT_R0, SLJIT_R4,
+	                                                       registers.assume_all_keys_valid);
+	auto source_data_reg = EmitPrepareRegularHashJoinSourceData(compiler, 0, SLJIT_R0, registers.source_data_regs);
+	EmitLoadHashJoinSourceKey(compiler, 0, key.key_kind, SLJIT_R2, source_data_reg, source_index_reg, 0, SLJIT_R4);
+	sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R1, 0, SLJIT_R2, 0, min, min_offset);
+	jumps.no_match.push_back(
+	    sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_R1, 0, size, NumericCast<sljit_sw>(size_offset)));
+	if (!source_null) {
+		return jumps;
+	}
+	if (!key.null_equal) {
+		jumps.source_is_null.push_back(source_null);
+		return jumps;
+	}
+	auto position_ready = sljit_emit_jump(compiler, SLJIT_JUMP);
+	sljit_set_label(source_null, sljit_emit_label(compiler));
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R1, 0, size, NumericCast<sljit_sw>(size_offset));
+	sljit_set_label(position_ready, sljit_emit_label(compiler));
+	return jumps;
+}
+
+//! Loads what the directory holds at position R1 into R0: the key's first build row, or a bitmap's bit. Returns the
+//! jump of a key no build row has
+static inline struct sljit_jump *EmitHashJoinDirectoryLookup(struct sljit_compiler *compiler,
+                                                             const SljitHashJoinProbeCodegenConfig &config) {
+	if (config.lookup == ExecutionHashJoinLookup::ROWS) {
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_MEM2(SLJIT_S4, SLJIT_R1), 3);
+		return sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
+	}
+	sljit_emit_op2(compiler, SLJIT_LSHR, SLJIT_R0, 0, SLJIT_R1, 0, SLJIT_IMM, 6);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_MEM2(SLJIT_S4, SLJIT_R0), 3);
+	sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R4, 0, SLJIT_R1, 0, SLJIT_IMM, 63);
+	sljit_emit_op2(compiler, SLJIT_LSHR, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_R4, 0);
+	sljit_emit_op2(compiler, SLJIT_AND | SLJIT_SET_Z, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_IMM, 1);
+	return sljit_emit_jump(compiler, SLJIT_ZERO);
+}
+
+static void SLJIT_FUNC SljitMarkHashJoinDirectoryMatch(SljitNativeRegularHashJoinProbeInput *input, sljit_uw position) {
+	input->directory_matches[position / 64].fetch_or(uint64_t(1) << (position % 64), std::memory_order_relaxed);
+}
+
+//! Marks position R1 as matched. Threads share the words, so setting a bit is atomic; a bit already set is left alone.
+//! Clobbers the scratch registers
+static inline void EmitMarkHashJoinDirectoryMatch(struct sljit_compiler *compiler) {
+	static_assert(sizeof(atomic<uint64_t>) == sizeof(uint64_t), "a bitmap word holds its atomic flags alone");
+	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
+	               offsetof(SljitNativeRegularHashJoinProbeInput, directory_matches));
+	sljit_emit_op2(compiler, SLJIT_LSHR, SLJIT_R2, 0, SLJIT_R1, 0, SLJIT_IMM, 6);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_MEM2(SLJIT_R0, SLJIT_R2), 3);
+	sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R4, 0, SLJIT_R1, 0, SLJIT_IMM, 63);
+	sljit_emit_op2(compiler, SLJIT_LSHR, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_R4, 0);
+	sljit_emit_op2(compiler, SLJIT_AND | SLJIT_SET_Z, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_IMM, 1);
+	auto already_marked = sljit_emit_jump(compiler, SLJIT_NOT_ZERO);
+	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_S0, 0);
+	sljit_emit_icall(compiler, SLJIT_CALL, SLJIT_ARGS2V(P, W), SLJIT_IMM,
+	                 SLJIT_FUNC_ADDR(SljitMarkHashJoinDirectoryMatch));
+	sljit_set_label(already_marked, sljit_emit_label(compiler));
+}
+
 static inline SljitRegularHashJoinProbeHashJumps
 EmitRegularHashJoinProbeHash(struct sljit_compiler *compiler, const SljitNativeHashJoinProbePlan &plan,
                              const SljitHashJoinProbeCodegenConfig &config,
@@ -125,6 +203,7 @@ static inline struct sljit_jump *EmitRegularHashJoinSaltMismatch(struct sljit_co
 
 static inline SljitRegularHashJoinProbeKeyJumps
 EmitRegularHashJoinKeyChecks(struct sljit_compiler *compiler, const SljitNativeHashJoinProbePlan &plan,
+                             const SljitHashJoinProbeCodegenConfig &config,
                              const SljitRegularHashJoinProbeRegisters &registers) {
 	auto &keys = plan.keys;
 	const auto equality_key_count = plan.equality_key_count;
@@ -133,7 +212,8 @@ EmitRegularHashJoinKeyChecks(struct sljit_compiler *compiler, const SljitNativeH
 	const bool assume_all_keys_valid = registers.assume_all_keys_valid;
 
 	SljitRegularHashJoinProbeKeyJumps jumps;
-	for (idx_t key_idx = 0; key_idx < keys.size(); key_idx++) {
+	// a directory finds the rows of its equality key
+	for (idx_t key_idx = config.LooksUpDirectory() ? 1 : 0; key_idx < keys.size(); key_idx++) {
 		auto &key = keys[key_idx];
 		if (!assume_all_keys_valid) {
 			EmitLoadRegularHashJoinSourceIndex(compiler, key_idx, SLJIT_R1, SLJIT_R4);

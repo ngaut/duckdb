@@ -1,0 +1,117 @@
+# name: test/sql/jit/test_jit_join_lookup_tables.test
+# description: SEMI, ANTI, MARK and INNER probes of every build side a join looks up directly: unique, repeated, sparse, NULL, all-NULL and empty keys, signed minimums, narrowed keys and NULL-safe equality
+# group: [jit]
+
+require jit_sljit
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+CREATE TABLE facts AS
+SELECT i AS id, 'name of ' || (i % 700) AS name, (i * 7919) % 1500 - 200 AS k, ((i * 7919) % 1500 - 200)::INTEGER AS ik,
+       CASE WHEN i % 11 = 0 THEN NULL ELSE i % 1300 END AS nk,
+       CASE i % 4 WHEN 0 THEN -9223372036854775808 WHEN 1 THEN 9223372036854775807 ELSE i % 900 END AS edge
+FROM range(120000) t(i)
+
+statement ok
+CREATE TABLE uniq AS SELECT i AS k, i % 5 AS v FROM range(1000) t(i)
+
+statement ok
+CREATE TABLE dups AS SELECT i % 400 AS k, i % 5 AS v FROM range(1600) t(i)
+
+statement ok
+CREATE TABLE sparse AS SELECT i * 3 AS k, i % 5 AS v FROM range(300) t(i)
+
+statement ok
+CREATE TABLE nulls AS SELECT CASE WHEN i % 9 = 0 THEN NULL ELSE i END AS k, i % 5 AS v FROM range(1000) t(i)
+
+statement ok
+CREATE TABLE only_nulls AS SELECT NULL::BIGINT AS k, 1::BIGINT AS v FROM range(10) t(i)
+
+statement ok
+CREATE TABLE empty AS SELECT i AS k, i AS v FROM range(0) t(i)
+
+statement ok
+CREATE TABLE minimums AS SELECT -9223372036854775808 + i AS k, i % 5 AS v FROM range(100) t(i)
+
+# n counts the kept rows, s sums them, d reads a string column of them. The ANTI join after an INNER one keeps most rows
+statement ok
+CREATE MACRO joins(build) AS TABLE
+WITH b AS (FROM query_table(build))
+SELECT 'inner' AS q, count(*) AS n, sum(id)::HUGEINT AS s, sum(v)::HUGEINT AS d FROM facts JOIN b USING (k)
+UNION ALL
+SELECT 'inner_nullable', count(*), sum(id), sum(v) FROM facts JOIN b ON nk = b.k
+UNION ALL
+SELECT 'inner_null_safe', count(*), sum(id), sum(v) FROM facts JOIN b ON nk IS NOT DISTINCT FROM b.k
+UNION ALL
+SELECT 'inner_edge', count(*), sum(id), sum(v) FROM facts JOIN b ON edge = b.k
+UNION ALL
+SELECT 'inner_narrow', count(*), sum(id), sum(v) FROM facts JOIN b ON ik = b.k
+UNION ALL
+SELECT 'semi_count', count(*), NULL, NULL FROM facts WHERE EXISTS (FROM b WHERE b.k = facts.k)
+UNION ALL
+SELECT 'semi', count(*), sum(id), max(length(name)) FROM facts WHERE nk IN (SELECT k FROM b) AND id % 3 <> 0
+UNION ALL
+SELECT 'semi_edge', count(*), sum(id), NULL FROM facts WHERE edge IN (SELECT k FROM b)
+UNION ALL
+SELECT 'anti_count', count(*), NULL, NULL FROM facts WHERE NOT EXISTS (FROM b WHERE b.k = facts.nk)
+UNION ALL
+SELECT 'anti_narrow', count(*), sum(id), NULL FROM facts WHERE NOT EXISTS (FROM b WHERE b.k = facts.ik)
+UNION ALL
+SELECT 'anti_edge', count(*), sum(id), NULL FROM facts WHERE NOT EXISTS (FROM b WHERE b.k = facts.edge)
+UNION ALL
+SELECT 'not_in', count(*), sum(id), NULL FROM facts WHERE nk NOT IN (SELECT k FROM b)
+UNION ALL
+SELECT 'mark', count(*) FILTER (WHERE m), sum(id) FILTER (WHERE NOT m), count(m)
+FROM (SELECT id, nk IN (SELECT k FROM b) AS m FROM facts)
+UNION ALL
+SELECT 'anti_after_inner', count(DISTINCT id), sum(id), sum(length(name))
+FROM facts JOIN uniq u ON facts.k = u.k WHERE NOT EXISTS (FROM b WHERE b.k = facts.id AND b.v < 2)
+UNION ALL
+SELECT 'anti_groups ' || name, count(*), sum(id), min(facts.k)
+FROM facts JOIN uniq u ON facts.k = u.k WHERE NOT EXISTS (FROM b WHERE b.k = facts.id) GROUP BY name
+
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r_{policy} AS 
+SELECT 'uniq' AS build, * FROM joins('uniq')
+UNION ALL SELECT 'dups', * FROM joins('dups')
+UNION ALL SELECT 'sparse', * FROM joins('sparse')
+UNION ALL SELECT 'nulls', * FROM joins('nulls')
+UNION ALL SELECT 'only_nulls', * FROM joins('only_nulls')
+UNION ALL SELECT 'empty', * FROM joins('empty')
+UNION ALL SELECT 'minimums', * FROM joins('minimums')
+
+endloop
+
+query I
+SELECT count(*) FROM ((FROM r_off EXCEPT ALL FROM r_auto) UNION ALL (FROM r_auto EXCEPT ALL FROM r_off))
+----
+0
+
+endloop
+
+# by hand: a NULL in the build side keeps no NOT IN row, and an empty one keeps every row
+query II
+SELECT build, n FROM r_auto WHERE q = 'not_in' AND build IN ('nulls', 'only_nulls', 'empty') ORDER BY build
+----
+empty	120000
+nulls	0
+only_nulls	0

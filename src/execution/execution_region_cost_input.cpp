@@ -608,21 +608,6 @@ static void AccumulateExecutionRegionPhysicalProjectionListTraits(const vector<u
 	}
 }
 
-static bool ExecutionRegionPhysicalTableFilterCanUseGeneratedSourceStage(const TableFilter &table_filter,
-                                                                         const LogicalType &source_type,
-                                                                         idx_t filter_index) {
-	if (table_filter.filter_type != TableFilterType::EXPRESSION_FILTER) {
-		return false;
-	}
-	auto &expression_filter = table_filter.Cast<ExpressionFilter>();
-	auto expression =
-	    TryLowerExecutionExpression(*expression_filter.expr, filter_index, ExecutionExpressionIRMode::COMPACT);
-	if (!expression) {
-		return false;
-	}
-	return GetExecutionRegionGeneratedSourceFilterCapability(*expression, source_type).can_generate;
-}
-
 static bool TryAccumulateExecutionRegionPhysicalScanCost(const PhysicalOperator &op,
                                                          ExecutionRegionPhysicalPipelineCostFacts &facts) {
 	if (op.type != PhysicalOperatorType::TABLE_SCAN) {
@@ -638,20 +623,26 @@ static bool TryAccumulateExecutionRegionPhysicalScanCost(const PhysicalOperator 
 	if (!scan.table_filters || !scan.table_filters->HasFilters()) {
 		return true;
 	}
+	vector<LogicalType> scan_types;
+	for (idx_t column = 0; column < scan.column_ids.size(); column++) {
+		scan_types.push_back(GetExecutionRegionTableScanSourceInputType(scan, column));
+	}
 	idx_t filter_cost = 0;
-	idx_t filter_count = 0;
 	idx_t generated_filter_count = 0;
-	for (auto &filter : *scan.table_filters) {
-		auto filter_idx = filter.GetIndex().GetIndex();
-		const bool can_generate =
-		    filter_idx < scan.column_ids.size() &&
-		    ExecutionRegionPhysicalTableFilterCanUseGeneratedSourceStage(
-		        filter.Filter(), GetExecutionRegionTableScanSourceInputType(scan, filter_idx), filter_count);
-		if (can_generate) {
-			filter_cost += ExpressionHeuristics::Cost(filter.Filter());
+	const auto filters = GetExecutionSourceFilterContracts(scan);
+	const auto filter_count = filters.size();
+	for (auto &filter : filters) {
+		if (!filter.expression) {
+			continue;
+		}
+		auto expression =
+		    TryLowerExecutionExpression(*filter.expression, filter.filter_index, ExecutionExpressionIRMode::COMPACT);
+		if (expression &&
+		    GetExecutionRegionGeneratedSourceFilterCapability(*expression, filter.scan_columns, scan_types)
+		        .can_generate) {
+			filter_cost += ExpressionHeuristics::Cost(*filter.expression);
 			generated_filter_count++;
 		}
-		filter_count++;
 	}
 	facts.traits.source_filter_count += filter_count;
 	facts.traits.source_filter_expression_count += generated_filter_count;

@@ -36,11 +36,14 @@ DUCKDB_API LogicalType GetExecutionRegionTableScanSourceInputType(const Physical
 
 struct ExecutionSourceFilterContract {
 	idx_t filter_index = 0;
-	idx_t scan_column_index = 0;
-	idx_t table_column_index = 0;
+	//! The scan column each input of the expression reads
+	vector<idx_t> scan_columns;
 	optional_ptr<const Expression> expression;
 	string reason;
 };
+
+//! The filters the scan evaluates per row, in its order: the filters of single columns, then those of several
+DUCKDB_API vector<ExecutionSourceFilterContract> GetExecutionSourceFilterContracts(const PhysicalTableScan &scan);
 
 struct ExecutionSourceContract {
 	ExecutionRegionSourceKind kind = ExecutionRegionSourceKind::NONE;

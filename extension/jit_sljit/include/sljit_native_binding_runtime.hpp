@@ -126,18 +126,13 @@ static ExecutionOperatorBinding &SljitBindRecordedNativeOperator(
 	auto &probe = binding.hash_join_probe;
 	if (bound) {
 		// Keys that passed this build side's exact membership filter in the source all match, unless the scan dropped
-		// the filter for keeping most rows: a bloom filter would reject nothing worth building it for
+		// the filter for keeping most rows: a bloom filter would reject nothing worth testing it for
 		auto &probe_key_filter = scratch.ExactSourceFilterIdentity(op.HashJoinProbe().plan.exact_source_filter_binding);
-		if (probe.bloom_filter_requested && probe_key_filter &&
+		if (probe.use_bloom_filter && probe_key_filter &&
 		    probe_key_filter == probe.table_layout.runtime_filter_identity) {
-			probe.bloom_filter_requested = false;
+			probe.use_bloom_filter = false;
 			runtime.RecordJitRuntimePath("hash_join_probe.bloom_filter.skipped_exact_source_filter");
 		}
-	}
-	if (probe.bloom_filter_requested && !probe.use_bloom_filter &&
-	    scratch.HashJoinSources(op_idx).BloomFilterVerdict().WantsFilter()) {
-		ExecutionUseHashJoinProbeBloomFilter(probe);
-		runtime.RecordJitRuntimePath("hash_join_probe.bloom_filter.built");
 	}
 	return binding;
 }

@@ -123,7 +123,9 @@ void AppendSljitSourceFilterFacts(string &reason, const ExecutionRegionNode &nod
                                   const ExecutionRegionTableScanContract &contract, bool include_input_columns);
 //! An optional filter the scan only prunes zones with lowers to TRUE: no row is evaluated against it
 bool SljitSourceFilterIsConstantTrue(const ExecutionRegionSourceFilter &filter);
-bool TryPlanSljitGeneratedSourceFilters(const ExecutionRegionNode &node, SljitSourceContractPlan &contract_plan,
+//! Plans the source filters a scan in the given mode leaves to the region
+bool TryPlanSljitGeneratedSourceFilters(const ExecutionRegionNode &node, ExecutionRegionScanFilterMode scan_filter_mode,
+                                        SljitSourceContractPlan &contract_plan,
                                         vector<SljitNativeRegionOpPlan> &native_ops, string &error,
                                         optional_ptr<ClientContext> context, bool render_diagnostics);
 //! Whether storage runs the filter on the compressed strings of its column: the pipeline never reads the column, the

@@ -1279,6 +1279,8 @@ TaskExecutionResult HashAggregateDistinctFinalizeTask::AggregateDistinctGrouping
 				auto &bound_ref_expr = group->Cast<BoundReferenceExpression>();
 				group_chunk.data[bound_ref_expr.Index()].Reference(output_chunk.data[group_idx]);
 			}
+			// without group columns the chunk cannot derive its cardinality from the vectors
+			group_chunk.SetCardinalityUnsafe(output_chunk.size());
 
 			aggregate_input_chunk.Reset();
 			for (idx_t child_idx = 0; child_idx < grouped_aggregate_data.groups.size() - group_by_size; child_idx++) {

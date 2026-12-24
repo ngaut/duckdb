@@ -398,10 +398,11 @@ struct AlpDecompression {
 	                       AlpConstants::BIT_WIDTH_TYPE bit_width) {
 		AlpEncodingIndices encoding_indices = {vector_exponent, vector_factor};
 
-		// Bit unpacking and unFOR
+		// Bit Unpacking
 		uint64_t for_decoded[AlpConstants::ALP_VECTOR_SIZE];
-		BitpackingPrimitives::UnPackBufferWithFrame<uint64_t>(data_ptr_cast(for_decoded), for_encoded, count, bit_width,
-		                                                      static_cast<uint64_t>(frame_of_reference));
+		BitpackingPrimitives::UnPackBufferWithFrame<uint64_t>(data_ptr_cast(for_decoded), for_encoded,
+		                                                      BitpackingPrimitives::RoundUpToAlgorithmGroupSize(count),
+		                                                      bit_width, frame_of_reference);
 
 		// Decoding
 		for (idx_t i = 0; i < count; i++) {

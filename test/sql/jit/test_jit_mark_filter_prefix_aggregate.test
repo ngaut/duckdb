@@ -129,8 +129,14 @@ statement ok
 SELECT * FROM duckdb_jit_clear_events()
 
 statement ok
+SET disabled_optimizers='mark_join_simplifier'
+
+statement ok
 CREATE OR REPLACE TABLE actual AS SELECT count(*) AS n, sum(amount) AS total FROM probe
 WHERE amount > 0 AND substring(phone, 1, 2) IN ('13', '31', '23', '29', '30', '18', '17')
+
+statement ok
+RESET disabled_optimizers
 
 query I
 SELECT count(*) FROM duckdb_jit_events()

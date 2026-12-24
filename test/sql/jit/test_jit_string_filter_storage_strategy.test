@@ -130,7 +130,11 @@ SELECT count(*) FROM duckdb_jit_events() WHERE phase = 'compile' AND status = 'c
 # Source selection uses an estimated reuse cost, not a dictionary-size capability: the 25 brands are few enough to
 # reuse once a source has more than 50000 rows. The category prefix alone keeps the filters in storage when its
 # column is mostly distinct, as storage then matches the compressed strings the query never reads.
-# The optional numeric IN filter is evaluated by its MARK join, not the generated string filter.
+# The optional numeric IN filter is evaluated by its MARK join, not the generated string filter. A SEMI join would add
+# a dynamic filter, behind which storage takes the filters whatever the strings.
+statement ok
+SET disabled_optimizers='mark_join_simplifier'
+
 foreach rows 50000 200000 2000000
 
 foreach domain 150 5000

@@ -33,8 +33,8 @@ python3 benchmark/jit/run_jit_refactor_guard.py full
 
 The guard stops at the first check that fails. It has no options: a level is
 the same checks for every change. The builds run first; the checks that only
-verify results then run side by side (four at a time, each unittest under a
-temp directory of its own); the performance gates run last and alone, so that
+verify results then run side by side (four at a time, each test suite on three
+workers); the performance gates run last and alone, so that
 nothing else runs while they count cycles. Every check prints how long it took.
 
 `unit` runs:
@@ -43,17 +43,17 @@ nothing else runs while they count cycles. Every check prints how long it took.
 2. the architecture boundaries (`verify_jit_boundaries.py`);
 3. the generated settings and metrics (`scripts/generate_*.py --check`);
 4. the harness's own tests (`test_*.py` in this directory);
-5. side by side: the JIT unit suite (`build/reldebug/test/unittest "[jit]"`) and a fixed-seed differential fuzz
+5. side by side: the JIT unit suite (`build/reldebug/test/run "[jit]"`) and a fixed-seed differential fuzz
    campaign.
 
 `full` also builds the assertion build after the build, runs a longer campaign, and adds to the checks that run side
 by side:
 
 - the JIT, join, subquery, aggregate, CTE and TPC-H SQL suites with the JIT
-  forced on (`test/configs/jit_cbo_correctness.json`); the default unittest
+  forced on (`test/configs/jit_cbo_correctness.json`); the default test
   runner does not load the JIT backend, so this is where compiled kernels
   meet the general plan shapes;
-- the assertion build's JIT unit suite (`build/relassert/test/unittest "[jit]"`), which runs the
+- the assertion build's JIT unit suite (`build/relassert/test/run "[jit]"`), which runs the
   debug-only checks and stops at the first undefined behavior;
 
 and then runs the performance gates: `generic` and `encodings` on one and on four threads, `tpch` on one.

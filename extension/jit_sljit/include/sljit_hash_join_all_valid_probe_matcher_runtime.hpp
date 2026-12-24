@@ -21,6 +21,8 @@ namespace duckdb {
 //! its 32 bits whatever its sign, and compares keys by their bits
 template <class T0, class T1>
 struct SljitHashJoinIntegerPairMatcher {
+	static constexpr bool SINGLE_INTEGER_KEY = false;
+
 	struct Row {
 		T0 key0;
 		T1 key1;
@@ -59,6 +61,8 @@ struct SljitHashJoinIntegerPairMatcher {
 template <class KEY_READER>
 struct SljitHashJoinSingleKeyMatcher {
 	using T = typename KEY_READER::Key;
+	static constexpr bool SINGLE_INTEGER_KEY = std::is_integral<T>::value;
+
 	struct Row {
 		T key;
 	};

@@ -16,6 +16,7 @@
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/common/vector/unified_vector_format.hpp"
+#include "duckdb/execution/execution_chunk_coalescer.hpp"
 #include "duckdb/execution/execution_region_runtime.hpp"
 
 #include <chrono>
@@ -164,7 +165,7 @@ static bool SljitAppendChunkToInitializedBatch(ExecutionRegionRuntime &runtime, 
 			return true;
 		}
 	}
-	if (chunk.size() == STANDARD_VECTOR_SIZE && batch.size() == 0) {
+	if (chunk.size() >= ExecutionChunkCoalescer::MIN_PASSTHROUGH_ROWS && batch.size() == 0) {
 		return execute_batch(chunk);
 	}
 	const bool trace_append = trace_op && append_phase;

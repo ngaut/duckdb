@@ -21,23 +21,23 @@ statement ok
 SET perfect_ht_threshold=20;
 
 query II
-EXPLAIN SELECT k, count(*), sum(v), min(s), max(s), list(v) FROM t GROUP BY k
+EXPLAIN SELECT k, count(*), sum(v), min(s), max(s), avg(v) FROM t GROUP BY k
 ----
 physical_plan	<REGEX>:.*PERFECT_HASH_GROUP_BY.*
 
 statement ok
 CREATE TABLE perfect AS
-SELECT k, count(*) c, count(s) cs, sum(v) sv, min(s) mn, max(s) mx, list_sort(list(v)) l FROM t GROUP BY k;
+SELECT k, count(*) c, count(s) cs, sum(v) sv, min(s) mn, max(s) mx, avg(v) l FROM t GROUP BY k;
 
 statement ok
-CREATE TABLE empty_perfect AS SELECT k, count(*) c, list(v) l FROM t WHERE v < 0 GROUP BY k;
+CREATE TABLE empty_perfect AS SELECT k, count(*) c, avg(v) l FROM t WHERE v < 0 GROUP BY k;
 
 statement ok
 SET perfect_ht_threshold=0;
 
 statement ok
 CREATE TABLE hashed AS
-SELECT k, count(*) c, count(s) cs, sum(v) sv, min(s) mn, max(s) mx, list_sort(list(v)) l FROM t GROUP BY k;
+SELECT k, count(*) c, count(s) cs, sum(v) sv, min(s) mn, max(s) mx, avg(v) l FROM t GROUP BY k;
 
 query I
 SELECT count(*) FROM perfect

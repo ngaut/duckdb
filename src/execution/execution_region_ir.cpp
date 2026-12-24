@@ -12,21 +12,21 @@
 
 namespace duckdb {
 
-static bool ExecutionRegionExpressionReferencesOnlyLocalSourceFilterInput(const ExecutionExpressionIR &expression) {
-	if (expression.kind == ExecutionExpressionIRKind::REFERENCE && expression.ref_index != 0) {
+static bool ExecutionRegionExpressionReadsOnlyInputs(const ExecutionExpressionIR &expression, idx_t input_count) {
+	if (expression.kind == ExecutionExpressionIRKind::REFERENCE && expression.ref_index >= input_count) {
 		return false;
 	}
-	if (expression.left && !ExecutionRegionExpressionReferencesOnlyLocalSourceFilterInput(*expression.left)) {
+	if (expression.left && !ExecutionRegionExpressionReadsOnlyInputs(*expression.left, input_count)) {
 		return false;
 	}
-	if (expression.right && !ExecutionRegionExpressionReferencesOnlyLocalSourceFilterInput(*expression.right)) {
+	if (expression.right && !ExecutionRegionExpressionReadsOnlyInputs(*expression.right, input_count)) {
 		return false;
 	}
-	if (expression.else_node && !ExecutionRegionExpressionReferencesOnlyLocalSourceFilterInput(*expression.else_node)) {
+	if (expression.else_node && !ExecutionRegionExpressionReadsOnlyInputs(*expression.else_node, input_count)) {
 		return false;
 	}
 	for (auto &child : expression.children) {
-		if (child && !ExecutionRegionExpressionReferencesOnlyLocalSourceFilterInput(*child)) {
+		if (child && !ExecutionRegionExpressionReadsOnlyInputs(*child, input_count)) {
 			return false;
 		}
 	}
@@ -121,13 +121,14 @@ static bool ExecutionRegionTypeCanUseGeneratedSourceStage(const LogicalType &typ
 
 ExecutionRegionGeneratedSourceFilterCapability
 GetExecutionRegionGeneratedSourceFilterCapability(const ExecutionExpressionFragment &expression,
-                                                  const LogicalType &source_type) {
+                                                  const vector<idx_t> &scan_columns,
+                                                  const vector<LogicalType> &scan_types) {
 	ExecutionRegionGeneratedSourceFilterCapability result;
 	if (!expression.root) {
 		result.blocker = "source filter expression lowering unavailable";
 		return result;
 	}
-	if (!ExecutionRegionExpressionReferencesOnlyLocalSourceFilterInput(*expression.root)) {
+	if (!ExecutionRegionExpressionReadsOnlyInputs(*expression.root, scan_columns.size())) {
 		result.blocker = "source filter expression references non-local input";
 		return result;
 	}
@@ -135,25 +136,18 @@ GetExecutionRegionGeneratedSourceFilterCapability(const ExecutionExpressionFragm
 		result.blocker = "source filter expression can raise an exception";
 		return result;
 	}
-	if (!ExecutionRegionTypeCanUseGeneratedSourceStage(source_type)) {
-		result.blocker = "source filter type is unsupported";
-		return result;
+	for (auto column : scan_columns) {
+		if (column >= scan_types.size()) {
+			result.blocker = "source filter scan column is outside source input layout";
+			return result;
+		}
+		if (!ExecutionRegionTypeCanUseGeneratedSourceStage(scan_types[column])) {
+			result.blocker = "source filter type is unsupported";
+			return result;
+		}
 	}
 	result.can_generate = true;
 	return result;
-}
-
-static bool ExecutionRegionSourceFilterCanUseGeneratedSourceStage(const ExecutionSourceContract &descriptor,
-                                                                  const ExecutionRegionSourceFilter &filter) {
-	if (!filter.expression) {
-		return false;
-	}
-	auto &input_types = descriptor.table_scan_contract.source_contract_input_types;
-	if (filter.scan_column_index >= input_types.size()) {
-		return false;
-	}
-	return GetExecutionRegionGeneratedSourceFilterCapability(*filter.expression, input_types[filter.scan_column_index])
-	    .can_generate;
 }
 
 static void AddExecutionRegionSourceFilters(const ExecutionSourceContract &descriptor,
@@ -163,8 +157,7 @@ static void AddExecutionRegionSourceFilters(const ExecutionSourceContract &descr
 	for (auto &entry : descriptor.filters) {
 		ExecutionRegionSourceFilter filter;
 		filter.filter_index = entry.filter_index;
-		filter.scan_column_index = entry.scan_column_index;
-		filter.table_column_index = entry.table_column_index;
+		filter.scan_columns = entry.scan_columns;
 		if (!entry.expression) {
 			filter.reason = entry.reason.empty() ? "source filter has no expression descriptor" : entry.reason;
 			source.filters.push_back(std::move(filter));
@@ -176,16 +169,10 @@ static void AddExecutionRegionSourceFilters(const ExecutionSourceContract &descr
 		if (!filter.expression) {
 			filter.reason = DescribeExecutionExpressionLoweringFailure(*entry.expression);
 		} else {
-			filter.generated_source_stage_candidate =
-			    ExecutionRegionSourceFilterCanUseGeneratedSourceStage(descriptor, filter);
-			if (!filter.generated_source_stage_candidate) {
-				auto &input_types = descriptor.table_scan_contract.source_contract_input_types;
-				filter.reason = filter.scan_column_index < input_types.size()
-				                    ? GetExecutionRegionGeneratedSourceFilterCapability(
-				                          *filter.expression, input_types[filter.scan_column_index])
-				                          .blocker
-				                    : "source filter scan column is outside source input layout";
-			}
+			auto capability = GetExecutionRegionGeneratedSourceFilterCapability(
+			    *filter.expression, filter.scan_columns, descriptor.table_scan_contract.source_contract_input_types);
+			filter.generated_source_stage_candidate = capability.can_generate;
+			filter.reason = std::move(capability.blocker);
 		}
 		source.filters.push_back(std::move(filter));
 	}

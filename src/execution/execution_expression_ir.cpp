@@ -1751,9 +1751,9 @@ TryBuildExecutionExpressionTabulation(const Expression &expression, idx_t &colum
 	LogicalType input_type;
 	auto tabulated = expression.Copy();
 	ExpressionIterator::VisitExpressionMutable<BoundReferenceExpression>(
-	    tabulated, [&](BoundReferenceExpression &reference, unique_ptr<Expression> &) {
+	    tabulated, [&](BoundReferenceExpression &reference, unique_ptr<Expression> &slot) {
 		    input_type = reference.GetReturnType();
-		    reference.IndexMutable() = 0;
+		    slot = reference.WithIndex(0);
 	    });
 	return make_shared_ptr<ExecutionExpressionTabulation>(std::move(tabulated), input_type);
 }

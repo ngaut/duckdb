@@ -23,7 +23,7 @@ struct PrefixRangeLookupData {
 	uint64_t span = 0;
 	//! Bucket offset bits per bitmap bit; 0 makes the bitmap exact (one bit per key)
 	idx_t shift = 0;
-	//! One bit per bucket; bits past the last bucket are zero, and one zero word follows the last bucket's word
+	//! One bit per bucket; only the buckets up to the last one may be read
 	const uint64_t *bitmap = nullptr;
 
 	//! Whether the key's bucket is set; EXACT asserts shift == 0
@@ -41,8 +41,8 @@ struct PrefixRangeLookupData {
 	}
 
 	//! Answers a block of COUNT keys of an exact bitmap: bit 0 of match[k] is whether keys[k] is a member. Sorted keys
-	//! cluster: when every key lies less than 64 keys above the first one, which is in range, one 64-bit window of the
-	//! bitmap answers the whole block without range checks (bits past the last bucket and the word after it are zero).
+	//! cluster: when every key lies less than 64 keys above the first one, and all 64 are in range, one 64-bit window
+	//! of the bitmap answers the whole block without range checks.
 	template <idx_t COUNT, class T>
 	DUCKDB_FORCE_INLINE void ContainsExactBlock(const T *keys, uint64_t (&match)[COUNT]) const {
 		const auto first = WidenIntegralBits(keys[0]);
@@ -53,7 +53,7 @@ struct PrefixRangeLookupData {
 			distances[k] = WidenIntegralBits(keys[k]) - first;
 			spread |= distances[k];
 		}
-		if (first_offset <= span && spread < 64) {
+		if (first_offset <= span && span - first_offset >= 64 && spread < 64) {
 			const auto word = bitmap + (first_offset >> 6U);
 			const auto bit = first_offset & 63U;
 			const uint64_t window = (word[0] >> bit) | ((word[1] << 1U) << (63U - bit));

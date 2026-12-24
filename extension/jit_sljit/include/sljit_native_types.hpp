@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/execution/execution_hash_join_runtime.hpp"
 #include "duckdb/common/bswap.hpp"
 #include "duckdb/common/types/hugeint.hpp"
 #include "duckdb/common/types/string_type.hpp"
@@ -507,11 +508,9 @@ private:
 	bool second = false;
 };
 
-//! Whether a probe's bloom filter rejects enough rows to pay for testing them. The filter costs a pass over the build
-//! side, so the probe first counts the rows that found no build row: a filter rejects no more rows than that, and the
-//! table builds it once one row in eight misses. From then on the share of its rows the last chunk that tested the
-//! filter rejected decides: below one row in eight, testing a row costs more than the probes the rejected rows save,
-//! and the probe tests one chunk in sixteen, which keeps the verdict current
+//! Whether a probe's bloom filter rejects enough rows to pay for testing them, decided by the share of its rows the
+//! last chunk that tested the filter rejected: below one row in eight, testing a row costs more than the probes the
+//! rejected rows save, and the probe tests one chunk in sixteen, which keeps the verdict current
 struct SljitHashJoinBloomFilterVerdict {
 	static constexpr idx_t REJECTED_SHARE_DIVISOR = 8;
 	static constexpr idx_t RETEST_PERIOD = 16;
@@ -525,18 +524,8 @@ struct SljitHashJoinBloomFilterVerdict {
 		pays = rejected_rows * REJECTED_SHARE_DIVISOR >= tested_rows;
 	}
 
-	//! a probe without the filter: how many of its rows found no build row
-	void RecordUnfiltered(idx_t probed_rows, idx_t missed_rows) {
-		wants_filter = wants_filter || (probed_rows != 0 && missed_rows * REJECTED_SHARE_DIVISOR >= probed_rows);
-	}
-
-	bool WantsFilter() const {
-		return wants_filter;
-	}
-
 	bool pays = true;
 	idx_t untested_chunks = 0;
-	bool wants_filter = false;
 };
 
 struct SljitNativeRegularHashJoinProbeInput {
@@ -551,7 +540,13 @@ struct SljitNativeRegularHashJoinProbeInput {
 	//! DuckDB caches: the key's selection indexes them as it does the entries
 	const hash_t *source_key0_hashes = nullptr;
 	idx_t count = 0;
+	//! HASH: the table's entry words. ROWS and BITMAP: the directory's words, addressed by a key's distance from
+	//! directory_min; the NULL key's position is directory_size
+	ExecutionHashJoinLookup lookup = ExecutionHashJoinLookup::HASH;
 	const uint64_t *entries = nullptr;
+	uint64_t directory_min = 0;
+	uint64_t directory_size = 0;
+	atomic<uint64_t> *directory_matches = nullptr;
 	uint64_t bitmask = 0;
 	uint64_t bucket_shift = 0;
 	uint64_t pointer_mask = 0;
@@ -596,8 +591,10 @@ struct SljitNativePerfectHashJoinProbeInput {
 	uhugeint_t perfect_min_u128;
 	uhugeint_t perfect_max_u128;
 	uint64_t perfect_min = 0;
-	uint64_t perfect_max = 0;
-	const validity_t *perfect_validity = nullptr;
+	//! the keys from perfect_min on that have an entry
+	idx_t perfect_domain = 0;
+	//! entries[key - minimum]: zero for a miss, otherwise a one-based build position
+	const uint64_t *perfect_entries = nullptr;
 	idx_t selected_count = 0;
 	idx_t input_offset = 0;
 	bool finished = false;

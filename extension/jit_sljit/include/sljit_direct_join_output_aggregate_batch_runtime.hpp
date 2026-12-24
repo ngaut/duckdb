@@ -8,7 +8,7 @@
 
 #pragma once
 
-#include "sljit_join_input_complementary_sum_api.hpp"
+#include "sljit_join_input_complementary_count_api.hpp"
 
 #include "sljit_dense_group_domain.hpp"
 #include "sljit_direct_join_output_aggregate_state.hpp"
@@ -19,7 +19,7 @@
 #include "sljit_region_runtime_state.hpp"
 #include "sljit_region_runtime_trace.hpp"
 #include "sljit_row_pointer_grouped_aggregate_update_runtime.hpp"
-#include "sljit_string_set_complementary_sum_runtime.hpp"
+#include "sljit_string_set_complementary_count_runtime.hpp"
 
 namespace duckdb {
 
@@ -76,7 +76,7 @@ static void SljitFlushPendingRowPointerAggregateBatch(ExecutionRegionRuntime &ru
 	SljitFlushPendingRowPointerBatch(runtime, aggregate_idx, aggregate_op, descriptor, batches.classes);
 }
 
-static optional_ptr<const SljitStringSetComplementarySumDescriptor>
+static optional_ptr<const SljitStringSetComplementaryCountDescriptor>
 SljitGetDirectJoinOutputStringSetClassification(SljitDirectJoinOutputAggregateStrategy &strategy,
                                                 SljitExecutableRegionOp &aggregate_op, DataChunk &aggregate_input) {
 	auto &descriptor = strategy.descriptor;
@@ -84,19 +84,19 @@ SljitGetDirectJoinOutputStringSetClassification(SljitDirectJoinOutputAggregateSt
 	    strategy.string_set_classification_payload_sources != descriptor.payload_source_indices) {
 		strategy.string_set_classification_checked = true;
 		strategy.string_set_classification_payload_sources = descriptor.payload_source_indices;
-		strategy.string_set_classification_ready = SljitTryBindStringSetComplementarySumDescriptor(
+		strategy.string_set_classification_ready = SljitTryBindStringSetComplementaryCountDescriptor(
 		    aggregate_op, descriptor.payload_source_indices, strategy.string_set_classification);
 	}
 	if (!strategy.string_set_classification_ready ||
 	    !ExecutionRowPointerGroupKeySourcesAreRowPointerFields(descriptor.group_sources) ||
-	    !SljitStringSetComplementarySumInputIsVarchar(aggregate_input, strategy.string_set_classification)) {
+	    !SljitStringSetComplementaryCountInputIsVarchar(aggregate_input, strategy.string_set_classification)) {
 		return nullptr;
 	}
 	return &strategy.string_set_classification;
 }
 
 static void SljitAppendStringSetClasses(SljitPendingRowPointerClassBatch &batch,
-                                        const SljitStringSetComplementarySumDescriptor &classification,
+                                        const SljitStringSetComplementaryCountDescriptor &classification,
                                         DataChunk &aggregate_input) {
 	auto &classes = batch.columns;
 	auto &target = classes.data[0];
@@ -172,7 +172,7 @@ static void SljitAppendPendingRowPointerAggregateBatch(
     SljitJoinProjectionAggregateDescriptor &descriptor, SljitPendingRowPointerAggregateBatches &batches,
     SljitRegionExecutionScratch &scratch, DataChunk &aggregate_input, Vector &row_pointers,
     bool source_key0_int64_to_int32_unchecked,
-    optional_ptr<const SljitStringSetComplementarySumDescriptor> classification) {
+    optional_ptr<const SljitStringSetComplementaryCountDescriptor> classification) {
 	const auto append_count = aggregate_input.size();
 	if (classification) {
 		SljitFlushPendingRowPointerBatch(runtime, aggregate_idx, aggregate_op, descriptor, batches.payload);
@@ -213,7 +213,7 @@ static void SljitFlushDirectJoinOutputAggregate(ExecutionRegionRuntime &runtime,
 		throw InternalException("SLJIT direct join-output aggregate index is out of range");
 	}
 	auto &aggregate_op = ops[strategy.aggregate_idx];
-	if (!SljitFlushJoinInputComplementarySumAccumulator(runtime, aggregate_op, strategy)) {
+	if (!SljitFlushJoinInputComplementaryCountAccumulator(runtime, aggregate_op, strategy)) {
 		throw InternalException("SLJIT join-input complementary accumulator flush failed");
 	}
 	SljitFlushPendingDirectInputVectorAggregate(runtime, aggregate_op, strategy);

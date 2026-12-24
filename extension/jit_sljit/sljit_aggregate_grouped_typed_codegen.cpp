@@ -127,8 +127,14 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeGroupedFusedTypedExpressio
 				continue;
 			}
 			auto &payload = payloads[payload_idx];
+			const bool counts = descriptor.primitive_kind == AggregatePrimitiveUpdateKind::COUNT;
 			vector<sljit_jump *> payload_null;
-			if (shared && codegen_plan.shared_binary.lanes[payload_idx].matched) {
+			if (counts && payload.kind == SljitNativeRegionExpressionKind::REFERENCE) {
+				if (row.nullable) {
+					payload_null.push_back(
+					    EmitJumpIfFusedAggregateReferenceNull(compiler, payload, !flat, flat ? SLJIT_S1 : SLJIT_S3));
+				}
+			} else if (shared && codegen_plan.shared_binary.lanes[payload_idx].matched) {
 				EmitSljitSharedBinaryPayloadLane(compiler, codegen_plan.shared_binary.lanes[payload_idx], 0,
 				                                 shared_value_offset, index_mode, overflows);
 			} else if (payload.kind == SljitNativeRegionExpressionKind::REFERENCE) {
@@ -145,8 +151,13 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeGroupedFusedTypedExpressio
 			if (!flat) {
 				sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_S3, 0, SLJIT_MEM1(SLJIT_SP), state_ptr_offset);
 			}
-			EmitSljitGroupedAggregateUpdateValueImmediate(compiler, descriptor, flat ? SLJIT_S4 : SLJIT_S3,
-			                                              state_offset, SLJIT_R2);
+			if (counts) {
+				EmitSljitGroupedAggregateIncrementInt64Immediate(compiler, flat ? SLJIT_S4 : SLJIT_S3, state_offset,
+				                                                 descriptor.state_value_offset);
+			} else {
+				EmitSljitGroupedAggregateUpdateValueImmediate(compiler, descriptor, flat ? SLJIT_S4 : SLJIT_S3,
+				                                              state_offset, SLJIT_R2);
+			}
 			SetSljitJumpLabels(payload_null, sljit_emit_label(compiler));
 			if (!flat) {
 				sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S3, 0, SLJIT_MEM1(SLJIT_SP), logical_index_offset);

@@ -11,6 +11,9 @@
 #include "duckdb/common/types/selection_vector.hpp"
 #include "duckdb/planner/table_filter.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/common/shared_ptr.hpp"
+#include "duckdb/common/optional.hpp"
+#include "duckdb/common/optional_idx.hpp"
 
 namespace duckdb {
 
@@ -18,6 +21,53 @@ struct PrefixRangeFunctionData;
 struct BloomFilterFunctionData;
 struct UnifiedVectorFormat;
 class Vector;
+struct TableFilterState;
+
+struct TableFilterCacheIdentity {
+	bool valid = true;
+};
+
+class TableFilterCache {
+public:
+	virtual ~TableFilterCache() = default;
+
+	bool IsValidFor(const TableFilterState &state) const;
+	void Filter(const SelectionVector &value_indices, SelectionVector &sel, idx_t &count);
+	//! Apply a cache built on dictionary->data. On a nonempty result, sel indexes the original input rows.
+	//! Only those positions may be read. With zero surviving rows, result is untouched.
+	void FilterDictionary(const buffer_ptr<DictionaryEntry> &dictionary, const SelectionVector &value_indices,
+	                      idx_t input_row_count, Vector &result, SelectionVector &sel, idx_t &selected_count);
+	void FilterConstant(idx_t value_index, idx_t &count);
+	//! Selection indexes runs; row_counts supplies the logical row weight of each run.
+	void FilterRuns(const SelectionVector &value_indices, array_ptr<const idx_t> row_counts, SelectionVector &sel,
+	                idx_t &count);
+	bool CanSkipAll() const;
+	//! Whether this batch can be filtered without reading value indices. Does not advance adaptive feedback.
+	bool CanAcceptAll() const;
+	//! Borrow a pure root mask while the cache and its filter state remain alive.
+	optional<array_ptr<const bool>> GetPureMask() const;
+
+protected:
+	virtual optional<array_ptr<const bool>> GetPureMaskInternal() const {
+		return {};
+	}
+	virtual bool CanAcceptAllInternal() const {
+		return false;
+	}
+	virtual bool CanSkipAllInternal() const {
+		return false;
+	}
+	virtual void FilterInternal(const SelectionVector &value_indices, SelectionVector &sel, idx_t &count) = 0;
+	virtual void FilterConstantInternal(idx_t value_index, idx_t &count) = 0;
+	virtual void FilterRunsInternal(const SelectionVector &value_indices, array_ptr<const idx_t> row_counts,
+	                                SelectionVector &sel, idx_t &count) = 0;
+
+private:
+	friend struct TableFilterState;
+	//! Set only when an immutable predicate selects exactly one dictionary entry and that entry is non-NULL.
+	optional_idx single_matching_value_index;
+	shared_ptr<TableFilterCacheIdentity> identity;
+};
 
 //! Tells the FSST-compressed strings that pass a table filter from those that do not, without decompressing them. A
 //! compressed string is a sequence of one-byte codes: code 255 is followed by one literal byte, any other code stands
@@ -58,8 +108,7 @@ public:
 	virtual unique_ptr<TableFilterKernelState> CreateTableFilterKernelState(idx_t filter_index) const;
 };
 
-//! Thread-local execution policy for an optional filter. The wrapper owns this policy; internal filter primitives
-//! only implement matching.
+//! Thread-local policy that pauses an optional filter while it rejects too few rows.
 struct FilterSelectivityState {
 	enum class Status : uint8_t { ACTIVE, PAUSED_DUE_TO_HIGH_SELECTIVITY };
 
@@ -68,6 +117,9 @@ struct FilterSelectivityState {
 	void Update(idx_t accepted, idx_t processed);
 	bool IsActive() const;
 	double GetSelectivity() const;
+	//! Whether a filter that kept `accepted` of `processed` rows is worth a selection: one that keeps nearly every row
+	//! of an optional filter is dropped, so later columns and operators read the rows whole
+	bool KeepsSelection(idx_t accepted, idx_t processed) const;
 
 	const idx_t n_vectors_to_check;
 	const float selectivity_threshold;
@@ -117,21 +169,31 @@ struct FastInternalFilterScanPlan {
 struct ExpressionFilterExecutor {
 	virtual ~ExpressionFilterExecutor() = default;
 
+	static unique_ptr<ExpressionFilterExecutor> TryCreate(const Expression &expression);
+
 	virtual idx_t FilterSelection(SelectionVector &sel, Vector &vector, idx_t scan_count,
 	                              idx_t &approved_tuple_count) = 0;
+	virtual bool CanCache() const {
+		return false;
+	}
+	virtual unique_ptr<TableFilterCache> CreateCache(Vector &values, idx_t count);
 };
 
 //! Thread-local state for executing a table filter
 struct TableFilterState {
 public:
-	virtual ~TableFilterState() = default;
+	TableFilterState() = default;
+	TableFilterState(const TableFilterState &) = delete;
+	TableFilterState &operator=(const TableFilterState &) = delete;
+	virtual ~TableFilterState();
 
 public:
 	static unique_ptr<TableFilterState> Initialize(ClientContext &context, const TableFilter &filter);
+	unique_ptr<TableFilterCache> CreateCache(Vector &values, idx_t count);
 
-	//! Whether evaluating the filter can throw. Such a filter must only ever be evaluated on the rows that are still
-	//! selected - evaluating it on the distinct values of a segment (a dictionary, the RLE runs) would raise errors
-	//! for rows that another filter already removed
+	//! Whether a pure cache plan is available for this filter.
+	bool can_cache = false;
+	//! Whether evaluating the filter can raise an error
 	bool can_throw = false;
 
 public:
@@ -145,6 +207,10 @@ public:
 		DynamicCastCheck<TARGET>(this);
 		return reinterpret_cast<const TARGET &>(*this);
 	}
+
+private:
+	friend class TableFilterCache;
+	shared_ptr<TableFilterCacheIdentity> cache_identity;
 };
 
 struct ExpressionFilterState : public TableFilterState {
@@ -160,6 +226,8 @@ public:
 	//! The filter expression this state evaluates. It is owned by the immutable table filter, which outlives the
 	//! thread-local state (the executor references it as well).
 	const Expression &expression;
+	bool TryFilterDictionary(SelectionVector &sel, Vector &vector, idx_t &approved_tuple_count);
+
 	unique_ptr<ExpressionExecutor> executor;
 	unique_ptr<ExpressionFilterExecutor> fast_executor;
 	unique_ptr<TableFilterKernelState> kernel;
@@ -167,15 +235,6 @@ public:
 	bool values_unread = false;
 	//! The scan keeps no vector of the filtered column either: the filter only selects rows, and writes no values
 	bool values_dropped = false;
-	bool fast_string_equality_filter_initialized = false;
-	bool fast_string_equality_filter_supported = false;
-	vector<string> fast_string_equality_constants;
-	vector<uint8_t> fast_dictionary_matches;
-	//! The cached bitmap is keyed by the dictionary's stable identity, never by the
-	//! buffer address: a recycled allocation with an equal entry count would
-	//! otherwise replay a stale bitmap against a different dictionary's layout.
-	string fast_dictionary_matches_dictionary_id;
-	idx_t fast_dictionary_matches_count = 0;
 
 	bool fast_internal_filter_initialized = false;
 	bool fast_internal_filter_supported = false;
@@ -183,7 +242,7 @@ public:
 	vector<FastInternalFilterOperation> fast_internal_filter_operations;
 	FastInternalFilterScanPlan fast_internal_filter_scan_plan;
 	unique_ptr<Expression> fast_internal_filter_residual_expression;
-	unique_ptr<ExpressionExecutor> fast_internal_filter_residual_executor;
+	unique_ptr<ExpressionFilterState> fast_internal_filter_residual;
 
 	bool fast_signed_numeric_range_filter_initialized = false;
 	bool fast_signed_numeric_range_filter_supported = false;
@@ -203,6 +262,13 @@ public:
 	SelectionVector fast_filter_sel;
 	//! Positions local to the input selection (e.g. prefix-range lookups); never aliases the input selection.
 	SelectionVector fast_filter_local_sel;
+	SelectionVector result_selection;
+	bool can_cache_result = false;
+
+private:
+	string dictionary_id;
+	//! Destroy before the executors, as adaptive caches reference their feedback state.
+	unique_ptr<TableFilterCache> dictionary_cache;
 };
 
 } // namespace duckdb

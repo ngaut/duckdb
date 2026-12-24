@@ -30,14 +30,6 @@ struct SljitHashJoinProbeDrainState;
 
 enum class SljitHashJoinProbeInputKind { GENERIC, FLAT_ALL_VALID, SELECTED_ALL_VALID };
 
-template <class T>
-static T SljitPerfectHashJoinBound(uint64_t bits) {
-	static_assert(sizeof(T) <= sizeof(bits), "perfect hash join bound must fit in the runtime layout word");
-	T result;
-	memcpy(&result, &bits, sizeof(T));
-	return result;
-}
-
 static inline bool SljitHashJoinEmitsMarkSelection(SljitHashJoinMarkSelectionMode mode) {
 	return mode != SljitHashJoinMarkSelectionMode::NONE;
 }
@@ -74,8 +66,7 @@ struct SljitPreparedPerfectHashJoinProbeInput {
 
 const_data_ptr_t NativeHashJoinKeySourceData(UnifiedVectorFormat &format, SljitNativeHashJoinKeyKind kind);
 
-void SljitPopulateWidePerfectHashJoinSelections(SljitNativePerfectHashJoinProbeInput &input, bool emit_match_selection,
-                                                bool emit_build_selection, bool unsigned_key);
+void SljitPopulateWidePerfectHashJoinSelections(SljitNativePerfectHashJoinProbeInput &input, bool unsigned_key);
 
 SljitHashJoinProbeLayoutKind SljitHashJoinTableLayoutKind(const ExecutionHashJoinTableLayout &layout);
 bool SljitHashJoinCanUseAllValidChainInput(const SljitNativeRegularHashJoinProbeInput &input);
@@ -91,9 +82,6 @@ void SljitPreparePerfectHashJoinProbeInput(const SljitNativeHashJoinProbeKeyPlan
                                            SelectionVector &match_selection, SelectionVector &build_selection,
                                            SljitHashJoinProbeDrainState &state, bool allow_unchecked_int64_to_int32,
                                            SljitPreparedPerfectHashJoinProbeInput &result);
-bool SljitCanDerivePerfectHashBuildSelectionFromIdentity(const SljitNativeHashJoinProbeKeyPlan &key,
-                                                         const ExecutionPerfectHashJoinTableLayout &layout,
-                                                         DataChunk &input);
 SljitHashJoinProbeLayoutKind
 SljitValidateRegularHashJoinProbeExecutionLayout(const SljitNativeHashJoinProbePlan &plan,
                                                  const ExecutionHashJoinProbeBinding &probe);
@@ -106,8 +94,6 @@ const char *SljitGeneratedPerfectHashJoinProbeStage();
 
 SinkResultType SljitExecuteNativeHashJoinBuildUpdate(ExecutionRegionRuntime &runtime, idx_t op_idx,
                                                      SljitNativeRegionOpKind op_kind,
-                                                     ExecutionHashJoinBuildBinding &build, DataChunk &input,
-                                                     DataChunk &source_chunk, Vector &hash_values,
-                                                     SelectionVector &build_sel);
+                                                     ExecutionHashJoinBuildBinding &build, DataChunk &input);
 
 } // namespace duckdb

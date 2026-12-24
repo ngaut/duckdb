@@ -94,26 +94,21 @@ FUNCTION SljitNativeRegionKernel::EnsureLazyHashJoinProbeCode(ExecutionRegionRun
 
 SljitNativePerfectHashJoinProbeFunction
 SljitNativeRegionKernel::EnsurePerfectHashJoinProbeCode(ExecutionRegionRuntime &runtime,
-                                                        SljitExecutableHashJoinProbe &probe,
-                                                        bool prefer_identity_selection, bool direct_consumer) {
-	SljitPerfectHashJoinProbeCodegenConfig config;
-	config.emit_match_selection = !prefer_identity_selection;
-	config.emit_build_selection = !direct_consumer;
-	return EnsureLazyHashJoinProbeCode(runtime,
-	                                   probe.perfect.SelectionKernel(prefer_identity_selection, direct_consumer),
+                                                        SljitExecutableHashJoinProbe &probe) {
+	return EnsureLazyHashJoinProbeCode(runtime, probe.perfect,
 	                                   "SLJIT native perfect hash join probe lazy code generation failed",
 	                                   [&](SljitNativePerfectHashJoinProbeFunction &function, string &error) {
-		                                   return BuildSljitPerfectHashJoinProbe(probe.plan, function, error, config);
+		                                   return BuildSljitPerfectHashJoinProbe(probe.plan, function, error);
 	                                   });
 }
 
-SljitNativeRegularHashJoinProbeFunction
-SljitNativeRegionKernel::EnsureRegularHashJoinProbeCode(ExecutionRegionRuntime &runtime,
-                                                        SljitExecutableHashJoinProbe &probe, bool uses_bloom_filter,
-                                                        SljitHashJoinMarkSelectionMode mark_selection_mode) {
-	auto key = SljitHashJoinProbeSpecializationKey::General(uses_bloom_filter, mark_selection_mode);
+SljitNativeRegularHashJoinProbeFunction SljitNativeRegionKernel::EnsureRegularHashJoinProbeCode(
+    ExecutionRegionRuntime &runtime, SljitExecutableHashJoinProbe &probe, ExecutionHashJoinLookup lookup,
+    bool uses_bloom_filter, SljitHashJoinMarkSelectionMode mark_selection_mode) {
+	auto key = SljitHashJoinProbeSpecializationKey::General(lookup, uses_bloom_filter, mark_selection_mode);
 	auto &specialization = probe.regular.Specialization(key);
 	SljitHashJoinProbeCodegenConfig config;
+	config.lookup = lookup;
 	config.uses_bloom_filter = uses_bloom_filter;
 	config.mark_selection_mode = mark_selection_mode;
 	return EnsureLazyHashJoinProbeCode(runtime, specialization,
@@ -124,11 +119,12 @@ SljitNativeRegionKernel::EnsureRegularHashJoinProbeCode(ExecutionRegionRuntime &
 }
 
 SljitNativeRegularHashJoinProbeFunction SljitNativeRegionKernel::EnsureAllValidRegularHashJoinProbeCode(
-    ExecutionRegionRuntime &runtime, SljitExecutableHashJoinProbe &probe,
+    ExecutionRegionRuntime &runtime, SljitExecutableHashJoinProbe &probe, ExecutionHashJoinLookup lookup,
     const SljitHashJoinProbeAllValidSpecializationKey &key, SljitHashJoinMarkSelectionMode mark_selection_mode) {
-	auto specialization_key = SljitHashJoinProbeSpecializationKey::AllValid(key, mark_selection_mode);
+	auto specialization_key = SljitHashJoinProbeSpecializationKey::AllValid(lookup, key, mark_selection_mode);
 	auto &specialization = probe.regular.Specialization(specialization_key);
 	auto config = SljitHashJoinProbeCodegenConfig::ForAllValidSpecialization(key);
+	config.lookup = lookup;
 	config.mark_selection_mode = mark_selection_mode;
 	// the message is a literal: the call runs per chunk, and only a failed compile reads it
 	const char *failure_message;

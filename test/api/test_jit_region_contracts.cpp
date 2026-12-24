@@ -419,9 +419,9 @@ TEST_CASE("JIT join aggregate layout preserves reordered producer casts and alia
 	REQUIRE(result.GetValue(0) == Value::INTEGER(42));
 	REQUIRE(result.GetValue(1).IsNull());
 	input.data[0].SetValue(0, Value::BIGINT(3000000000));
-	REQUIRE_THROWS_AS(SljitTryExecuteProjectionExpressionToBatch(*bound_cast.expression, input, result, 0, 1, nullptr,
-	                                                             *bound_cast.adapter, &runtime),
-	                  ConversionException);
+	REQUIRE_THROWS_MATCHES(SljitTryExecuteProjectionExpressionToBatch(*bound_cast.expression, input, result, 0, 1,
+	                                                                  nullptr, *bound_cast.adapter, &runtime),
+	                       std::exception, ExceptionMatches(ExceptionType::CONVERSION, Catch::Contains("3000000000")));
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET jit_policy='off'"));

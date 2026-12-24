@@ -235,6 +235,8 @@ TEST_CASE("JIT lowers string predicates without aggregate sink dependence", "[ap
 	                          "(3, 'ordinary special shipping requests here'), "
 	                          "(4, 'special only'), "
 	                          "(5, NULL)"));
+	// The scan of so few rows would run the filter in storage
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='filter_pushdown'"));
 
 	ClearJitTrace(manager, true);
 	auto result = con.Query("WITH t AS MATERIALIZED (SELECT id, s FROM jit_string_native) "
@@ -293,7 +295,7 @@ TEST_CASE("JIT lowers string predicates without aggregate sink dependence", "[ap
 	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 10000);
 	RequireNativeSljitIr(manager, "string_like");
 
-	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='in_clause'"));
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='in_clause,filter_pushdown'"));
 	ClearJitTrace(manager, true);
 	result = con.Query("CREATE TEMP TABLE jit_string_projected_predicates AS "
 	                   "WITH t AS MATERIALIZED (SELECT id, s FROM jit_string_native) "
@@ -305,7 +307,7 @@ TEST_CASE("JIT lowers string predicates without aggregate sink dependence", "[ap
 	                   "                 'ordinary special shipping requests here', NULL) AS not_in_hit "
 	                   "FROM t");
 	REQUIRE_NO_FAIL(*result);
-	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers=''"));
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='filter_pushdown'"));
 	result = con.Query("SELECT count(*) FILTER (WHERE like_hit), "
 	                   "       count(*) FILTER (WHERE like_hit IS NULL), "
 	                   "       count(*) FILTER (WHERE in_hit), "
@@ -970,7 +972,7 @@ TEST_CASE("JIT lowers signed INT128 predicates as native filters", "[api][jit]")
 	    manager,
 	    [](const ExecutionRegionEvent &event) {
 		    return IsCompiledSljitRegionEvent(event) && EventExecutionMode(event) == "native" &&
-		           event.candidate_traits.filter_count > 0 &&
+		           event.candidate_traits.source_filter_count > 0 &&
 		           StringUtil::Contains(event.ir, "logical=DECIMAL(38,2),physical=INT128") &&
 		           StringUtil::Contains(event.ir, "logical=HUGEINT,physical=INT128");
 	    },

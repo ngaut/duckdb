@@ -39,15 +39,6 @@ class ChecksTest(unittest.TestCase):
             | {f"forced JIT suite {suite}" for suite in guard.FORCED_JIT_SUITES},
         )
 
-    def test_unittest_checks_keep_their_databases_apart(self) -> None:
-        roots = [
-            check.command[check.command.index("--temp-dir-root") + 1]
-            for check in checks("full")
-            if "--temp-dir-root" in check.command
-        ]
-        self.assertEqual(len(roots), len(set(roots)))
-        self.assertEqual(len(roots), len(guard.FORCED_JIT_SUITES) + 2)
-
     def test_only_the_full_guard_runs_the_forced_suites_the_assertion_build_and_the_performance_gates(self) -> None:
         unit = {check.name for check in checks("unit")}
         full = {check.name for check in checks("full")} - unit

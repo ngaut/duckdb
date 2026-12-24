@@ -17,7 +17,7 @@
 
 namespace duckdb {
 
-//! Folds a probe's matches into an ungrouped COUNT(*), COUNT or hugeint SUM of a build column, read from the matched
+//! Folds a probe's matches into an ungrouped COUNT(*), COUNT or integer SUM of a build column, read from the matched
 //! build rows: a list of matches at a time, with the column's storage and validity resolved once per list
 struct SljitHashJoinDirectUngroupedAggregateProbeConsumer {
 	SljitHashJoinDirectUngroupedAggregateProbeConsumer(AggregatePrimitiveUpdateKind primitive_kind_p,
@@ -44,6 +44,21 @@ struct SljitHashJoinDirectUngroupedAggregateProbeConsumer {
 				aggregate_delta += IsValid<decltype(storage)::value, decltype(valid)::value>(row_pointer);
 			});
 			return;
+		case AggregatePrimitiveUpdateKind::SUM_INT64: {
+			// the state's sum is proven to fit 64 bits
+			int64_t sum = 0;
+			ForEachMatch(row_pointers, count, [&](auto storage, auto valid, data_ptr_t row_pointer) {
+				constexpr auto STORAGE = decltype(storage)::value;
+				constexpr auto ALL_VALID = decltype(valid)::value;
+				const bool row_valid = IsValid<STORAGE, ALL_VALID>(row_pointer);
+				if (row_valid) {
+					sum += LoadInt64<STORAGE>(row_pointer);
+				}
+				aggregate_delta += row_valid;
+			});
+			local_int64_sum += sum;
+			return;
+		}
 		case AggregatePrimitiveUpdateKind::SUM_HUGEINT: {
 			// a list's values sum without a carry as their low and (signed) high 32-bit halves: neither half's sum
 			// over a vector's rows leaves 64 bits
@@ -74,6 +89,10 @@ struct SljitHashJoinDirectUngroupedAggregateProbeConsumer {
 
 	idx_t AggregateDelta() const {
 		return aggregate_delta;
+	}
+
+	int64_t LocalInt64Sum() const {
+		return local_int64_sum;
 	}
 
 	const hugeint_t &LocalSum() const {
@@ -156,6 +175,7 @@ private:
 	idx_t dictionary_count;
 	bool all_valid;
 	idx_t aggregate_delta = 0;
+	int64_t local_int64_sum = 0;
 	hugeint_t local_sum;
 };
 

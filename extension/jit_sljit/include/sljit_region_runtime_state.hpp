@@ -258,14 +258,6 @@ struct SljitRegionExecutionScratch {
 		return hash_join_scratch.BuildSelection(op_idx);
 	}
 
-	DataChunk &HashJoinBuildSourceChunk(idx_t op_idx) {
-		return hash_join_scratch.BuildSourceChunk(op_idx);
-	}
-
-	Vector &HashJoinBuildHashValues(idx_t op_idx) {
-		return hash_join_scratch.BuildHashValues(op_idx);
-	}
-
 	DataChunk &HashJoinResidualChunk(idx_t op_idx) {
 		return hash_join_scratch.ResidualChunk(op_idx);
 	}
@@ -305,9 +297,6 @@ struct SljitRegionExecutionScratch {
 		case SljitNativeRegionOpKind::HASH_JOIN_PROBE:
 			filter_selections[op_idx] = make_uniq<SelectionVector>(STANDARD_VECTOR_SIZE);
 			hash_join_scratch.InitializeProbe(allocator, op_idx, op);
-			break;
-		case SljitNativeRegionOpKind::HASH_JOIN_BUILD:
-			hash_join_scratch.InitializeBuild(op_idx);
 			break;
 		case SljitNativeRegionOpKind::AGGREGATE_UPDATE:
 			aggregate_scratch.Initialize(allocator, op_idx, op);

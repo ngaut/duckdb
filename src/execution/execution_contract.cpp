@@ -317,7 +317,8 @@ ExecutionSourceContractCapability GetExecutionSourceContractCapability(const Phy
 			return result;
 		}
 		auto &bind_data = scan.bind_data->Cast<TableScanBindData>();
-		if (bind_data.is_index_scan) {
+		// an index scan reads by row id, and an index build scans every committed row version
+		if (bind_data.is_index_scan || bind_data.is_create_index) {
 			return result;
 		}
 		result.uses_storage_scan = true;
@@ -764,6 +765,8 @@ static string ExecutionContractHashJoinProbeOutputModeToString(ExecutionHashJoin
 		return "left_probe_and_build";
 	case ExecutionHashJoinProbeOutputMode::MATCHED_PROBE_ONLY:
 		return "matched_probe_only";
+	case ExecutionHashJoinProbeOutputMode::UNMATCHED_PROBE_ONLY:
+		return "unmatched_probe_only";
 	case ExecutionHashJoinProbeOutputMode::MARK_PROBE:
 		return "mark_probe";
 	case ExecutionHashJoinProbeOutputMode::MARK_BUILD_ONLY:
@@ -785,9 +788,12 @@ BuildExecutionContractHashJoinProbeOutputMode(ExecutionRegionJoinType join_type)
 		return ExecutionHashJoinProbeOutputMode::LEFT_PROBE_AND_BUILD;
 	case ExecutionRegionJoinType::SEMI:
 		return ExecutionHashJoinProbeOutputMode::MATCHED_PROBE_ONLY;
+	case ExecutionRegionJoinType::ANTI:
+		return ExecutionHashJoinProbeOutputMode::UNMATCHED_PROBE_ONLY;
 	case ExecutionRegionJoinType::MARK:
 		return ExecutionHashJoinProbeOutputMode::MARK_PROBE;
 	case ExecutionRegionJoinType::RIGHT_SEMI:
+	case ExecutionRegionJoinType::RIGHT_ANTI:
 		return ExecutionHashJoinProbeOutputMode::MARK_BUILD_ONLY;
 	default:
 		return ExecutionHashJoinProbeOutputMode::NONE;
@@ -1900,7 +1906,14 @@ static ExecutionRegionTableScanContract BuildExecutionContractTableScanContract(
 	result.read_columns = result.source_contract_output_projection_map;
 	result.filter_pushdown = scan.function.filter_pushdown;
 	result.dynamic_filters = scan.dynamic_filters && scan.dynamic_filters->HasFilters();
-	result.pruning_filters = scan.table_filters && scan.table_filters->HasMultiColumnFilters();
+	if (scan.table_filters) {
+		for (const auto &filter : scan.table_filters->GetMultiColumnFilters()) {
+			result.pruning_filters =
+			    result.pruning_filters ||
+			    ExpressionFilter::IsPruningOnlyExpression(
+			        *ExpressionFilter::GetExpressionFilter(*filter, "execution source contract").expr);
+		}
+	}
 	result.compressed_storage = ExecutionContractTableStorageCompresses(scan);
 	if (GetExecutionSourceContractCapability(scan).uses_storage_scan) {
 		result.row_group_size = scan.bind_data->Cast<TableScanBindData>().table.GetStorage().GetRowGroupSize();
@@ -2064,7 +2077,7 @@ BuildExecutionContractAggregateInput(idx_t aggregate_idx, const unique_ptr<Expre
 		auto filter = aggregate.GetFilter()->Copy();
 		if (filter_columns) {
 			auto &filter_ref = filter->Cast<BoundReferenceExpression>();
-			filter_ref.IndexMutable() = filter_columns->at(filter_ref.Index());
+			filter = filter_ref.WithIndex(filter_columns->at(filter_ref.Index()));
 		}
 		ReadExecutionContractFilteredAggregateInput(aggregate, std::move(filter), result);
 	} else if (!result.has_state_update) {
@@ -2237,32 +2250,37 @@ static vector<ExecutionRegionGroupInput> BuildExecutionContractGroupInputs(const
 	return result;
 }
 
-static void AddExecutionContractTableScanSourceFilters(const PhysicalTableScan &scan, ExecutionSourceContract &source) {
+vector<ExecutionSourceFilterContract> GetExecutionSourceFilterContracts(const PhysicalTableScan &scan) {
+	vector<ExecutionSourceFilterContract> result;
 	if (!scan.table_filters) {
-		return;
+		return result;
 	}
-	idx_t filter_index = 0;
-	for (auto &entry : *scan.table_filters) {
+	auto add_filter = [&](const TableFilter &table_filter, vector<idx_t> scan_columns) {
 		ExecutionSourceFilterContract filter;
-		filter.filter_index = filter_index++;
-		filter.scan_column_index = entry.GetIndex().GetIndex();
-		filter.table_column_index = DConstants::INVALID_INDEX;
-		if (filter.scan_column_index < scan.column_ids.size()) {
-			auto &column_index = scan.column_ids[filter.scan_column_index];
-			if (column_index.HasPrimaryIndex()) {
-				filter.table_column_index = column_index.GetPrimaryIndex();
-			}
-		}
-		auto &table_filter = entry.Filter();
+		filter.filter_index = result.size();
+		filter.scan_columns = std::move(scan_columns);
 		if (table_filter.filter_type != TableFilterType::EXPRESSION_FILTER) {
 			filter.reason = "table filter is not an expression filter";
-			source.filters.push_back(std::move(filter));
+		} else {
+			filter.expression = optional_ptr<const Expression>(*table_filter.Cast<ExpressionFilter>().expr);
+		}
+		result.push_back(std::move(filter));
+	};
+	for (auto &entry : scan.table_filters->ColumnFilters()) {
+		add_filter(entry.Filter(), {entry.GetIndex().GetIndex()});
+	}
+	for (const auto &entry : scan.table_filters->GetMultiColumnFilters()) {
+		auto &filter = ExpressionFilter::GetExpressionFilter(*entry, "execution source contract");
+		if (ExpressionFilter::IsPruningOnlyExpression(*filter.expr)) {
 			continue;
 		}
-		auto &expression_filter = table_filter.Cast<ExpressionFilter>();
-		filter.expression = optional_ptr<const Expression>(*expression_filter.expr);
-		source.filters.push_back(std::move(filter));
+		vector<idx_t> scan_columns;
+		for (auto &column : filter.GetColumnIndexes()) {
+			scan_columns.push_back(column.GetIndex());
+		}
+		add_filter(filter, std::move(scan_columns));
 	}
+	return result;
 }
 
 ExecutionContract PhysicalTableScan::GetExecutionContract(ExecutionRegionOperatorSlot slot,
@@ -2293,7 +2311,7 @@ ExecutionContract PhysicalTableScan::GetExecutionContract(ExecutionRegionOperato
 	result.source.in_out_function = static_cast<bool>(function.in_out_function);
 	result.source.table_scan_contract = std::move(table_scan_contract);
 	result.source.estimated_source_cardinality = result.source.table_scan_contract.estimated_source_cardinality;
-	AddExecutionContractTableScanSourceFilters(*this, result.source);
+	result.source.filters = GetExecutionSourceFilterContracts(*this);
 	FinalizeExecutionContract(result);
 	return result;
 }

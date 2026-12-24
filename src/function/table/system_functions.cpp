@@ -24,12 +24,17 @@ void BuiltinFunctions::RegisterSQLiteFunctions() {
 	DuckDBConstraintsFun::RegisterFunction(*this);
 	DuckDBCoordinateSystemsFun::RegisterFunction(*this);
 	DuckDBDatabasesFun::RegisterFunction(*this);
+	DuckDBFileSystemsFun::RegisterFunction(*this);
 	DuckDBFunctionsFun::RegisterFunction(*this);
 	DuckDBKeywordsFun::RegisterFunction(*this);
 	DuckDBPreparedStatementsFun::RegisterFunction(*this);
 	DuckDBLogFun::RegisterFunction(*this);
 	DuckDBLogContextFun::RegisterFunction(*this);
+	DuckDBLogSinkTypesFun::RegisterFunction(*this);
+	DuckDBLogTypesFun::RegisterFunction(*this);
 	DuckDBIndexesFun::RegisterFunction(*this);
+	DuckDBIndexTypesFun::RegisterFunction(*this);
+	DuckDBReplacementScansFun::RegisterFunction(*this);
 	DuckDBJitBackendsFun::RegisterFunction(*this);
 	DuckDBJitClearEventsFun::RegisterFunction(*this);
 	DuckDBJitClearCountersFun::RegisterFunction(*this);
@@ -39,6 +44,7 @@ void BuiltinFunctions::RegisterSQLiteFunctions() {
 	DuckDBDependenciesFun::RegisterFunction(*this);
 	DuckDBDialectsFun::RegisterFunction(*this);
 	DuckDBGrammarExtensionsFun::RegisterFunction(*this);
+	DuckDBGrammarChangesFun::RegisterFunction(*this);
 	ActiveGrammarExtensionFun::RegisterFunction(*this);
 	DuckDBExtensionsFun::RegisterFunction(*this);
 	DuckDBExtensionRepositoriesFun::RegisterFunction(*this);
@@ -60,6 +66,7 @@ void BuiltinFunctions::RegisterSQLiteFunctions() {
 	DuckDBSecretTypeParametersFun::RegisterFunction(*this);
 	DuckDBSecretTypesFun::RegisterFunction(*this);
 	DuckDBSequencesFun::RegisterFunction(*this);
+	DuckDBStorageExtensionsFun::RegisterFunction(*this);
 	DuckDBTriggersFun::RegisterFunction(*this);
 	DuckDBSettingsFun::RegisterFunction(*this);
 	DuckDBTablesFun::RegisterFunction(*this);

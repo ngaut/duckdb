@@ -31,17 +31,17 @@ from workloads import PERFORMANCE_GATES
 
 ROOT = repo_root()
 BUILD = ROOT / "build" / "reldebug"
-UNITTEST = str(BUILD / "test" / "unittest")
+TEST_RUNNER = str(BUILD / "test" / "run")
 # Assertions, ASan and UBSan only run in this build; checking it keeps the debug-only code compiling and catches
 # undefined behavior the release build tolerates.
 ASSERTION_BUILD = ROOT / "build" / "relassert"
-ASSERTION_UNITTEST = str(ASSERTION_BUILD / "test" / "unittest")
+ASSERTION_TEST_RUNNER = str(ASSERTION_BUILD / "test" / "run")
 # Hand-written tests cover the shapes they were written for; the differential generator finds the others. A fixed seed
 # makes a campaign's findings reproducible.
 FUZZ_SEED = 20261018
 FUZZ_QUERIES = {"unit": 120, "full": 300}
 FUZZ_SESSIONS = {"unit": 8, "full": 40}
-# The default unittest runner does not load jit_sljit, so the general SQL suites never run compiled. This config
+# The default test runner does not load jit_sljit, so the general SQL suites never run compiled. This config
 # loads it and calibrates the CBO to compile whatever it can; these suites are where compiled kernels meet the plan
 # shapes (joins, subqueries, aggregates, CTE exchanges, TPC-H) of the sink and drain protocols.
 FORCED_JIT_CONFIG = "test/configs/jit_cbo_correctness.json"
@@ -55,6 +55,8 @@ FORCED_JIT_SUITES = (
 )
 # How many result checks run side by side: each also runs its queries on several threads
 CONCURRENT_CHECKS = 4
+# The processes a check of SQL and C++ tests spreads its tests over; the runner keeps their databases apart
+TEST_WORKERS = 3
 
 
 @dataclass(frozen=True)
@@ -71,10 +73,8 @@ def script(path: str, *arguments: str) -> tuple[str, ...]:
     return (sys.executable, str(ROOT / path), *arguments)
 
 
-def unittest_check(name: str, unittest: str, *arguments: str) -> Check:
-    """A unittest run beside others: each keeps its databases under a temp directory of its own"""
-    temp_root = f"duckdb_unittest_tempdir/guard_{''.join(c if c.isalnum() else '_' for c in name)}"
-    return Check(name, (unittest, "--temp-dir-root", temp_root, *arguments), concurrent=True)
+def suite_check(name: str, runner: str, *arguments: str) -> Check:
+    return Check(name, (runner, "--workers", str(TEST_WORKERS), *arguments), concurrent=True)
 
 
 def checks(level: str) -> list[Check]:
@@ -93,7 +93,7 @@ def checks(level: str) -> list[Check]:
         ),
     ]
     results = [
-        unittest_check("JIT unit suite", UNITTEST, "[jit]"),
+        suite_check("JIT unit suite", TEST_RUNNER, "[jit]"),
         Check(
             "differential fuzz",
             script(
@@ -111,12 +111,12 @@ def checks(level: str) -> list[Check]:
     if level == "unit":
         return builds + sources + results
     results += [
-        # the unittest binary matches the suite glob itself
+        # the test runner matches the suite glob itself
         *(
-            unittest_check(f"forced JIT suite {suite}", UNITTEST, "--test-config", FORCED_JIT_CONFIG, suite)
+            suite_check(f"forced JIT suite {suite}", TEST_RUNNER, "--test-config", FORCED_JIT_CONFIG, suite)
             for suite in FORCED_JIT_SUITES
         ),
-        unittest_check("assertion JIT unit suite", ASSERTION_UNITTEST, "[jit]"),
+        suite_check("assertion JIT unit suite", ASSERTION_TEST_RUNNER, "[jit]"),
     ]
     gates = [
         Check(

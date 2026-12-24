@@ -26,12 +26,16 @@ struct ExecutionRegionExactFilterProof {
 
 struct ExecutionRegionSourceFilter {
 	idx_t filter_index = 0;
-	idx_t scan_column_index = 0;
-	idx_t table_column_index = 0;
+	//! The scan column each input of the expression reads
+	vector<idx_t> scan_columns;
 	unique_ptr<ExecutionExpressionFragment> expression;
 	bool generated_source_stage_candidate = false;
 	string reason;
 };
+
+//! Whether a scan in the given mode evaluates the filter per row: the region evaluates it otherwise
+DUCKDB_API bool ExecutionRegionScanRunsFilter(ExecutionRegionScanFilterMode mode,
+                                              const ExecutionRegionSourceFilter &filter);
 
 struct ExecutionRegionGeneratedSourceFilterCapability {
 	bool can_generate = false;
@@ -39,7 +43,8 @@ struct ExecutionRegionGeneratedSourceFilterCapability {
 };
 
 DUCKDB_API ExecutionRegionGeneratedSourceFilterCapability GetExecutionRegionGeneratedSourceFilterCapability(
-    const ExecutionExpressionFragment &expression, const LogicalType &source_type);
+    const ExecutionExpressionFragment &expression, const vector<idx_t> &scan_columns,
+    const vector<LogicalType> &scan_types);
 
 struct ExecutionRegionContractField {
 	string name;
@@ -51,6 +56,8 @@ enum class ExecutionHashJoinProbeOutputMode : uint8_t {
 	MATCHED_PROBE_AND_BUILD,
 	LEFT_PROBE_AND_BUILD,
 	MATCHED_PROBE_ONLY,
+	//! The probe rows without a match, those with a NULL key included (ANTI)
+	UNMATCHED_PROBE_ONLY,
 	MARK_PROBE,
 	MARK_BUILD_ONLY
 };
@@ -114,8 +121,8 @@ struct ExecutionRegionTableScanContract {
 	vector<idx_t> read_columns;
 	bool filter_pushdown = false;
 	bool dynamic_filters = false;
-	//! The scan prunes row groups by filters it never evaluates per row (a filter of several columns, which the
-	//! statistics of the row group's columns bound): a source that drops the scan's filters loses the pruning
+	//! The scan prunes row groups by filters of several columns that it never evaluates per row: a source that drops
+	//! the scan's filters loses the pruning
 	bool pruning_filters = false;
 	bool finalized_dynamic_filter_cardinality_estimate = false;
 	//! The scan columns the finalized runtime join filters read

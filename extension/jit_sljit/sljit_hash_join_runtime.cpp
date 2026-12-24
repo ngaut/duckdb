@@ -61,7 +61,7 @@ static inline bool SljitWidePerfectHashOffset(const T &value, const T &min_value
 	return true;
 }
 
-template <class T, bool EMIT_MATCH_SELECTION, bool EMIT_BUILD_SELECTION>
+template <class T>
 static void SljitPopulateWidePerfectHashJoinSelectionsTyped(SljitNativePerfectHashJoinProbeInput &input) {
 	const auto source = reinterpret_cast<const T *>(input.source_data);
 	const auto min_value = [&]() {
@@ -90,17 +90,12 @@ static void SljitPopulateWidePerfectHashJoinSelectionsTyped(SljitNativePerfectHa
 		if (!SljitWidePerfectHashOffset(source[source_idx], min_value, max_value, build_idx)) {
 			continue;
 		}
-		if (input.perfect_validity &&
-		    !ValidityMask::RowIsValid(input.perfect_validity[build_idx / ValidityMask::BITS_PER_VALUE],
-		                              build_idx % ValidityMask::BITS_PER_VALUE)) {
+		const auto entry = input.perfect_entries[build_idx];
+		if (entry == 0) {
 			continue;
 		}
-		if constexpr (EMIT_MATCH_SELECTION) {
-			input.match_sel[selected_count] = NumericCast<sel_t>(row_idx);
-		}
-		if constexpr (EMIT_BUILD_SELECTION) {
-			input.build_sel[selected_count] = NumericCast<sel_t>(build_idx);
-		}
+		input.match_sel[selected_count] = NumericCast<sel_t>(row_idx);
+		input.build_sel[selected_count] = NumericCast<sel_t>(entry - 1);
 		selected_count++;
 	}
 	input.selected_count = selected_count;
@@ -108,26 +103,11 @@ static void SljitPopulateWidePerfectHashJoinSelectionsTyped(SljitNativePerfectHa
 	input.finished = true;
 }
 
-void SljitPopulateWidePerfectHashJoinSelections(SljitNativePerfectHashJoinProbeInput &input, bool emit_match_selection,
-                                                bool emit_build_selection, bool unsigned_key) {
-	auto dispatch = [&](auto type_tag) {
-		using T = decltype(type_tag);
-		if (emit_match_selection) {
-			if (emit_build_selection) {
-				SljitPopulateWidePerfectHashJoinSelectionsTyped<T, true, true>(input);
-			} else {
-				SljitPopulateWidePerfectHashJoinSelectionsTyped<T, true, false>(input);
-			}
-		} else if (emit_build_selection) {
-			SljitPopulateWidePerfectHashJoinSelectionsTyped<T, false, true>(input);
-		} else {
-			SljitPopulateWidePerfectHashJoinSelectionsTyped<T, false, false>(input);
-		}
-	};
+void SljitPopulateWidePerfectHashJoinSelections(SljitNativePerfectHashJoinProbeInput &input, bool unsigned_key) {
 	if (unsigned_key) {
-		dispatch(uhugeint_t());
+		SljitPopulateWidePerfectHashJoinSelectionsTyped<uhugeint_t>(input);
 	} else {
-		dispatch(hugeint_t());
+		SljitPopulateWidePerfectHashJoinSelectionsTyped<hugeint_t>(input);
 	}
 }
 
@@ -169,7 +149,7 @@ SljitValidatePerfectHashJoinProbeExecutionLayout(const SljitNativeHashJoinProbeP
 		throw InternalException("SLJIT native perfect hash join probe requires one key");
 	}
 	auto &perfect_layout = probe.perfect_layout;
-	if (!perfect_layout.ready || perfect_layout.build_capacity == 0) {
+	if (!perfect_layout.ready || !perfect_layout.directory.entries) {
 		throw InternalException("SLJIT native perfect hash join probe received an incomplete layout");
 	}
 	auto &key = plan.keys[0];
@@ -179,8 +159,8 @@ SljitValidatePerfectHashJoinProbeExecutionLayout(const SljitNativeHashJoinProbeP
 	const auto source_physical_type = input.data[key.key_input_index].GetType().InternalType();
 	const bool source_key0_int64_to_int32 =
 	    SljitHashJoinKeyCanUseInt64SourceForInt32Key(0, key.key_kind, source_physical_type) &&
-	    perfect_layout.key_physical_type == PhysicalType::INT32;
-	if (!source_key0_int64_to_int32 && source_physical_type != perfect_layout.key_physical_type) {
+	    perfect_layout.directory.key_physical_type == PhysicalType::INT32;
+	if (!source_key0_int64_to_int32 && source_physical_type != perfect_layout.directory.key_physical_type) {
 		throw InternalException("SLJIT native perfect hash join probe key type mismatch");
 	}
 	return key;
@@ -210,46 +190,47 @@ void SljitPreparePerfectHashJoinProbeInput(const SljitNativeHashJoinProbeKeyPlan
 	native_input.count = input.size();
 	native_input.match_sel = match_selection.data();
 	native_input.build_sel = build_selection.data();
-	native_input.perfect_min = layout.build_min;
-	native_input.perfect_max = layout.build_max;
-	native_input.perfect_validity = layout.build_validity;
+	auto &directory = layout.directory;
+	native_input.perfect_min = directory.min;
+	native_input.perfect_domain = directory.domain_size;
+	native_input.perfect_entries = directory.entries;
 	native_input.selected_count = 0;
 	native_input.input_offset = state.input_offset;
 	native_input.finished = false;
-	native_input.perfect_min_128 = layout.build_min_128;
-	native_input.perfect_max_128 = layout.build_max_128;
-	native_input.perfect_min_u128 = layout.build_min_u128;
-	native_input.perfect_max_u128 = layout.build_max_u128;
+	native_input.perfect_min_128 = directory.min_128;
+	native_input.perfect_max_128 = directory.max_128;
+	native_input.perfect_min_u128 = directory.min_u128;
+	native_input.perfect_max_u128 = directory.max_u128;
 }
 
-bool SljitCanDerivePerfectHashBuildSelectionFromIdentity(const SljitNativeHashJoinProbeKeyPlan &key,
-                                                         const ExecutionPerfectHashJoinTableLayout &layout,
-                                                         DataChunk &input) {
-	if (key.key_input_index >= input.ColumnCount()) {
-		return false;
+static void SljitValidateHashJoinDirectoryLayout(const SljitNativeHashJoinProbePlan &plan,
+                                                 const ExecutionHashJoinProbeBinding &probe) {
+	auto &layout = probe.table_layout;
+	if (plan.equality_key_count != 1 || layout.use_salt) {
+		throw InternalException("SLJIT native hash join probe received a directory for another key shape");
 	}
-	const auto source_type = input.data[key.key_input_index].GetType().InternalType();
-	if (source_type != PhysicalType::INT64) {
-		return false;
+	if (layout.lookup != ExecutionHashJoinLookup::BITMAP) {
+		return;
 	}
-	// Keep this ABI at one normalized source width. Adding a template family for
-	// every physical key width duplicates the complete direct aggregate consumer
-	// graph, while the existing selection path remains the correct generic route
-	// for those widths.
-	if (key.key_kind == SljitNativeHashJoinKeyKind::INT64 && layout.key_physical_type == PhysicalType::INT64) {
-		return true;
+	// a bitmap finds no build row: nothing may read, compare or mark one
+	if (plan.keys.size() != 1 || plan.residual_predicate || layout.chains_longer_than_one ||
+	    (plan.mark_build_match && !layout.directory.match_words)) {
+		throw InternalException("SLJIT native hash join probe received a bitmap for a join that reads build rows");
 	}
-	return key.key_kind == SljitNativeHashJoinKeyKind::INT32 && layout.key_physical_type == PhysicalType::INT32;
 }
 
 SljitHashJoinProbeLayoutKind
 SljitValidateRegularHashJoinProbeExecutionLayout(const SljitNativeHashJoinProbePlan &plan,
                                                  const ExecutionHashJoinProbeBinding &probe) {
 	auto &layout = probe.table_layout;
-	if (!layout.Ready() || !layout.entries.words || layout.layout_offsets.empty()) {
+	const bool hash_lookup = layout.lookup == ExecutionHashJoinLookup::HASH;
+	if (!layout.Ready() || !(hash_lookup ? layout.entries.words : layout.directory.words) ||
+	    layout.layout_offsets.empty()) {
 		throw InternalException("SLJIT native hash join probe received an incomplete hash table layout");
 	}
-	if (layout.entries.capacity == 0 || layout.entries.bitmask != layout.entries.capacity - 1) {
+	if (!hash_lookup) {
+		SljitValidateHashJoinDirectoryLayout(plan, probe);
+	} else if (layout.entries.capacity == 0 || layout.entries.bitmask != layout.entries.capacity - 1) {
 		throw InternalException("SLJIT native hash join probe received an invalid entry-table capacity");
 	}
 	if (layout.entries.bucket_shift >= sizeof(hash_t) * 8) {
@@ -359,38 +340,14 @@ const char *SljitHashJoinProbeLayoutName(ExecutionHashJoinProbeLayoutKind kind) 
 
 SinkResultType SljitExecuteNativeHashJoinBuildUpdate(ExecutionRegionRuntime &runtime, idx_t op_idx,
                                                      SljitNativeRegionOpKind op_kind,
-                                                     ExecutionHashJoinBuildBinding &build, DataChunk &input,
-                                                     DataChunk &source_chunk, Vector &hash_values,
-                                                     SelectionVector &build_sel) {
+                                                     ExecutionHashJoinBuildBinding &build, DataChunk &input) {
 	auto stage_start = SljitRegionStageStart(runtime);
 	ExecutionHashJoinBuildReferenceKeys(build, input);
-	RecordSljitRegionStageRuntime(runtime, op_idx, op_kind, "reference_keys", stage_start);
-
-	stage_start = SljitRegionStageStart(runtime);
-	ExecutionHashJoinBuildRecordKeys(build);
-	RecordSljitRegionStageRuntime(runtime, op_idx, op_kind, "filter_pushdown", stage_start);
-
-	stage_start = SljitRegionStageStart(runtime);
 	ExecutionHashJoinBuildReferencePayload(build, input);
-	RecordSljitRegionStageRuntime(runtime, op_idx, op_kind, "reference_payload", stage_start);
-
-	optional_ptr<const SelectionVector> build_selection;
-	stage_start = SljitRegionStageStart(runtime);
-	auto build_count = ExecutionHashJoinBuildPrepare(build, source_chunk, hash_values, build_sel, build_selection);
-	RecordSljitRegionStageRuntime(runtime, op_idx, op_kind, "hash_table_prepare", stage_start);
-	if (build_count == 0) {
-		return SinkResultType::NEED_MORE_INPUT;
-	}
-	if (!build_selection) {
-		throw InternalException("SLJIT hash join build prepare did not return a build selection");
-	}
+	RecordSljitRegionStageRuntime(runtime, op_idx, op_kind, "reference_build_columns", stage_start);
 
 	stage_start = SljitRegionStageStart(runtime);
-	ExecutionHashJoinBuildHash(build, source_chunk, hash_values, *build_selection, build_count);
-	RecordSljitRegionStageRuntime(runtime, op_idx, op_kind, "hash_table_hash", stage_start);
-
-	stage_start = SljitRegionStageStart(runtime);
-	ExecutionHashJoinBuildAppend(build, source_chunk, *build_selection, build_count);
+	ExecutionHashJoinBuildSink(build);
 	RecordSljitRegionStageRuntime(runtime, op_idx, op_kind, "hash_table_append", stage_start);
 	return SinkResultType::NEED_MORE_INPUT;
 }

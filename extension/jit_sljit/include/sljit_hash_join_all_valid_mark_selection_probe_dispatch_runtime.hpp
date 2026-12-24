@@ -19,8 +19,10 @@ static bool SljitHashJoinCanUseAllValidMarkSelectionProbe(const SljitNativeHashJ
                                                           bool selected,
                                                           SljitHashJoinMarkSelectionMode mark_selection_mode) {
 	if (!SljitHashJoinEmitsMarkSelection(mark_selection_mode) ||
-	    plan.output_mode != ExecutionHashJoinProbeOutputMode::MARK_PROBE || plan.residual_predicate ||
-	    input.source_validity || input.output_capacity < input.count || input.resume_row_pointer) {
+	    (plan.output_mode != ExecutionHashJoinProbeOutputMode::MARK_PROBE &&
+	     plan.output_mode != ExecutionHashJoinProbeOutputMode::UNMATCHED_PROBE_ONLY) ||
+	    plan.residual_predicate || input.source_validity || input.output_capacity < input.count ||
+	    input.resume_row_pointer) {
 		return false;
 	}
 	return selected ? input.source_sel && input.source_sel[0] : !input.source_sel;

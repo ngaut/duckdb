@@ -197,7 +197,7 @@ static bool SljitRegionMayContinueNatively(const SljitNativeRegionPlan &region) 
 
 //! A sum over a string set beside the sum over its complement accumulates the few known groups of its key in a local
 //! table
-static bool SljitAggregateUpdateIsStringSetComplementarySum(const SljitExecutableAggregateUpdate &aggregate_update) {
+static bool SljitAggregateUpdateIsStringSetComplementaryCount(const SljitExecutableAggregateUpdate &aggregate_update) {
 	auto &payloads = aggregate_update.payloads;
 	if (payloads.size() != 2) {
 		return false;
@@ -218,11 +218,11 @@ static bool SljitAggregateUpdateIsStringSetComplementarySum(const SljitExecutabl
 	return false;
 }
 
-//! Marking the groups of a small domain already sunk indexes a bitmap, and a string-set complementary sum indexes its
+//! Marking the groups of a small domain already sunk indexes a bitmap, and a string-set complementary count indexes its
 //! known groups, which no hash table lookup matches: such a region keeps its pipeline
 static bool SljitAggregateUpdateIndexesBoundedDomain(const SljitExecutableRegionOp &op) {
 	return op.AggregateUpdate().distinct_group_domain_size != 0 ||
-	       SljitAggregateUpdateIsStringSetComplementarySum(op.AggregateUpdate());
+	       SljitAggregateUpdateIsStringSetComplementaryCount(op.AggregateUpdate());
 }
 
 //! A column, or an integer or date column plus or minus a constant (or a constant minus it): distinct values stay
@@ -492,8 +492,7 @@ bool BuildSljitExecutableRegion(const SljitNativeRegionPlan &region, SljitExecut
 			return false;
 		}
 	}
-	if (!SljitRegionRunsGeneratedCode(executable.ops, recipe_plan.Recipe(), executable.scan_filter_mode,
-	                                  executable.scan_filters)) {
+	if (!SljitRegionRunsGeneratedCode(executable.ops, recipe_plan.Recipe(), executable.scan_filters)) {
 		error = "SLJIT region runs no generated code: DuckDB's pipeline runs it";
 		return false;
 	}

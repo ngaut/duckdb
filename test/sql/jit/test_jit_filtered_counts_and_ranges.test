@@ -1,0 +1,99 @@
+# name: test/sql/jit/test_jit_filtered_counts_and_ranges.test
+# description: Filtered and complementary counts of hash and dictionary groups, DOUBLE ranges over NaN, and dense selected reads of bitpacked columns
+# group: [jit]
+
+require jit_sljit
+
+load {TEST_DIR}/jit_filtered_counts_and_ranges.db
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+CREATE TABLE t AS
+SELECT i AS id, 'group ' || (i % 50) AS dict, (hash(i) % 40000)::BIGINT * 1000003 AS wide, (hash(i * 3) % 1000)::INTEGER AS r,
+       CASE WHEN i % 13 = 0 THEN NULL ELSE (hash(i * 5) % 1000)::INTEGER END AS n,
+       CASE i % 9 WHEN 0 THEN 'nan'::DOUBLE WHEN 1 THEN '-infinity'::DOUBLE WHEN 2 THEN 'infinity'::DOUBLE
+                  WHEN 3 THEN -0.0::DOUBLE ELSE (hash(i * 7) % 1000)::DOUBLE / 4 - 125 END AS e,
+       (hash(i * 11) % 100000)::BIGINT AS packed, i // 1000 AS clustered
+FROM range(250000) t(i)
+
+statement ok
+CHECKPOINT
+
+restart
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+CREATE MACRO results() AS TABLE
+SELECT 'wide ' || wide AS q, count(*) FILTER (WHERE r < 300)::HUGEINT AS a, count(*)::HUGEINT AS b, NULL::HUGEINT AS c
+FROM t GROUP BY wide
+UNION ALL
+SELECT 'dict ' || dict, count(*) FILTER (WHERE n < 300), count(*) FILTER (WHERE NOT n < 300), count(*) FROM t GROUP BY dict
+UNION ALL
+SELECT 'case ' || dict, sum(CASE WHEN n < 300 THEN 1 ELSE 0 END), sum(CASE WHEN n < 300 THEN 0 ELSE 1 END), NULL
+FROM t GROUP BY dict
+UNION ALL
+SELECT 'strings ' || (r % 7), count(*) FILTER (WHERE dict IN ('group 1', 'group 7')),
+       count(*) FILTER (WHERE dict NOT IN ('group 1', 'group 7')), count(*) FROM t GROUP BY r % 7
+UNION ALL
+SELECT 'double', count(*) FILTER (WHERE e >= 10), count(*) FILTER (WHERE e <= 10), count(*) FILTER (WHERE e >= 0) FROM t
+UNION ALL
+SELECT 'double >=', count(*), sum(id), NULL FROM t WHERE e >= 10
+UNION ALL
+SELECT 'double <=', count(*), sum(id), NULL FROM t WHERE e <= 10
+UNION ALL
+SELECT 'double between', count(*), sum(id), NULL FROM t WHERE e BETWEEN -50 AND 50 AND r > 10
+UNION ALL
+SELECT 'double nan', count(*), sum(id), NULL FROM t WHERE e >= 'nan'::DOUBLE
+UNION ALL
+SELECT 'dense', count(*), sum(packed), sum(id) FROM t WHERE r < 900
+UNION ALL
+SELECT 'dense nullable', count(*), sum(packed), sum(n) FROM t WHERE n < 800
+UNION ALL
+SELECT 'sparse', count(*), sum(packed), sum(n) FROM t WHERE r = 3
+UNION ALL
+SELECT 'clustered', count(*), sum(packed), sum(n) FROM t WHERE clustered % 3 = 1
+
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r_{policy} AS FROM results()
+
+endloop
+
+query I
+SELECT count(*) FROM ((FROM r_off EXCEPT ALL FROM r_auto) UNION ALL (FROM r_auto EXCEPT ALL FROM r_off))
+----
+0
+
+endloop
+
+# NaN is greater than every other DOUBLE
+query I
+SELECT a = 27778 FROM r_auto WHERE q = 'double nan'
+----
+true

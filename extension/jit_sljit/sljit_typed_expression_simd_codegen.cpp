@@ -447,6 +447,31 @@ static sljit_s32 SljitSimdSubtreeScale(const ExecutionExpressionIR &node) {
 // right result + destination at once); constants are persistent, not temps. `live`
 // is incremented by the net temp the node's result occupies. Over-estimates only
 // when the free list could reuse a slot, which is safe.
+//! The column a comparison with a constant reads directly, or INVALID_INDEX
+static idx_t SljitSimdComparedColumn(const ExecutionExpressionIR &node) {
+	if (node.kind != ExecutionExpressionIRKind::BINARY ||
+	    !SljitTypedExpressionTreeComparisonSupported(node.binary_op)) {
+		return DConstants::INVALID_INDEX;
+	}
+	const bool left_column = node.left->kind == ExecutionExpressionIRKind::REFERENCE;
+	auto &column = left_column ? *node.left : *node.right;
+	auto &constant = left_column ? *node.right : *node.left;
+	return column.kind == ExecutionExpressionIRKind::REFERENCE && constant.kind == ExecutionExpressionIRKind::CONSTANT
+	           ? column.ref_index
+	           : DConstants::INVALID_INDEX;
+}
+
+//! The end of the run of conjunction children from begin that compare one column with constants
+static idx_t SljitSimdComparedColumnRunEnd(const ExecutionExpressionIR &conjunction, idx_t begin) {
+	const auto column = SljitSimdComparedColumn(*conjunction.children[begin]);
+	auto end = begin + 1;
+	while (column != DConstants::INVALID_INDEX && end < conjunction.children.size() &&
+	       SljitSimdComparedColumn(*conjunction.children[end]) == column) {
+		end++;
+	}
+	return end;
+}
+
 static void SljitSimdSimulateRegPressure(const ExecutionExpressionIR &node, idx_t &live, idx_t &peak) {
 	switch (node.kind) {
 	case ExecutionExpressionIRKind::REFERENCE:
@@ -485,6 +510,12 @@ static void SljitSimdSimulateRegPressure(const ExecutionExpressionIR &node, idx_
 		if (node.children[0]->kind == ExecutionExpressionIRKind::CONSTANT) {
 			live++; // constant first child is copied into a temp accumulator
 			peak = MaxValue<idx_t>(peak, live);
+		}
+		for (idx_t begin = 0; begin < node.children.size(); begin++) {
+			if (SljitSimdComparedColumnRunEnd(node, begin) > begin + 1) {
+				peak++; // the column its comparisons share stays loaded
+				break;
+			}
 		}
 		for (idx_t child_idx = 1; child_idx < node.children.size(); child_idx++) {
 			SljitSimdSimulateRegPressure(*node.children[child_idx], live, peak);
@@ -718,6 +749,10 @@ struct SljitSimdEmitContext {
 	bool mixed = false;
 	map<std::pair<int64_t, sljit_s32>, sljit_s32> constant_reg; // (value, element scale) -> vreg
 	map<idx_t, sljit_s32> source_data_reg;                      // flat-loop source pointer hoists
+	//! The column that adjacent comparisons of a conjunction read: its group's lanes stay in one register
+	idx_t held_column = DConstants::INVALID_INDEX;
+	sljit_s32 held_scale = 0;
+	sljit_s32 held_reg = -1;
 	sljit_s32 all_ones_reg = -1;
 	// Lane bit positions {1,2,4,8} (or {1,2}) used to expand a validity nibble
 	// into a lane mask; only initialized when the loop runs on nullable data.
@@ -826,6 +861,9 @@ static sljit_sw EmitSljitSimdMaskClass(struct sljit_compiler *compiler, const Sl
 static SljitSimdValue EmitSljitSimdColumnLoad(struct sljit_compiler *compiler, idx_t ref_index,
                                               SljitSimdEmitContext &ctx, sljit_s32 source_scale, bool source_signed,
                                               sljit_s32 scale, sljit_sw row_offset) {
+	if (ref_index == ctx.held_column && source_scale == scale && scale == ctx.held_scale && row_offset == 0) {
+		return {ctx.held_reg, false};
+	}
 	auto reg = AllocSimdTemp(ctx);
 	// Column base pointer = source_data_array[ref_index], unless the flat
 	// selector hoisted its one or two hot sources into saved registers.
@@ -931,6 +969,29 @@ SljitSimdValue EmitSljitSimdValueExpr(struct sljit_compiler *compiler, const Exe
 // of that width.
 static constexpr sljit_s32 SLJIT_SIMD_DOUBLE_LANES = SLJIT_SIMD_REG_128 | SLJIT_SIMD_ELEM_64 | SLJIT_SIMD_FLOAT;
 
+//! dst: x >= y per lane, false where a DOUBLE lane holds NaN; only ARM64 has the operation (CMGE, FCMGE)
+static void EmitSljitSimdArmGreaterEqualMask(struct sljit_compiler *compiler, sljit_s32 scale, bool floating,
+                                             sljit_s32 dst, sljit_s32 x, sljit_s32 y) {
+	D_ASSERT(GetSljitTargetCapabilities().IsArm64() && (scale == 3 || (scale == 2 && !floating)));
+	uint32_t instruction = floating ? 0x6e60e400u : scale == 3 ? 0x4ee03c00u : 0x4ea03c00u;
+	instruction |= UnsafeNumericCast<uint32_t>(sljit_get_register_index(SLJIT_SIMD_REG_128, SLJIT_VR(y))) << 16;
+	instruction |= UnsafeNumericCast<uint32_t>(sljit_get_register_index(SLJIT_SIMD_REG_128, SLJIT_VR(x))) << 5;
+	instruction |= UnsafeNumericCast<uint32_t>(sljit_get_register_index(SLJIT_SIMD_REG_128, SLJIT_VR(dst)));
+	sljit_emit_op_custom(compiler, &instruction, sizeof(instruction));
+}
+
+//! dst: x >= y for integer lanes
+static void EmitSljitSimdGreaterEqualMask(struct sljit_compiler *compiler, SljitSimdEmitContext &ctx, sljit_s32 scale,
+                                          sljit_s32 dst, sljit_s32 x, sljit_s32 y) {
+	if (GetSljitTargetCapabilities().IsArm64()) {
+		EmitSljitSimdArmGreaterEqualMask(compiler, scale, false, dst, x, y);
+		return;
+	}
+	EmitSljitSimdOp2(compiler, SljitSimdTypeForScale(scale) | SLJIT_SIMD_OP2_CMPGT, SLJIT_VR(dst), SLJIT_VR(y),
+	                 SLJIT_VR(x), 0);
+	EmitSljitSimdNot(compiler, ctx, dst);
+}
+
 //! Whether a DOUBLE lane of the operand may hold NaN: any operand but a constant number
 static bool SljitSimdDoubleMayBeNan(const ExecutionExpressionIR &operand) {
 	return operand.kind != ExecutionExpressionIRKind::CONSTANT || operand.constant.IsNull() ||
@@ -967,6 +1028,18 @@ static void EmitSljitSimdDoubleGreaterMask(struct sljit_compiler *compiler, Slji
 	FreeSimdValue(ctx, {nan_x, true});
 }
 
+//! dst: x >= y in DuckDB's order: the ordered comparison when x is a number, else not y > x
+static void EmitSljitSimdDoubleGreaterEqualMask(struct sljit_compiler *compiler, SljitSimdEmitContext &ctx,
+                                                sljit_s32 dst, sljit_s32 x, bool x_may_be_nan, sljit_s32 y,
+                                                bool y_may_be_nan) {
+	if (!x_may_be_nan && GetSljitTargetCapabilities().IsArm64()) {
+		EmitSljitSimdArmGreaterEqualMask(compiler, 3, true, dst, x, y);
+		return;
+	}
+	EmitSljitSimdDoubleGreaterMask(compiler, ctx, dst, y, y_may_be_nan, x, x_may_be_nan);
+	EmitSljitSimdNot(compiler, ctx, dst);
+}
+
 //! dst: x = y in DuckDB's order, where every NaN equals every other: the ordered comparison, or both NaN
 static void EmitSljitSimdDoubleEqualMask(struct sljit_compiler *compiler, SljitSimdEmitContext &ctx, sljit_s32 dst,
                                          sljit_s32 x, bool x_may_be_nan, sljit_s32 y, bool y_may_be_nan) {
@@ -986,7 +1059,7 @@ static void EmitSljitSimdDoubleEqualMask(struct sljit_compiler *compiler, SljitS
 	FreeSimdValue(ctx, {nan_x, true});
 }
 
-//! A comparison of DOUBLE lanes in DuckDB's order, a total order: >=, <= and <> negate <, > and =
+//! A comparison of DOUBLE lanes in DuckDB's order, a total order: <> negates =
 static void EmitSljitSimdDoubleComparison(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
                                           SljitSimdEmitContext &ctx, sljit_s32 dst, sljit_s32 left, sljit_s32 right) {
 	const bool left_nan = SljitSimdDoubleMayBeNan(*node.left);
@@ -999,12 +1072,10 @@ static void EmitSljitSimdDoubleComparison(struct sljit_compiler *compiler, const
 		EmitSljitSimdDoubleGreaterMask(compiler, ctx, dst, right, right_nan, left, left_nan);
 		return;
 	case ExecutionExpressionBinaryOp::COMPARE_GREATERTHANOREQUALTO:
-		EmitSljitSimdDoubleGreaterMask(compiler, ctx, dst, right, right_nan, left, left_nan);
-		EmitSljitSimdNot(compiler, ctx, dst);
+		EmitSljitSimdDoubleGreaterEqualMask(compiler, ctx, dst, left, left_nan, right, right_nan);
 		return;
 	case ExecutionExpressionBinaryOp::COMPARE_LESSTHANOREQUALTO:
-		EmitSljitSimdDoubleGreaterMask(compiler, ctx, dst, left, left_nan, right, right_nan);
-		EmitSljitSimdNot(compiler, ctx, dst);
+		EmitSljitSimdDoubleGreaterEqualMask(compiler, ctx, dst, right, right_nan, left, left_nan);
 		return;
 	case ExecutionExpressionBinaryOp::COMPARE_EQUAL:
 		EmitSljitSimdDoubleEqualMask(compiler, ctx, dst, left, left_nan, right, right_nan);
@@ -1040,15 +1111,11 @@ SljitSimdValue EmitSljitSimdComparisonAt(struct sljit_compiler *compiler, const 
 		EmitSljitSimdOp2(compiler, st | SLJIT_SIMD_OP2_CMPGT, SLJIT_VR(dst), SLJIT_VR(right.reg), SLJIT_VR(left.reg),
 		                 0);
 		break;
-	case ExecutionExpressionBinaryOp::COMPARE_GREATERTHANOREQUALTO: // !(left < right) == !(right > left)
-		EmitSljitSimdOp2(compiler, st | SLJIT_SIMD_OP2_CMPGT, SLJIT_VR(dst), SLJIT_VR(right.reg), SLJIT_VR(left.reg),
-		                 0);
-		EmitSljitSimdNot(compiler, ctx, dst);
+	case ExecutionExpressionBinaryOp::COMPARE_GREATERTHANOREQUALTO:
+		EmitSljitSimdGreaterEqualMask(compiler, ctx, scale, dst, left.reg, right.reg);
 		break;
-	case ExecutionExpressionBinaryOp::COMPARE_LESSTHANOREQUALTO: // !(left > right)
-		EmitSljitSimdOp2(compiler, st | SLJIT_SIMD_OP2_CMPGT, SLJIT_VR(dst), SLJIT_VR(left.reg), SLJIT_VR(right.reg),
-		                 0);
-		EmitSljitSimdNot(compiler, ctx, dst);
+	case ExecutionExpressionBinaryOp::COMPARE_LESSTHANOREQUALTO:
+		EmitSljitSimdGreaterEqualMask(compiler, ctx, scale, dst, right.reg, left.reg);
 		break;
 	case ExecutionExpressionBinaryOp::COMPARE_EQUAL:
 		EmitSljitSimdOp2(compiler, st | SLJIT_SIMD_OP2_CMPEQ, SLJIT_VR(dst), SLJIT_VR(left.reg), SLJIT_VR(right.reg),
@@ -1069,6 +1136,17 @@ SljitSimdValue EmitSljitSimdComparisonAt(struct sljit_compiler *compiler, const 
 
 SljitSimdValue EmitSljitSimdMask(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
                                  SljitSimdEmitContext &ctx);
+
+//! The value in a register its owner may change: a persistent one (a constant's) copied to a temporary
+static SljitSimdValue OwnSljitSimdValue(struct sljit_compiler *compiler, SljitSimdEmitContext &ctx,
+                                        SljitSimdValue value) {
+	if (value.is_temp) {
+		return value;
+	}
+	auto reg = AllocSimdTemp(ctx);
+	sljit_emit_simd_mov(compiler, ctx.simd_type, SLJIT_VR(reg), SLJIT_VR(value.reg), 0);
+	return {reg, true};
+}
 
 // Emit a comparison as a LOOP-width mask. In mixed mode a 64-bit comparison is
 // evaluated for both row halves and the two 2x64 masks are narrowed into one
@@ -1102,18 +1180,36 @@ SljitSimdValue EmitSljitSimdConjunction(struct sljit_compiler *compiler, const E
                                         SljitSimdEmitContext &ctx) {
 	auto combine =
 	    node.conjunction_op == ExecutionExpressionConjunctionOp::AND ? SLJIT_SIMD_OP2_AND : SLJIT_SIMD_OP2_OR;
-	auto acc = EmitSljitSimdMask(compiler, *node.children[0], ctx);
-	if (!acc.is_temp) {
-		// TRUE is the all-ones register, which outlives the conjunction: the masks combine in a copy
-		auto reg = AllocSimdTemp(ctx);
-		sljit_emit_simd_mov(compiler, ctx.simd_type, SLJIT_VR(reg), SLJIT_VR(acc.reg), 0);
-		acc = {reg, true};
-	}
-	for (idx_t child_idx = 1; child_idx < node.children.size(); child_idx++) {
-		auto child = EmitSljitSimdMask(compiler, *node.children[child_idx], ctx);
-		EmitSljitSimdOp2(compiler, ctx.simd_type | combine, SLJIT_VR(acc.reg), SLJIT_VR(acc.reg), SLJIT_VR(child.reg),
-		                 0);
-		FreeSimdValue(ctx, child);
+	SljitSimdValue acc {-1, false};
+	for (idx_t begin = 0; begin < node.children.size();) {
+		const auto end = SljitSimdComparedColumnRunEnd(node, begin);
+		const auto scale = end > begin + 1 ? SljitSimdSubtreeScale(*node.children[begin]) : 0;
+		// a comparison at the loop's width reads its column once per group
+		const bool hold = scale == ctx.scale;
+		if (hold) {
+			const auto column = SljitSimdComparedColumn(*node.children[begin]);
+			ctx.held_reg = EmitSljitSimdColumnLoad(compiler, column, ctx, scale, true, scale, 0).reg;
+			ctx.held_column = column;
+			ctx.held_scale = scale;
+		}
+		for (; begin < end; begin++) {
+			auto child = EmitSljitSimdMask(compiler, *node.children[begin], ctx);
+			if (acc.reg >= 0) {
+				EmitSljitSimdOp2(compiler, ctx.simd_type | combine, SLJIT_VR(acc.reg), SLJIT_VR(acc.reg),
+				                 SLJIT_VR(child.reg), 0);
+				FreeSimdValue(ctx, child);
+			} else if (child.is_temp) {
+				acc = child;
+			} else {
+				// TRUE is the all-ones register, which outlives the conjunction: the masks combine in a copy
+				acc = {AllocSimdTemp(ctx), true};
+				sljit_emit_simd_mov(compiler, ctx.simd_type, SLJIT_VR(acc.reg), SLJIT_VR(child.reg), 0);
+			}
+		}
+		if (hold) {
+			FreeSimdValue(ctx, {ctx.held_reg, true});
+			ctx.held_column = DConstants::INVALID_INDEX;
+		}
 	}
 	return acc;
 }
@@ -1787,12 +1883,11 @@ static void EmitSljitSimdSignExtendHalf(struct sljit_compiler *compiler, sljit_s
 void EmitSljitTypedExpressionTreeSimdAggregateLoop(struct sljit_compiler *compiler,
                                                    const ExecutionExpressionIR &predicate,
                                                    const SljitTypedExpressionTreeSimdPlan &plan,
-                                                   const vector<SljitSimdPackedSum> &sums,
-                                                   const vector<sljit_sw> &count_offsets, sljit_sw scratch_offset,
-                                                   const vector<idx_t> *validity_refs,
+                                                   const vector<SljitSimdPackedUpdate> &updates,
+                                                   sljit_sw scratch_offset, const vector<idx_t> *validity_refs,
                                                    const vector<SljitTypedExpressionTreeLoopHoist> *hoists) {
-	// plan is the predicate's: under 4 int32 mask lanes an int32 sum widens into its 64-bit lanes (SADALP) and an int64
-	// sum takes the mask in two halves (SSHLL, SSHLL2) over two loads; under 2 int64 mask lanes an int64 sum adds
+	// under 4 int32 mask lanes an int32 sum widens into its 64-bit lanes (SADALP) and an int64 sum takes the mask in
+	// two halves (SSHLL, SSHLL2) over two loads; under 2 int64 mask lanes an int64 sum adds
 	SljitSimdEmitContext ctx;
 	ctx.simd_type = plan.simd_type;
 	ctx.scale = plan.elem_scale;
@@ -1800,11 +1895,16 @@ void EmitSljitTypedExpressionTreeSimdAggregateLoop(struct sljit_compiler *compil
 	UseSljitSimdSourceDataHoists(ctx, hoists);
 	const auto sum_type = SLJIT_SIMD_REG_128 | SLJIT_SIMD_ELEM_64;
 
-	// Predicate and payload constants share one broadcast map (deduplicated by value).
+	// the predicate's, the guards' and the payloads' constants share one broadcast map (deduplicated by value)
 	EmitSljitSimdBroadcastConstants(compiler, predicate, ctx);
-	for (auto &sum : sums) {
-		D_ASSERT(sum.scale == plan.elem_scale || (plan.elem_scale == 2 && sum.scale == 3));
-		EmitSljitSimdBroadcastValueConstants(compiler, *sum.payload, ctx, sum.scale);
+	for (auto &update : updates) {
+		if (update.guard) {
+			EmitSljitSimdBroadcastConstants(compiler, *update.guard, ctx);
+		}
+		if (update.payload) {
+			D_ASSERT(update.scale == plan.elem_scale || (plan.elem_scale == 2 && update.scale == 3));
+			EmitSljitSimdBroadcastValueConstants(compiler, *update.payload, ctx, update.scale);
+		}
 	}
 	if (plan.needs_all_ones) {
 		ctx.all_ones_reg = ctx.next_temp++;
@@ -1814,104 +1914,142 @@ void EmitSljitTypedExpressionTreeSimdAggregateLoop(struct sljit_compiler *compil
 	if (validity_refs) {
 		EmitSljitSimdInitLaneBits(compiler, ctx, plan.lanes, scratch_offset);
 	}
-	// two accumulator sets, which alternate groups: the match counts' lanes and each sum's 64-bit lanes
-	sljit_s32 count_accs[2];
-	vector<std::array<sljit_s32, 2>> sum_accs(sums.size());
+	// two accumulator sets, which alternate groups: the match counts' lanes, one count for every update without a guard
+	// and one per guard, and each sum's 64-bit lanes
+	using AccumulatorSets = std::array<sljit_s32, 2>;
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_IMM, 0);
-	for (idx_t set = 0; set < 2; set++) {
-		count_accs[set] = ctx.next_temp++;
-		sljit_emit_simd_replicate(compiler, ctx.simd_type, SLJIT_VR(count_accs[set]), SLJIT_R0, 0);
-		for (auto &accs : sum_accs) {
-			accs[set] = ctx.next_temp++;
-			sljit_emit_simd_replicate(compiler, sum_type, SLJIT_VR(accs[set]), SLJIT_R0, 0);
+	auto zero_accumulators = [&](sljit_s32 type) {
+		AccumulatorSets sets;
+		for (auto &reg : sets) {
+			reg = ctx.next_temp++;
+			sljit_emit_simd_replicate(compiler, type, SLJIT_VR(reg), SLJIT_R0, 0);
 		}
+		return sets;
+	};
+	bool counts_predicate = false;
+	for (auto &update : updates) {
+		counts_predicate = counts_predicate || !update.guard;
+	}
+	AccumulatorSets predicate_count {};
+	if (counts_predicate) {
+		predicate_count = zero_accumulators(ctx.simd_type);
+	}
+	vector<AccumulatorSets> count_accs;
+	vector<AccumulatorSets> sum_accs;
+	for (auto &update : updates) {
+		count_accs.push_back(update.guard ? zero_accumulators(ctx.simd_type) : predicate_count);
+		sum_accs.push_back(update.payload ? zero_accumulators(sum_type) : AccumulatorSets {});
 	}
 
+	auto emit_sum = [&](const SljitSimdPackedUpdate &update, sljit_s32 acc, sljit_s32 mask_reg) {
+		if (update.scale != ctx.scale) {
+			for (idx_t half = 0; half < 2; half++) {
+				auto half_mask = AllocSimdTemp(ctx);
+				EmitSljitSimdSignExtendHalf(compiler, half_mask, mask_reg, half == 1);
+				auto value = EmitSljitSimdValueExpr(compiler, *update.payload, ctx, 3, NumericCast<sljit_sw>(half * 2));
+				EmitSljitSimdOp2(compiler, sum_type | SLJIT_SIMD_OP2_AND, SLJIT_VR(half_mask), SLJIT_VR(half_mask),
+				                 SLJIT_VR(value.reg), 0);
+				EmitSljitSimdOp2(compiler, sum_type | SLJIT_SIMD_OP2_ADD, SLJIT_VR(acc), SLJIT_VR(acc),
+				                 SLJIT_VR(half_mask), 0);
+				FreeSimdValue(ctx, value);
+				FreeSimdValue(ctx, {half_mask, true});
+			}
+			return;
+		}
+		// the payload's value (a column load or arithmetic), 0 where the mask is false
+		auto value = OwnSljitSimdValue(compiler, ctx, EmitSljitSimdMask(compiler, *update.payload, ctx));
+		EmitSljitSimdOp2(compiler, ctx.simd_type | SLJIT_SIMD_OP2_AND, SLJIT_VR(value.reg), SLJIT_VR(value.reg),
+		                 SLJIT_VR(mask_reg), 0);
+		if (ctx.scale == 2) {
+			EmitSljitSimdSadalp2d4s(compiler, acc, value.reg);
+		} else {
+			EmitSljitSimdOp2(compiler, sum_type | SLJIT_SIMD_OP2_ADD, SLJIT_VR(acc), SLJIT_VR(acc), SLJIT_VR(value.reg),
+			                 0);
+		}
+		FreeSimdValue(ctx, value);
+	};
+	// mask lanes are all ones (-1) where true: subtracting them counts the matches
+	auto emit_matches = [&](sljit_s32 acc, sljit_s32 mask_reg) {
+		EmitSljitSimdOp2(compiler, ctx.simd_type | SLJIT_SIMD_OP2_SUB, SLJIT_VR(acc), SLJIT_VR(acc), SLJIT_VR(mask_reg),
+		                 0);
+	};
+	const bool filters = predicate.kind != ExecutionExpressionIRKind::CONSTANT;
 	EmitSljitSimdPairedLaneLoop(compiler, plan.lanes, [&](idx_t set) {
-		auto mask = EmitSljitSimdMask(compiler, predicate, ctx);
+		SljitSimdValue mask {};
+		if (filters || validity_refs || counts_predicate) {
+			mask = EmitSljitSimdMask(compiler, predicate, ctx);
+		}
 		if (validity_refs) {
 			EmitSljitSimdValidityAnd(compiler, ctx, *validity_refs, plan.lanes, mask.reg);
 		}
-		for (idx_t sum_idx = 0; sum_idx < sums.size(); sum_idx++) {
-			auto &sum = sums[sum_idx];
-			auto acc = sum_accs[sum_idx][set];
-			if (sum.scale != ctx.scale) {
-				for (idx_t half = 0; half < 2; half++) {
-					auto half_mask = AllocSimdTemp(ctx);
-					EmitSljitSimdSignExtendHalf(compiler, half_mask, mask.reg, half == 1);
-					auto value =
-					    EmitSljitSimdValueExpr(compiler, *sum.payload, ctx, 3, NumericCast<sljit_sw>(half * 2));
-					EmitSljitSimdOp2(compiler, sum_type | SLJIT_SIMD_OP2_AND, SLJIT_VR(half_mask), SLJIT_VR(half_mask),
-					                 SLJIT_VR(value.reg), 0);
-					EmitSljitSimdOp2(compiler, sum_type | SLJIT_SIMD_OP2_ADD, SLJIT_VR(acc), SLJIT_VR(acc),
-					                 SLJIT_VR(half_mask), 0);
-					FreeSimdValue(ctx, value);
-					FreeSimdValue(ctx, {half_mask, true});
-				}
-				continue;
-			}
-			// the payload's value (a column load or arithmetic), 0 where the predicate is false
-			auto value = EmitSljitSimdMask(compiler, *sum.payload, ctx);
-			if (!value.is_temp) {
-				// a bare constant payload shares a persistent register; copy before the in-place AND
-				auto reg = AllocSimdTemp(ctx);
-				sljit_emit_simd_mov(compiler, ctx.simd_type, SLJIT_VR(reg), SLJIT_VR(value.reg), 0);
-				value = {reg, true};
-			}
-			EmitSljitSimdOp2(compiler, ctx.simd_type | SLJIT_SIMD_OP2_AND, SLJIT_VR(value.reg), SLJIT_VR(value.reg),
-			                 SLJIT_VR(mask.reg), 0);
-			if (ctx.scale == 2) {
-				EmitSljitSimdSadalp2d4s(compiler, acc, value.reg);
-			} else {
-				EmitSljitSimdOp2(compiler, sum_type | SLJIT_SIMD_OP2_ADD, SLJIT_VR(acc), SLJIT_VR(acc),
-				                 SLJIT_VR(value.reg), 0);
-			}
-			FreeSimdValue(ctx, value);
+		if (counts_predicate) {
+			emit_matches(predicate_count[set], mask.reg);
 		}
-		// mask lanes are all ones (-1) where true: subtracting them counts the matches
-		EmitSljitSimdOp2(compiler, ctx.simd_type | SLJIT_SIMD_OP2_SUB, SLJIT_VR(count_accs[set]),
-		                 SLJIT_VR(count_accs[set]), SLJIT_VR(mask.reg), 0);
+		for (idx_t update_idx = 0; update_idx < updates.size(); update_idx++) {
+			auto &update = updates[update_idx];
+			auto update_mask = mask;
+			if (update.guard) {
+				update_mask = EmitSljitSimdMask(compiler, *update.guard, ctx);
+				if (filters) {
+					update_mask = OwnSljitSimdValue(compiler, ctx, update_mask);
+					EmitSljitSimdOp2(compiler, ctx.simd_type | SLJIT_SIMD_OP2_AND, SLJIT_VR(update_mask.reg),
+					                 SLJIT_VR(update_mask.reg), SLJIT_VR(mask.reg), 0);
+				}
+				emit_matches(count_accs[update_idx][set], update_mask.reg);
+			}
+			if (update.payload) {
+				emit_sum(update, sum_accs[update_idx][set], update_mask.reg);
+			}
+			if (update.guard) {
+				FreeSimdValue(ctx, update_mask);
+			}
+		}
 		FreeSimdValue(ctx, mask);
 	});
-	EmitSljitSimdOp2(compiler, ctx.simd_type | SLJIT_SIMD_OP2_ADD, SLJIT_VR(count_accs[0]), SLJIT_VR(count_accs[0]),
-	                 SLJIT_VR(count_accs[1]), 0);
-	for (auto &accs : sum_accs) {
-		EmitSljitSimdOp2(compiler, sum_type | SLJIT_SIMD_OP2_ADD, SLJIT_VR(accs[0]), SLJIT_VR(accs[0]),
-		                 SLJIT_VR(accs[1]), 0);
-	}
 
-	// the span's matches into R2, added to every count; a span that matched a row set every sum's state
-	sljit_emit_simd_mov(compiler, ctx.simd_type | SLJIT_SIMD_STORE, SLJIT_VR(count_accs[0]), SLJIT_MEM1(SLJIT_SP),
-	                    scratch_offset);
-	const auto count_load = ctx.scale == 2 ? SLJIT_MOV_S32 : SLJIT_MOV;
-	const auto lane_bytes = sljit_sw(1) << ctx.scale;
-	sljit_emit_op1(compiler, count_load, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_SP), scratch_offset);
-	for (sljit_s32 lane = 1; lane < NumericCast<sljit_s32>(plan.lanes); lane++) {
-		sljit_emit_op1(compiler, count_load, SLJIT_R3, 0, SLJIT_MEM1(SLJIT_SP), scratch_offset + lane * lane_bytes);
-		sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_R3, 0);
-	}
-	for (auto count_offset : count_offsets) {
-		sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_MEM1(SLJIT_SP), count_offset, SLJIT_MEM1(SLJIT_SP), count_offset,
-		               SLJIT_R2, 0);
-	}
-	if (!sums.empty()) {
-		auto no_match = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R2, 0, SLJIT_IMM, 0);
-		for (auto &sum : sums) {
-			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), sum.saw_value_offset, SLJIT_IMM, 1);
+	// folds both sets and adds their lanes into R2
+	auto emit_lane_total = [&](sljit_s32 type, sljit_s32 scale, const AccumulatorSets &sets) {
+		EmitSljitSimdOp2(compiler, type | SLJIT_SIMD_OP2_ADD, SLJIT_VR(sets[0]), SLJIT_VR(sets[0]), SLJIT_VR(sets[1]),
+		                 0);
+		sljit_emit_simd_mov(compiler, type | SLJIT_SIMD_STORE, SLJIT_VR(sets[0]), SLJIT_MEM1(SLJIT_SP), scratch_offset);
+		const auto load = scale == 2 ? SLJIT_MOV_S32 : SLJIT_MOV;
+		const auto lane_bytes = sljit_sw(1) << scale;
+		sljit_emit_op1(compiler, load, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_SP), scratch_offset);
+		for (sljit_sw lane_offset = lane_bytes; lane_offset < 16; lane_offset += lane_bytes) {
+			sljit_emit_op1(compiler, load, SLJIT_R3, 0, SLJIT_MEM1(SLJIT_SP), scratch_offset + lane_offset);
+			sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_R3, 0);
 		}
-		sljit_set_label(no_match, sljit_emit_label(compiler));
+	};
+	auto emit_add_slot = [&](sljit_sw offset) {
+		sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_MEM1(SLJIT_SP), offset, SLJIT_MEM1(SLJIT_SP), offset, SLJIT_R2, 0);
+	};
+	// the span's matches in R2 update a count; a span that matched a row set the sum's state
+	auto emit_update_count = [&](const SljitSimdPackedUpdate &update) {
+		emit_add_slot(update.count_offset);
+		if (update.payload) {
+			auto no_match = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R2, 0, SLJIT_IMM, 0);
+			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), update.saw_value_offset, SLJIT_IMM, 1);
+			sljit_set_label(no_match, sljit_emit_label(compiler));
+		}
+	};
+	if (counts_predicate) {
+		emit_lane_total(ctx.simd_type, ctx.scale, predicate_count);
+		for (auto &update : updates) {
+			if (!update.guard) {
+				emit_update_count(update);
+			}
+		}
 	}
-	// each sum's two 64-bit lanes into its running sum
-	for (idx_t sum_idx = 0; sum_idx < sums.size(); sum_idx++) {
-		auto sum_offset = sums[sum_idx].sum_offset;
-		sljit_emit_simd_mov(compiler, sum_type | SLJIT_SIMD_STORE, SLJIT_VR(sum_accs[sum_idx][0]), SLJIT_MEM1(SLJIT_SP),
-		                    scratch_offset);
-		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_SP), sum_offset);
-		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R3, 0, SLJIT_MEM1(SLJIT_SP), scratch_offset);
-		sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_R3, 0);
-		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R3, 0, SLJIT_MEM1(SLJIT_SP), scratch_offset + 8);
-		sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_R3, 0);
-		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), sum_offset, SLJIT_R2, 0);
+	for (idx_t update_idx = 0; update_idx < updates.size(); update_idx++) {
+		auto &update = updates[update_idx];
+		if (update.guard) {
+			emit_lane_total(ctx.simd_type, ctx.scale, count_accs[update_idx]);
+			emit_update_count(update);
+		}
+		if (update.payload) {
+			emit_lane_total(sum_type, 3, sum_accs[update_idx]);
+			emit_add_slot(update.sum_offset);
+		}
 	}
 }
 

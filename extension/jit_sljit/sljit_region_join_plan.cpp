@@ -131,7 +131,8 @@ static SljitRegionNodePlan PlanSljitHashJoinProbeOperatorNodeInternal(
 		// A generated mark probe decides each row (or build row) at its first key match, which a residual predicate
 		// can still reject
 		if (contract.native_probe_output_mode == ExecutionHashJoinProbeOutputMode::MARK_BUILD_ONLY ||
-		    contract.native_probe_output_mode == ExecutionHashJoinProbeOutputMode::MARK_PROBE) {
+		    contract.native_probe_output_mode == ExecutionHashJoinProbeOutputMode::MARK_PROBE ||
+		    contract.native_probe_output_mode == ExecutionHashJoinProbeOutputMode::UNMATCHED_PROBE_ONLY) {
 			return SljitRegionBoundaryNode("hash join probe native lowering has unsupported residual mark contract");
 		}
 		if (!contract.residual_expression_ready || !contract.residual_expression.root) {

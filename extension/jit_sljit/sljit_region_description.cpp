@@ -91,6 +91,8 @@ const char *SljitHashJoinProbeOutputModeToString(ExecutionHashJoinProbeOutputMod
 		return "left_probe_and_build";
 	case ExecutionHashJoinProbeOutputMode::MATCHED_PROBE_ONLY:
 		return "matched_probe_only";
+	case ExecutionHashJoinProbeOutputMode::UNMATCHED_PROBE_ONLY:
+		return "unmatched_probe_only";
 	case ExecutionHashJoinProbeOutputMode::MARK_PROBE:
 		return "mark_probe";
 	case ExecutionHashJoinProbeOutputMode::MARK_BUILD_ONLY:

@@ -151,7 +151,7 @@ unique_ptr<TableFilterKernelState> SljitNativeRegionKernel::CreateTableFilterKer
 bool SljitNativeRegionKernel::HasExecutableBody() const {
 	return artifact->full_pipeline_recipe_plan.HasRecipe() &&
 	       SljitRegionRunsGeneratedCode(artifact->ops, artifact->full_pipeline_recipe_plan.Recipe(),
-	                                    artifact->scan_filter_mode, artifact->scan_filters);
+	                                    artifact->scan_filters);
 }
 
 const shared_ptr<ExecutionRuntimeFilterIdentity> &

@@ -38,7 +38,7 @@ GROUPED_SORTED_RUNS_SETUP_SQL = (
 
 GROUPED_WIDE_SORTED_RUN_LANE_COUNT = 16
 GROUPED_WIDE_SORTED_RUN_INNER_AGGREGATES = ", ".join(
-    f"sum(value + {lane_idx}) AS lane_{lane_idx}" for lane_idx in range(GROUPED_WIDE_SORTED_RUN_LANE_COUNT)
+    f"sum(value * {lane_idx + 1}) AS lane_{lane_idx}" for lane_idx in range(GROUPED_WIDE_SORTED_RUN_LANE_COUNT)
 )
 GROUPED_WIDE_SORTED_RUN_OUTER_AGGREGATES = ", ".join(
     f"sum(lane_{lane_idx}) AS lane_{lane_idx}" for lane_idx in range(GROUPED_WIDE_SORTED_RUN_LANE_COUNT)
@@ -421,7 +421,7 @@ GENERIC_WORKLOADS = (
             "FROM __jit_generic_sorted_runs GROUP BY group_id"
             ") grouped"
         ),
-        # Wide affine reductions share one source run and expand directly into
+        # Wide scaled reductions (DuckDB folds sums of value + constant into one sum and a count) share one source run and expand directly into
         # final aggregate states. Canonical machine-word batches classify once
         # and use a raw-pointer progression writer, while wide values keep the
         # exact general path. Append-only ownership skips pointer-table resize
@@ -493,20 +493,16 @@ GENERIC_WORKLOADS = (
             "WHERE shipment.ship_mode IN ('MAIL', 'SHIP') "
             "GROUP BY shipment.ship_mode ORDER BY shipment.ship_mode"
         ),
-        # Fixed-width RHS values bind their immutable packed storage once; an
-        # external-string classifier serves equality that cannot use that layout.
-        # With direct perfect-hash output, an incremental source derives the
-        # build index as key-minus-minimum, while all-valid incremental inline
-        # groups accumulate at their ordinal without rebinding selections.
+        # The direct lookup probes the build rows by key, and the complementary
+        # counts read each match's string through its row pointer: no match
+        # selection, RHS gather or payload vector is published.
         "floor": {1: 1.51, 4: 1.46},
         "ceiling": {1: 725_000_000, 4: 743_800_000},
         "compiled": {1: True, 4: True},
-        # This is a physical storage contract, not a query-specific shortcut:
-        # wide values are compared as their immutable packed representation.
         "required_runtime_paths": (
-            "hash_join_probe.perfect_probe.direct_aggregate_consumer.compressed_uhugeint_predicate=",
-            "hash_join_probe.perfect_probe.direct_aggregate_consumer.inline_string_identity_known_groups=",
-            "hash_join_probe.perfect_probe.direct_aggregate_consumer.derived_build_index.contiguous_source=",
+            "hash_join_probe.regular_probe.all_valid.selected.single_key.unchecked_int64_to_int32.no_chain."
+            "direct_aggregate_consumer=",
+            "aggregate_update.join_input_row_pointer_preaggregated_complementary_count_update=",
         ),
     },
     {

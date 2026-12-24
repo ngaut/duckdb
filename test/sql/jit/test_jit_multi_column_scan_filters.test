@@ -1,0 +1,113 @@
+# name: test/sql/jit/test_jit_multi_column_scan_filters.test
+# description: Filters over several columns of a scan match DuckDB's beside the filters storage runs on single columns, dynamic join filters and zone maps
+# group: [jit]
+
+require jit_sljit
+
+load {TEST_DIR}/test_jit_multi_column_scan_filters.db
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+# s and u: distinct strings, whose search storage runs on the compressed values; g: few strings; d: sorted, so zone maps
+# hold a range on it for whole row groups; n: a number exactly where d lies in [100, 300)
+statement ok
+CREATE TABLE t AS
+SELECT i::INTEGER AS i, (i // 1000)::INTEGER AS d,
+       CASE WHEN i % 11 = 0 THEN NULL ELSE (i * 7919 % 1000)::INTEGER END AS a,
+       (i * 104729 % 1000)::INTEGER AS b,
+       'customer-name-' || hash(i)::VARCHAR || '-suffix' AS s,
+       'customer-name-' || hash(i + 1)::VARCHAR || '-suffix' AS u,
+       CASE WHEN i % 13 = 0 THEN NULL ELSE 'mode-' || (i % 7)::VARCHAR END AS g,
+       CASE WHEN i // 1000 >= 100 AND i // 1000 < 300 THEN (i % 1000)::VARCHAR ELSE 'x' END AS n
+FROM range(400000) r(i)
+
+statement ok
+CREATE TABLE dim AS SELECT (r * 3)::INTEGER AS b, r::INTEGER AS w FROM range(100) x(r)
+
+statement ok
+CHECKPOINT
+
+restart
+
+statement ok
+CREATE MACRO filtered() AS TABLE
+SELECT 'searched_column_compared' AS q, count(*) AS n, sum(i)::HUGEINT AS s FROM t WHERE s LIKE '%77%' AND s < u
+UNION ALL
+SELECT 'searched_column_measured', count(*), sum(i) FROM t WHERE contains(s, '123') AND length(s) > length(u)
+UNION ALL
+SELECT 'searched_column_unread', count(*), sum(i) FROM t WHERE contains(s, '123') AND a < b
+UNION ALL
+SELECT 'repeated_strings', count(*), sum(i) FROM t WHERE g IN ('mode-1', 'mode-3') AND a < b
+UNION ALL
+SELECT 'several_beside_strings', count(*), sum(i) FROM t WHERE g <> 'mode-1' AND a < b AND b - a < 500 AND i % 5 <> d % 3
+UNION ALL
+SELECT 'null_rows_kept', count(*), sum(i) FROM t WHERE (g IS NULL OR g = 'mode-2') AND (a IS NULL OR a < b)
+UNION ALL
+SELECT 'or_across_columns', count(*), sum(i) FROM t
+WHERE g <> 'mode-6' AND ((g = 'mode-2' AND a < 100) OR (g = 'mode-3' AND b > 900))
+UNION ALL
+SELECT 'zone_maps_hold', count(*), sum(i) FROM t WHERE d >= 50 AND d < 350 AND a < b
+UNION ALL
+SELECT 'may_raise', count(*), sum(i) FROM t WHERE d >= 100 AND d < 300 AND CAST(n AS INTEGER) < a
+UNION ALL
+SELECT 'dynamic_filter', count(*), sum(i + w) FROM t JOIN dim USING (b) WHERE a < t.b + 100
+UNION ALL
+SELECT 'dynamic_filter_and_strings', count(*), sum(i + w) FROM t JOIN dim USING (b)
+WHERE g IN ('mode-1', 'mode-3') AND a < t.b + 100
+UNION ALL
+SELECT 'grouped_' || g, count(*), sum(i) FROM t WHERE g <> 'mode-1' AND a < b GROUP BY g
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+statement ok
+SET jit_policy='off'
+
+statement ok
+CREATE OR REPLACE TABLE expected AS FROM filtered()
+
+query I
+SELECT count(*) FROM expected WHERE n > 0
+----
+17
+
+statement ok
+SET jit_policy='auto'
+
+statement ok
+CREATE OR REPLACE TABLE actual AS FROM filtered()
+
+query I
+SELECT count(*) FROM ((FROM expected EXCEPT ALL FROM actual) UNION ALL (FROM actual EXCEPT ALL FROM expected))
+----
+0
+
+endloop
+
+# storage filters the strings, the region compares the columns on the rows storage keeps
+statement ok
+SET threads=1
+
+statement ok
+SET jit_trace_runtime=true
+
+statement ok
+SET jit_event_log_size=100
+
+statement ok
+CREATE OR REPLACE TEMP TABLE traced AS SELECT count(*), sum(i) FROM t WHERE contains(s, '123') AND a < b
+
+query II
+SELECT count(*), bool_and(selected_uses_scan_filters)
+FROM duckdb_jit_events() WHERE status = 'executed' AND jit_runtime_path_counts LIKE '%filtered_primitive_update%'
+----
+1	true

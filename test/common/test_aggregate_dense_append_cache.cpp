@@ -5,8 +5,7 @@
 
 namespace duckdb {
 
-static void IgnoreStateAddresses(const uintptr_t *, const sel_t *, idx_t,
-                                 ExecutionGroupedAggregateStateAddressUpdateMode, void *) {
+static void IgnoreStateAddresses(const uintptr_t *, const sel_t *, idx_t, void *) {
 }
 
 static void WriteKeys(DataChunk &groups, int64_t first, idx_t count) {
@@ -35,11 +34,9 @@ TEST_CASE("Appending new groups refuses a key a lookup created since the append 
 
 	// key 10 is created by a lookup
 	WriteKeys(groups, 10, 1);
-	Vector hashes(LogicalType::HASH);
 	Vector addresses(LogicalType::POINTER);
 	SelectionVector new_groups(STANDARD_VECTOR_SIZE);
-	groups.Hash(hashes);
-	REQUIRE(ht.FindOrCreateGroups(groups, hashes, addresses, new_groups) == 1);
+	REQUIRE(ht.FindOrCreateGroups(groups, addresses, new_groups) == 1);
 	REQUIRE(ht.Count() == 11);
 
 	// appending key 10 as new would duplicate it

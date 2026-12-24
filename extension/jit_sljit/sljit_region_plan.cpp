@@ -110,6 +110,7 @@ static vector<T> BuildSljitSourceOutputStats(const ExecutionRegionSourceInfo &so
 }
 
 static void SelectSljitSourceStages(const ExecutionRegionCandidate &candidate, idx_t node_idx,
+                                    const ExecutionRegionSourceInfo &source,
                                     const SljitSourceContractPlan &contract_plan,
                                     ExecutionRegionLoweringPlan &lowering_plan) {
 	ExecutionRegionSelectedSourceRecipe source_recipe;
@@ -127,7 +128,8 @@ static void SelectSljitSourceStages(const ExecutionRegionCandidate &candidate, i
 		if (stage.kind == ExecutionRegionStageKind::SOURCE) {
 			execution = ExecutionRegionStageExecutionKind::NATIVE_CONTRACT;
 		} else if (stage.kind == ExecutionRegionStageKind::SOURCE_FILTER) {
-			execution = contract_plan.scan_filter_mode == ExecutionRegionScanFilterMode::ALL
+			auto &filter = source.filters[stage.filter_index];
+			execution = ExecutionRegionScanRunsFilter(contract_plan.scan_filter_mode, filter)
 			                ? ExecutionRegionStageExecutionKind::NATIVE_CONTRACT
 			                : ExecutionRegionStageExecutionKind::GENERATED_IR;
 		}
@@ -699,7 +701,7 @@ ExecutionRegionLoweringPlan BuildSljitRegionPlan(const ExecutionRegionIR &region
 			auto node_plan = PlanSljitSourceNode(node, candidate.traits.sink_kind, context, render_diagnostics);
 			AddSljitLoweredNode(lowering_plan, node, node_plan);
 			if (node_plan.kind == ExecutionRegionLoweringKind::NATIVE) {
-				SelectSljitSourceStages(candidate, node_idx, node_plan.source_contract, lowering_plan);
+				SelectSljitSourceStages(candidate, node_idx, *node.source, node_plan.source_contract, lowering_plan);
 				native_region.scan_filter_mode = node_plan.source_contract.scan_filter_mode;
 				for (auto &scan_filter : node_plan.scan_filters) {
 					native_region.scan_filters.push_back(std::move(scan_filter));

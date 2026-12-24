@@ -83,16 +83,14 @@ static bool SljitTryBuildSelectedHashJoinOutputColumns(const SljitHashJoinOutput
 		}
 	}
 	if (binding.output_mode == ExecutionHashJoinProbeOutputMode::MATCHED_PROBE_AND_BUILD) {
-		const auto rhs_output_count = binding.layout_kind == ExecutionHashJoinProbeLayoutKind::PERFECT_HASH_TABLE
-		                                  ? binding.perfect_layout.rhs_output_column_count
-		                                  : binding.rhs_output_column_count;
+		const auto rhs_output_count = binding.rhs_output_column_count;
 		for (idx_t rhs_idx = 0; rhs_idx < rhs_output_count; rhs_idx++) {
 			const auto output_col = lhs_column_count + rhs_idx;
 			if (output_col >= referenced_columns.size() || !referenced_columns[output_col]) {
 				continue;
 			}
 			if (binding.layout_kind == ExecutionHashJoinProbeLayoutKind::REGULAR_HASH_TABLE) {
-				if (source.output_proof.ExactSourceFilterMatches()) {
+				if (source.output_proof.BuildOutputsAreProbeColumns()) {
 					auto &rhs_output_probe_input_indices = source.output_proof.ExactRHSOutputProbeInputIndices();
 					if (rhs_idx >= rhs_output_probe_input_indices.size()) {
 						return false;

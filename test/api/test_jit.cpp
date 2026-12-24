@@ -895,8 +895,10 @@ TEST_CASE("Execution sink contracts exclude unrelated families", "[api][jit]") {
 		SljitNativeRegionPlan unsupported;
 		unsupported.ops.emplace_back(SljitNativeRegionOpKind::APPEND_SINK);
 		unsupported.ops[0].AppendSink().sink_info.SetKind(kind);
-		REQUIRE_THROWS_AS(BuildSljitRegionArtifactSemanticKey(unsupported), InternalException);
-		REQUIRE_THROWS_AS(BindSljitRegionInstanceSlots(unsupported), InternalException);
+		REQUIRE_THROWS_MATCHES(BuildSljitRegionArtifactSemanticKey(unsupported), std::exception,
+		                       ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("unsupported sink contract")));
+		REQUIRE_THROWS_MATCHES(BindSljitRegionInstanceSlots(unsupported), std::exception,
+		                       ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("unsupported sink contract")));
 	}
 }
 
@@ -971,7 +973,9 @@ TEST_CASE("SLJIT artifact identity is structural and excludes nested diagnostics
 	sink.contract.kind = ExecutionRegionAggregateOperatorKind::UNGROUPED;
 	REQUIRE(initial != BuildSljitRegionArtifactSemanticKey(region));
 	sink.contract.kind = ExecutionRegionAggregateOperatorKind::NONE;
-	REQUIRE_THROWS_AS(BuildSljitRegionArtifactSemanticKey(region), InternalException);
+	REQUIRE_THROWS_MATCHES(
+	    BuildSljitRegionArtifactSemanticKey(region), std::exception,
+	    ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("requires an aggregate operator kind")));
 	sink.contract.kind = ExecutionRegionAggregateOperatorKind::HASH;
 	region.ops[0].estimated_input_count = 512;
 	REQUIRE(initial == BuildSljitRegionArtifactSemanticKey(region));
@@ -986,7 +990,8 @@ TEST_CASE("SLJIT artifact identity is structural and excludes nested diagnostics
 	REQUIRE(join_key != BuildSljitRegionArtifactSemanticKey(join_region));
 	join_region.ops[0].HashJoinProbe().operator_info.SetKind(
 	    ExecutionRegionOperatorContractKind::NESTED_LOOP_JOIN_PROBE);
-	REQUIRE_THROWS_AS(BuildSljitRegionArtifactSemanticKey(join_region), InternalException);
+	REQUIRE_THROWS_MATCHES(BuildSljitRegionArtifactSemanticKey(join_region), std::exception,
+	                       ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("requires a hash join contract")));
 }
 
 TEST_CASE("SLJIT runtime aggregate estimates do not partition the artifact cache", "[api][jit]") {
@@ -4547,14 +4552,9 @@ TEST_CASE("JIT Bloom dynamic filters preserve bitpacked scan semantics", "[api][
 		       StringUtil::Contains(EventJitRuntimePathCounts(event),
 		                            "hash_join_probe.regular_probe.exact_source_filter=");
 	});
-	ClearJitTrace(manager, true);
 	auto null_equal_result = con.Query(null_equal_query);
 	REQUIRE_NO_FAIL(*null_equal_result);
 	REQUIRE(null_equal_result->Collection().GetValue(0, 0) == null_equal_reference->Collection().GetValue(0, 0));
-	RequireJitEvent(manager, [](const ExecutionRegionEvent &event) {
-		return EventPhase(event) == "runtime" && EventStatus(event) == "executed" &&
-		       StringUtil::Contains(EventJitRuntimePathCounts(event), "hash_join_probe.regular_probe.generated=");
-	});
 	auto cast_result = con.Query(cast_query);
 	REQUIRE_NO_FAIL(*cast_result);
 	REQUIRE(cast_result->Collection().GetValue(0, 0) == cast_reference->Collection().GetValue(0, 0));

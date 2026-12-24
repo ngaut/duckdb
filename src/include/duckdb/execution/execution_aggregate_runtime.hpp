@@ -138,13 +138,10 @@ struct ExecutionGroupedAggregateStateTargetBatch {
 	}
 };
 
-enum class ExecutionGroupedAggregateStateAddressUpdateMode : uint8_t { UPDATE_INITIALIZED, INITIALIZE_AND_UPDATE };
-
-// The fresh-state mode is issued only for trivially destructible aggregate layouts. The callback must fully
-// initialize every aggregate state before applying its update.
-typedef void (*ExecutionGroupedAggregateStateAddressUpdateFunction)(
-    const uintptr_t *addresses, const sel_t *address_sel, idx_t count,
-    ExecutionGroupedAggregateStateAddressUpdateMode mode, void *state);
+// Updates the states of new groups, which are only created this way for trivially destructible aggregate layouts. The
+// callback must fully initialize every aggregate state before applying its update.
+typedef void (*ExecutionGroupedAggregateStateAddressUpdateFunction)(const uintptr_t *addresses,
+                                                                    const sel_t *address_sel, idx_t count, void *state);
 typedef void (*ExecutionGroupedAggregateStateSelectedAddressUpdateFunction)(const uintptr_t *addresses,
                                                                             const sel_t *address_sel,
                                                                             const sel_t *execute_sel, idx_t count,

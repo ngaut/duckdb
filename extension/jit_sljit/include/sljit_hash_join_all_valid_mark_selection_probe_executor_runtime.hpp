@@ -217,10 +217,40 @@ static void ExecuteAllValidHashJoinNoChainMarkSelectionProbeForInput(SljitNative
 	}
 }
 
+//! A direct table decides each row by one lookup, whatever its chains
+template <bool SELECTED, bool BITMAP, bool MARK_BUILD_MATCH, class MATCHER, class CONSUMER>
+static void SljitHashJoinDirectoryMarkProbe(SljitNativeRegularHashJoinProbeInput &input, const MATCHER &matcher,
+                                            CONSUMER &consumer) {
+	static_assert(!BITMAP || !MARK_BUILD_MATCH, "a bitmap finds no build row to mark");
+	const SljitHashJoinDirectory directory(input);
+	const auto key_sel = SELECTED ? input.source_sel[0] : nullptr;
+	for (idx_t row_idx = input.input_offset; row_idx < input.count; row_idx++) {
+		const auto source_idx = SELECTED ? key_sel[row_idx] : UnsafeNumericCast<sel_t>(row_idx);
+		const auto found = directory.template Find<BITMAP>(matcher.Load(source_idx).key);
+		if (MARK_BUILD_MATCH && found) {
+			consumer.MarkBuildMatch(cast_uint64_to_pointer(found));
+		}
+		consumer.EmitOutcome(row_idx, found != 0);
+	}
+	consumer.Finish();
+}
+
 template <bool SELECTED, bool CHAIN, SljitHashJoinMarkSelectionMode MODE, bool MARK_BUILD_MATCH, class MATCHER>
 static void ExecuteAllValidHashJoinEqualityMarkSelectionProbeWithMatcherMode(
     const SljitNativeHashJoinProbePlan &plan, SljitNativeRegularHashJoinProbeInput &input, MATCHER matcher) {
 	SljitHashJoinMarkSelectionConsumer<MODE, MARK_BUILD_MATCH> consumer(input, plan);
+	if constexpr (MATCHER::SINGLE_INTEGER_KEY) {
+		if (input.lookup == ExecutionHashJoinLookup::ROWS) {
+			return SljitHashJoinDirectoryMarkProbe<SELECTED, false, MARK_BUILD_MATCH>(input, matcher, consumer);
+		}
+		if (input.lookup == ExecutionHashJoinLookup::BITMAP) {
+			if constexpr (MARK_BUILD_MATCH) {
+				throw InternalException("SLJIT mark probe of a bitmap has no build row to mark");
+			} else {
+				return SljitHashJoinDirectoryMarkProbe<SELECTED, true, false>(input, matcher, consumer);
+			}
+		}
+	}
 	if constexpr (CHAIN) {
 		ExecuteAllValidHashJoinChainMarkSelectionExistenceProbeForInput<SELECTED>(input, matcher, consumer);
 	} else {

@@ -54,7 +54,7 @@ bool SljitFusedGroupedAggregatePayloadSupported(const SljitNativeRegionExpressio
                                                 const ExecutionRegionAggregateInput &aggregate,
                                                 const ExecutionRegionAggregateContract &contract,
                                                 SljitAggregatePayloadDescriptor *descriptor = nullptr);
-//! SljitFusedGroupedAggregatePayloadSupported, a DOUBLE or 128-bit column's sum, and COUNT of a column or a typed tree
+//! SljitFusedGroupedAggregatePayloadSupported, a DOUBLE or 128-bit column's sum, an extremum and an average
 bool SljitPerfectHashAggregatePayloadSupported(const SljitNativeRegionExpressionPlan &payload,
                                                const ExecutionRegionAggregateInput &aggregate,
                                                const ExecutionRegionAggregateContract &contract);

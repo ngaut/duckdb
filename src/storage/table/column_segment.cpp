@@ -48,7 +48,14 @@ unique_ptr<ColumnSegment> ColumnSegment::CreatePersistentSegment(DatabaseInstanc
 	shared_ptr<BlockHandle> block;
 
 	auto &type = statistics.GetType();
-	auto function = config.GetCompressionFunction(compression_type, type.InternalType());
+	// the compression type is read from the file - it might not exist (for the type of this column)
+	auto compression_function = config.TryGetCompressionFunction(compression_type, type.InternalType());
+	if (!compression_function) {
+		throw DataCorruptionException(
+		    "Persistent segment has compression type %llu, which does not exist for physical type %s",
+		    static_cast<idx_t>(compression_type), EnumUtil::ToString(type.InternalType()));
+	}
+	reference<const CompressionFunction> function(*compression_function);
 	if (block_id == INVALID_BLOCK && !function.get().supports_null_block) {
 		throw DataCorruptionException("Persistent %s segment is missing its data block",
 		                              CompressionTypeToString(compression_type));
@@ -457,25 +464,55 @@ static idx_t TemplatedNullSelection(UnifiedVectorFormat &vdata, SelectionVector 
 	}
 }
 
-static idx_t ExecuteExpressionFilterSelection(SelectionVector &sel, Vector &vector, ExpressionExecutor &executor,
-                                              idx_t scan_count, idx_t &approved_tuple_count) {
+static idx_t ExecuteExpressionFilterSelection(SelectionVector &sel, Vector &vector, ExpressionFilterState &state,
+                                              ExpressionExecutor &executor, idx_t scan_count,
+                                              idx_t &approved_tuple_count) {
 	if (approved_tuple_count == 0) {
 		return 0;
 	}
 	D_ASSERT(scan_count <= STANDARD_VECTOR_SIZE);
-	SelectionVector result_sel(approved_tuple_count);
+	auto &result_sel = EnsureSelectionCapacity(state.result_selection, approved_tuple_count);
+	if (result_sel.sel_data().use_count(std::memory_order_acquire) != 1) {
+		// a sliced vector still references the previous result
+		result_sel.Initialize(MaxValue<idx_t>(approved_tuple_count, STANDARD_VECTOR_SIZE));
+	}
 	DataChunk chunk;
 	chunk.data.emplace_back(Vector::Ref(vector));
 	chunk.SetChildCardinality(scan_count);
 	SelectionVector identity_sel;
-	optional_ptr<SelectionVector> current_sel = sel.IsSet() ? &sel : nullptr;
+	optional_ptr<const SelectionVector> current_sel = sel.IsSet() ? &sel : nullptr;
 	if (!sel.IsSet() && (vector.GetType().IsNested() || approved_tuple_count != scan_count)) {
 		identity_sel = SelectionVector::Incremental(approved_tuple_count);
 		current_sel = &identity_sel;
 	}
 	approved_tuple_count = executor.SelectExpression(chunk, result_sel, current_sel, approved_tuple_count);
+	if (!sel.IsSet() && approved_tuple_count == scan_count) {
+		// every row passes: later columns can reference the full vector
+		return approved_tuple_count;
+	}
 	sel.Initialize(result_sel);
 	return approved_tuple_count;
+}
+
+//! The filter without a storage fast path or a kernel: its fast executor, or else the expression executor
+static idx_t ExecuteFilterSelection(SelectionVector &sel, Vector &vector, ExpressionFilterState &state,
+                                    idx_t scan_count, idx_t &approved_tuple_count) {
+	if (state.fast_executor) {
+		return state.fast_executor->FilterSelection(sel, vector, scan_count, approved_tuple_count);
+	}
+	D_ASSERT(state.executor);
+	return ExecuteExpressionFilterSelection(sel, vector, state, *state.executor, scan_count, approved_tuple_count);
+}
+
+//! The rows a fast filter kept become the selection. A filter that kept every row leaves the selection as it was, so
+//! an unfiltered vector stays whole
+static void KeepFilteredRows(SelectionVector &sel, const SelectionVector &result_sel, idx_t result_count,
+                             idx_t &approved_tuple_count) {
+	if (result_count == approved_tuple_count) {
+		return;
+	}
+	sel.Initialize(result_sel);
+	approved_tuple_count = result_count;
 }
 
 template <class T, bool HAS_NULL>
@@ -506,15 +543,13 @@ static void SignedNumericRangeSelectionSwitch(ExpressionFilterState &state, cons
                                               SelectionVector &sel, idx_t &approved_tuple_count, const bool has_lower,
                                               const int64_t lower, const bool has_upper, const int64_t upper) {
 	auto &result_sel = GetFastFilterSelection(state, approved_tuple_count);
-	auto &mask = vdata.validity;
-	if (mask.CannotHaveNull()) {
-		approved_tuple_count = TemplatedSignedNumericRangeSelection<T, false>(
-		    vdata, sel, approved_tuple_count, result_sel, has_lower, lower, has_upper, upper);
-	} else {
-		approved_tuple_count = TemplatedSignedNumericRangeSelection<T, true>(
-		    vdata, sel, approved_tuple_count, result_sel, has_lower, lower, has_upper, upper);
-	}
-	sel.Initialize(result_sel);
+	const auto result_count =
+	    vdata.validity.CannotHaveNull()
+	        ? TemplatedSignedNumericRangeSelection<T, false>(vdata, sel, approved_tuple_count, result_sel, has_lower,
+	                                                         lower, has_upper, upper)
+	        : TemplatedSignedNumericRangeSelection<T, true>(vdata, sel, approved_tuple_count, result_sel, has_lower,
+	                                                        lower, has_upper, upper);
+	KeepFilteredRows(sel, result_sel, result_count, approved_tuple_count);
 }
 
 static bool TryFastSignedNumericRangeFilter(SelectionVector &sel, Vector &input_vector, ExpressionFilterState &state,
@@ -657,10 +692,13 @@ static bool TryBuildPrefixRangeOperation(Context &context, const Expression &exp
 		return false;
 	}
 	auto &data = function_expr.BindInfo()->Cast<PrefixRangeFunctionData>();
+	if (data.mode == PrefixRangeFilterMode::EXACT_MISSES) {
+		return false;
+	}
 	FastInternalFilterOperation result {FastInternalFilterOperationType::PREFIX_RANGE};
 	result.prefix_range_data = &data;
 	if (InternalFilterInputMatchesTarget(function_expr, data.key_type, target_type)) {
-		if (!data.filters_null_values) {
+		if (data.mode != PrefixRangeFilterMode::MATCHES) {
 			return false;
 		}
 	} else {
@@ -735,15 +773,12 @@ static void ApplyFastPrefixRangeFilter(ExpressionFilterState &state, SelectionVe
 		// not published yet: the filter passes every row
 		return;
 	}
-	D_ASSERT(data.filters_null_values);
+	D_ASSERT(data.mode == PrefixRangeFilterMode::MATCHES);
 	if (!sel.IsSet()) {
 		// without an input selection the lookup positions are the row ids
 		auto &result_sel = GetFastFilterSelection(state, approved_tuple_count);
 		const auto result_count = data.filter->LookupKeys(input_vector, result_sel, approved_tuple_count);
-		if (result_count != approved_tuple_count) {
-			sel.Initialize(result_sel);
-			approved_tuple_count = result_count;
-		}
+		KeepFilteredRows(sel, result_sel, result_count, approved_tuple_count);
 		return;
 	}
 	// the lookup yields positions local to sel; they are strictly increasing and at least their own index, so the
@@ -757,8 +792,7 @@ static void ApplyFastPrefixRangeFilter(ExpressionFilterState &state, SelectionVe
 	for (idx_t i = 0; i < result_count; i++) {
 		result_sel.set_index(i, sel.get_index(local_sel.get_index(i)));
 	}
-	sel.Initialize(result_sel);
-	approved_tuple_count = result_count;
+	KeepFilteredRows(sel, result_sel, result_count, approved_tuple_count);
 }
 
 //! A column value within the key range has the widened bits of the key the casts produce; outside it, the key is NULL
@@ -771,7 +805,7 @@ static void ApplyFastPrefixRangeKeyCastsTyped(ExpressionFilterState &state, Sele
 	// the key range lies within the column type, which is where the cast chain starts
 	const auto lower = Hugeint::Cast<T>(operation.prefix_range_key_lower);
 	const auto upper = Hugeint::Cast<T>(operation.prefix_range_key_upper);
-	const bool null_keys_pass = !operation.prefix_range_data->filters_null_values;
+	const bool null_keys_pass = operation.prefix_range_data->mode == PrefixRangeFilterMode::MATCHES_OR_NULL;
 	auto &result_sel = GetFastFilterSelection(state, approved_tuple_count);
 	idx_t result_count = 0;
 	for (idx_t i = 0; i < approved_tuple_count; i++) {
@@ -782,8 +816,7 @@ static void ApplyFastPrefixRangeKeyCastsTyped(ExpressionFilterState &state, Sele
 		result_sel.set_index(result_count, row_idx);
 		result_count += key_is_null ? null_keys_pass : lookup.Contains<false>(value);
 	}
-	sel.Initialize(result_sel);
-	approved_tuple_count = result_count;
+	KeepFilteredRows(sel, result_sel, result_count, approved_tuple_count);
 }
 
 static void ApplyFastPrefixRangeKeyCasts(ExpressionFilterState &state, SelectionVector &sel,
@@ -845,8 +878,7 @@ static void ApplyFastBloomFilterTyped(ExpressionFilterState &state, SelectionVec
 			result_sel.set_index(result_count++, row_idx);
 		}
 	}
-	sel.Initialize(result_sel);
-	approved_tuple_count = result_count;
+	KeepFilteredRows(sel, result_sel, result_count, approved_tuple_count);
 }
 
 static void ApplyFastBloomFilter(ExpressionFilterState &state, SelectionVector &sel, const UnifiedVectorFormat &vdata,
@@ -1026,8 +1058,8 @@ bool ColumnSegment::PrepareInternalFilterPlan(ExpressionFilterState &state, cons
 	BuildFastInternalFilterScanPlan(state);
 	state.fast_internal_filter_residual_expression = BuildFastInternalFilterResidual(std::move(residual_expressions));
 	if (state.fast_internal_filter_residual_expression) {
-		state.fast_internal_filter_residual_executor = make_uniq<ExpressionExecutor>(state.GetContext());
-		state.fast_internal_filter_residual_executor->AddExpression(*state.fast_internal_filter_residual_expression);
+		state.fast_internal_filter_residual =
+		    make_uniq<ExpressionFilterState>(state.GetContext(), *state.fast_internal_filter_residual_expression);
 	}
 	return true;
 }
@@ -1050,6 +1082,7 @@ void ColumnSegment::ApplyInternalFilterPlan(ExpressionFilterState &state, Select
 			continue;
 		}
 		const auto input_count = approved_tuple_count;
+		const auto had_selection = sel.IsSet();
 		switch (operation.type) {
 		case FastInternalFilterOperationType::SIGNED_NUMERIC_RANGE:
 			ApplyFastSignedNumericRangeOperation(state, sel, vdata, operation, input_vector.GetType(),
@@ -1075,6 +1108,10 @@ void ColumnSegment::ApplyInternalFilterPlan(ExpressionFilterState &state, Select
 		}
 		if (operation.selectivity) {
 			operation.selectivity->Update(approved_tuple_count, input_count);
+			if (!had_selection && !operation.selectivity->KeepsSelection(approved_tuple_count, input_count)) {
+				sel = SelectionVector();
+				approved_tuple_count = input_count;
+			}
 		}
 	}
 }
@@ -1091,9 +1128,9 @@ idx_t ColumnSegment::ApplyInternalFilterResidual(ExpressionFilterState &state, S
 			return approved_tuple_count;
 		}
 	}
-	D_ASSERT(state.fast_internal_filter_residual_executor);
-	return ExecuteExpressionFilterSelection(sel, input_vector, *state.fast_internal_filter_residual_executor,
-	                                        scan_count, approved_tuple_count);
+	D_ASSERT(state.fast_internal_filter_residual);
+	return ExecuteFilterSelection(sel, input_vector, *state.fast_internal_filter_residual, scan_count,
+	                              approved_tuple_count);
 }
 
 static bool TryFastInternalFilterExpression(SelectionVector &sel, Vector &input_vector, ExpressionFilterState &state,
@@ -1108,161 +1145,6 @@ static bool TryFastInternalFilterExpression(SelectionVector &sel, Vector &input_
 	input_vector.ToUnifiedFormat(vdata);
 	ColumnSegment::ApplyInternalFilterPlan(state, sel, input_vector, vdata, approved_tuple_count);
 	ColumnSegment::ApplyInternalFilterResidual(state, sel, input_vector, scan_count, approved_tuple_count);
-	return true;
-}
-
-static bool TryAddStringEqualityConstant(const Expression &expr, vector<string> &constants) {
-	if (!BoundComparisonExpression::IsComparison(expr) || expr.GetExpressionType() != ExpressionType::COMPARE_EQUAL) {
-		return false;
-	}
-	auto &comparison = expr.Cast<BoundFunctionExpression>();
-	auto &left = BoundComparisonExpression::Left(comparison);
-	auto &right = BoundComparisonExpression::Right(comparison);
-	optional_ptr<const BoundConstantExpression> constant;
-	if (left.GetExpressionType() == ExpressionType::BOUND_REF &&
-	    right.GetExpressionType() == ExpressionType::VALUE_CONSTANT) {
-		constant = &right.Cast<BoundConstantExpression>();
-	} else if (right.GetExpressionType() == ExpressionType::BOUND_REF &&
-	           left.GetExpressionType() == ExpressionType::VALUE_CONSTANT) {
-		constant = &left.Cast<BoundConstantExpression>();
-	} else {
-		return false;
-	}
-	auto &value = constant->GetValue();
-	if (value.IsNull() || value.type().id() != LogicalTypeId::VARCHAR) {
-		return false;
-	}
-	constants.push_back(value.GetValue<string>());
-	return true;
-}
-
-static optional_ptr<const Expression> TryGetExactOptionalStringFilterChild(const Expression &expr) {
-	if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
-		return nullptr;
-	}
-	auto &function_expr = expr.Cast<BoundFunctionExpression>();
-	if (function_expr.Function().GetName() != OptionalFilterScalarFun::NAME || !function_expr.BindInfo()) {
-		return nullptr;
-	}
-	auto &data = function_expr.BindInfo()->Cast<OptionalFilterFunctionData>();
-	return data.child_filter_expr.get();
-}
-
-static bool TryCollectStringEqualityConstants(const Expression &expr, vector<string> &constants) {
-	if (auto child = TryGetExactOptionalStringFilterChild(expr)) {
-		return TryCollectStringEqualityConstants(*child, constants);
-	}
-	if (expr.GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION &&
-	    expr.GetExpressionType() == ExpressionType::CONJUNCTION_OR) {
-		auto &conjunction = expr.Cast<BoundConjunctionExpression>();
-		for (auto &child : conjunction.GetChildren()) {
-			if (!TryCollectStringEqualityConstants(*child, constants)) {
-				return false;
-			}
-		}
-		return true;
-	}
-	if (expr.GetExpressionClass() == ExpressionClass::BOUND_OPERATOR &&
-	    expr.GetExpressionType() == ExpressionType::COMPARE_IN) {
-		auto &in_expr = expr.Cast<BoundOperatorExpression>();
-		auto &children = in_expr.GetChildren();
-		if (children.size() < 2 || children[0]->GetExpressionType() != ExpressionType::BOUND_REF) {
-			return false;
-		}
-		for (idx_t child_idx = 1; child_idx < children.size(); child_idx++) {
-			if (children[child_idx]->GetExpressionType() != ExpressionType::VALUE_CONSTANT) {
-				return false;
-			}
-			auto &value = children[child_idx]->Cast<BoundConstantExpression>().GetValue();
-			if (value.IsNull() || value.type().id() != LogicalTypeId::VARCHAR) {
-				return false;
-			}
-			constants.push_back(value.GetValue<string>());
-		}
-		return true;
-	}
-	return TryAddStringEqualityConstant(expr, constants);
-}
-
-static bool GetFastStringEqualityConstants(ExpressionFilterState &state, const vector<string> *&constants) {
-	if (!state.fast_string_equality_filter_initialized) {
-		state.fast_string_equality_filter_initialized = true;
-		state.fast_string_equality_filter_supported =
-		    TryCollectStringEqualityConstants(state.expression, state.fast_string_equality_constants) &&
-		    !state.fast_string_equality_constants.empty();
-		if (!state.fast_string_equality_filter_supported) {
-			state.fast_string_equality_constants.clear();
-		}
-	}
-	if (!state.fast_string_equality_filter_supported) {
-		return false;
-	}
-	constants = &state.fast_string_equality_constants;
-	return true;
-}
-
-static bool TryFastDictionaryStringEqualityFilter(SelectionVector &sel, Vector &input_vector,
-                                                  ExpressionFilterState &state, idx_t &approved_tuple_count) {
-	if (approved_tuple_count == 0 || input_vector.GetVectorType() != VectorType::DICTIONARY_VECTOR ||
-	    input_vector.GetType().id() != LogicalTypeId::VARCHAR) {
-		return false;
-	}
-	auto dictionary_size = DictionaryVector::DictionarySize(input_vector);
-	if (!dictionary_size.IsValid()) {
-		return false;
-	}
-	auto &dictionary = DictionaryVector::Child(input_vector);
-	if (dictionary.GetVectorType() != VectorType::FLAT_VECTOR || dictionary.GetType().id() != LogicalTypeId::VARCHAR) {
-		return false;
-	}
-	auto &dict_buffer = input_vector.Buffer().Cast<DictionaryBuffer>();
-	auto &dictionary_id = dict_buffer.GetDictionaryId();
-	const bool can_cache_matches = !dictionary_id.empty();
-	const vector<string> *constants;
-	if (!GetFastStringEqualityConstants(state, constants)) {
-		return false;
-	}
-
-	const auto dict_count = dictionary_size.GetIndex();
-	auto &dictionary_matches = state.fast_dictionary_matches;
-	const bool cache_hit = can_cache_matches && state.fast_dictionary_matches_count == dict_count &&
-	                       state.fast_dictionary_matches_dictionary_id == dictionary_id;
-	if (!cache_hit) {
-		auto dict_data = FlatVector::GetData<string_t>(dictionary);
-		auto &dict_validity = FlatVector::Validity(dictionary);
-		if (dictionary_matches.size() < dict_count) {
-			dictionary_matches.resize(dict_count);
-		}
-		std::fill(dictionary_matches.begin(), dictionary_matches.begin() + dict_count, 0);
-		for (idx_t dict_idx = 0; dict_idx < dict_count; dict_idx++) {
-			if (!dict_validity.RowIsValid(dict_idx)) {
-				continue;
-			}
-			auto &dict_value = dict_data[dict_idx];
-			for (auto &constant : *constants) {
-				string_t constant_value(constant);
-				if (string_t::StringComparisonOperators::Equals(dict_value, constant_value)) {
-					dictionary_matches[dict_idx] = 1;
-					break;
-				}
-			}
-		}
-		state.fast_dictionary_matches_dictionary_id = can_cache_matches ? dictionary_id : string();
-		state.fast_dictionary_matches_count = can_cache_matches ? dict_count : 0;
-	}
-
-	auto &dict_sel = DictionaryVector::SelVector(input_vector);
-	auto &result_sel = GetFastFilterSelection(state, approved_tuple_count);
-	idx_t result_count = 0;
-	for (idx_t i = 0; i < approved_tuple_count; i++) {
-		const auto row_idx = sel.get_index(i);
-		const auto dict_idx = dict_sel.get_index(row_idx);
-		if (dict_idx < dict_count && dictionary_matches[dict_idx]) {
-			result_sel.set_index(result_count++, row_idx);
-		}
-	}
-	sel.Initialize(result_sel);
-	approved_tuple_count = result_count;
 	return true;
 }
 
@@ -1283,9 +1165,6 @@ static idx_t FilterVectorSelection(SelectionVector &sel, Vector &vector, Express
 	if (TryFastInternalFilterExpression(sel, vector, state, scan_count, approved_tuple_count)) {
 		return approved_tuple_count;
 	}
-	if (TryFastDictionaryStringEqualityFilter(sel, vector, state, approved_tuple_count)) {
-		return approved_tuple_count;
-	}
 	if (state.kernel) {
 		UnifiedVectorFormat vdata;
 		vector.ToUnifiedFormat(vdata);
@@ -1293,16 +1172,15 @@ static idx_t FilterVectorSelection(SelectionVector &sel, Vector &vector, Express
 			return approved_tuple_count;
 		}
 	}
-	if (state.fast_executor) {
-		return state.fast_executor->FilterSelection(sel, vector, scan_count, approved_tuple_count);
-	}
-	D_ASSERT(state.executor);
-	return ExecuteExpressionFilterSelection(sel, vector, *state.executor, scan_count, approved_tuple_count);
+	return ExecuteFilterSelection(sel, vector, state, scan_count, approved_tuple_count);
 }
 
 idx_t ColumnSegment::FilterSelection(SelectionVector &sel, Vector &vector, TableFilterState &filter_state,
                                      idx_t scan_count, idx_t &approved_tuple_count) {
 	auto &state = filter_state.Cast<ExpressionFilterState>();
+	if (state.TryFilterDictionary(sel, vector, approved_tuple_count)) {
+		return approved_tuple_count;
+	}
 	if (scan_count <= STANDARD_VECTOR_SIZE) {
 		return FilterVectorSelection(sel, vector, state, scan_count, approved_tuple_count);
 	}

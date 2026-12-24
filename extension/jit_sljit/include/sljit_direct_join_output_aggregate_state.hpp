@@ -10,7 +10,7 @@
 
 #include "sljit_grouped_update_sources.hpp"
 #include "sljit_join_projection_aggregate_state.hpp"
-#include "sljit_string_set_complementary_sum_runtime.hpp"
+#include "sljit_string_set_complementary_count_runtime.hpp"
 
 #include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
@@ -19,21 +19,21 @@ namespace duckdb {
 
 struct SljitRegionExecutionScratch;
 
-struct SljitComplementarySumRHSField {
+struct SljitComplementaryCountRHSField {
 	ExecutionHashJoinRHSFixedColumnSource source;
 	idx_t compressed_size = 0;
 	std::array<std::array<data_t, sizeof(uhugeint_t)>, SljitStringSetCaseGroupedPayloadProjection::CONSTANT_COUNT>
 	    compressed_constants {};
 };
 
-enum class SljitComplementarySumPredicateStorage : uint8_t { REGULAR_ROW_POINTER, PERFECT_HASH_DICTIONARY };
+enum class SljitComplementaryCountPredicateStorage : uint8_t { REGULAR_ROW_POINTER, PERFECT_HASH_DICTIONARY };
 
-struct SljitJoinInputRowPointerComplementarySumPlan {
+struct SljitJoinInputRowPointerComplementaryCountPlan {
 	SljitDeferredBuildState build_state;
-	SljitStringSetComplementarySumDescriptor classification;
-	SljitComplementarySumPredicateStorage predicate_storage =
-	    SljitComplementarySumPredicateStorage::REGULAR_ROW_POINTER;
-	SljitComplementarySumRHSField predicate_field;
+	SljitStringSetComplementaryCountDescriptor classification;
+	SljitComplementaryCountPredicateStorage predicate_storage =
+	    SljitComplementaryCountPredicateStorage::REGULAR_ROW_POINTER;
+	SljitComplementaryCountRHSField predicate_field;
 	idx_t perfect_hash_rhs_output_idx = DConstants::INVALID_INDEX;
 	idx_t join_input_group_column_idx = DConstants::INVALID_INDEX;
 	LogicalType join_input_group_type;
@@ -41,12 +41,12 @@ struct SljitJoinInputRowPointerComplementarySumPlan {
 	bool pipeline_accumulator_enabled = false;
 };
 
-struct SljitJoinInputRowPointerComplementarySumAccumulator {
-	explicit SljitJoinInputRowPointerComplementarySumAccumulator(PhysicalType physical_type_p,
-	                                                             bool predicate_all_valid_p = false)
+struct SljitJoinInputRowPointerComplementaryCountAccumulator {
+	explicit SljitJoinInputRowPointerComplementaryCountAccumulator(PhysicalType physical_type_p,
+	                                                               bool predicate_all_valid_p = false)
 	    : physical_type(physical_type_p), predicate_all_valid(predicate_all_valid_p) {
 	}
-	virtual ~SljitJoinInputRowPointerComplementarySumAccumulator() = default;
+	virtual ~SljitJoinInputRowPointerComplementaryCountAccumulator() = default;
 	virtual bool Empty() const = 0;
 	virtual void Reset() = 0;
 
@@ -98,7 +98,7 @@ struct SljitRowPointerPayloadLayout {
 	}
 };
 
-//! One class per row: whether the row's string matches the complementary sum's constants (NULL for a NULL string)
+//! One class per row: whether the row's string matches the complementary count's constants (NULL for a NULL string)
 struct SljitRowPointerStringSetClassLayout {
 	static vector<LogicalType> ColumnTypes(const SljitJoinProjectionAggregateDescriptor &) {
 		return {LogicalType::UTINYINT};
@@ -131,11 +131,11 @@ struct SljitDirectJoinOutputAggregateStrategy {
 	shared_ptr<SljitGroupedUpdate> grouped_update;
 	SljitGroupedUpdateSources grouped_update_sources;
 	SljitPendingRowPointerAggregateBatches pending_batch;
-	SljitJoinInputRowPointerComplementarySumPlan join_input_complementary_sum_plan;
-	unique_ptr<SljitJoinInputRowPointerComplementarySumAccumulator> join_input_complementary_sum_accumulator;
-	optional_ptr<SljitRegionExecutionScratch> join_input_complementary_sum_scratch;
+	SljitJoinInputRowPointerComplementaryCountPlan join_input_complementary_count_plan;
+	unique_ptr<SljitJoinInputRowPointerComplementaryCountAccumulator> join_input_complementary_count_accumulator;
+	optional_ptr<SljitRegionExecutionScratch> join_input_complementary_count_scratch;
 	vector<idx_t> string_set_classification_payload_sources;
-	SljitStringSetComplementarySumDescriptor string_set_classification;
+	SljitStringSetComplementaryCountDescriptor string_set_classification;
 	bool string_set_classification_checked = false;
 	bool string_set_classification_ready = false;
 };

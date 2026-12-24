@@ -264,8 +264,7 @@ ValidateExecutionRegionFusedStagePlan(const ExecutionRegionIR &region_ir, const 
 		decision.reason = "backend source recipe claims scan-filter ownership without source filter pushdown";
 		return decision;
 	}
-	if (has_dynamic_filters && scan_filter_mode != ExecutionRegionScanFilterMode::ALL &&
-	    scan_filter_mode != ExecutionRegionScanFilterMode::DYNAMIC_FILTERS_WITH_STATIC_PRUNING) {
+	if (has_dynamic_filters && !lowering_plan.UsesResidualScanFilters()) {
 		decision.valid = false;
 		decision.blocker = "fused_region_dynamic_filter_ownership_missing";
 		decision.reason = "backend source recipe does not preserve dynamic scan filters";
@@ -296,14 +295,17 @@ ValidateExecutionRegionFusedStagePlan(const ExecutionRegionIR &region_ir, const 
 		decision.reason = "backend source recipe claims static filter pruning without static filters";
 		return decision;
 	}
-	const auto expected_static_filter_execution = scan_filter_mode == ExecutionRegionScanFilterMode::ALL
-	                                                  ? ExecutionRegionStageExecutionKind::NATIVE_CONTRACT
-	                                                  : ExecutionRegionStageExecutionKind::GENERATED_IR;
 	for (auto &selected_stage : selected_stages) {
 		D_ASSERT(selected_stage.stage_index < candidate_stages.size());
 		auto &candidate_stage = candidate_stages[selected_stage.stage_index];
-		if (candidate_stage.kind != ExecutionRegionStageKind::SOURCE_FILTER ||
-		    selected_stage.execution == expected_static_filter_execution) {
+		if (candidate_stage.kind != ExecutionRegionStageKind::SOURCE_FILTER) {
+			continue;
+		}
+		const auto expected_execution =
+		    ExecutionRegionScanRunsFilter(scan_filter_mode, source.filters[candidate_stage.filter_index])
+		        ? ExecutionRegionStageExecutionKind::NATIVE_CONTRACT
+		        : ExecutionRegionStageExecutionKind::GENERATED_IR;
+		if (selected_stage.execution == expected_execution) {
 			continue;
 		}
 		decision.valid = false;
@@ -1090,9 +1092,16 @@ void ExecutionRegionPlanner::Compile(ClientContext &context, ExecutionRegionBack
 
 	idx_t code_size = result.kernel ? result.kernel->CodeSize() : 0;
 	auto status = result.status;
-	auto reason = AttachExecutionRegionCandidateReason(
-	    candidate, ComposeExecutionRegionCompileEventReason(compiled_region.physical_runner, result.reason),
-	    should_record_detailed_telemetry);
+	string reason;
+	if (ExecutionRegionSettings::ShouldRecordDecisionTelemetry(context)) {
+		// the artifact may come from another query's compilation: how this region lowered is this query's own fact
+		auto compile_reason =
+		    ExecutionRegionLoweringEventReason(compiled_region.lowering_plan, should_record_detailed_telemetry) + ";" +
+		    result.reason;
+		reason = AttachExecutionRegionCandidateReason(
+		    candidate, ComposeExecutionRegionCompileEventReason(compiled_region.physical_runner, compile_reason),
+		    should_record_detailed_telemetry);
+	}
 	auto execution_mode = result.execution_mode;
 	auto trace_id = execution_region_manager.RecordEvent(
 	    context, backend_name, status, execution_mode, reason, ExecutionRegionCompileResultBlockerCode(status),

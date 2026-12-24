@@ -210,30 +210,10 @@ private:
 	    specializations;
 };
 
-struct SljitExecutablePerfectHashJoinProbeCode {
-	SljitLazyCompiledFunction<SljitNativePerfectHashJoinProbeFunction> compact_selection;
-	SljitLazyCompiledFunction<SljitNativePerfectHashJoinProbeFunction> identity_preferred_selection;
-	SljitLazyCompiledFunction<SljitNativePerfectHashJoinProbeFunction> identity_direct_consumer;
-
-	SljitLazyCompiledFunction<SljitNativePerfectHashJoinProbeFunction> &SelectionKernel(bool prefer_identity_selection,
-	                                                                                    bool direct_consumer) {
-		D_ASSERT(!direct_consumer || prefer_identity_selection);
-		if (direct_consumer) {
-			return identity_direct_consumer;
-		}
-		return prefer_identity_selection ? identity_preferred_selection : compact_selection;
-	}
-
-	idx_t CodeSize() const {
-		return compact_selection.CodeSize() + identity_preferred_selection.CodeSize() +
-		       identity_direct_consumer.CodeSize();
-	}
-};
-
 struct SljitExecutableHashJoinProbe {
 	SljitNativeHashJoinProbePlan plan;
 	SljitExecutableRegularHashJoinProbeCode regular;
-	SljitExecutablePerfectHashJoinProbeCode perfect;
+	SljitLazyCompiledFunction<SljitNativePerfectHashJoinProbeFunction> perfect;
 	SljitExecutableRegionExpression residual_filter;
 
 	bool ValidateDeferredCodegen(string &error) const;

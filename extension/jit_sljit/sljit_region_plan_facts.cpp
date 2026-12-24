@@ -334,10 +334,7 @@ bool SljitNativeRegionHasExecutableBodyGap(const SljitNativeRegionPlan &region, 
 		}
 		generates_machine_code = generates_machine_code || SljitNativeRegionOpGeneratesMachineCode(op);
 	}
-	// DuckDB's scan runs the region's compiled filters only when the region owns all of its scan filters
-	const bool compiles_scan_filters =
-	    region.scan_filter_mode == ExecutionRegionScanFilterMode::ALL && !region.scan_filters.empty();
-	if (!generates_machine_code && !compiles_scan_filters) {
+	if (!generates_machine_code && region.scan_filters.empty()) {
 		blocker = "SLJIT native region emits no generated machine code";
 		return true;
 	}

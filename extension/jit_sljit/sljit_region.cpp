@@ -44,9 +44,6 @@ ExecutionRegionCompileResult CompileSljitRegion(const string &backend_name,
 		throw InternalException("SLJIT region compile received a backend plan from another execution region backend");
 	}
 	const auto &lowering_plan = *input.lowering_plan;
-	auto reason = ExecutionRegionSettings::ShouldRecordDetailedTelemetry(input.context)
-	                  ? lowering_plan.EventReason()
-	                  : lowering_plan.CompactEventReason();
 	auto native_region = sljit_plan->native_region.get();
 	auto execution_mode = lowering_plan.ExpectedCompiledExecutionMode();
 	if (!ExecutionRegionExecutionModeIsCompiled(execution_mode)) {
@@ -55,7 +52,6 @@ ExecutionRegionCompileResult CompileSljitRegion(const string &backend_name,
 	if (!native_region) {
 		throw InternalException("SLJIT compiled backend plan requires a native region");
 	}
-	reason += ";source-execution:source-contract";
 	auto shape = DescribeNativeRegionShape(*native_region);
 	// Keep canonical diagnostics with the semantic artifact. Core telemetry
 	// decides whether to expose them for each execution, so diagnostic
@@ -83,7 +79,7 @@ ExecutionRegionCompileResult CompileSljitRegion(const string &backend_name,
 		throw InternalException("SLJIT executable mode native does not match analyzed mode %s",
 		                        ExecutionRegionExecutionModeToString(execution_mode));
 	}
-	reason += ";execution:native-sljit-region-" + shape;
+	auto reason = "source-execution:source-contract;execution:native-sljit-region-" + shape;
 	auto artifact = CreateSljitNativeRegionArtifact(backend_name, std::move(executable_region), std::move(recipe_plan));
 	auto result = ExecutionRegionCompileResult::CompiledArtifact(std::move(artifact), execution_mode, std::move(reason),
 	                                                             std::move(ir));

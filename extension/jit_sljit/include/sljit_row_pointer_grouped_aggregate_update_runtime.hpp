@@ -16,7 +16,7 @@
 #include "sljit_grouped_aggregate_state_runtime.hpp"
 #include "sljit_native_binding_runtime.hpp"
 #include "sljit_region_runtime_trace.hpp"
-#include "sljit_string_set_complementary_sum_runtime.hpp"
+#include "sljit_string_set_complementary_count_runtime.hpp"
 
 namespace duckdb {
 
@@ -212,7 +212,7 @@ static bool SljitTryExecuteNativeRowPointerStringSetClassUpdate(
 	                                                     context)) {
 		return false;
 	}
-	return TryExecuteDirectRowPointerPreclassifiedStringSetComplementarySumUpdate(
+	return TryExecuteDirectRowPointerPreclassifiedStringSetComplementaryCountUpdate(
 	    runtime, scratch, op_idx, op, classes, row_pointers, classes.size(), context.proven_group_sources,
 	    payload_source_indices, *context.payload_lanes, *context.grouped_state);
 }

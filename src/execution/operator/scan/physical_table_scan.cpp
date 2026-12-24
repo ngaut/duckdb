@@ -1,4 +1,5 @@
 #include "duckdb/execution/operator/scan/physical_table_scan.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
@@ -15,10 +16,12 @@
 #include "duckdb/transaction/duck_transaction.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/execution/physical_table_scan_enum.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
 #include "duckdb/parallel/pipeline.hpp"
 #include "duckdb/storage/storage_index.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
+#include "duckdb/function/table_function_input.hpp"
+#include "duckdb/parallel/async_result.hpp"
 
 #include <utility>
 
@@ -56,15 +59,13 @@ struct TableScanExecutionSourceContractGlobalState {
 	ParallelTableScanState &Distribution() {
 		return shared_parallel_state ? *shared_parallel_state : parallel_state;
 	}
-	vector<StorageIndex> storage_ids;
 	vector<LogicalType> scanned_types;
 	vector<idx_t> projection_ids;
 	idx_t total_row_groups_to_scan = 0;
 	bool return_source_contract_input = false;
 	bool can_remove_filter_columns = false;
-	bool is_create_index = false;
-	//! The filter order the contract's scan states learn together
-	shared_ptr<ScanFilterOrder> filter_order = make_shared_ptr<ScanFilterOrder>();
+	//! The filters and columns every scan state of the contract scans with
+	TableScanInput scan_input;
 };
 
 static TableScanExecutionSourceConfig
@@ -87,23 +88,25 @@ BuildTableScanExecutionSourceConfig(const PhysicalTableScan &op, optional_ptr<Ta
 	}
 	if (open_request.UsesStaticPruningOnly()) {
 		result.filter_execution_mode = TableFilterExecutionMode::PRUNE_ONLY;
+	} else if (open_request.UsesColumnFiltersOnly()) {
+		result.filter_execution_mode = TableFilterExecutionMode::COLUMN_FILTERS_AND_PRUNE;
 	}
 	if (open_request.FiltersAfterScan() && result.return_source_contract_input) {
 		result.deferred_columns = open_request.deferrable_source_columns;
 	}
 	if (!result.use_source_contract || !result.filters || !open_request.table_filter_kernel_provider ||
-	    !op.table_filters || open_request.scan_filter_mode != ExecutionRegionScanFilterMode::ALL) {
+	    !op.table_filters) {
 		return result;
 	}
 
 	map<ProjectionIndex, idx_t> static_filter_indices;
 	idx_t static_filter_index = 0;
-	for (auto &entry : *op.table_filters) {
+	for (auto &entry : op.table_filters->ColumnFilters()) {
 		static_filter_indices.emplace(entry.GetIndex(), static_filter_index++);
 	}
 	bool has_kernel = false;
-	result.filter_kernel_indices.reserve(result.filters->FilterCount());
-	for (auto &entry : *result.filters) {
+	result.filter_kernel_indices.reserve(result.filters->ColumnFilterCount());
+	for (auto &entry : result.filters->ColumnFilters()) {
 		idx_t kernel_filter_index = DConstants::INVALID_INDEX;
 		auto static_index = static_filter_indices.find(entry.GetIndex());
 		if (static_index != static_filter_indices.end()) {
@@ -167,15 +170,15 @@ InitializeExecutionSourceContractTableScanGlobalState(ClientContext &context, co
 	auto &storage = duck_table.GetStorage();
 	contract_state.storage = &storage;
 	contract_state.transaction = &DuckTransaction::Get(context, duck_table.catalog);
-	contract_state.is_create_index = bind_data.is_create_index;
 	contract_state.total_row_groups_to_scan = storage.GetRowGroupCountWithLocalStorage(context);
 
 	const auto can_scan_projected_layout = !execution_source_config.return_source_contract_input &&
 	                                       !execution_source_config.filters &&
 	                                       !execution_source_config.projection_ids.empty() &&
 	                                       execution_source_config.projection_ids.size() != op.column_ids.size();
+	vector<StorageIndex> storage_ids;
 	auto append_column = [&](const ColumnIndex &column_index) {
-		contract_state.storage_ids.push_back(bind_data.table.GetStorageIndex(column_index));
+		storage_ids.push_back(bind_data.table.GetStorageIndex(column_index));
 		contract_state.scanned_types.push_back(GetExecutionSourceContractTableScanColumnType(op, column_index));
 	};
 	if (can_scan_projected_layout) {
@@ -189,6 +192,14 @@ InitializeExecutionSourceContractTableScanGlobalState(ClientContext &context, co
 		for (auto &column_index : op.column_ids) {
 			append_column(column_index);
 		}
+	}
+	auto &scan_input = contract_state.scan_input;
+	scan_input = TableScanInput(std::move(storage_ids), execution_source_config.filters);
+	scan_input.filter_execution_mode = execution_source_config.filter_execution_mode;
+	scan_input.residual_filters = execution_source_config.residual_filters;
+	if (execution_source_config.filter_kernel_provider) {
+		scan_input.kernel_provider = execution_source_config.filter_kernel_provider;
+		scan_input.kernel_filter_indices = execution_source_config.filter_kernel_indices;
 	}
 	contract_state.return_source_contract_input = execution_source_config.return_source_contract_input;
 	if (contract_state.return_source_contract_input &&
@@ -227,7 +238,7 @@ InitializeExecutionSourceContractTableScanGlobalState(ClientContext &context, co
 }
 
 PhysicalTableScan::PhysicalTableScan(PhysicalPlan &physical_plan, vector<LogicalType> types,
-                                     BoundTableFunction function_p, unique_ptr<FunctionData> bind_data_p,
+                                     BoundTableFunction function_p, cow_ptr<FunctionData> bind_data_p,
                                      vector<LogicalType> returned_types_p, vector<ColumnIndex> column_ids_p,
                                      vector<idx_t> projection_ids_p, vector<string> names_p,
                                      unique_ptr<TableFilterSet> table_filters_p, idx_t estimated_cardinality,
@@ -323,6 +334,10 @@ public:
 			auto filters = gstate.GetTableFilters(op);
 			TableFunctionInitInput input(op.bind_data.get(), op.column_ids, op.projection_ids, filters,
 			                             op.extra_info.sample_options, &op);
+			if (context.pipeline && context.pipeline->GetSource().get() == &op && context.pipeline->GetSink()) {
+				input.execution_order = context.pipeline->GetExecutionOrder();
+				input.max_threads = context.pipeline->GetMaxThreads();
+			}
 			local_state = op.function.init_local(context, input, gstate.global_state.get());
 		}
 		if (gstate.execution_source_contract.storage) {
@@ -350,24 +365,8 @@ public:
 private:
 	void InitializeExecutionSourceContract(ExecutionContext &context, TableScanGlobalSourceState &gstate,
 	                                       const PhysicalTableScan &op) {
-		auto filters = gstate.execution_source_config.filters;
-		optional_ptr<const vector<idx_t>> filter_kernel_indices;
-		if (gstate.execution_source_config.filter_kernel_provider) {
-			filter_kernel_indices = &gstate.execution_source_config.filter_kernel_indices;
-		}
-		if (gstate.execution_source_config.residual_filters) {
-			D_ASSERT(filters);
-			execution_source_contract_scan_state.InitializeWithSeparateResidualFilters(
-			    gstate.execution_source_contract.storage_ids, context.client, *filters,
-			    *gstate.execution_source_config.residual_filters, op.extra_info.sample_options, 0,
-			    gstate.execution_source_contract.filter_order);
-		} else {
-			execution_source_contract_scan_state.Initialize(
-			    gstate.execution_source_contract.storage_ids, context.client, filters, op.extra_info.sample_options, 0,
-			    gstate.execution_source_config.filter_execution_mode,
-			    gstate.execution_source_config.filter_kernel_provider, filter_kernel_indices,
-			    gstate.execution_source_contract.filter_order);
-		}
+		auto input = gstate.execution_source_contract.scan_input;
+		execution_source_contract_scan_state.Initialize(std::move(input), context.client, op.extra_info.sample_options);
 		// The first row group is claimed lazily by the contract fetch loop, mirroring
 		// the vectorized scan: construction-time claims strand row groups when the
 		// distribution is shared across consumers.
@@ -391,7 +390,7 @@ private:
 		auto &deferred_columns = gstate.execution_source_config.deferred_columns;
 		if (!deferred_columns.empty()) {
 			auto &deferred = execution_source_contract_scan_state.options.deferred_columns;
-			deferred.assign(gstate.execution_source_contract.storage_ids.size(), false);
+			deferred.assign(gstate.execution_source_contract.scanned_types.size(), false);
 			for (auto column : deferred_columns) {
 				if (column >= deferred.size()) {
 					throw InternalException("Execution region table scan deferred column is out of range");
@@ -463,10 +462,7 @@ SourceResultType PhysicalTableScan::GetExecutionSourceContractDataInternal(Execu
 	auto &scan_state = l_state.execution_source_contract_scan_state;
 	l_state.execution_source_contract_cursor = true;
 	auto scan_vector = [&](DataChunk &target) {
-		if (contract_state.is_create_index) {
-			ExecutionOperatorStageTimer timer(input.stage_recorder, "source_contract.table_scan.create_index_scan");
-			contract_state.storage->CreateIndexScan(scan_state, target);
-		} else if (contract_state.return_source_contract_input) {
+		if (contract_state.return_source_contract_input) {
 			ExecutionOperatorStageTimer timer(input.stage_recorder,
 			                                  "source_contract.table_scan.storage_scan_source_input");
 			contract_state.storage->Scan(*contract_state.transaction, target, scan_state);
@@ -654,15 +650,7 @@ SourceResultType PhysicalTableScan::GetDataInternal(ExecutionContext &context, D
 				// the function parked
 				return SourceResultType::BLOCKED;
 			}
-			if (input.interrupt_state.CanCallback()) {
-				annotated_lock_guard<annotated_mutex> guard(g_state.lock);
-				if (g_state.CanBlock()) {
-					data.async_result.ScheduleTasks(input.interrupt_state, context.pipeline->executor);
-					return SourceResultType::BLOCKED;
-				}
-			}
-			data.async_result.ExecuteTasksSynchronously(context.client);
-			return SourceResultType::HAVE_MORE_OUTPUT;
+			return data.async_result.ScheduleOrExecute(context, input, g_state);
 		}
 		return AsyncResult::GetSourceResultType(output_async_result, chunk.size());
 	}
@@ -774,7 +762,7 @@ void AddProjectionNames(const ColumnIndex &index, const string &name, const Logi
 string PhysicalTableScan::GetFilterInfo(const TableFilterSet &filter_set) const {
 	string filters_info;
 	bool first_item = true;
-	for (auto &f : filter_set) {
+	for (auto &f : filter_set.ColumnFilters()) {
 		auto filter_idx = f.GetIndex();
 		auto &filter = f.Filter().Cast<ExpressionFilter>();
 		if (filter_idx < column_ids.size()) {
@@ -796,6 +784,32 @@ string PhysicalTableScan::GetFilterInfo(const TableFilterSet &filter_set) const 
 				filters_info += filter.ToString(column_name);
 			}
 		}
+	}
+	for (const auto &entry : filter_set.GetMultiColumnFilters()) {
+		const auto &filter = entry->Cast<ExpressionFilter>();
+		if (ExpressionFilter::IsPruningOnlyExpression(*filter.expr)) {
+			continue;
+		}
+		vector<string> input_names;
+		for (auto column : filter.GetColumnIndexes()) {
+			const auto &id = column_ids[column];
+			if (!id.HasPrimaryIndex()) {
+				input_names.push_back(id.GetFieldName());
+			} else if (id.IsVirtualColumn()) {
+				auto column = virtual_columns.find(id.GetPrimaryIndex());
+				if (column == virtual_columns.end()) {
+					throw InternalException("Virtual column not found");
+				}
+				input_names.push_back(column->second.name.GetIdentifierName());
+			} else {
+				input_names.push_back(id.GetName(names[id.GetPrimaryIndex()]));
+			}
+		}
+		if (!first_item) {
+			filters_info += "\n";
+		}
+		first_item = false;
+		filters_info += filter.ToString(array_ptr<const string>(input_names.data(), input_names.size()));
 	}
 	return filters_info;
 }

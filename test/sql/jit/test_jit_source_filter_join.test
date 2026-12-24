@@ -52,6 +52,8 @@ SELECT 'may_raise', count(*), sum(v) FROM t WHERE d >= 10000 AND d < 50000 AND C
 UNION ALL
 SELECT 'may_overflow', count(*), sum(v) FROM t WHERE d >= 10000 AND d < 50000 AND w * 2 > a
 UNION ALL
+SELECT 'several_may_overflow', count(*), sum(v) FROM t WHERE d >= 10000 AND d < 50000 AND w * 2 > a AND w * 3 > b
+UNION ALL
 SELECT 'native_aggregate', min(v), max(c) FROM t WHERE d >= 10000 AND d < 50000 AND a < b
 UNION ALL
 SELECT 'join_probe', count(*), sum(t.v + small.x) FROM t JOIN small ON t.c = small.c
@@ -99,13 +101,13 @@ SELECT count(*) FROM duckdb_jit_events() WHERE status = 'executed' AND jit_runti
 ----
 1
 
-# a later filter that may overflow stays apart: the table filters stay the source's filter, which chunks whose zone
+# later filters that may overflow stay apart: the table filters stay the source's filter, which chunks whose zone
 # maps hold it skip
 statement ok
 FROM duckdb_jit_clear_events()
 
 statement ok
-CREATE OR REPLACE TEMP TABLE traced AS SELECT count(*), sum(v) FROM t WHERE d >= 10000 AND d < 50000 AND w * 2 > a
+CREATE OR REPLACE TEMP TABLE traced AS SELECT count(*), sum(v) FROM t WHERE d >= 10000 AND d < 50000 AND w * 2 > a AND w * 3 > b
 
 query I
 SELECT count(*) FROM duckdb_jit_events() WHERE status = 'executed' AND jit_runtime_path_counts LIKE '%zone_maps_hold_filter%'

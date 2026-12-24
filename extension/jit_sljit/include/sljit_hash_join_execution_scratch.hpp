@@ -20,8 +20,6 @@ struct SljitHashJoinExecutionScratch {
 	void Resize(idx_t count) {
 		build_selections.resize(count);
 		row_pointers.resize(count);
-		build_source_chunks.resize(count);
-		build_hash_values.resize(count);
 		residual_chunks.resize(count);
 		residual_selections.resize(count);
 		residual_match_selections.resize(count);
@@ -42,12 +40,6 @@ struct SljitHashJoinExecutionScratch {
 		SljitInitializeScratchChunk(allocator, op.HashJoinProbe().plan.residual_source_types, residual_chunks[op_idx]);
 	}
 
-	void InitializeBuild(idx_t op_idx) {
-		build_selections[op_idx] = make_uniq<SelectionVector>(STANDARD_VECTOR_SIZE);
-		build_source_chunks[op_idx] = make_uniq<DataChunk>();
-		build_hash_values[op_idx] = make_uniq<Vector>(LogicalType::HASH);
-	}
-
 	Vector &RowPointers(idx_t op_idx) {
 		return SljitCheckedScratchPtr(row_pointers, op_idx,
 		                              "SLJIT full pipeline hash join probe has no row-pointer scratch");
@@ -56,16 +48,6 @@ struct SljitHashJoinExecutionScratch {
 	SelectionVector &BuildSelection(idx_t op_idx) {
 		return SljitCheckedScratchPtr(build_selections, op_idx,
 		                              "SLJIT full pipeline hash join probe has no build-selection scratch");
-	}
-
-	DataChunk &BuildSourceChunk(idx_t op_idx) {
-		return SljitCheckedScratchPtr(build_source_chunks, op_idx,
-		                              "SLJIT full pipeline hash join build has no source-chunk scratch");
-	}
-
-	Vector &BuildHashValues(idx_t op_idx) {
-		return SljitCheckedScratchPtr(build_hash_values, op_idx,
-		                              "SLJIT full pipeline hash join build has no hash-value scratch");
 	}
 
 	DataChunk &ResidualChunk(idx_t op_idx) {
@@ -95,8 +77,6 @@ struct SljitHashJoinExecutionScratch {
 private:
 	vector<unique_ptr<SelectionVector>> build_selections;
 	vector<unique_ptr<Vector>> row_pointers;
-	vector<unique_ptr<DataChunk>> build_source_chunks;
-	vector<unique_ptr<Vector>> build_hash_values;
 	vector<unique_ptr<DataChunk>> residual_chunks;
 	vector<unique_ptr<SelectionVector>> residual_selections;
 	vector<unique_ptr<SelectionVector>> residual_match_selections;

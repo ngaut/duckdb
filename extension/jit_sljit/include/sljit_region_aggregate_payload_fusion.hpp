@@ -34,10 +34,9 @@ static bool SljitPrimitiveAggregatePayloadSupported(SljitNativeRegionExpressionP
 		return true;
 	}
 	if (descriptor.value_abi == SljitAggregatePayloadValueABI::VALIDITY_ONLY) {
-		// the ungrouped and perfect-hash kernels count the rows whose typed tree is not NULL
+		// the kernels count the rows whose typed tree is not NULL
 		return payload.kind == SljitNativeRegionExpressionKind::REFERENCE ||
-		       ((!grouped_state || perfect_hash_state) &&
-		        payload.kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE && payload.expression_tree &&
+		       (payload.kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE && payload.expression_tree &&
 		        BuildSljitTypedExpressionTreePlan(*payload.expression_tree).supported);
 	}
 	if (descriptor.primitive_kind == AggregatePrimitiveUpdateKind::SUM_DOUBLE) {

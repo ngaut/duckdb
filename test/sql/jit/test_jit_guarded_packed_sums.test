@@ -1,0 +1,97 @@
+# name: test/sql/jit/test_jit_guarded_packed_sums.test
+# description: Ungrouped sums and counts with their own FILTER or CASE condition run in packed lanes, each under its own mask
+# group: [jit]
+
+# Each guarded aggregate has its own lane mask, ANDed with the query's filter. Conditions of either width, sums of either
+# width, conditions no row passes (a NULL sum, a zero count), partial lane groups and batches with NULLs must give
+# DuckDB's results.
+
+require jit_sljit
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+# NULLs only in the rows past 200000, so early batches are all valid and later ones are not
+statement ok
+CREATE TABLE t AS
+SELECT i::BIGINT AS a, (hash(i) % 1000)::BIGINT - 500 AS b, (hash(i * 3) % 1000)::INTEGER - 500 AS c,
+       hash(i * 5) % 2 = 0 AS f, (hash(i * 11) % 1000)::DOUBLE / 8 AS e,
+       CASE WHEN i > 200000 AND i % 7 = 0 THEN NULL ELSE (hash(i * 7) % 1000)::INTEGER END AS n,
+       CASE WHEN i > 200000 AND i % 5 = 0 THEN NULL ELSE (hash(i * 13) % 1000)::BIGINT END AS m
+FROM range(300007) tbl(i)
+
+statement ok
+CREATE TABLE tail AS SELECT * FROM t WHERE a < 1003
+
+statement ok
+CREATE TABLE one AS SELECT * FROM t WHERE a < 1
+
+statement ok
+CREATE MACRO s(tbl) AS TABLE
+SELECT 1 AS k, sum(a) FILTER (WHERE c < 0)::HUGEINT AS x, sum(c) FILTER (WHERE c > 250)::HUGEINT AS y,
+       count(*) FILTER (WHERE c >= 100) AS z, count(*) AS w FROM query_table(tbl)
+UNION ALL
+SELECT 2, sum(a) FILTER (WHERE b < 0), sum(c) FILTER (WHERE c > 250), count(*) FILTER (WHERE b = c), count(*)
+FROM query_table(tbl)
+UNION ALL
+SELECT 3, sum(CASE WHEN c < 0 THEN a + 1 END), sum(CASE WHEN c BETWEEN -10 AND 10 THEN c * 3 END),
+       count(CASE WHEN c <> 5 THEN 1 END), count(*) FROM query_table(tbl) WHERE b > 100
+UNION ALL
+SELECT 4, sum(a) FILTER (WHERE c > 5000), sum(b) FILTER (WHERE b > 5000), count(*) FILTER (WHERE c > 5000), 0
+FROM query_table(tbl)
+UNION ALL
+SELECT 5, sum(n) FILTER (WHERE m < 300), sum(m) FILTER (WHERE n < 300), count(*) FILTER (WHERE n > 500), count(*)
+FROM query_table(tbl)
+UNION ALL
+SELECT 6, sum(a) FILTER (WHERE f), sum(c) FILTER (WHERE f AND e >= 50), count(*) FILTER (WHERE e <= 20), 0
+FROM query_table(tbl)
+UNION ALL
+SELECT 7, sum(n) FILTER (WHERE c < 0 OR b > 0), sum(m), count(*) FILTER (WHERE m > n), count(*)
+FROM query_table(tbl) WHERE c > -400
+UNION ALL
+SELECT 8, sum(a) FILTER (WHERE c < 0), NULL, count(n) FILTER (WHERE c < 0), count(*) FROM query_table(tbl) WHERE b > 5000
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+foreach tbl t tail one
+
+statement ok
+SET jit_policy='off'
+
+statement ok
+CREATE OR REPLACE TABLE expected AS FROM s('{tbl}')
+
+statement ok
+SET jit_policy='auto'
+
+statement ok
+CREATE OR REPLACE TABLE actual AS FROM s('{tbl}')
+
+query I
+SELECT count(*) FROM ((FROM expected EXCEPT ALL FROM actual) UNION ALL (FROM actual EXCEPT ALL FROM expected))
+----
+0
+
+endloop
+
+endloop
+
+# the results of a small table, by hand
+statement ok
+CREATE TABLE small AS SELECT i::BIGINT AS a, i::INTEGER AS c FROM range(11) tbl(i)
+
+query IIII
+SELECT sum(a) FILTER (WHERE c < 5), sum(c) FILTER (WHERE a >= 9), count(*) FILTER (WHERE c = 10),
+       sum(a) FILTER (WHERE c > 50)
+FROM small
+----
+10	19	1	NULL

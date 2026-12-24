@@ -172,8 +172,7 @@ bool TryPartiallyFuseNativeProjectionIntoRegularHashAggregateUpdate(const vector
 		return false;
 	}
 
-	// Admit exactly what the generated grouped typed update compiles: it has no COUNT lane, so a typed SUM next to
-	// a COUNT payload stays with DuckDB's update
+	// admit exactly what the generated grouped typed update compiles
 	if (!SljitGroupedStateAddressTypedPayloadsSupported(sink, payloads)) {
 		return false;
 	}

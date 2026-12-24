@@ -16,8 +16,6 @@ add_library_unity(
   uncompressed.cpp
   validity_uncompressed.cpp
   bitpacking.cpp
-  bitpacking_hugeint.cpp
-  bitpacking_bitstream.cpp
   patas.cpp
   zstd.cpp
   alprd.cpp

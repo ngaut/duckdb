@@ -25,8 +25,7 @@ static SljitRegionNodePlan PlanSljitHashJoinBuildSinkNodeInternal(const Executio
 
 	string reason = "native hash join build contract";
 	if (render_diagnostics) {
-		reason += ";requires=hash_join_build_runtime_binding;requires=hash_join_build_prepare;"
-		          "requires=hash_join_build_hash;requires=hash_join_build_append";
+		reason += ";requires=hash_join_build_runtime_binding;requires=hash_join_build_sink";
 		reason += ";native_hash_join_build_contract_status=";
 		reason += ExecutionRegionStateContractStatusToString(contract.native_build_contract.status);
 		if (!contract.native_build_contract.blocker.empty()) {

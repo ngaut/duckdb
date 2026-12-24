@@ -16,10 +16,6 @@ namespace duckdb {
 enum class SljitHashJoinProbeOutputContract {
 	MATERIALIZED_OUTPUT,
 	SELECTED_VIEW,
-	//! A direct consumer can derive a perfect-hash build index from its proven
-	//! identity input. The generated probe may elide both temporary selections,
-	//! but retries the compact-selection kernel on the first miss.
-	IDENTITY_PREFERRED_DIRECT_CONSUMER,
 	FILTERED_MARK_MATCHES,
 	FILTERED_MARK_NON_MATCHES
 };
@@ -45,17 +41,8 @@ SljitHashJoinMarkSelectionModeForOutputContract(SljitHashJoinProbeOutputContract
 
 static bool SljitHashJoinProbeProducesSelectedView(SljitHashJoinProbeOutputContract output_contract) {
 	return output_contract == SljitHashJoinProbeOutputContract::SELECTED_VIEW ||
-	       output_contract == SljitHashJoinProbeOutputContract::IDENTITY_PREFERRED_DIRECT_CONSUMER ||
 	       SljitHashJoinProbeOutputIsFilteredMarkMatches(output_contract) ||
 	       SljitHashJoinProbeOutputIsFilteredMarkNonMatches(output_contract);
-}
-
-static bool SljitHashJoinProbePrefersIdentitySelection(SljitHashJoinProbeOutputContract output_contract) {
-	return output_contract == SljitHashJoinProbeOutputContract::IDENTITY_PREFERRED_DIRECT_CONSUMER;
-}
-
-static bool SljitHashJoinProbePrefersDirectConsumerOutput(SljitHashJoinProbeOutputContract output_contract) {
-	return output_contract == SljitHashJoinProbeOutputContract::IDENTITY_PREFERRED_DIRECT_CONSUMER;
 }
 
 static const SljitNativeHashJoinProbePlan &

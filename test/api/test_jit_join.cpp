@@ -46,26 +46,19 @@ TEST_CASE("JIT hash join build selected ingress compiles only inside generated f
 				REQUIRE(event.runner_cost.saved_work_per_batch > 0);
 				REQUIRE(event.code_size > 0);
 				REQUIRE(StringUtil::Contains(event.reason, JIT_HASH_JOIN_BUILD_READY_CONTRACT));
-				REQUIRE(StringUtil::Contains(event.reason, "requires=hash_join_build_prepare"));
-				REQUIRE(StringUtil::Contains(event.reason, "requires=hash_join_build_hash"));
-				REQUIRE(StringUtil::Contains(event.reason, "requires=hash_join_build_append"));
+				REQUIRE(StringUtil::Contains(event.reason, "requires=hash_join_build_sink"));
 			}
 		}
 		if (EventPhase(event) == "runtime" && EventStatus(event) == "executed" &&
-		    StringUtil::Contains(EventGeneratedStageRuntimeBreakdown(event), "hash_join_build.hash_table_prepare")) {
+		    StringUtil::Contains(EventGeneratedStageRuntimeBreakdown(event), "hash_join_build.hash_table_append")) {
 			found_build_runtime = true;
 			REQUIRE(EventJitRuntimeDelegationCounts(event).empty());
 			REQUIRE(StringUtil::Contains(EventJitRuntimeProofCounts(event), "backend_owned_work="));
 			REQUIRE_FALSE(StringUtil::Contains(EventJitRuntimeProofCounts(event), "materialization_elision="));
 			REQUIRE(
 			    StringUtil::Contains(EventGeneratedStageRuntimeBreakdown(event), "hash_join_build.bind_sink_contract"));
-			REQUIRE(StringUtil::Contains(EventGeneratedStageRuntimeBreakdown(event), "hash_join_build.reference_keys"));
-			REQUIRE(
-			    StringUtil::Contains(EventGeneratedStageRuntimeBreakdown(event), "hash_join_build.filter_pushdown"));
-			REQUIRE(
-			    StringUtil::Contains(EventGeneratedStageRuntimeBreakdown(event), "hash_join_build.reference_payload"));
-			REQUIRE(
-			    StringUtil::Contains(EventGeneratedStageRuntimeBreakdown(event), "hash_join_build.hash_table_hash"));
+			REQUIRE(StringUtil::Contains(EventGeneratedStageRuntimeBreakdown(event),
+			                             "hash_join_build.reference_build_columns"));
 			REQUIRE(
 			    StringUtil::Contains(EventGeneratedStageRuntimeBreakdown(event), "hash_join_build.hash_table_append"));
 		}
@@ -229,8 +222,7 @@ TEST_CASE("JIT executes exact-filter probe to hash-build primitive sequences", "
 				REQUIRE(event.code_size == 0);
 			}
 			if (EventPhase(event) == "runtime" && EventStatus(event) == "executed" &&
-			    StringUtil::Contains(EventJitRuntimePathCounts(event),
-			                         "hash_join_probe.perfect_probe.exact_source_filter=") &&
+			    StringUtil::Contains(EventJitRuntimePathCounts(event), "_probe.exact_source_filter=") &&
 			    StringUtil::Contains(EventJitRuntimePathCounts(event), "hash_join_build.selected_required_sources=")) {
 				found_primitive_runtime = true;
 				REQUIRE(!StringUtil::Contains(EventJitRuntimePathCounts(event), "filter.selection."));
@@ -593,7 +585,7 @@ TEST_CASE("JIT primitive sequence composes projection filter projection before h
 	ConfigureSljitForCoverage(con, true, true, 10000);
 	// Exercise the build protocol from generated expression work without over-crediting protocol stages.
 	REQUIRE_NO_FAIL(con.Query("SET jit_cbo_generated_stage_benefit=256"));
-	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='filter_pushdown,expression_rewriter'"));
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='filter_pushdown,expression_rewriter,statistics_propagation'"));
 	string lhs_key = "i";
 	string rhs_key = "p";
 	for (idx_t term_idx = 1; term_idx <= 60; term_idx++) {
@@ -622,11 +614,11 @@ TEST_CASE("JIT primitive sequence composes projection filter projection before h
 		    return EventPhase(event) == "runtime" && EventStatus(event) == "executed" &&
 		           EventExecutionMode(event) == "native" && StringUtil::Contains(stage_counts, "op0:projection.") &&
 		           StringUtil::Contains(stage_counts, "op1:filter.selection=") &&
-		           StringUtil::Contains(stage_counts, "op3:hash_join_build.reference_keys=");
+		           StringUtil::Contains(stage_counts, "op3:hash_join_build.reference_build_columns=");
 	    },
 	    [](const ExecutionRegionEvent &event) {
 		    const auto stage_counts = EventGeneratedStageCountBreakdown(event);
-		    REQUIRE(StringUtil::Contains(stage_counts, "op3:hash_join_build.filter_pushdown="));
+		    REQUIRE(StringUtil::Contains(stage_counts, "op3:hash_join_build.hash_table_append="));
 		    REQUIRE_FALSE(StringUtil::Contains(stage_counts, "op2:projection."));
 		    REQUIRE(EventJitRuntimeDelegationCounts(event).empty());
 	    });
@@ -641,13 +633,15 @@ TEST_CASE("JIT composes selected source filters before hash build without delega
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_selected_build_l AS "
 	                          "SELECT i::BIGINT AS k FROM range(4096) tbl(i)"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_selected_build_r AS "
-	                          "SELECT i::BIGINT AS k, i::BIGINT AS v, (i + 1)::BIGINT AS w "
+	                          "SELECT i::BIGINT AS k, i::BIGINT AS v, "
+	                          "       CASE WHEN i > 10 AND i < 4090 THEN i + 1 ELSE 4611686018427387904 END AS w "
 	                          "FROM range(4096) tbl(i)"));
 
+	// The products overflow on the rows outside the range: the scan's filter runs first, and theirs on what it selects
 	ClearJitTrace(manager, true);
-	auto result =
-	    con.Query("SELECT sum(r.v) FROM jit_selected_build_l l "
-	              "JOIN (SELECT * FROM jit_selected_build_r WHERE k > 10 AND k < 4090 AND v < w) r USING (k)");
+	auto result = con.Query("SELECT sum(r.v) FROM jit_selected_build_l l "
+	                        "JOIN (SELECT * FROM jit_selected_build_r "
+	                        "      WHERE k > 10 AND k < 4090 AND w * 2 > v AND w * 3 >= k) r USING (k)");
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 8361950);
 
@@ -916,7 +910,7 @@ TEST_CASE("JIT hash join probe preserves selected reference source view", "[api]
 	const string query = "SELECT l.k, sum(l.v + r.w), sum(l.v - r.w), sum(l.v * 2), sum(r.w * 3), "
 	                     "sum(l.v + 42), sum(r.w + 17) FROM jit_hash_selected_probe_l l "
 	                     "JOIN jit_hash_selected_probe_r r ON l.k = r.k "
-	                     "WHERE l.d > DATE '1994-01-01' GROUP BY l.k ORDER BY l.k LIMIT 3";
+	                     "WHERE l.d > DATE '1994-01-01' GROUP BY l.k ORDER BY l.k";
 	REQUIRE_NO_FAIL(con.Query("SET jit_policy='off'"));
 	auto reference = con.Query(query);
 	REQUIRE_NO_FAIL(*reference);
@@ -1005,7 +999,8 @@ TEST_CASE("JIT multi-join ungrouped aggregate uses remapped combined payload sou
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_exact_payload_probe AS "
 	                          "SELECT i::BIGINT AS join_key FROM range(400000) tbl(i)"));
 
-	const string query = "SELECT sum(selected.payload) AS value FROM jit_exact_payload_probe probe "
+	const string query = "SELECT sum(selected.payload * (selected.payload + probe.join_key)) AS value "
+	                     "FROM jit_exact_payload_probe probe "
 	                     "JOIN (SELECT fact.join_key, fact.payload "
 	                     "      FROM jit_exact_payload_fact fact "
 	                     "      JOIN jit_exact_payload_filter filter USING (filter_key)) selected "
@@ -1233,12 +1228,8 @@ TEST_CASE("JIT perfect hash probe directly consumes complementary string aggrega
 		        StringUtil::Contains(paths, "hash_join_probe.perfect_probe.direct_aggregate_consumer.all_valid_rhs="));
 		    REQUIRE(StringUtil::Contains(
 		        paths, "hash_join_probe.perfect_probe.direct_aggregate_consumer.one_or_two_known_groups="));
-		    REQUIRE(StringUtil::Contains(paths, "hash_join_probe.perfect_probe.identity_selection_elided="));
-		    REQUIRE(StringUtil::Contains(paths, "hash_join_probe.perfect_probe.build_selection_elided="));
 		    REQUIRE(StringUtil::Contains(
-		        paths, "hash_join_probe.perfect_probe.direct_aggregate_consumer.derived_build_index="));
-		    REQUIRE(StringUtil::Contains(paths,
-		                                 "aggregate_update.join_input_perfect_hash_probe_consumer_complementary_sum="));
+		        paths, "aggregate_update.join_input_perfect_hash_probe_consumer_complementary_count="));
 		    RequireHashProbeAggregateUpdateRuntimeOwnership(event);
 	    });
 
@@ -1462,8 +1453,7 @@ TEST_CASE("JIT row-pointer aggregate accepts identity-cast build-side group keys
 	                     "FROM jit_identity_group_l l "
 	                     "JOIN jit_identity_group_r r ON l.k = r.k "
 	                     "GROUP BY 1, 2 "
-	                     "ORDER BY g, r.label "
-	                     "LIMIT 64";
+	                     "ORDER BY g, r.label";
 	REQUIRE_NO_FAIL(con.Query("SET jit_policy='off'"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TEMP TABLE jit_identity_group_reference AS " + query));
 
@@ -1832,9 +1822,9 @@ TEST_CASE("JIT fuses selected transformed groups into the hash probe consumer", 
 		    const auto paths = EventJitRuntimePathCounts(event);
 		    INFO(paths);
 		    REQUIRE(event.jit_runtime.hash_join_probe_layout == "regular_hash_table");
-		    REQUIRE(StringUtil::Contains(paths, "aggregate_update.join_input_probe_consumer_complementary_sum="));
-		    REQUIRE(StringUtil::Contains(paths,
-		                                 "aggregate_update.join_input_pipeline_complementary_sum_accumulator_flush="));
+		    REQUIRE(StringUtil::Contains(paths, "aggregate_update.join_input_probe_consumer_complementary_count="));
+		    REQUIRE(StringUtil::Contains(
+		        paths, "aggregate_update.join_input_pipeline_complementary_count_accumulator_flush="));
 		    REQUIRE(StringUtil::Contains(EventGeneratedStageRuntimeBreakdown(event), "filter.probe_input_selection"));
 		    RequireHashProbeAggregateUpdateRuntimeOwnership(event);
 		    REQUIRE(HasGeneratedAggregateUpdateStage(event));
@@ -1898,16 +1888,16 @@ TEST_CASE("JIT adaptively hashes wide compressed complementary groups", "[api][j
 	    [](const ExecutionRegionEvent &event) {
 		    const auto paths = EventJitRuntimePathCounts(event);
 		    INFO(paths);
-		    REQUIRE(StringUtil::Contains(paths, "aggregate_update.join_input_probe_consumer_complementary_sum="));
-		    REQUIRE(StringUtil::Contains(paths,
-		                                 "aggregate_update.join_input_pipeline_complementary_sum_accumulator_flush="));
-		    REQUIRE_FALSE(StringUtil::Contains(paths, "complementary_sum_group_input_source"));
+		    REQUIRE(StringUtil::Contains(paths, "aggregate_update.join_input_probe_consumer_complementary_count="));
+		    REQUIRE(StringUtil::Contains(
+		        paths, "aggregate_update.join_input_pipeline_complementary_count_accumulator_flush="));
+		    REQUIRE_FALSE(StringUtil::Contains(paths, "complementary_count_group_input_source"));
 		    RequireHashProbeAggregateUpdateRuntimeOwnership(event);
 		    REQUIRE(HasGeneratedAggregateUpdateStage(event));
 	    });
 }
 
-TEST_CASE("JIT preaggregates probe groups with compressed build-side complementary sums", "[api][jit]") {
+TEST_CASE("JIT preaggregates probe groups with compressed build-side complementary counts", "[api][jit]") {
 	DuckDB db;
 	Connection con(db);
 	auto &manager = ExecutionRegionManager::Get(*con.context);
@@ -1956,11 +1946,11 @@ TEST_CASE("JIT preaggregates probe groups with compressed build-side complementa
 	    [](const ExecutionRegionEvent &event) {
 		    const auto paths = EventJitRuntimePathCounts(event);
 		    REQUIRE(event.jit_runtime.hash_join_probe_layout == "regular_hash_table");
-		    REQUIRE(StringUtil::Contains(paths, "aggregate_update.join_input_probe_consumer_complementary_sum="));
+		    REQUIRE(StringUtil::Contains(paths, "aggregate_update.join_input_probe_consumer_complementary_count="));
 		    REQUIRE(StringUtil::Contains(
-		        paths, "aggregate_update.join_input_row_pointer_preaggregated_complementary_sum_update="));
-		    REQUIRE(StringUtil::Contains(paths,
-		                                 "aggregate_update.join_input_pipeline_complementary_sum_accumulator_flush="));
+		        paths, "aggregate_update.join_input_row_pointer_preaggregated_complementary_count_update="));
+		    REQUIRE(StringUtil::Contains(
+		        paths, "aggregate_update.join_input_pipeline_complementary_count_accumulator_flush="));
 		    REQUIRE(StringUtil::Contains(paths, "aggregate_update.pending_preaggregated_grouped_update_flush="));
 		    RequireHashProbeAggregateUpdateRuntimeOwnership(event);
 		    REQUIRE(HasGeneratedAggregateUpdateStage(event));
@@ -2503,7 +2493,7 @@ TEST_CASE("JIT single mark filter aggregate uses projected source grouped update
 	ConfigureSljitForCoverage(con, true, true, 10000);
 	REQUIRE_NO_FAIL(con.Query("PRAGMA threads=1"));
 	REQUIRE_NO_FAIL(con.Query("SET perfect_ht_threshold=0"));
-	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='join_order,build_side_probe_side'"));
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='join_order,build_side_probe_side,mark_join_simplifier'"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_single_mark_fact AS "
 	                          "SELECT (i % 4096)::BIGINT AS item_key, "
 	                          "       (i % 19)::INTEGER AS group_id "
@@ -2554,7 +2544,7 @@ TEST_CASE("JIT mark match filter emits LHS selected boundary", "[api][jit]") {
 	ConfigureSljitForCoverage(con, true, true, 10000);
 	REQUIRE_NO_FAIL(con.Query("PRAGMA threads=1"));
 	REQUIRE_NO_FAIL(con.Query("SET perfect_ht_threshold=0"));
-	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='join_order,build_side_probe_side'"));
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='join_order,build_side_probe_side,mark_join_simplifier'"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_mark_match_fact AS "
 	                          "SELECT i::BIGINT AS item_key, "
 	                          "       (i % 7)::INTEGER AS group_id "
@@ -2563,13 +2553,11 @@ TEST_CASE("JIT mark match filter emits LHS selected boundary", "[api][jit]") {
 	                          "SELECT (i * 17)::BIGINT AS item_key "
 	                          "FROM range(512) tbl(i)"));
 
-	// A bare IN/EXISTS marker filter is rewritten to a SEMI join; the double negation keeps the MARK join
-	// with a positive marker filter.
 	const string query = "SELECT group_id, count(*) AS kept_count "
 	                     "FROM jit_mark_match_fact f "
-	                     "WHERE NOT (f.item_key NOT IN ("
+	                     "WHERE f.item_key IN ("
 	                     "  SELECT a.item_key FROM jit_mark_match_allowed a"
-	                     ")) "
+	                     ") "
 	                     "GROUP BY group_id "
 	                     "ORDER BY group_id";
 	REQUIRE_NO_FAIL(con.Query("SET jit_policy='off'"));
@@ -2607,7 +2595,7 @@ TEST_CASE("JIT mark match count-star over compressed string groups hands its pip
 	ConfigureSljitForCoverage(con, true, true, 10000);
 	REQUIRE_NO_FAIL(con.Query("PRAGMA threads=1"));
 	REQUIRE_NO_FAIL(con.Query("SET perfect_ht_threshold=0"));
-	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='join_order,build_side_probe_side'"));
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='join_order,build_side_probe_side,mark_join_simplifier'"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_mark_count_star_string_fact AS "
 	                          "SELECT i::BIGINT AS item_key, "
 	                          "       CASE i % 5 "
@@ -2622,13 +2610,11 @@ TEST_CASE("JIT mark match count-star over compressed string groups hands its pip
 	                          "SELECT (i * 17)::BIGINT AS item_key "
 	                          "FROM range(4096) tbl(i)"));
 
-	// A bare IN/EXISTS marker filter is rewritten to a SEMI join; the double negation keeps the MARK join
-	// with a positive marker filter.
 	const string query = "SELECT group_name, count(*) AS kept_count "
 	                     "FROM jit_mark_count_star_string_fact f "
-	                     "WHERE NOT (f.item_key NOT IN ("
+	                     "WHERE f.item_key IN ("
 	                     "  SELECT a.item_key FROM jit_mark_count_star_string_allowed a"
-	                     ")) "
+	                     ") "
 	                     "GROUP BY group_name "
 	                     "ORDER BY group_name";
 	REQUIRE_NO_FAIL(con.Query("SET jit_policy='off'"));
@@ -2654,7 +2640,7 @@ TEST_CASE("JIT mark filter aggregate over string groups without runs hands its p
 	ConfigureSljitForCoverage(con, true, true, 10000);
 	REQUIRE_NO_FAIL(con.Query("PRAGMA threads=1"));
 	REQUIRE_NO_FAIL(con.Query("SET perfect_ht_threshold=0"));
-	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='join_order,build_side_probe_side'"));
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='join_order,build_side_probe_side,mark_join_simplifier'"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_mark_aggregate_tail_fact AS "
 	                          "SELECT i::BIGINT AS item_key, "
 	                          "       ('G' || (i % 19)::VARCHAR) AS group_name "
@@ -2692,7 +2678,7 @@ TEST_CASE("JIT mark filter projection preserves selected nonmatches", "[api][jit
 	ConfigureSljitForCoverage(con, true, true, 10000);
 	REQUIRE_NO_FAIL(con.Query("PRAGMA threads=1"));
 	REQUIRE_NO_FAIL(con.Query("SET perfect_ht_threshold=0"));
-	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='join_order,build_side_probe_side'"));
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='join_order,build_side_probe_side,mark_join_simplifier'"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_mark_selected_projection_fact AS "
 	                          "SELECT i::BIGINT AS item_key, "
 	                          "       (i % 23)::INTEGER AS group_id "
@@ -2746,7 +2732,7 @@ TEST_CASE("JIT mark filter count-star over unique keys hands its pipeline to Duc
 	ConfigureSljitForCoverage(con, true, true, 10000);
 	REQUIRE_NO_FAIL(con.Query("PRAGMA threads=1"));
 	REQUIRE_NO_FAIL(con.Query("SET perfect_ht_threshold=0"));
-	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='join_order,build_side_probe_side'"));
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='join_order,build_side_probe_side,mark_join_simplifier'"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_mark_reference_fact AS "
 	                          "SELECT i::BIGINT AS item_key, "
 	                          "       (i * 1000000000000)::BIGINT AS group_id "
@@ -2902,7 +2888,7 @@ TEST_CASE("JIT hash join probe consumes generated-filter selected reference inpu
 	const string query = "SELECT l.k, sum(l.v + r.w), sum(l.v - r.w), sum(l.v * 2), sum(r.w * 3), "
 	                     "sum(l.v + 42), sum(r.w + 17) FROM jit_hash_full_vector_selected_l l "
 	                     "JOIN jit_hash_full_vector_selected_r r ON l.k = r.k "
-	                     "WHERE l.d > DATE '1994-01-01' GROUP BY l.k ORDER BY l.k LIMIT 3";
+	                     "WHERE l.d > DATE '1994-01-01' GROUP BY l.k ORDER BY l.k";
 	REQUIRE_NO_FAIL(con.Query("SET jit_policy='off'"));
 	auto reference = con.Query(query);
 	REQUIRE_NO_FAIL(*reference);

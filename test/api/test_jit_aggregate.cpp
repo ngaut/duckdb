@@ -129,7 +129,8 @@ TEST_CASE("JIT full-width sum kernels match checked HUGEINT addition", "[api][ji
 				REQUIRE(state.value == (valid ? expected : left));
 				if (!valid) {
 					REQUIRE(input.error);
-					REQUIRE_THROWS_AS(std::rethrow_exception(input.error), OutOfRangeException);
+					REQUIRE_THROWS_MATCHES(std::rethrow_exception(input.error), std::exception,
+					                       ExceptionMatches(ExceptionType::OUT_OF_RANGE, Catch::Contains("verflow")));
 				}
 			}
 		}
@@ -672,8 +673,7 @@ TEST_CASE("JIT canonical single-lane sums initialize fresh states directly", "[a
 	second_state.fill(0xa5);
 	const uintptr_t addresses[] = {reinterpret_cast<uintptr_t>(first_state.data()),
 	                               reinterpret_cast<uintptr_t>(second_state.data())};
-	ExecuteSljitPreaggregatedPrimitiveAddressUpdate(
-	    addresses, nullptr, 2, ExecutionGroupedAggregateStateAddressUpdateMode::INITIALIZE_AND_UPDATE, &update_state);
+	ExecuteSljitPreaggregatedPrimitiveAddressUpdate(addresses, nullptr, 2, &update_state);
 	REQUIRE(Load<int64_t>(first_state.data()) == 11);
 	REQUIRE(Load<bool>(first_state.data() + lane.state_is_set_offset));
 	REQUIRE(Load<int64_t>(second_state.data()) == 0);
@@ -703,14 +703,12 @@ TEST_CASE("Grouped aggregate append callbacks expose identity address order dire
 		idx_t count = 0;
 	};
 	AppendUpdateState update_state;
-	auto update = [](const uintptr_t *addresses, const sel_t *address_sel, idx_t count,
-	                 ExecutionGroupedAggregateStateAddressUpdateMode mode, void *state_p) {
+	auto update = [](const uintptr_t *addresses, const sel_t *address_sel, idx_t count, void *state_p) {
 		auto &state = *reinterpret_cast<AppendUpdateState *>(state_p);
 		state.called = true;
 		state.identity_order = address_sel == nullptr;
 		state.count = count;
 		REQUIRE(addresses);
-		REQUIRE(mode == ExecutionGroupedAggregateStateAddressUpdateMode::INITIALIZE_AND_UPDATE);
 		for (idx_t row_idx = 0; row_idx < count; row_idx++) {
 			REQUIRE(addresses[row_idx] != 0);
 		}
@@ -743,7 +741,7 @@ TEST_CASE("Native lookups in a skip-lookups epoch append without voiding the epo
 
 	// A proven-unique epoch may skip the final combine until an unproven append arrives.
 	ht.SkipLookups(false);
-	REQUIRE_FALSE(ht.LookupsSkippedRequireFinalCombine());
+	REQUIRE(ht.AppendsProvenUnique());
 
 	// DuckDB's lookup appends every row while lookups are skipped, as in upstream's adaptive aggregation.
 	Vector addresses(LogicalType::POINTER);
@@ -752,7 +750,7 @@ TEST_CASE("Native lookups in a skip-lookups epoch append without voiding the epo
 	REQUIRE(ht.Count() == row_count);
 	REQUIRE(ht.GetMaterializedCount() == row_count);
 	// The appended keys repeat, so the final combine must deduplicate them.
-	REQUIRE(ht.LookupsSkippedRequireFinalCombine());
+	REQUIRE_FALSE(ht.AppendsProvenUnique());
 }
 
 TEST_CASE("JIT shared affine grouped deltas do not overflow before cancellation", "[api][jit]") {
@@ -789,8 +787,7 @@ TEST_CASE("JIT shared affine grouped deltas do not overflow before cancellation"
 	std::array<uint8_t, 2 * (sizeof(int64_t) + sizeof(uint64_t))> state;
 	state.fill(0xa5);
 	const uintptr_t addresses[] = {reinterpret_cast<uintptr_t>(state.data())};
-	ExecuteSljitPreaggregatedPrimitiveAddressUpdate(
-	    addresses, nullptr, 1, ExecutionGroupedAggregateStateAddressUpdateMode::INITIALIZE_AND_UPDATE, &update_state);
+	ExecuteSljitPreaggregatedPrimitiveAddressUpdate(addresses, nullptr, 1, &update_state);
 	REQUIRE(Load<int64_t>(state.data()) == 0);
 	REQUIRE(Load<bool>(state.data() + left_lane.state_is_set_offset));
 	REQUIRE(Load<int64_t>(state.data() + right_lane.state_offset) == 0);
@@ -860,8 +857,7 @@ TEST_CASE("JIT shared affine progressions bind canonical aggregate states once",
 	std::array<uint8_t, 3 * (sizeof(int64_t) + sizeof(uint64_t))> states;
 	states.fill(0xa5);
 	const uintptr_t addresses[] = {reinterpret_cast<uintptr_t>(states.data())};
-	ExecuteSljitPreaggregatedPrimitiveAddressUpdate(
-	    addresses, nullptr, 1, ExecutionGroupedAggregateStateAddressUpdateMode::INITIALIZE_AND_UPDATE, &update_state);
+	ExecuteSljitPreaggregatedPrimitiveAddressUpdate(addresses, nullptr, 1, &update_state);
 	for (idx_t lane_idx = 0; lane_idx < lane_storage.size(); lane_idx++) {
 		auto state = states.data() + lane_storage[lane_idx].state_offset;
 		REQUIRE(Load<int64_t>(state) == int64_t(6 + 3 * lane_idx));
@@ -918,9 +914,7 @@ TEST_CASE("JIT shared affine hugeint progressions initialize canonical aggregate
 	const uintptr_t addresses[] = {reinterpret_cast<uintptr_t>(states.data()),
 	                               reinterpret_cast<uintptr_t>(states.data() + row_state_size),
 	                               reinterpret_cast<uintptr_t>(states.data() + 2 * row_state_size)};
-	ExecuteSljitPreaggregatedPrimitiveAddressUpdate(
-	    addresses, nullptr, shared_values.size(),
-	    ExecutionGroupedAggregateStateAddressUpdateMode::INITIALIZE_AND_UPDATE, &update_state);
+	ExecuteSljitPreaggregatedPrimitiveAddressUpdate(addresses, nullptr, shared_values.size(), &update_state);
 	for (idx_t row_idx = 0; row_idx < shared_values.size(); row_idx++) {
 		for (idx_t lane_idx = 0; lane_idx < lane_storage.size(); lane_idx++) {
 			auto state = states.data() + row_idx * row_state_size + lane_storage[lane_idx].state_offset;
@@ -2296,6 +2290,7 @@ TEST_CASE("JIT grouped typed payloads preserve wide shared-source expressions", 
 	ConfigureSljitForCoverage(con, true, true, 10000);
 	REQUIRE_NO_FAIL(con.Query("PRAGMA threads=1"));
 	REQUIRE_NO_FAIL(con.Query("SET perfect_ht_threshold=0"));
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='aggregate_function_rewriter,expression_rewriter'"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_grouped_shared_source_payload AS "
 	                          "SELECT (i // 3)::BIGINT AS group_id, "
 	                          "CASE WHEN (i // 3) % 13 = 0 OR i % 11 = 0 THEN NULL "
@@ -3161,7 +3156,7 @@ TEST_CASE("JIT regular hash aggregate fuses INT32 CASE payloads into hugeint gro
 	ConfigureSljit(con, "off");
 	REQUIRE_NO_FAIL(con.Query("PRAGMA threads=1"));
 	REQUIRE_NO_FAIL(con.Query("SET perfect_ht_threshold=0"));
-	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='statistics_propagation'"));
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='statistics_propagation,case_to_filter_aggregate'"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_regular_hash_int32_case_payload AS "
 	                          "SELECT CASE WHEN i % 4 = 0 THEN 'MAIL' "
 	                          "            WHEN i % 4 = 1 THEN 'SHIP' "
@@ -3541,6 +3536,7 @@ TEST_CASE("JIT join-selected perfect-hash aggregate payloads survive selection v
 
 	ConfigureSljitForCoverage(con, true, true, 10000);
 	REQUIRE_NO_FAIL(con.Query("PRAGMA threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='case_to_filter_aggregate'"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_join_selected_perfect_hash_payload AS "
 	                          "SELECT (1995 + (i % 2))::INTEGER AS bucket_year, "
 	                          "       (i % 5)::INTEGER AS segment_id, "
@@ -3582,7 +3578,7 @@ TEST_CASE("JIT join-selected perfect-hash aggregate payloads survive selection v
 		    REQUIRE(StringUtil::Contains(event.ir, "hash_join_probe"));
 		    REQUIRE(StringUtil::Contains(event.ir, "primitive_payloads=native:typed-expression-tree"));
 		    REQUIRE(StringUtil::Contains(event.ir, "case<"));
-		    REQUIRE(StringUtil::Contains(event.ir, "sum_hugeint"));
+		    REQUIRE(StringUtil::Contains(event.ir, "sum_int64"));
 	    });
 
 	RequireJitEvent(

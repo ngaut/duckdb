@@ -93,7 +93,7 @@ static void SljitBindHashJoinDirectUngroupedAggregateDescriptor(const ExecutionH
 		return;
 	}
 	if (payload_descriptor.primitive_kind != AggregatePrimitiveUpdateKind::COUNT &&
-	    payload_descriptor.primitive_kind != AggregatePrimitiveUpdateKind::SUM_HUGEINT) {
+	    !AggregatePrimitiveFacts(payload_descriptor.primitive_kind).IsIntegerSum()) {
 		return;
 	}
 	idx_t payload_projection_idx;
@@ -127,7 +127,7 @@ static void SljitBindHashJoinDirectUngroupedAggregateDescriptor(const ExecutionH
 	const auto rhs_physical_type = rhs_type.InternalType();
 	if (input_source.type != rhs_type || payload_descriptor.input_type != rhs_physical_type ||
 	    !ExecutionHashJoinRHSFixedColumnTypeSupported(rhs_type) ||
-	    (payload_descriptor.primitive_kind == AggregatePrimitiveUpdateKind::SUM_HUGEINT &&
+	    (AggregatePrimitiveFacts(payload_descriptor.primitive_kind).IsIntegerSum() &&
 	     rhs_physical_type != PhysicalType::INT64)) {
 		return;
 	}

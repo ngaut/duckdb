@@ -13,6 +13,7 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/hash_bloom_filter.hpp"
 #include "duckdb/common/numeric_utils.hpp"
+#include "duckdb/common/prefix_range_lookup.hpp"
 #include "duckdb/common/types/hash.hpp"
 
 namespace duckdb {
@@ -166,6 +167,48 @@ static inline data_ptr_t SljitHashJoinFindFirstChainPointer(const SljitNativeReg
 //! while the rows between run, mispredicted steps along a bucket's probe sequence included
 static constexpr idx_t SLJIT_HASH_JOIN_PROBE_PREFETCH_DISTANCE = 64;
 
+//! Looks keys up in a direct table (ExecutionHashJoinLookup::ROWS or BITMAP) without a branch
+struct SljitHashJoinDirectory {
+	explicit SljitHashJoinDirectory(const SljitNativeRegularHashJoinProbeInput &input)
+	    : words(input.entries), min(input.directory_min), size(input.directory_size) {
+	}
+
+	//! ROWS: the key's first build row. BITMAP: 1 where a build row has the key. 0 for no match
+	template <bool BITMAP, class T>
+	inline uint64_t Find(T key) const {
+		const uint64_t position = WidenIntegralBits(key) - min;
+		// a key outside the directory reads word 0, which is masked out
+		const uint64_t in_range = uint64_t(0) - uint64_t(position < size);
+		if constexpr (BITMAP) {
+			return (words[(position & in_range) / 64] >> (position % 64)) & in_range & 1;
+		}
+		return words[position & in_range] & in_range;
+	}
+
+	const uint64_t *__restrict words;
+	uint64_t min;
+	uint64_t size;
+};
+
+//! SljitHashJoinListFirstMatches over a direct table: a key's position leads to its rows, so no key is compared. A
+//! bitmap finds no build row, which its rows' null pointers say
+template <bool SELECTED, bool BITMAP, class MATCHER>
+static idx_t SljitHashJoinListDirectoryMatches(const SljitNativeRegularHashJoinProbeInput &input,
+                                               const MATCHER &matcher, sel_t *__restrict rows,
+                                               data_ptr_t *__restrict pointers) {
+	const SljitHashJoinDirectory directory(input);
+	const auto key_sel = SELECTED ? input.source_sel[0] : nullptr;
+	idx_t matched = 0;
+	for (idx_t row_idx = input.input_offset; row_idx < input.count; row_idx++) {
+		const auto source_idx = SELECTED ? key_sel[row_idx] : UnsafeNumericCast<sel_t>(row_idx);
+		const auto found = directory.template Find<BITMAP>(matcher.Load(source_idx).key);
+		rows[matched] = UnsafeNumericCast<sel_t>(row_idx);
+		pointers[matched] = BITMAP ? nullptr : cast_uint64_to_pointer(found);
+		matched += found != 0;
+	}
+	return matched;
+}
+
 //! Lists the probe rows from the input offset on whose keys match a build row, each with the first build row it
 //! matches, in row order. The rows run in passes, each prefetching what a row further on reads: the rows' hashes, then
 //! the bloom filter's verdicts and the entries the rows' buckets lead to, then the keys of the build rows those point
@@ -177,6 +220,14 @@ static idx_t SljitHashJoinListFirstMatches(const SljitNativeRegularHashJoinProbe
 	if (!rows || !pointers || input.count - input.input_offset > STANDARD_VECTOR_SIZE ||
 	    (HAS_BLOOM && !input.bloom_filter_verdict)) {
 		throw InternalException("SLJIT hash join probe input exceeds its probe lists");
+	}
+	if constexpr (MATCHER::SINGLE_INTEGER_KEY) {
+		if (input.lookup == ExecutionHashJoinLookup::ROWS) {
+			return SljitHashJoinListDirectoryMatches<SELECTED, false>(input, matcher, rows, pointers);
+		}
+		if (input.lookup == ExecutionHashJoinLookup::BITMAP) {
+			return SljitHashJoinListDirectoryMatches<SELECTED, true>(input, matcher, rows, pointers);
+		}
 	}
 	constexpr auto distance = SLJIT_HASH_JOIN_PROBE_PREFETCH_DISTANCE;
 	const auto key_sel = SELECTED ? input.source_sel[0] : nullptr;

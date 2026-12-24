@@ -11,6 +11,13 @@ load {TEST_DIR}/test_jit_selected_compare_select.db
 statement ok
 CALL dbgen(sf=0.1)
 
+# w: overflows when multiplied outside the years the scan's filter keeps, so a filter over its products stays behind it
+statement ok
+CREATE TABLE shipments AS
+SELECT *, CASE WHEN l_receiptdate >= DATE '1992-06-01' AND l_receiptdate < DATE '1998-06-01' THEN l_orderkey
+               ELSE 4611686018427387904 END AS w
+FROM lineitem
+
 statement ok
 CHECKPOINT
 
@@ -31,6 +38,10 @@ CREATE MACRO selected() AS TABLE
 SELECT 'dates' AS q, l_shipmode AS m, count(*) AS n FROM orders JOIN lineitem ON o_orderkey = l_orderkey
 WHERE l_shipmode IN ('MAIL', 'SHIP') AND l_commitdate < l_receiptdate AND l_shipdate < l_commitdate
   AND l_receiptdate >= DATE '1994-01-01' AND l_receiptdate < DATE '1995-01-01' GROUP BY ALL
+UNION ALL
+SELECT 'products', l_shipmode, count(*) FROM orders JOIN shipments ON o_orderkey = l_orderkey
+WHERE w * 2 > l_partkey * 3 AND w * 3 > l_suppkey * 100
+  AND l_receiptdate >= DATE '1992-06-01' AND l_receiptdate < DATE '1998-06-01' GROUP BY ALL
 
 foreach threads 1 4
 
@@ -65,8 +76,18 @@ SET jit_trace_runtime=true
 statement ok
 SET jit_event_log_size=100
 
+# rows in memory: the scan reads every column at once, and the filter over the products takes the rows as a selection
 statement ok
-CREATE OR REPLACE TEMP TABLE traced AS FROM selected()
+CREATE TEMP TABLE keys AS SELECT i::BIGINT AS k FROM range(4096) t(i)
+
+statement ok
+CREATE TEMP TABLE products AS
+SELECT i::BIGINT AS k, CASE WHEN i > 10 AND i < 4090 THEN i + 1 ELSE 4611686018427387904 END AS w FROM range(4096) t(i)
+
+query II
+SELECT count(*), sum(k) FROM keys JOIN (FROM products WHERE k > 10 AND k < 4090 AND w * 2 > k * 2 AND w * 3 >= k) USING (k)
+----
+4079	8361950
 
 query I
 SELECT count(*) FROM duckdb_jit_events() WHERE status = 'executed' AND jit_runtime_path_counts LIKE '%filter.selected_input_zero_copy%'

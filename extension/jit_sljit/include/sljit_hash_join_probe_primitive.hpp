@@ -71,6 +71,8 @@ static bool SljitCanBindHashJoinProbeSelectionPrimitive(const vector<SljitExecut
 	       (ops[hash_join_idx].HashJoinProbe().plan.output_mode ==
 	            ExecutionHashJoinProbeOutputMode::MATCHED_PROBE_AND_BUILD ||
 	        ops[hash_join_idx].HashJoinProbe().plan.output_mode ==
+	            ExecutionHashJoinProbeOutputMode::UNMATCHED_PROBE_ONLY ||
+	        ops[hash_join_idx].HashJoinProbe().plan.output_mode ==
 	            ExecutionHashJoinProbeOutputMode::MATCHED_PROBE_ONLY);
 }
 

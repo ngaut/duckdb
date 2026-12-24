@@ -20,6 +20,7 @@ namespace duckdb {
 struct SljitHashJoinProbeCodegenConfig {
 	SljitHashJoinProbeInputKind input_kind = SljitHashJoinProbeInputKind::GENERIC;
 	SljitHashJoinProbeLayoutKind layout_kind = SljitHashJoinProbeLayoutKind::RUNTIME;
+	ExecutionHashJoinLookup lookup = ExecutionHashJoinLookup::HASH;
 	bool uses_bloom_filter = false;
 	SljitHashJoinMarkSelectionMode mark_selection_mode = SljitHashJoinMarkSelectionMode::NONE;
 
@@ -30,6 +31,11 @@ struct SljitHashJoinProbeCodegenConfig {
 		                                 : SljitHashJoinProbeInputKind::FLAT_ALL_VALID;
 		config.layout_kind = key.layout_kind;
 		return config;
+	}
+
+	//! Whether a key's position in a directory finds its rows, so that no entry or equality key is compared
+	bool LooksUpDirectory() const {
+		return lookup != ExecutionHashJoinLookup::HASH;
 	}
 
 	bool AssumesFlatAllValid() const {
@@ -86,21 +92,12 @@ struct SljitHashJoinProbeCodegenConfig {
 	}
 };
 
-//! Controls which transient selections a perfect-hash probe materializes. The
-//! fully elided form is only valid when its caller can derive the build index
-//! from a proof-backed identity probe input.
-struct SljitPerfectHashJoinProbeCodegenConfig {
-	bool emit_match_selection = true;
-	bool emit_build_selection = true;
-};
-
 unique_ptr<ExecutionRegionCodeHandle>
 BuildSljitRegularHashJoinProbe(const SljitNativeHashJoinProbePlan &plan,
                                SljitNativeRegularHashJoinProbeFunction &function, string &error,
                                const SljitHashJoinProbeCodegenConfig &config = {});
-unique_ptr<ExecutionRegionCodeHandle>
-BuildSljitPerfectHashJoinProbe(const SljitNativeHashJoinProbePlan &plan,
-                               SljitNativePerfectHashJoinProbeFunction &function, string &error,
-                               const SljitPerfectHashJoinProbeCodegenConfig &config = {});
+unique_ptr<ExecutionRegionCodeHandle> BuildSljitPerfectHashJoinProbe(const SljitNativeHashJoinProbePlan &plan,
+                                                                     SljitNativePerfectHashJoinProbeFunction &function,
+                                                                     string &error);
 
 } // namespace duckdb

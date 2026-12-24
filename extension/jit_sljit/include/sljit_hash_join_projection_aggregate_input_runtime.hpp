@@ -78,7 +78,8 @@ static bool SljitTryMaterializeHashJoinProjectionAggregateInputsToChunk(
 	if (!binding.ready || (!regular_hash_join && !perfect_hash_join) || (regular_hash_join && !binding.hash_table) ||
 	    (perfect_hash_join && !binding.perfect_layout.ready) ||
 	    (binding.output_mode != ExecutionHashJoinProbeOutputMode::MATCHED_PROBE_AND_BUILD &&
-	     binding.output_mode != ExecutionHashJoinProbeOutputMode::MATCHED_PROBE_ONLY)) {
+	     binding.output_mode != ExecutionHashJoinProbeOutputMode::MATCHED_PROBE_ONLY &&
+	     binding.output_mode != ExecutionHashJoinProbeOutputMode::UNMATCHED_PROBE_ONLY)) {
 		return block("hash_join_shape");
 	}
 	const auto current_size = result.size();

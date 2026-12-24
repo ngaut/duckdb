@@ -304,16 +304,11 @@ static bool SljitStepRunsGeneratedCode(const vector<SljitExecutableRegionOp> &op
 }
 
 bool SljitRegionRunsGeneratedCode(const vector<SljitExecutableRegionOp> &ops, const SljitFullPipelineRecipe &recipe,
-                                  ExecutionRegionScanFilterMode scan_filter_mode,
                                   const vector<SljitExecutableScanFilter> &scan_filters) {
 	for (idx_t step_idx = 0; step_idx < recipe.primitive_sequence.Count(); step_idx++) {
 		if (SljitStepRunsGeneratedCode(ops, recipe.primitive_sequence.Step(step_idx))) {
 			return true;
 		}
-	}
-	// DuckDB's scan runs the compiled filters only when the region owns all of its scan filters
-	if (scan_filter_mode != ExecutionRegionScanFilterMode::ALL) {
-		return false;
 	}
 	for (auto &scan_filter : scan_filters) {
 		if (scan_filter.HasExecutableBody()) {

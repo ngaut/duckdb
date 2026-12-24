@@ -79,7 +79,7 @@ static void SljitCompactSelectedHashJoinViewInPlace(SljitRegionExecutionScratch 
 		return;
 	}
 	auto &match_selection = scratch.FilterSelection(selected.hash_join_idx);
-	if (selected.ExactSourceFilterMatches()) {
+	if (selected.BuildOutputsAreProbeColumns()) {
 		auto &source_match_selection = selected.MatchSelection();
 		for (idx_t row_idx = 0; row_idx < selected_count; row_idx++) {
 			match_selection.set_index(row_idx, source_match_selection.get_index(filter_selection.get_index(row_idx)));
