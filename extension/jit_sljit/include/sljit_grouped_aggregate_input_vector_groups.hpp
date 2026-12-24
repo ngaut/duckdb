@@ -346,24 +346,48 @@ static bool SljitTryMaterializeAffineInputVectorGroupSource(DataChunk &payload_i
 	target.SetVectorType(VectorType::FLAT_VECTOR);
 	auto &target_validity = FlatVector::ValidityMutable(target);
 	target_validity.Reset(count);
-	target_validity.EnsureWritable();
-	target_validity.SetAllValid(count);
-	auto input_data = UnifiedVectorFormat::GetData<SOURCE_TYPE>(input_format);
+	const auto input_data = UnifiedVectorFormat::GetData<SOURCE_TYPE>(input_format);
 	auto target_data = FlatVector::GetDataMutable<TARGET_TYPE>(target);
-	for (idx_t row_idx = 0; row_idx < count; row_idx++) {
-		const auto input_idx = input_format.sel->get_index(row_idx);
-		const auto guard_idx = has_guard ? guard_format.sel->get_index(row_idx) : 0;
-		if (!input_format.validity.RowIsValid(input_idx) ||
-		    (has_guard && !guard_format.validity.RowIsValid(guard_idx))) {
-			target_validity.SetInvalid(row_idx);
-			continue;
+	const auto all_valid = [&](const UnifiedVectorFormat &format) {
+		return format.sel->IsSet() ? format.validity.CannotHaveNull() : format.validity.CheckAllValid(count);
+	};
+	// the binder admits an affine key only after column statistics prove that its sum and every cast fit; each row
+	// records whether its did not, so rows without NULLs take no branch
+	const auto wide_constant = static_cast<int64_t>(constant);
+	uint64_t out_of_range = 0;
+	auto transform = [&](idx_t row_idx, idx_t input_idx) {
+		const auto value = static_cast<int64_t>(input_data[input_idx]);
+		const auto sum = static_cast<int64_t>(static_cast<uint64_t>(value) + static_cast<uint64_t>(wide_constant));
+		const auto result = static_cast<TARGET_TYPE>(sum);
+		out_of_range |= static_cast<uint64_t>((value ^ sum) & (wide_constant ^ sum)) >> 63;
+		out_of_range |= static_cast<uint64_t>(static_cast<int64_t>(static_cast<SOURCE_TYPE>(sum)) ^ sum);
+		out_of_range |= static_cast<uint64_t>(static_cast<int64_t>(result) ^ sum);
+		target_data[row_idx] = result;
+	};
+	if (all_valid(input_format) && (!has_guard || all_valid(guard_format))) {
+		if (input_format.sel->IsSet()) {
+			for (idx_t row_idx = 0; row_idx < count; row_idx++) {
+				transform(row_idx, input_format.sel->get_index_unsafe(row_idx));
+			}
+		} else {
+			for (idx_t row_idx = 0; row_idx < count; row_idx++) {
+				transform(row_idx, row_idx);
+			}
 		}
-		SOURCE_TYPE transformed;
-		if (!TryAddOperator::Operation(input_data[input_idx], constant, transformed) ||
-		    !TryCast::Operation<SOURCE_TYPE, TARGET_TYPE>(transformed, target_data[row_idx], false)) {
-			// the binder admits an affine key only after column statistics prove that its sum and every cast fit
-			throw InternalException("SLJIT affine group key left the range its column statistics proved");
+	} else {
+		for (idx_t row_idx = 0; row_idx < count; row_idx++) {
+			const auto input_idx = input_format.sel->get_index(row_idx);
+			const auto guard_idx = has_guard ? guard_format.sel->get_index(row_idx) : 0;
+			if (!input_format.validity.RowIsValid(input_idx) ||
+			    (has_guard && !guard_format.validity.RowIsValid(guard_idx))) {
+				target_validity.SetInvalid(row_idx);
+				continue;
+			}
+			transform(row_idx, input_idx);
 		}
+	}
+	if (out_of_range) {
+		throw InternalException("SLJIT affine group key left the range its column statistics proved");
 	}
 	FlatVector::SetSize(target, count);
 	return true;

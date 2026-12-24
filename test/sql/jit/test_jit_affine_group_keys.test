@@ -1,0 +1,49 @@
+# name: test/sql/jit/test_jit_affine_group_keys.test
+# description: Sorted group keys with a constant added, over columns with and without NULLs and with casts
+# group: [jit]
+
+require jit_sljit
+
+statement ok
+SET threads=1
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+CREATE TABLE runs AS SELECT (i // 3)::INTEGER AS k, (i // 3)::BIGINT AS b,
+       CASE WHEN (i // 3) % 7 = 0 THEN NULL ELSE i // 3 END::INTEGER AS kn, i AS v
+FROM range(300000) t(i)
+
+foreach key k+5 k-7 b+1000000 kn+5 kn-300000 (b+1)::INTEGER
+
+statement ok
+SET jit_policy='off'
+
+statement ok
+CREATE OR REPLACE TEMP TABLE expected AS SELECT ${key} AS g, sum(v) AS s FROM runs GROUP BY 1
+
+statement ok
+CREATE OR REPLACE TEMP TABLE expected_filtered AS SELECT ${key} AS g, sum(v) AS s FROM runs WHERE v % 5 <> 1 GROUP BY 1
+
+statement ok
+SET jit_policy='auto'
+
+statement ok
+CREATE OR REPLACE TEMP TABLE actual AS SELECT ${key} AS g, sum(v) AS s FROM runs GROUP BY 1
+
+statement ok
+CREATE OR REPLACE TEMP TABLE actual_filtered AS SELECT ${key} AS g, sum(v) AS s FROM runs WHERE v % 5 <> 1 GROUP BY 1
+
+query I
+SELECT count(*) FROM ((FROM expected EXCEPT ALL FROM actual) UNION ALL (FROM actual EXCEPT ALL FROM expected))
+----
+0
+
+query I
+SELECT count(*) FROM ((FROM expected_filtered EXCEPT ALL FROM actual_filtered) UNION ALL
+                      (FROM actual_filtered EXCEPT ALL FROM expected_filtered))
+----
+0
+
+endloop

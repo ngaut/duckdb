@@ -153,10 +153,13 @@ static bool AggregatePrepareFastGroupSourceInfo(DataChunk &groups, const vector<
 		if (format.physical_type != physical_type) {
 			return false;
 		}
-		if (format.validity.CanHaveNull()) {
+		if (!format.sel->IsSet()) {
+			if (!format.validity.CheckAllValid(chunk_size)) {
+				return false;
+			}
+		} else if (format.validity.CanHaveNull()) {
 			for (idx_t row_idx = 0; row_idx < chunk_size; row_idx++) {
-				const auto source_idx = format.sel->get_index(row_idx);
-				if (!format.validity.RowIsValid(source_idx)) {
+				if (!format.validity.RowIsValid(format.sel->get_index(row_idx))) {
 					return false;
 				}
 			}
