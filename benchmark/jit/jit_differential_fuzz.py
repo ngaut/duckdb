@@ -704,9 +704,13 @@ class QueryGenerator:
         where = self.predicates(tree)
         if r.random() < 0.2:
             where.append(self.subquery_predicate(tree))
-        family = r.choice(["plain", "plain", "plain", "cte", "cte", "union", "setop", "ordered", "ctas"])
+        family = r.choice(
+            ["plain", "plain", "plain", "cte", "cte", "union", "setop", "ordered", "ctas", "flat", "flat"]
+        )
         if family in ("ordered", "ctas"):
             return self.ordered_query(family)
+        if family == "flat":
+            return self.flat_query()
         if family == "plain":
             sql, width = self.core_select(
                 tree, r.choice(["agg", "agg", "distinct", "project", "topn", "window"]), where
@@ -744,6 +748,47 @@ class QueryGenerator:
             return cte + fingerprint(body, width)
         body = f"SELECT count(*), count(DISTINCT c0) FROM c WHERE c0 IN (SELECT c0 FROM c)"
         return cte + fingerprint(body, 2)
+
+    def flat_query(self) -> str:
+        """Filtered aggregates over an in-memory copy of one table. Its columns are not compressed, so a scan returns
+        flat vectors: the batches the kernels' packed loops and their loops without a branch take, which a scan of the
+        stored tables' dictionaries and selections seldom reaches."""
+        r = self.rng
+        self.alias_counter = 0
+        table = r.choice(["lineitem", "orders", "orders", "customer", "part", "partsupp"])
+        tree = JoinTree([(self.alias(), table)])
+        columns = tree.columns()
+        numeric = [c for c in columns if c.kind in NUMERIC_KINDS]
+
+        def aggregate() -> str:
+            choice = r.randint(0, 5)
+            if choice == 0:
+                return "count(*)"
+            if choice == 1:
+                return f"sum({r.choice(numeric).ref})"
+            if choice == 2:
+                return f"count({r.choice(columns).ref})"
+            if choice == 3:
+                return f"sum({r.choice(numeric).ref}) FILTER (WHERE {self.predicate(r.choice(columns))})"
+            if choice == 4:
+                return f"sum({self.expression(r.choice(numeric), floats=False)})"
+            return self.aggregate(columns)
+
+        aggregates = [aggregate() for _ in range(r.randint(1, 3))]
+        groups = [r.choice(columns).ref] if r.random() < 0.25 else []
+        where = self.predicates(tree, 1, 3)
+        group_sql = f" GROUP BY {groups[0]}" if groups else ""
+        sql = (
+            f"SELECT {', '.join(groups + aggregates)} FROM {tree.from_clause()} "
+            f"WHERE {' AND '.join(where)}{group_sql}"
+        )
+        flat = sql.replace(f" FROM {tree.from_clause()} ", f" FROM memory.main.flat {tree.tables[0][0]} ", 1)
+        if flat == sql:
+            raise RuntimeError(f"the flat query does not scan {table}: {sql}")
+        return (
+            f"CREATE OR REPLACE TABLE memory.main.flat AS SELECT * FROM {table};\n"
+            f"{fingerprint(flat, len(groups) + len(aggregates))}"
+        )
 
     def ordered_query(self, family: str) -> str:
         """Insertion order is only defined for a single scanned table (a probe row's matches come in hash-chain order

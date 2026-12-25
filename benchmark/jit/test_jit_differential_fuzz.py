@@ -112,6 +112,17 @@ class QueryGeneratorTest(unittest.TestCase):
         self.assertGreater(seen, 0)
 
 
+class FlatQueryTest(unittest.TestCase):
+    def test_flat_queries_aggregate_a_filtered_in_memory_copy_of_one_table(self):
+        generator = QueryGenerator(11)
+        for _ in range(50):
+            copy, query = generator.flat_query().split(";\n")
+            table = re.fullmatch(r"CREATE OR REPLACE TABLE memory\.main\.flat AS SELECT \* FROM (\w+)", copy).group(1)
+            self.assertIn(table, SCHEMA)
+            self.assertIn(" FROM memory.main.flat t1 WHERE ", query)
+            self.assertNotIn(f" FROM {table} ", query)
+
+
 class DatabaseTest(unittest.TestCase):
     def test_the_seed_picks_the_columns_that_get_nulls(self) -> None:
         seeds = range(1, 9)
