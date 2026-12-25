@@ -755,8 +755,8 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeTypedExpressionTreeSelect(
 	sljit_s32 simd_scratches = 5;
 	if (prefix.plan.supported) {
 		const auto &prefix_simd = prefix.plan.simd;
-		const auto vector_regs = prefix_simd.constant_count + (prefix_simd.needs_all_ones ? 1 : 0) +
-		                         prefix_simd.max_live_temps + SLJIT_SIMD_COMPACT_VECTOR_REGISTERS;
+		const auto vector_regs =
+		    SljitTypedExpressionTreeSimdMaskRegisterCount(prefix_simd) + SLJIT_SIMD_COMPACT_VECTOR_REGISTERS;
 		simd_scratches = 5 | SLJIT_ENTER_VECTOR(NumericCast<sljit_s32>(vector_regs));
 	}
 	if (simd_plan.supported) {
@@ -764,7 +764,7 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeTypedExpressionTreeSelect(
 		local_size = simd_mask_offset + 16;
 		// Vector registers used: constants + all-ones + lane bits + validity nibble
 		// + peak live temporaries.
-		auto vector_regs = simd_plan.constant_count + (simd_plan.needs_all_ones ? 1 : 0) + simd_plan.max_live_temps +
+		auto vector_regs = SljitTypedExpressionTreeSimdMaskRegisterCount(simd_plan) +
 		                   (simd_plan.nullable_capable ? idx_t(2) : idx_t(0)) +
 		                   SLJIT_SIMD_UNIFORM_BLOCK_VECTOR_REGISTERS;
 		// ARM64 selection keeps one horizontal-mask reduction destination live

@@ -343,9 +343,7 @@ bool TryBuildSljitPerfectHashFusedUpdatePlan(
 			result.predicate_simd_plan = std::move(predicate_simd_plan);
 			result.predicate_simd_mask_offset = (result.local_size + 15) & ~sljit_sw(15);
 			result.local_size = result.predicate_simd_mask_offset + 24;
-			auto vector_register_count = result.predicate_simd_plan.constant_count +
-			                             result.predicate_simd_plan.max_live_temps +
-			                             (result.predicate_simd_plan.needs_all_ones ? idx_t(1) : idx_t(0));
+			auto vector_register_count = SljitTypedExpressionTreeSimdMaskRegisterCount(result.predicate_simd_plan);
 			// ARM64 keeps one horizontal mask-reduction destination live so uniform
 			// groups avoid materializing a full scalar movemask.
 			if (GetSljitTargetCapabilities().IsArm64()) {
@@ -381,8 +379,7 @@ bool TryBuildSljitPerfectHashFusedUpdatePlan(
 		auto compact_simd_plan = TryPlanSljitTypedExpressionTreeSimd(*predicate);
 		if (compact_simd_plan.supported && compact_simd_plan.lanes == 4) {
 			const auto vector_register_count = NumericCast<sljit_s32>(
-			    compact_simd_plan.constant_count + compact_simd_plan.max_live_temps +
-			    (compact_simd_plan.needs_all_ones ? idx_t(1) : idx_t(0)) + SLJIT_SIMD_COMPACT_VECTOR_REGISTERS);
+			    SljitTypedExpressionTreeSimdMaskRegisterCount(compact_simd_plan) + SLJIT_SIMD_COMPACT_VECTOR_REGISTERS);
 			const auto planned_vectors = result.scratch_register_count >> 16;
 			result.scratch_register_count = (result.scratch_register_count & 0xffff) |
 			                                SLJIT_ENTER_VECTOR(MaxValue(planned_vectors, vector_register_count));
