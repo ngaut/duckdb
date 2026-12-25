@@ -35,6 +35,8 @@ struct StringDictionaryContainer {
 struct StringDictionaryEntry {
 	unsafe_array_ptr<const uint8_t> data;
 	bool is_overflow;
+	//! The bytes that can be read from the start of data: up to the end of the dictionary
+	uint32_t readable_size;
 };
 
 struct ValidatedStringRange {
@@ -47,7 +49,7 @@ public:
 		                                       : preceding_dictionary_offset;
 		const auto string_length = dictionary_offset - previous_offset;
 		return {dictionary_data.SubArray(dictionary_data.size() - dictionary_offset, string_length),
-		        current_offset < 0 && string_length > 0};
+		        current_offset < 0 && string_length > 0, dictionary_offset};
 	}
 
 private:
@@ -280,7 +282,11 @@ public:
 		if (DUCKDB_LIKELY(!entry.is_overflow)) {
 			// regular string - fetch from dictionary
 			auto str_ptr = const_char_ptr_cast(entry.data.data());
-			return string_t(str_ptr, NumericCast<uint32_t>(entry.data.size()));
+			const auto length = UnsafeNumericCast<uint32_t>(entry.data.size());
+			// only the first strings of a segment lie too close to the dictionary's end
+			return DUCKDB_LIKELY(entry.readable_size >= string_t::INLINE_BYTES)
+			           ? string_t::FromReadableData(str_ptr, length)
+			           : string_t(str_ptr, length);
 		} else {
 			// read overflow string
 			D_ASSERT(entry.data.size() == BIG_STRING_MARKER_SIZE);

@@ -67,6 +67,38 @@ public:
 		}
 	}
 
+	//! Creates a string of data that can be read for INLINE_BYTES bytes, whatever its length: unlike the constructor it
+	//! copies a fixed number of bytes and does not branch on the length, which strings of varying lengths mispredict
+	static string_t FromReadableData(const char *data, uint32_t len) {
+#ifdef DUCKDB_DEBUG_NO_INLINE
+		return string_t(data, len);
+#else
+		// the INLINE_BYTES bytes from INLINE_BYTES - len keep the first len bytes
+		static const uint8_t KEPT_BYTES[2 * INLINE_BYTES] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+		                                                     0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+		const auto kept_bytes = KEPT_BYTES + (INLINE_BYTES - (len < INLINE_BYTES ? len : INLINE_BYTES));
+		uint32_t prefix;
+		uint32_t kept_prefix;
+		memcpy(&prefix, data, PREFIX_BYTES);
+		memcpy(&kept_prefix, kept_bytes, PREFIX_BYTES);
+		prefix &= kept_prefix;
+		uint64_t rest;
+		uint64_t kept_rest;
+		memcpy(&rest, data + PREFIX_BYTES, sizeof(rest));
+		memcpy(&kept_rest, kept_bytes + PREFIX_BYTES, sizeof(kept_rest));
+		rest &= kept_rest;
+		uint64_t pointer = 0;
+		memcpy(&pointer, &data, sizeof(data));
+		rest = len <= INLINE_LENGTH ? rest : pointer;
+
+		string_t result;
+		result.value.inlined.length = len;
+		memcpy(result.value.inlined.inlined, &prefix, PREFIX_BYTES);
+		memcpy(result.value.inlined.inlined + PREFIX_BYTES, &rest, sizeof(rest));
+		return result;
+#endif
+	}
+
 	string_t(const char *data) // NOLINT: Allow implicit conversion from `const char*`
 	    : string_t(data, UnsafeNumericCast<uint32_t>(strlen(data))) {
 	}

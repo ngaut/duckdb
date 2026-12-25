@@ -1,0 +1,71 @@
+# name: test/sql/storage/compression/string/uncompressed_lengths.test
+# description: Uncompressed strings of every length around the inline limit scan, select and fetch exactly
+# group: [string]
+
+# The bytes after a string in a segment are those of the string before it, and the first strings of a segment end where
+# its dictionary does: neither may show in a string, also not in the padding equality and hashing read.
+
+load {TEST_DIR}/test_uncompressed_lengths.db
+
+statement ok
+SET force_compression='uncompressed'
+
+statement ok
+CREATE VIEW expected AS
+SELECT i AS id,
+       CASE WHEN hash(i) % 11 = 0 THEN NULL
+            ELSE repeat(chr((97 + i % 26)::INTEGER), (hash(i * 3) % 20)::INTEGER) END AS s,
+       CASE WHEN i % 3 = 0 THEN repeat('é', (i % 9)::INTEGER) ELSE repeat('z', (i % 14)::INTEGER) END AS t
+FROM range(50000) r(i)
+
+statement ok
+CREATE TABLE strings AS FROM expected
+
+# segments whose first strings are shorter than the bytes an inlined string holds
+foreach length 0 1 3 4 5 11 12 13
+
+statement ok
+CREATE TABLE first_{length} AS SELECT i AS id, repeat('q', {length}) AS s FROM range(3) r(i)
+
+endloop
+
+loop restarted 0 2
+
+query I
+SELECT count(*) FROM strings JOIN expected USING (id)
+WHERE strings.s IS DISTINCT FROM expected.s OR strings.t IS DISTINCT FROM expected.t
+----
+0
+
+# hashing reads the padding
+query I
+SELECT count(*) FROM (SELECT s, count(*) FROM strings GROUP BY s EXCEPT SELECT s, count(*) FROM expected GROUP BY s)
+----
+0
+
+# sparse and dense selections
+query I
+SELECT count(*) FROM (
+	(SELECT id, s, t FROM strings WHERE id % 97 = 5 EXCEPT SELECT id, s, t FROM expected WHERE id % 97 = 5)
+	UNION ALL
+	(SELECT id, s, t FROM strings WHERE id % 97 <> 5 EXCEPT SELECT id, s, t FROM expected WHERE id % 97 <> 5))
+----
+0
+
+query I
+SELECT count(*) FROM strings WHERE s = 'aaaa'
+----
+84
+
+foreach length 0 1 3 4 5 11 12 13
+
+query II
+SELECT count(*), min(length(s)) = {length} FROM first_{length} WHERE s = repeat('q', {length})
+----
+3	true
+
+endloop
+
+restart
+
+endloop

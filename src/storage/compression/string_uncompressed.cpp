@@ -443,7 +443,8 @@ StringDictionaryEntry StringSegmentLayout::ValidateAndGetEntry(const idx_t row_i
 	const auto current_dictionary_offset = GetDictionaryOffset(current_offset);
 	const auto string_length = current_dictionary_offset - previous_dictionary_offset;
 	const auto is_overflow = current_offset < 0 && string_length > 0;
-	return {dictionary_data.SubArray(dictionary_data.size() - current_dictionary_offset, string_length), is_overflow};
+	return {dictionary_data.SubArray(dictionary_data.size() - current_dictionary_offset, string_length), is_overflow,
+	        current_dictionary_offset};
 }
 
 //===--------------------------------------------------------------------===//
