@@ -1,0 +1,108 @@
+# name: test/sql/jit/test_jit_validity_only_filters.test
+# description: Filters that only test columns for NULL stay in the storage scan
+# group: [jit]
+
+# Storage tests a column for NULL from its validity, a word of rows at a time and without the column's values. When a
+# scan's filters test nothing else, the region leaves them there; a filter that also compares values, or an OR of NULL
+# tests, which storage does not run on the validity alone, runs in the generated aggregate update. A perfect-hash
+# aggregate keeps an IS NOT NULL filter in its update loop (test_jit_filtered_perfect_hash_shapes.test).
+
+load {TEST_DIR}/jit_validity_only_filters.db
+
+statement ok
+LOAD jit_sljit
+
+# runtime path assertions must not depend on which path a timing measurement chose
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_generated_stage_benefit=4096
+
+statement ok
+SET jit_cbo_materialization_elision_benefit=4096
+
+statement ok
+SET jit_cbo_native_operator_stage_benefit=4096
+
+statement ok
+SET jit_cbo_full_pipeline_benefit=4096
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+SET jit_event_log_size=10000
+
+statement ok
+SET jit_trace_runtime=true
+
+statement ok
+CREATE TABLE t AS
+SELECT i::BIGINT AS id,
+       (i % 100)::INTEGER AS v,
+       CASE WHEN i % 7 = 0 THEN NULL ELSE (i % 60)::INTEGER END AS n,
+       CASE WHEN i % 5 = 0 THEN NULL ELSE i % 11 END AS m
+FROM range(300000) t(i)
+
+statement ok
+CHECKPOINT
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+query II
+SELECT sum(id), count(*) FROM t WHERE n IS NOT NULL
+----
+38571171429	257142
+
+query III
+SELECT sum(id), sum(n), count(*) FROM t WHERE n IS NOT NULL AND m IS NOT NULL
+----
+30857057139	6171399	205714
+
+query II
+SELECT sum(id), count(*) FROM t WHERE n IS NULL AND m IS NOT NULL
+----
+5142942861	34286
+
+# no generated update filtered a row
+query I
+SELECT count(*) FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%aggregate_update.filtered_primitive_update=%'
+----
+0
+
+query II
+SELECT sum(id), count(*) FROM t WHERE n IS NOT NULL AND v > 20
+----
+30473331420	203142
+
+query II
+SELECT sum(id + v), count(*) FROM t WHERE n IS NOT NULL OR m IS NULL
+----
+39870042778	265714
+
+endloop
+
+# with the JIT on, the last two queries filtered their rows in the generated update
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%aggregate_update.filtered_primitive_update=%'
+----
+true
+
+endloop

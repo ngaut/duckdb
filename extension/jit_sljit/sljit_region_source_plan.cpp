@@ -199,19 +199,20 @@ static bool SljitExpressionHasStringSearch(const ExecutionExpressionIR &expressi
 	return false;
 }
 
-//! Whether the filter keeps a column's NULL rows: IS NULL of a column, or a conjunction of such tests. A column's NULLs
-//! are usually its fewer rows, which storage then keeps from the validity mask alone
-static bool SljitExpressionKeepsNullRows(const ExecutionExpressionIR &expression) {
+//! Whether the filter only tests columns for NULL: IS NULL or IS NOT NULL of a column, or a conjunction of such tests.
+//! With null_rows it must keep the NULL rows, which are usually a column's fewer rows: IS NULL alone.
+static bool SljitExpressionTestsValidity(const ExecutionExpressionIR &expression, bool null_rows) {
 	switch (expression.kind) {
 	case ExecutionExpressionIRKind::UNARY:
-		return expression.unary_op == ExecutionExpressionUnaryOp::IS_NULL && expression.left &&
-		       expression.left->kind == ExecutionExpressionIRKind::REFERENCE;
+		return (expression.unary_op == ExecutionExpressionUnaryOp::IS_NULL ||
+		        (!null_rows && expression.unary_op == ExecutionExpressionUnaryOp::IS_NOT_NULL)) &&
+		       expression.left && expression.left->kind == ExecutionExpressionIRKind::REFERENCE;
 	case ExecutionExpressionIRKind::CONJUNCTION:
 		if (expression.conjunction_op != ExecutionExpressionConjunctionOp::AND || expression.children.empty()) {
 			return false;
 		}
 		for (auto &child : expression.children) {
-			if (!child || !SljitExpressionKeepsNullRows(*child)) {
+			if (!child || !SljitExpressionTestsValidity(*child, null_rows)) {
 				return false;
 			}
 		}
@@ -352,7 +353,8 @@ static bool SljitSourceFilterReadsString(const ExecutionRegionSourceFilter &filt
 //! filters keep at least half the rows (a generated filter only sees the dynamic filters' survivors), and the
 //! generated filter has no prefix that pays.
 static bool SljitPreferStorageFilters(const ExecutionRegionNode &node, const ExecutionRegionTableScanContract &contract,
-                                      const vector<SljitNativeRegionOpPlan> &generated_filter_ops) {
+                                      const vector<SljitNativeRegionOpPlan> &generated_filter_ops,
+                                      ExecutionRegionSinkKind sink_kind) {
 	if (contract.estimated_source_cardinality < STANDARD_VECTOR_SIZE) {
 		return false;
 	}
@@ -379,14 +381,26 @@ static bool SljitPreferStorageFilters(const ExecutionRegionNode &node, const Exe
 	    (selective_string_filter || generated_filter_ops.empty() ||
 	     !SljitStringFilterHasPackedPrefix(generated_filter_ops[0].Filter()));
 	const auto distinct_count_limit = contract.estimated_source_cardinality / STANDARD_VECTOR_SIZE;
+	// Storage tests a column for NULL from its validity, a word of rows at a time and without the column's values.
+	// When the filters test nothing else, generated code could only test each row's bit, of columns it then has to
+	// read. That pays in one place: a perfect-hash aggregate's update, which runs the test inside its loop over the
+	// scan's flat rows, where storage would hand it the kept rows through a selection.
+	bool tests_validity = false;
+	bool tests_values = false;
 	for (auto &filter : node.source->filters) {
 		if (SljitSourceFilterIsConstantTrue(filter)) {
 			continue;
 		}
-		// storage keeps a column's NULL rows from its validity without its values, and decodes the other columns only
-		// for the rows it keeps; a generated filter reads every row of them
-		if (filter.expression && filter.expression->root && SljitExpressionKeepsNullRows(*filter.expression->root)) {
+		const bool has_root = filter.expression && filter.expression->root;
+		// storage also decodes the other columns only for the NULL rows it keeps; a generated filter reads every row
+		// of them
+		if (has_root && SljitExpressionTestsValidity(*filter.expression->root, true)) {
 			return true;
+		}
+		if (has_root && SljitExpressionTestsValidity(*filter.expression->root, false)) {
+			tests_validity = true;
+		} else {
+			tests_values = true;
 		}
 		// a filter of several columns is not one storage matches in compressed form
 		if (filter.scan_columns.size() != 1) {
@@ -418,7 +432,7 @@ static bool SljitPreferStorageFilters(const ExecutionRegionNode &node, const Exe
 			return true;
 		}
 	}
-	return false;
+	return tests_validity && !tests_values && sink_kind != ExecutionRegionSinkKind::PERFECT_HASH_AGGREGATE_UPDATE;
 }
 
 //! Whether a scan whose finalized runtime join filters keep at most half of its rows (the source estimate then stays
@@ -515,7 +529,8 @@ static SljitRegionNodePlan PlanSljitSourceContractNode(const ExecutionRegionNode
 	}
 	if (table_scan_contract.dynamic_filters && table_scan_contract.filter_pushdown) {
 		if (generated_filters_ready) {
-			const bool storage_sensitive = SljitPreferStorageFilters(node, table_scan_contract, generated_filter_ops);
+			const bool storage_sensitive =
+			    SljitPreferStorageFilters(node, table_scan_contract, generated_filter_ops, sink_kind);
 			if (storage_sensitive || SljitStoragePrecedesPayloadReads(node, table_scan_contract)) {
 				string reason = "vectorized static and dynamic " + string(SljitSourceKindName(node)) +
 				                " filters;source-strategy=duckdb-scan-filtered-source-contract";
@@ -552,7 +567,7 @@ static SljitRegionNodePlan PlanSljitSourceContractNode(const ExecutionRegionNode
 		return SljitStorageFilteredSourceNode(std::move(reason), node, context, render_diagnostics);
 	}
 	if (generated_filters_ready && table_scan_contract.filter_pushdown &&
-	    SljitPreferStorageFilters(node, table_scan_contract, generated_filter_ops)) {
+	    SljitPreferStorageFilters(node, table_scan_contract, generated_filter_ops, sink_kind)) {
 		string reason = "vectorized " + string(SljitSourceKindName(node)) +
 		                " filters;source-strategy=duckdb-scan-filtered-source-contract";
 		AppendSljitSourceFilterFacts(reason, node, table_scan_contract, false);

@@ -778,6 +778,12 @@ ENCODINGS_QUERIES = {
         "SELECT sum(price), count(*) FROM __jit_encodings_facts WHERE n IS NOT NULL AND rd > 5000",
         {1: True, 4: True},
     ),
+    # the only filter tests a column for NULL: storage keeps it, which decides it from the validity a word of rows at
+    # a time, and nothing is left for the JIT to compile
+    "validity_only_filter": (
+        "SELECT sum(price), count(*) FROM __jit_encodings_facts WHERE n IS NOT NULL",
+        {1: False, 4: False},
+    ),
     # a perfect hash aggregate over an expression key of 16 bits
     "expression_key_groups": (
         "SELECT id % 50000 AS gg, sum(id) FROM __jit_encodings_facts GROUP BY gg",
@@ -851,6 +857,7 @@ ENCODINGS_THRESHOLDS = {
     "validity_only_filter_sums": ({1: 1.29, 4: 1.33}, {1: 320_300_000, 4: 322_200_000}),
     "random_filter_groups": ({1: 1.72, 4: 1.70}, {1: 284_300_000, 4: 287_500_000}),
     "random_filter_distinct": ({1: 1.36, 4: 1.41}, {1: 253_500_000, 4: 255_600_000}),
+    "validity_only_filter": ({1: 1.00, 4: 1.00}, {1: 141_700_000, 4: 143_500_000}),
     "random_filter_sums": ({1: 1.77, 4: 1.79}, {1: 157_500_000, 4: 159_900_000}),
     "expression_key_groups": ({1: 1.69, 4: 1.67}, {1: 288_000_000, 4: 307_300_000}),
     "expression_key_filter_counts": ({1: 1.82, 4: 1.78}, {1: 389_200_000, 4: 408_600_000}),
