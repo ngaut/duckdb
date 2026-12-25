@@ -87,12 +87,26 @@ static void SljitHashJoinNoChainMarkProbeRounds(SljitNativeRegularHashJoinProbeI
 		undecided[undecided_count] = UnsafeNumericCast<sel_t>(list_idx);
 		undecided_count += occupied & !salt_matches;
 	};
-	for (idx_t list_idx = 0; list_idx < count; list_idx++) {
+	auto visit_first_slot = [&](idx_t list_idx) {
 		const auto hash = matcher.SourceHash(source_index(list_idx));
-		const auto slot = UnsafeNumericCast<idx_t>((hash >> bucket_shift) & bitmask);
-		// a row the bloom filter rejects sees an empty slot
-		const uint64_t entry = SljitBloomFilterMayContainTemplated<HAS_BLOOM>(input, hash) ? entries[slot] : 0;
-		visit_slot(list_idx, hash, entry);
+		visit_slot(list_idx, hash, entries[UnsafeNumericCast<idx_t>((hash >> bucket_shift) & bitmask)]);
+	};
+	if constexpr (HAS_BLOOM) {
+		// a row the bloom filter rejects has no match: the rows it passes are listed, and those alone read a slot
+		sel_t *__restrict passed = undecided_rows[1];
+		idx_t passed_count = 0;
+		for (idx_t list_idx = 0; list_idx < count; list_idx++) {
+			passed[passed_count] = UnsafeNumericCast<sel_t>(list_idx);
+			passed_count +=
+			    SljitBloomFilterMayContainTemplated<true>(input, matcher.SourceHash(source_index(list_idx)));
+		}
+		for (idx_t idx = 0; idx < passed_count; idx++) {
+			visit_first_slot(passed[idx]);
+		}
+	} else {
+		for (idx_t list_idx = 0; list_idx < count; list_idx++) {
+			visit_first_slot(list_idx);
+		}
 	}
 	// every row a round leaves undecided steps one slot on: a row of round r looks r slots past its hash's
 	for (idx_t round = 1; candidate_count != 0 || undecided_count != 0; round++) {

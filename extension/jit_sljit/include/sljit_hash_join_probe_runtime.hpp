@@ -69,12 +69,14 @@ static void SljitMaterializeLeftHashJoinProbeUnmatched(const ExecutionHashJoinPr
                                                        SljitHashJoinProbeDrainState &state,
                                                        optional_ptr<ExecutionOperatorStageRecorder> recorder) {
 	SljitInitializeHashJoinProbeFoundMatch(state, input.size());
+	// which rows found a match is as random as the keys: the rows are listed without a branch on it
+	const auto input_count = input.size();
+	const auto found_match = state.found_match.data();
+	const auto unmatched = unmatched_selection.data();
 	idx_t unmatched_count = 0;
-	for (idx_t input_idx = 0; input_idx < input.size(); input_idx++) {
-		if (state.found_match[input_idx]) {
-			continue;
-		}
-		unmatched_selection.set_index(unmatched_count++, input_idx);
+	for (idx_t input_idx = 0; input_idx < input_count; input_idx++) {
+		unmatched[unmatched_count] = UnsafeNumericCast<sel_t>(input_idx);
+		unmatched_count += !found_match[input_idx];
 	}
 	state.left_unmatched_emitted = true;
 	if (unmatched_count == 0) {

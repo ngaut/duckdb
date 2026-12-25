@@ -86,10 +86,13 @@ static inline bool SljitBloomFilterMayContainTemplated(const SljitNativeRegularH
 	}
 }
 
+//! Whether the probe's output starts from the list of its rows' matches: a LEFT join's rows without one are emitted
+//! after it, by the probe's executor
 static bool SljitHashJoinCanUseAllValidMatchedProbe(const SljitNativeHashJoinProbePlan &plan,
                                                     const SljitNativeRegularHashJoinProbeInput &input, bool selected) {
 	if (plan.residual_predicate ||
 	    (plan.output_mode != ExecutionHashJoinProbeOutputMode::MATCHED_PROBE_AND_BUILD &&
+	     plan.output_mode != ExecutionHashJoinProbeOutputMode::LEFT_PROBE_AND_BUILD &&
 	     plan.output_mode != ExecutionHashJoinProbeOutputMode::MATCHED_PROBE_ONLY) ||
 	    input.source_validity || input.output_capacity == 0) {
 		return false;

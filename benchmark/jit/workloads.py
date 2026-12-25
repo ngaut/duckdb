@@ -36,6 +36,14 @@ GROUPED_SORTED_RUNS_SETUP_SQL = (
     "FROM range(6000000) tbl(i);"
 )
 
+# A probe side whose keys come in no order and find a build row for some rows only, which no branch predicts
+OUTER_JOIN_SETUP_SQL = (
+    "CREATE OR REPLACE TABLE __jit_generic_outer_fact AS "
+    "SELECT (hash(i) % 62500)::BIGINT * 1000003 AS fk, (i % 100)::INTEGER AS v FROM range(4000000) tbl(i); "
+    "CREATE OR REPLACE TABLE __jit_generic_outer_dim AS "
+    "SELECT i::BIGINT * 1000003 AS fk, (hash(i * 31) % 13)::INTEGER AS cat FROM range(62500) tbl(i);"
+)
+
 # Keys that repeat in runs and that storage encodes: a scan hands their rows over as a dictionary
 GROUPED_ENCODED_RUNS_SETUP_SQL = (
     "CREATE OR REPLACE TABLE __jit_generic_encoded_runs AS "
@@ -573,6 +581,28 @@ GENERIC_WORKLOADS = (
         ),
         "floor": {1: 1.36, 4: 1.33},
         "ceiling": {1: 259_300_000, 4: 284_500_000},
+        "compiled": {1: True, 4: True},
+    },
+    {
+        "name": "join_left_half_matching_groups",
+        "setup_sql": OUTER_JOIN_SETUP_SQL,
+        "sql": (
+            "SELECT cat, sum(v) AS value FROM __jit_generic_outer_fact "
+            "LEFT JOIN (SELECT fk, cat FROM __jit_generic_outer_dim WHERE cat < 6) USING (fk) GROUP BY cat"
+        ),
+        "floor": {1: 1.59, 4: 1.51},
+        "ceiling": {1: 727_800_000, 4: 733_100_000},
+        "compiled": {1: True, 4: True},
+    },
+    {
+        "name": "join_left_all_matching_groups",
+        "setup_sql": OUTER_JOIN_SETUP_SQL,
+        "sql": (
+            "SELECT cat, sum(v) AS value FROM __jit_generic_outer_fact "
+            "LEFT JOIN __jit_generic_outer_dim USING (fk) GROUP BY cat"
+        ),
+        "floor": {1: 1.00, 4: 1.00},
+        "ceiling": {1: 624_000_000, 4: 628_300_000},
         "compiled": {1: True, 4: True},
     },
     {
