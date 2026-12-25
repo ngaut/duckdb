@@ -13,6 +13,10 @@
 # the counter checks and is not counted. A workload that misses only its floor or its ceiling is measured once more and
 # decided on the samples of both measurements.
 #
+# Most workloads pass far from their thresholds, and more samples of them only repeat the answer. So a workload's
+# samples end once they settle it: from two samples of each policy on, when the workload passes even with the native
+# engine read at its cheapest sample and the JIT at its dearest. Only a workload near a threshold is sampled in full.
+#
 # A fixture is written once per build and setup and kept in --fixture-cache for the next run of that build: the gates
 # of one suite on one and on four threads, a repeated gate, the gates of a build the guard checks again.
 
@@ -34,7 +38,7 @@ from pathlib import Path
 
 from counter_contract import counter_contract_failures, number
 from duckdb_shell import DuckDBShell, create_database, duckdb_shell_quote, repo_root
-from process_usage import ProcessUsage, performance_core_runs, work_cycles
+from process_usage import ProcessUsage, cycle_range, performance_core_runs, work_cycles
 from workloads import ENCODINGS_WORKLOADS, GENERIC_WORKLOADS, TPCH_WORKLOADS
 
 SUITES = {"generic": GENERIC_WORKLOADS, "encodings": ENCODINGS_WORKLOADS, "tpch": TPCH_WORKLOADS}
@@ -108,15 +112,43 @@ def run_sample(
     return Sample(policy, repeat, usage, correctness_diff, counters)
 
 
-def run_workload(duckdb: Path, database: Path, workload: dict, threads: int, repeats: int) -> list[Sample]:
+def run_workload(
+    duckdb: Path, database: Path, workload: dict, threads: int, repeats: int, settled=None
+) -> list[Sample]:
     """The counted samples of both policies, then the traced JIT sample. The policies alternate in which runs first, so
-    neither is always the one that follows the other."""
+    neither is always the one that follows the other. The repeats end early once `settled` accepts the counted samples.
+    """
     samples = []
     for repeat in range(1, repeats + 1):
         for policy in ("off", "auto") if repeat % 2 else ("auto", "off"):
             samples.append(run_sample(duckdb, database, workload, threads, policy, repeat))
+        if settled and settled(samples):
+            break
     samples.append(run_sample(duckdb, database, workload, threads, "auto"))
     return samples
+
+
+# The fewest repeats that settle a workload: each policy has then run first once and second once
+SETTLING_REPEATS = 2
+
+
+def passes_at_worst(workload: dict, threads: int, counted: list[Sample]) -> bool:
+    """Whether the counted samples settle that the workload passes: no sample fails, and the thresholds hold with the
+    native engine read at its cheapest sample and the JIT at its dearest. A workload the samples leave near a threshold
+    is not settled."""
+    if len(counted) < 2 * SETTLING_REPEATS or sample_failures(workload, threads, counted):
+        return False
+    usage = {policy: [sample.usage for sample in counted if sample.policy == policy] for policy in ("off", "auto")}
+    most_instructions = max(run.instructions for run in usage["auto"])
+    if most_instructions > workload["ceiling"][threads]:
+        return False
+    if not workload["compiled"][threads]:
+        fewest_native = min(run.instructions for run in usage["off"])
+        return most_instructions <= fewest_native * (1 + DECLINED_INSTRUCTION_OVERHEAD)
+    performance_cores = all(performance_core_runs(runs) for runs in usage.values())
+    cheapest_native, _ = cycle_range(usage["off"], performance_cores)
+    _, dearest_jit = cycle_range(usage["auto"], performance_cores)
+    return cheapest_native >= workload["floor"][threads] * dearest_jit
 
 
 def threshold_failure(failure: str) -> bool:
@@ -126,11 +158,11 @@ def threshold_failure(failure: str) -> bool:
 def measure_workload(
     duckdb: Path, database: Path, workload: dict, threads: int, repeats: int, run=run_workload
 ) -> tuple[list[Sample], dict, list[str]]:
-    """The workload's samples, summary and failures. A workload that misses only its thresholds is measured again and
-    decided on the samples of both measurements: the thresholds hold the median work, and a sample set the host
-    slowed (or, on several threads, kept spinning) is the likelier cause of a near miss than the change; a real loss
-    misses on the pooled samples too"""
-    samples = run(duckdb, database, workload, threads, repeats)
+    """The workload's samples, summary and failures. The samples end once they settle that the workload passes. A
+    workload that misses only its thresholds is measured again, in full, and decided on the samples of both
+    measurements: the thresholds hold the median work, and a sample set the host slowed (or, on several threads, kept
+    spinning) is the likelier cause of a near miss than the change; a real loss misses on the pooled samples too"""
+    samples = run(duckdb, database, workload, threads, repeats, functools.partial(passes_at_worst, workload, threads))
     summary = summary_row(workload, threads, samples)
     failures = workload_failures(workload, threads, summary, samples)
     if failures and all(threshold_failure(failure) for failure in failures):
@@ -183,7 +215,8 @@ def summary_row(workload: dict, threads: int, samples: list[Sample]) -> dict:
     }
 
 
-def workload_failures(workload: dict, threads: int, summary: dict, samples: list[Sample]) -> list[str]:
+def sample_failures(workload: dict, threads: int, samples: list[Sample]) -> list[str]:
+    """What a sample shows to be wrong by itself, whatever the others measure"""
     compiled = workload["compiled"][threads]
     failures = []
     for sample in samples:
@@ -198,6 +231,12 @@ def workload_failures(workload: dict, threads: int, summary: dict, samples: list
             failures.append(f"{label}: JIT compile errors")
         if (sample.regions("compiled") > 0) != compiled:
             failures.append(f"{label}: compiled {sample.regions('compiled')} regions")
+    return failures
+
+
+def workload_failures(workload: dict, threads: int, summary: dict, samples: list[Sample]) -> list[str]:
+    compiled = workload["compiled"][threads]
+    failures = sample_failures(workload, threads, samples)
     traced = samples[-1]
     if compiled and traced.regions("executed") == 0:
         failures.append("the traced run executed no compiled region")

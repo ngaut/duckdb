@@ -6,6 +6,10 @@
 # past --instruction-tolerance, cycles past --cycle-tolerance, or the number of compiled regions. It then measures only
 # those, the two builds alternating, for --rounds rounds, and reports each build's speedups.
 #
+# The screen measures several workloads side by side: instruction counts do not move with what else runs, and the cycle
+# tolerance only looks for large changes. A workload it flags is screened once more, alone, and kept only when that
+# flags it too: a change shows in both, and what the host did to one sample does not repeat.
+#
 # Both builds read fixtures the base build writes (kept in the gate's fixture cache), so they scan the same data; a
 # change to how storage writes data compares with --fixtures-per-build, where each build reads fixtures of its own.
 #
@@ -25,6 +29,7 @@ import math
 import re
 import statistics
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -40,6 +45,8 @@ from performance_gate import (
 from workloads import PERFORMANCE_GATES
 
 WORKLOADS_FILE = Path(__file__).resolve().parent / "workloads.py"
+# The query threads the screen keeps busy
+SCREEN_THREADS = 8
 
 
 @dataclass
@@ -187,23 +194,39 @@ def main(argv: list[str] | None = None) -> int:
         writer = build if args.fixtures_per_build else args.base
         return fixture_database(args.fixture_cache, writer, comparison.workload.get("setup_sql", ""))
 
+    def screened(comparison: Comparison) -> Comparison:
+        base = measure(args.base, fixture(args.base, comparison), comparison, 1)
+        new = measure(args.new, fixture(args.new, comparison), comparison, 1)
+        comparison.reasons = screen_reasons(base, new, args) + [f"FAILS {f}" for f in new["failures"]]
+        return comparison
+
     for suite, threads in args.gates:
-        for workload in SUITES[suite]:
-            if threads not in workload["floor"] or (args.workloads and workload["name"] not in args.workloads):
-                continue
-            comparison = Comparison(suite, threads, workload)
-            if args.workloads:
+        gate = [
+            Comparison(suite, threads, workload)
+            for workload in SUITES[suite]
+            if threads in workload["floor"] and (not args.workloads or workload["name"] in args.workloads)
+        ]
+        # a fixture is written before the workloads that share it run
+        for comparison in gate:
+            for build in (args.base, args.new):
+                fixture(build, comparison)
+        if args.workloads:
+            for comparison in gate:
                 comparison.reasons.append("named")
-            else:
-                base = measure(args.base, fixture(args.base, comparison), comparison, 1)
-                new = measure(args.new, fixture(args.new, comparison), comparison, 1)
-                comparison.reasons = screen_reasons(base, new, args) + [f"FAILS {f}" for f in new["failures"]]
-                print(
-                    f"screen {suite} {workload['name']} t{threads}: {'; '.join(comparison.reasons) or 'same'}",
-                    flush=True,
-                )
-            if comparison.reasons:
-                comparisons.append(comparison)
+        else:
+            with ThreadPoolExecutor(max_workers=max(1, SCREEN_THREADS // threads)) as pool:
+                for comparison in pool.map(screened, gate):
+                    if not comparison.reasons:
+                        print(f"screen {suite} {comparison.name} t{threads}: same", flush=True)
+            for comparison in gate:
+                if comparison.reasons:
+                    once = "; ".join(comparison.reasons)
+                    again = "; ".join(screened(comparison).reasons)
+                    print(
+                        f"screen {suite} {comparison.name} t{threads}: {again or f'same (only once: {once})'}",
+                        flush=True,
+                    )
+        comparisons += [comparison for comparison in gate if comparison.reasons]
     for round_idx in range(args.rounds):
         for comparison in comparisons:
             builds = [("base", args.base), ("new", args.new)]

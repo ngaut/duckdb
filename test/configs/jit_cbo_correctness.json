@@ -48,6 +48,15 @@
       "paths": [
         "test/sql/jit/test_jit_framework.test"
       ]
+    },
+    {
+      "reason": "No JIT region compiles in these, and each takes many seconds to build its data: the JIT only declines them, as it does in every other test.",
+      "paths": [
+        "test/sql/aggregate/distinct/issue21002.test_slow",
+        "test/sql/aggregate/aggregates/quantile_memory_limit.test",
+        "test/sql/cte/recursive_cte_list_child_over_4g.test_slow",
+        "test/sql/tpch/dbgen_thread_order.test_slow"
+      ]
     }
   ]
 }

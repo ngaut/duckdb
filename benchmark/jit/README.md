@@ -33,8 +33,9 @@ python3 benchmark/jit/run_jit_refactor_guard.py full
 
 The guard stops at the first check that fails. It has no options: a level is
 the same checks for every change. The builds run first; the checks that only
-verify results then run side by side (four at a time, each test suite on three
-workers); the performance gates run last and alone, so that
+verify results then run side by side, four at a time and the longest first,
+on twelve test processes in all (three per check; four for each of the three
+result checks of `unit`). The performance gates run last and alone, so that
 nothing else runs while they count cycles. Every check prints how long it took.
 
 `unit` runs:
@@ -43,20 +44,23 @@ nothing else runs while they count cycles. Every check prints how long it took.
 2. the architecture boundaries (`verify_jit_boundaries.py`);
 3. the generated settings and metrics (`scripts/generate_*.py --check`);
 4. the harness's own tests (`test_*.py` in this directory);
-5. side by side: the JIT unit suite (`build/reldebug/test/run "[jit]"`) and a fixed-seed differential fuzz
-   campaign.
+5. side by side: the JIT unit suite (`build/reldebug/test/run "[jit]"`), the JIT's SQL tests with the JIT forced on
+   (`test/sql/jit/*` under `test/configs/jit_cbo_correctness.json`: the unit suite runs them at the default cost
+   model, which declines many of their queries) and a fixed-seed differential fuzz campaign.
 
 `full` also builds the assertion build after the build, runs a longer campaign, and adds to the checks that run side
 by side:
 
-- the JIT, join, subquery, aggregate, CTE and TPC-H SQL suites with the JIT
+- the join, subquery, aggregate, CTE and TPC-H SQL suites with the JIT
   forced on (`test/configs/jit_cbo_correctness.json`); the default test
   runner does not load the JIT backend, so this is where compiled kernels
-  meet the general plan shapes;
+  meet the general plan shapes; the config skips, with its reason, the slow
+  tests of those suites in which no JIT region compiles;
 - the assertion build's JIT unit suite (`build/relassert/test/run "[jit]"`), which runs the
   debug-only checks and stops at the first undefined behavior;
 
-and then runs the performance gates: `generic` and `encodings` on one and on four threads, `tpch` on one.
+and then runs the performance gates: `generic` and `encodings` on one and on four threads, `tpch` on one and on
+eight.
 
 ### Git hooks
 
@@ -138,6 +142,16 @@ run is dropped, so that the measured run compiles again. The policies
 alternate in which is sampled first. After the timed samples, one more JIT
 sample traces the runtime for the counter checks.
 
+A workload gets up to `--repeats` samples per policy, five by default, and
+fewer once its samples settle it. Most workloads pass far from their
+thresholds, and more samples of them only repeat the answer. From two samples
+per policy on (each policy has then run first once), a workload is settled
+when no sample fails and its thresholds hold at the worst reading of the
+samples: the native engine's fewest instructions at its lowest cycles per
+instruction against the JIT's most instructions at its highest, and the JIT's
+most instructions against the ceiling. A workload the samples leave near a
+threshold gets all of them.
+
 A build writes each fixture once: `--fixture-cache` (by default
 `~/.cache/duckdb_jit_gate_fixtures`) keeps the fixtures of the two builds used
 last, by a digest of the binary and of the setup SQL, so the gates of a suite on
@@ -193,19 +207,17 @@ floor and lowers the ceiling in the same change, and nothing loosens them.
   swapping or copying memory is the host's failure, and the fix is to rerun.
 - Cost is the sum of the work of all threads. On several threads it does not
   see a query that keeps fewer cores busy, so a change that serializes a
-  pipeline can hold its floor and still take longer. `summary.csv` reports the
-  median wall time of both policies for that reason; compare them on a quiet
-  host when a change touches scheduling or a parallel sink.
+  pipeline can hold its floor and still take longer. Compare wall times on a
+  quiet host when a change touches scheduling or a parallel sink.
 
 ### Artifacts
 
 The gate writes to `--out-dir` (a new temporary directory by default):
 
-- `runs.csv`: one row per sample with its wall time, runnable time,
-  instructions, performance-core instructions and cycles, correctness diff and
-  region counts;
-- `summary.csv`: one row per workload with both costs, the speedup, the
-  thresholds and the median wall times;
+- `runs.csv`: one row per sample with its instructions and cycles, on all
+  cores and on the performance cores, its correctness diff and region counts;
+- `summary.csv`: one row per workload with both costs, the speedup and the
+  thresholds;
 - `counters.json`: the `duckdb_jit_counters()` rows of every sample.
 
 The exit code is 1 when any workload fails.
@@ -225,6 +237,11 @@ than 2%, whose cycles differ by more than 15%, or whose compiled region count di
 builds alternating, for three rounds of five samples per policy, and prints each one's speedup on both builds, how the
 native and JIT cycles and the JIT instructions moved, and the thresholds the rounds support. `--workloads` skips the
 screen and measures the named workloads.
+
+The screen measures workloads side by side, as many as keep eight query threads busy: instruction counts do not move
+with what else runs, and the cycle tolerance only looks for large changes. A workload it flags is screened once more
+and kept only when that flags it too: a change shows in both screens, and what the host did to one sample does not
+repeat. The rounds run alone.
 
 `--apply` writes those thresholds to `workloads.py`: a ceiling falls to 5% above the new build's highest JIT instruction
 count and a floor rises to 90% of its lowest speedup. A floor falls only where the native engine took fewer cycles in

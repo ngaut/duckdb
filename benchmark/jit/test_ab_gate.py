@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import collections
+import contextlib
+import io
 import sys
 import tempfile
 import unittest
@@ -37,6 +40,36 @@ class ScreenTest(unittest.TestCase):
         self.assertEqual(len(screen_reasons(summary(), summary(off_instructions=900), ARGS)), 1)
         self.assertEqual(len(screen_reasons(summary(), summary(auto_cycles=60), ARGS)), 1)
         self.assertEqual(len(screen_reasons(summary(), summary(compiled=0), ARGS)), 1)
+
+
+class ScreenRunTest(unittest.TestCase):
+    def test_a_flagged_workload_is_kept_only_when_a_second_screen_flags_it_too(self) -> None:
+        workloads = tuple(
+            {"name": name, "floor": {1: 1.0}, "ceiling": {1: 900}} for name in ("steady", "noisy", "moved")
+        )
+        screens = collections.Counter()
+
+        def measure(build: Path, fixture: Path, comparison: Comparison, repeats: int) -> dict:
+            screens[build.name, comparison.name] += 1
+            differs = build.name == "new" and (
+                comparison.name == "moved" or (comparison.name == "noisy" and screens["new", "noisy"] == 1)
+            )
+            return {**summary(auto_instructions=600 if differs else 500), "failures": []}
+
+        output = io.StringIO()
+        with (
+            mock.patch.object(ab_gate, "measure", measure),
+            mock.patch.object(ab_gate, "fixture_database", lambda *arguments: Path("fixture")),
+            mock.patch.dict(ab_gate.SUITES, {"generic": workloads}),
+            contextlib.redirect_stdout(output),
+        ):
+            ab_gate.main(["--base", "base", "--new", "new", "--gates", "generic:1", "--rounds", "0"])
+        printed = output.getvalue()
+        self.assertIn("screen generic steady t1: same\n", printed)
+        self.assertIn("screen generic noisy t1: same (only once: auto_instructions +20.0%)\n", printed)
+        self.assertIn("screen generic moved t1: auto_instructions +20.0%\n", printed)
+        self.assertIn("1 workloads differ:\ngeneric moved t1\n", printed)
+        self.assertEqual(screens["new", "steady"], 1)
 
 
 def comparison(floor, ceiling, base, new) -> Comparison:

@@ -107,16 +107,25 @@ def work_cycles(runs: list[ProcessUsage], performance_cores: bool) -> int:
     runs are those that ran there, with their performance-core counters; otherwise every run on all cores. Compare two kinds
     of work on one basis: the efficiency cores retire fewer instructions per cycle. A run the host stalls (its memory
     paged out, its caches flushed) retires the same instructions several times slower; ranking leaves it out."""
-    if performance_cores:
-        rated = [
-            (run.performance_core_cycles, run.performance_core_instructions) for run in performance_core_runs(runs)
-        ]
-    else:
-        rated = [(run.cycles, run.instructions) for run in runs]
-    rated.sort(key=lambda counters: counters[0] / max(counters[1], 1))
+    rated = sorted(rated_runs(runs, performance_cores), key=lambda counters: counters[0] / max(counters[1], 1))
     middle = rated[len(rated) // 4 : math.ceil(len(rated) * 3 / 4)]
     rate = sum(cycles for cycles, _ in middle) / max(sum(instructions for _, instructions in middle), 1)
     return round(statistics.median(run.instructions for run in runs) * rate)
+
+
+def rated_runs(runs: list[ProcessUsage], performance_cores: bool) -> list[tuple[int, int]]:
+    """The cycles and instructions of each run that rates the work"""
+    if performance_cores:
+        return [(run.performance_core_cycles, run.performance_core_instructions) for run in performance_core_runs(runs)]
+    return [(run.cycles, run.instructions) for run in runs]
+
+
+def cycle_range(runs: list[ProcessUsage], performance_cores: bool) -> tuple[int, int]:
+    """The least and the most cycles the runs give one run of the work: its fewest instructions at the lowest rate of a
+    rated run, and its most at the highest"""
+    rates = [cycles / max(instructions, 1) for cycles, instructions in rated_runs(runs, performance_cores)]
+    instructions = [run.instructions for run in runs]
+    return round(min(instructions) * min(rates)), round(max(instructions) * max(rates))
 
 
 @functools.cache

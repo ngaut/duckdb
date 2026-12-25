@@ -39,7 +39,24 @@ class ChecksTest(unittest.TestCase):
             | {f"forced JIT suite {suite}" for suite in guard.FORCED_JIT_SUITES},
         )
 
-    def test_only_the_full_guard_runs_the_forced_suites_the_assertion_build_and_the_performance_gates(self) -> None:
+    def test_the_unit_guard_runs_the_jit_tests_with_the_jit_forced_on(self) -> None:
+        unit = {check.name: check.command for check in checks("unit")}
+        command = unit[f"forced JIT suite {guard.FORCED_JIT_TESTS}"]
+        self.assertEqual(command[-3:], ("--test-config", guard.FORCED_JIT_CONFIG, guard.FORCED_JIT_TESTS))
+
+    def test_the_checks_that_take_longest_start_first(self) -> None:
+        results = [check.name for check in checks("full") if check.concurrent]
+        self.assertEqual(results[:2], ["assertion JIT unit suite", "differential fuzz"])
+        self.assertLess(len(results[:2]), guard.CONCURRENT_CHECKS)
+
+    def test_the_result_checks_of_each_level_run_on_the_same_number_of_processes(self) -> None:
+        for level in ("unit", "full"):
+            results = [check for check in checks(level) if check.concurrent]
+            workers = {int(check.command[check.command.index("--workers") + 1]) for check in results}
+            self.assertEqual(len(workers), 1, level)
+            self.assertEqual(workers.pop() * min(len(results), guard.CONCURRENT_CHECKS), guard.RESULT_PROCESSES)
+
+    def test_only_the_full_guard_runs_the_other_forced_suites_the_assertion_build_and_the_gates(self) -> None:
         unit = {check.name for check in checks("unit")}
         full = {check.name for check in checks("full")} - unit
         self.assertEqual(
@@ -55,7 +72,7 @@ class ChecksTest(unittest.TestCase):
         )
         self.assertEqual(
             {name for name in full if "performance gate" not in name},
-            {f"forced JIT suite {suite}" for suite in guard.FORCED_JIT_SUITES}
+            {f"forced JIT suite {suite}" for suite in guard.FORCED_JIT_SUITES if suite != guard.FORCED_JIT_TESTS}
             | {"assertion build", "assertion JIT unit suite"},
         )
 

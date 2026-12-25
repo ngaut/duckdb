@@ -13,7 +13,16 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import performance_gate
-from performance_gate import SUITES, TRACED, Sample, parse_args, run_workload, summary_row, workload_failures
+from performance_gate import (
+    SUITES,
+    TRACED,
+    Sample,
+    parse_args,
+    passes_at_worst,
+    run_workload,
+    summary_row,
+    workload_failures,
+)
 from workloads import PERFORMANCE_GATES
 from process_usage import ProcessUsage
 
@@ -173,7 +182,72 @@ class WorkloadFailuresTest(unittest.TestCase):
         self.assert_fails(WORKLOAD, samples(off=4000, auto=1101), "JIT cost 1101 instructions exceeds the ceiling 1100")
 
 
+def counted(off: tuple[int, int] = (2000, 2000), auto: tuple[int, int] = (1000, 1000), compiled: bool = True):
+    """Two repeats: the counted samples of samples(), each with its own instruction count"""
+    counters = [counter_row("compiled")] if compiled else []
+    return [
+        sample("off", 1, off[0], []),
+        sample("auto", 1, auto[0], counters),
+        sample("auto", 2, auto[1], counters),
+        sample("off", 2, off[1], []),
+    ]
+
+
+class SettledTest(unittest.TestCase):
+    def test_samples_far_from_the_thresholds_settle_the_workload(self) -> None:
+        self.assertTrue(passes_at_worst(WORKLOAD, 1, counted()))
+
+    def test_one_repeat_settles_nothing(self) -> None:
+        self.assertFalse(passes_at_worst(WORKLOAD, 1, counted()[:2]))
+
+    def test_the_cheapest_native_sample_must_hold_the_floor_against_the_dearest_jit_sample(self) -> None:
+        # the medians give 1.76 and 1.71; the worst reading 1.52 and 1.43
+        self.assertTrue(passes_at_worst(WORKLOAD, 1, counted(off=(1600, 2000), auto=(1000, 1050))))
+        self.assertFalse(passes_at_worst(WORKLOAD, 1, counted(off=(1500, 2000), auto=(1000, 1050))))
+
+    def test_a_jit_sample_above_the_ceiling_settles_nothing(self) -> None:
+        self.assertFalse(passes_at_worst(WORKLOAD, 1, counted(off=(4000, 4000), auto=(1000, 1101))))
+
+    def test_a_failing_sample_settles_nothing(self) -> None:
+        wrong = counted()
+        wrong[1] = sample("auto", 1, 1000, [counter_row("compiled")], correctness_diff=1)
+        self.assertFalse(passes_at_worst(WORKLOAD, 1, wrong))
+        self.assertFalse(passes_at_worst(WORKLOAD, 1, counted(compiled=False)))
+
+    def test_a_declined_workload_settles_on_the_instructions_its_decision_adds(self) -> None:
+        declined = {**WORKLOAD, "compiled": {1: False}}
+        self.assertTrue(passes_at_worst(declined, 1, counted(off=(1000, 1005), auto=(1015, 1020), compiled=False)))
+        self.assertFalse(passes_at_worst(declined, 1, counted(off=(1000, 1005), auto=(1015, 1021), compiled=False)))
+
+
+class MeasureWorkloadTest(unittest.TestCase):
+    def measure(self, native_instructions) -> list[Sample]:
+        def run_sample(duckdb, database, workload, threads, policy, repeat=TRACED):
+            counters = [counter_row("compiled")] + ([counter_row("executed")] if repeat == TRACED else [])
+            if policy == "off":
+                return sample(policy, repeat, native_instructions(repeat), [])
+            return sample(policy, repeat, 1000, counters)
+
+        with mock.patch.object(performance_gate, "run_sample", side_effect=run_sample):
+            measured, _, failed = performance_gate.measure_workload(Path("d"), Path("f"), WORKLOAD, 1, 5)
+        self.assertEqual(failed, [])
+        return measured
+
+    def test_a_workload_far_from_its_thresholds_is_sampled_until_it_is_settled(self) -> None:
+        measured = self.measure(lambda repeat: 2000)
+        self.assertEqual([s.repeat for s in measured], [1, 1, 2, 2, TRACED])
+
+    def test_a_workload_with_a_sample_near_its_floor_is_sampled_in_full(self) -> None:
+        measured = self.measure(lambda repeat: 1450 if repeat == 1 else 1750)
+        self.assertEqual(len(measured), 11)
+
+
 class RunWorkloadTest(unittest.TestCase):
+    def test_the_repeats_end_once_the_counted_samples_are_settled(self) -> None:
+        with mock.patch.object(performance_gate, "run_sample", side_effect=lambda *arguments: arguments[4:]):
+            order = run_workload(Path("duckdb"), Path("fixture"), WORKLOAD, 1, 5, lambda samples: len(samples) == 4)
+        self.assertEqual(order, [("off", 1), ("auto", 1), ("auto", 2), ("off", 2), ("auto",)])
+
     def test_the_policies_alternate_in_which_runs_first_and_the_traced_sample_is_last(self) -> None:
         with mock.patch.object(performance_gate, "run_sample", side_effect=lambda *arguments: arguments[4:]) as run:
             order = run_workload(Path("duckdb"), Path("fixture"), WORKLOAD, 1, 3)
