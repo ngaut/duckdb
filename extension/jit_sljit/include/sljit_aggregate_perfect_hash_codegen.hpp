@@ -55,6 +55,8 @@ struct SljitPerfectHashGroupPlan {
 	SljitNativeIntegerKind integer_kind = SljitNativeIntegerKind::INT64;
 	unique_ptr<ExecutionExpressionIR> expression_tree;
 	vector<idx_t> expression_tree_source_indices;
+	//! a computed key that may be evaluated once per entry of its column (SljitGroupKeyEvaluatesPerEntry)
+	bool evaluates_per_entry = false;
 	idx_t source_index = DConstants::INVALID_INDEX;
 	idx_t string_compress_target_size = 0;
 	//! what the key a column holds subtracts from the column's value: a compressed key's minimum
@@ -106,6 +108,9 @@ bool TryGetSljitPerfectHashGroupIntegerKind(const LogicalType &type, SljitNative
 bool SljitTryReadPerfectHashGroupColumn(const SljitNativeRegionExpressionPlan &expr,
                                         const ExecutionRegionGroupInput &group, idx_t &source_index,
                                         SljitNativeIntegerKind &kind, int64_t &column_offset);
+//! Whether a computed key reads one column and cannot fail: its value over a dictionary's entries, each evaluated once,
+//! stands for its value over the rows
+bool SljitGroupKeyEvaluatesPerEntry(const SljitNativeRegionExpressionPlan &expr);
 //! Whether the key is a typed expression the lookup evaluates, not the value of a column it reads
 bool SljitGroupExpressionIsComputed(const SljitNativeRegionExpressionPlan &expr,
                                     const ExecutionRegionGroupInput &group);

@@ -33,6 +33,8 @@ struct SljitFusedAggregatePayloads {
 	vector<bool> combined_source_not_null;
 	vector<Value> combined_source_min_values;
 	vector<Value> combined_source_max_values;
+	//! the combined sources the payloads read, which come first
+	idx_t payload_source_count = 0;
 };
 
 static bool TryBuildFusedAggregatePayloads(const SljitNativeAggregateUpdatePlan &op,
@@ -80,6 +82,7 @@ static bool TryBuildFusedAggregatePayloads(const SljitNativeAggregateUpdatePlan 
 		}
 		payloads.executable_payloads.push_back(std::move(executable_payload));
 	}
+	payloads.payload_source_count = payloads.combined_sources.size();
 	if (group_expressions &&
 	    !SljitRemapGroupExpressionsToCombinedInputs(*group_expressions, op.sink_info.groups, payloads.combined_sources,
 	                                                payloads.codegen_group_expressions, combined_source_not_null,
@@ -94,6 +97,30 @@ static bool TryBuildFusedAggregatePayloads(const SljitNativeAggregateUpdatePlan 
 		payloads.codegen_payloads.push_back(payload.plan.Copy(true, false));
 	}
 	return true;
+}
+
+//! SljitExecutableRunCarriedUpdate::key_expressions
+static vector<SljitExecutableRegionExpression>
+SljitCompileRunCarriedKeyExpressions(const SljitNativeAggregateUpdatePlan &op, const vector<bool> &input_not_null) {
+	vector<SljitExecutableRegionExpression> result(op.group_expressions.size());
+	bool computes_keys = false;
+	for (idx_t group_idx = 0; group_idx < op.group_expressions.size(); group_idx++) {
+		auto &group_expression = op.group_expressions[group_idx];
+		if (!SljitGroupExpressionIsComputed(group_expression, op.sink_info.groups[group_idx])) {
+			continue;
+		}
+		computes_keys = true;
+		string error;
+		if (!SljitGroupKeyEvaluatesPerEntry(group_expression) ||
+		    !SljitPrepareAndCompileExecutableRegionExpression(group_expression, false, result[group_idx], error,
+		                                                      &input_not_null)) {
+			return {};
+		}
+	}
+	if (!computes_keys) {
+		result.clear();
+	}
+	return result;
 }
 
 //! A generated perfect-hash update has one kernel, which looks its groups up
@@ -111,18 +138,25 @@ static bool BuildPerfectHashGroupedFusedAggregateUpdate(const SljitNativeAggrega
 
 	SljitNativeAggregateUpdateFunction fused_function = nullptr;
 	SljitPerfectHashGroupWitness group_witness;
+	SljitExecutableRunCarriedUpdate run_carried;
 	SljitCombinedSourceFacts string_match_facts;
 	string fused_error;
 	auto fused_code = BuildSljitNativePerfectHashGroupedFusedAggregateUpdate(
 	    payloads.codegen_payloads, op.sink_info.aggregates, op.sink_info.groups, payloads.codegen_group_expressions,
 	    op.sink_info.contract, payloads.combined_source_not_null, payloads.combined_source_min_values,
-	    payloads.combined_source_max_values, fused_function, group_witness, string_match_facts, fused_error);
+	    payloads.combined_source_max_values, fused_function, group_witness, run_carried.keys, string_match_facts,
+	    fused_error);
 	auto compiled =
 	    SljitCompiledFunction<SljitNativeAggregateUpdateFunction>::TryCreate(std::move(fused_code), fused_function);
 	if (compiled.IsExecutable()) {
 		executable.payloads = std::move(payloads.executable_payloads);
 		executable.fused_payload_update = std::move(compiled);
 		executable.fused_payload_group_witness = group_witness;
+		run_carried.payload_source_count = payloads.payload_source_count;
+		if (run_carried.keys == SljitRunCarriedKeys::FLAT_OR_SELECTED) {
+			run_carried.key_expressions = SljitCompileRunCarriedKeyExpressions(op, input_not_null);
+		}
+		executable.run_carried_update = std::move(run_carried);
 		executable.combined_payload_source_facts.string_matches = std::move(string_match_facts.string_matches);
 		executable.combined_payload_source_facts.match_only_sources = std::move(string_match_facts.match_only_sources);
 		executable.payload_source_layout = SljitAggregatePayloadSourceLayout::FUSED_COMBINED;

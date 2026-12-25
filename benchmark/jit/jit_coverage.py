@@ -50,7 +50,6 @@ CONFIRM_REPEATS = 7
 # measured native legs. A shape leaves the list with the change that lifts it over the floor, or that makes the cost
 # model decline it: the gate fails on a listed shape that no longer loses
 GENERATED_BELOW_FLOOR: dict[tuple[str, str], str] = {
-    ("expressions", "clustered/modulo_key"): "a computed key: every row evaluates it, which DuckDB does once per entry",
     ("joins", "anti"): "few rows match: the probe's rounds cost more than DuckDB's hash and bloom filter passes",
     ("joins", "anti_half_matching"): "as the shape above, at 0.93 to 0.96",
     ("joins", "left_join_ungrouped"): "the matched and the unmatched rows reach the aggregate as two selected batches",

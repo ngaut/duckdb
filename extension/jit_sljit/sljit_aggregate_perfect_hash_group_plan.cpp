@@ -141,6 +141,21 @@ bool SljitTryReadPerfectHashGroupColumn(const SljitNativeRegionExpressionPlan &e
 	return TryGetSljitPerfectHashGroupIntegerKind(cast.source_type, kind);
 }
 
+bool SljitGroupKeyEvaluatesPerEntry(const SljitNativeRegionExpressionPlan &expr) {
+	if (expr.kind != SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE || !expr.expression_tree ||
+	    !expr.cannot_throw) {
+		return false;
+	}
+	vector<idx_t> references;
+	CollectSljitTypedExpressionTreeReferences(*expr.expression_tree, references);
+	for (auto reference : references) {
+		if (expr.expression_tree_source_indices[reference] != expr.expression_tree_source_indices[references[0]]) {
+			return false;
+		}
+	}
+	return !references.empty();
+}
+
 bool SljitGroupExpressionIsComputed(const SljitNativeRegionExpressionPlan &expr,
                                     const ExecutionRegionGroupInput &group) {
 	idx_t source_index;
@@ -193,6 +208,7 @@ bool TryBuildSljitPerfectHashGroupPlans(const vector<ExecutionRegionGroupInput> 
 			if (group_expression.kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE) {
 				plan.expression_tree = group_expression.expression_tree->Copy();
 				plan.expression_tree_source_indices = group_expression.expression_tree_source_indices;
+				plan.evaluates_per_entry = SljitGroupKeyEvaluatesPerEntry(group_expression);
 				if (!TryGetSljitPerfectHashGroupIntegerKind(group.type, plan.integer_kind)) {
 					return false;
 				}

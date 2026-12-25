@@ -11,9 +11,12 @@
 #include "sljit_aggregate_payload_lane_runtime.hpp"
 #include "sljit_aggregate_perfect_hash_codegen.hpp"
 #include "sljit_grouped_reduction_lane.hpp"
+#include "sljit_projection_expression_runtime.hpp"
 #include "sljit_region_runtime_state.hpp"
 
 #include "duckdb/common/vector/dictionary_vector.hpp"
+
+#include <algorithm>
 
 namespace duckdb {
 
@@ -61,11 +64,73 @@ static bool SljitTryPreparePerfectHashStringDictionaryContributions(
 	return true;
 }
 
+//! Brings the computed keys to the group sources as columns: each evaluated once per entry of the dictionary its
+//! column comes as. False, with the group sources as they were, where a key cannot come so: a flat column, whose rows
+//! would each be evaluated all the same
+static bool SljitTryBindRunCarriedComputedKeys(SljitExecutableRunCarriedUpdate &run_carried,
+                                               const vector<ExecutionRegionGroupInput> &groups, DataChunk &input,
+                                               idx_t count, SljitAggregatePayloadAdapterScratch &adapter_scratch) {
+	auto &group_sources = adapter_scratch.group_sources;
+	auto &entry_keys = adapter_scratch.perfect_hash_entry_keys;
+	// a computed key has no data of its own
+	auto is_computed = [&](idx_t group_idx) {
+		return !group_sources.DataArray()[group_idx];
+	};
+	for (idx_t group_idx = 0; group_idx < groups.size(); group_idx++) {
+		if (!is_computed(group_idx)) {
+			continue;
+		}
+		if (run_carried.key_expressions.empty()) {
+			return false;
+		}
+		if (!entry_keys) {
+			vector<LogicalType> types;
+			for (auto &group : groups) {
+				types.push_back(group.type);
+			}
+			entry_keys = make_uniq<DataChunk>();
+			entry_keys->InitializeEmpty(types);
+			adapter_scratch.perfect_hash_entry_key_scratch.resize(groups.size());
+		}
+		if (!SljitTryExecuteProjectionExpressionOverDictionary(
+		        run_carried.key_expressions[group_idx], input, entry_keys->data[group_idx], nullptr, count,
+		        adapter_scratch.perfect_hash_entry_key_scratch[group_idx], nullptr)) {
+			return false;
+		}
+	}
+	for (idx_t group_idx = 0; group_idx < groups.size(); group_idx++) {
+		if (!is_computed(group_idx)) {
+			continue;
+		}
+		SljitNativeIntegerKind kind;
+		if (!TryGetSljitPerfectHashGroupIntegerKind(groups[group_idx].type, kind)) {
+			throw InternalException("SLJIT perfect-hash aggregate computed key has no integer type");
+		}
+		auto &format = group_sources.PrepareFormat(*entry_keys, group_idx, group_idx,
+		                                           "SLJIT perfect-hash aggregate computed key is out of range");
+		group_sources.SetData(group_idx, NativeIntegerSourceData(format, kind));
+		group_sources.FinishSource(group_idx, nullptr, count);
+	}
+	return true;
+}
+
+//! Whether the payloads' sources, the first ones of the update's, are read at the row
+static bool SljitRunCarriedPayloadsFlat(const SljitExecutableRunCarriedUpdate &run_carried,
+                                        SljitSourceVectorScratch &payload_sources, const sel_t *execute_sel,
+                                        const sel_t *source_common_sel) {
+	for (idx_t source_idx = 0; source_idx < run_carried.payload_source_count; source_idx++) {
+		if (source_common_sel || payload_sources.SelectionArray()[source_idx]) {
+			return false;
+		}
+	}
+	return !execute_sel;
+}
+
 static void SljitExecuteFusedPerfectHashGroupedPrimitiveAggregatePayloadUpdate(
     vector<SljitExecutableRegionExpression> &payloads, SljitNativeAggregateUpdateFunction function,
-    const SljitPerfectHashGroupWitness &group_witness, const vector<ExecutionRegionGroupInput> &groups,
-    const vector<SljitNativeRegionExpressionPlan> &group_expressions, const vector<bool> &group_source_not_null,
-    const ExecutionRegionAggregateContract &contract,
+    const SljitPerfectHashGroupWitness &group_witness, optional_ptr<SljitExecutableRunCarriedUpdate> run_carried,
+    const vector<ExecutionRegionGroupInput> &groups, const vector<SljitNativeRegionExpressionPlan> &group_expressions,
+    const vector<bool> &group_source_not_null, const ExecutionRegionAggregateContract &contract,
     const vector<SljitAggregatePayloadDescriptor> &payload_descriptors, const vector<idx_t> &combined_payload_sources,
     const vector<bool> &combined_payload_source_not_null, const SljitCombinedSourceFacts &combined_payload_source_facts,
     const vector<SljitGroupedReductionLaneBinding> &reduction_lanes,
@@ -201,6 +266,15 @@ static void SljitExecuteFusedPerfectHashGroupedPrimitiveAggregatePayloadUpdate(
 	                                                   ? nullptr
 	                                                   : payload_sources.CanonicalizeCommonSelection(group_sources));
 	const auto source_common_sel = !native_execute_sel ? payload_sources.CanonicalizeCommonSourceSelection() : nullptr;
+	if (decide_row_streams) {
+		adapter_scratch.perfect_hash_row_streams = SljitKeysSeparateInStreams(key_columns, input.size()) ? 1 : 0;
+		adapter_scratch.perfect_hash_key_runs = SljitVectorsRepeatInRuns(key_columns, input.size());
+	}
+	const bool carries_runs =
+	    run_carried && run_carried->keys != SljitRunCarriedKeys::NONE && adapter_scratch.perfect_hash_key_runs &&
+	    SljitRunCarriedPayloadsFlat(*run_carried, payload_sources, native_execute_sel, source_common_sel) &&
+	    (run_carried->keys == SljitRunCarriedKeys::FLAT_OR_SELECTED || !group_sources.HasAnySelection()) &&
+	    SljitTryBindRunCarriedComputedKeys(*run_carried, groups, input, count, adapter_scratch);
 	group_sources.CompleteSelections();
 	// Payload expressions and group keys can expose different physical vector shapes. In particular, numeric payload
 	// columns can be flat while compressed string group keys retain dictionary selections. Keep those facts
@@ -241,12 +315,14 @@ static void SljitExecuteFusedPerfectHashGroupedPrimitiveAggregatePayloadUpdate(
 	native_input.count = count;
 	native_input.has_error = false;
 	native_input.string_matches = string_matches;
-	if (decide_row_streams) {
-		adapter_scratch.perfect_hash_row_streams = SljitKeysSeparateInStreams(key_columns, input.size()) ? 1 : 0;
-		adapter_scratch.perfect_hash_key_runs = SljitVectorsRepeatInRuns(key_columns, input.size());
-	}
 	native_input.keys_repeat = adapter_scratch.perfect_hash_row_streams.GetIndex() != 0;
-	native_input.perfect_hash_key_runs = adapter_scratch.perfect_hash_key_runs;
+	native_input.perfect_hash_carries_runs = carries_runs;
+	if (carries_runs) {
+		const auto payload_validity = payload_sources.ValidityArray();
+		native_input.perfect_hash_run_payloads_valid =
+		    std::all_of(payload_validity, payload_validity + run_carried->payload_source_count,
+		                [](const validity_t *validity) { return !validity; });
+	}
 	if (group_witness.deferred) {
 		auto &marks = *layout.deferred_group_marks;
 		marks.pending = true;

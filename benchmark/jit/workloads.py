@@ -44,6 +44,13 @@ OUTER_JOIN_SETUP_SQL = (
     "SELECT i::BIGINT * 1000003 AS fk, (hash(i * 31) % 13)::INTEGER AS cat FROM range(62500) tbl(i);"
 )
 
+# A dense key with NULLs that repeats in runs and that storage encodes
+GROUPED_ENCODED_DENSE_RUNS_SETUP_SQL = (
+    "CREATE OR REPLACE TABLE __jit_generic_encoded_dense_runs AS "
+    "SELECT CASE WHEN (i // 64) % 11 = 0 THEN NULL ELSE (i // 64)::INTEGER END AS key, "
+    "(i % 100)::INTEGER AS value FROM range(4000000) tbl(i);"
+)
+
 # Keys that repeat in runs and that storage encodes: a scan hands their rows over as a dictionary
 GROUPED_ENCODED_RUNS_SETUP_SQL = (
     "CREATE OR REPLACE TABLE __jit_generic_encoded_runs AS "
@@ -534,11 +541,7 @@ GENERIC_WORKLOADS = (
     },
     {
         "name": "grouped_dense_key_encoded_runs",
-        "setup_sql": (
-            "CREATE OR REPLACE TABLE __jit_generic_encoded_dense_runs AS "
-            "SELECT CASE WHEN (i // 64) % 11 = 0 THEN NULL ELSE (i // 64)::INTEGER END AS key, "
-            "(i % 100)::INTEGER AS value FROM range(4000000) tbl(i);"
-        ),
+        "setup_sql": GROUPED_ENCODED_DENSE_RUNS_SETUP_SQL,
         "sql": (
             "SELECT count(*) AS groups, sum(group_sum) AS value FROM ("
             "SELECT key, sum(value) AS group_sum, count(*) FROM __jit_generic_encoded_dense_runs GROUP BY key"
@@ -546,6 +549,14 @@ GENERIC_WORKLOADS = (
         ),
         "floor": {1: 2.50, 4: 2.37},
         "ceiling": {1: 137_700_000, 4: 147_300_000},
+        "compiled": {1: True, 4: True},
+    },
+    {
+        "name": "grouped_computed_key_encoded_runs",
+        "setup_sql": GROUPED_ENCODED_DENSE_RUNS_SETUP_SQL,
+        "sql": "SELECT key % 1000 AS bucket, sum(value) AS value, count(*) FROM __jit_generic_encoded_dense_runs GROUP BY bucket",
+        "floor": {1: 1.37, 4: 1.35},
+        "ceiling": {1: 143_700_000, 4: 146_800_000},
         "compiled": {1: True, 4: True},
     },
     {

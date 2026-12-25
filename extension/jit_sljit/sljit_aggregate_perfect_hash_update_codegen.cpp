@@ -13,7 +13,7 @@
 namespace duckdb {
 
 //! The registers of a perfect-hash update whose rows carry each run of a group's states (SljitRunCarriedLane): its
-//! keys are column values read at the row, and each payload a column or COUNT(*)
+//! keys are column values, those the runtime evaluated per entry among them, and each payload a column or COUNT(*)
 struct SljitPerfectHashRunCarriedPlan {
 	vector<SljitRunCarriedLane> lanes;
 	vector<idx_t> lane_sources;
@@ -46,7 +46,7 @@ PlanSljitPerfectHashRunCarriedRows(const ExecutionExpressionIR *predicate, const
 		return result;
 	}
 	for (auto &group : plan.group_plans) {
-		if (group.expression_kind != SljitNativeRegionExpressionKind::REFERENCE) {
+		if (group.expression_kind != SljitNativeRegionExpressionKind::REFERENCE && !group.evaluates_per_entry) {
 			return result;
 		}
 	}
@@ -79,24 +79,19 @@ PlanSljitPerfectHashRunCarriedRows(const ExecutionExpressionIR *predicate, const
 	return result;
 }
 
-//! Rows whose keys repeat in runs (SljitNativeVectorInput::perfect_hash_key_runs), with flat payloads, carry each run's
-//! states in registers and return; other batches continue to the jumps returned. The keys are all flat or all selected.
-//! A selected key is read at the entry its selection names: a scan hands an encoded key that repeats in runs
-//! over as a dictionary. A NULL key takes its NULL slot, as in the update's other loops
-static vector<sljit_jump *> EmitSljitPerfectHashRunCarriedRows(struct sljit_compiler *compiler,
-                                                               const SljitPerfectHashFusedUpdatePlan &plan,
-                                                               const SljitPerfectHashRunCarriedPlan &run_plan,
-                                                               const vector<SljitNativeRegionExpressionPlan> &payloads,
-                                                               vector<sljit_jump *> &group_out_of_range) {
-	vector<sljit_jump *> other_rows;
-	for (auto offset : {offsetof(SljitNativeVectorInput, perfect_hash_key_runs),
-	                    offsetof(SljitNativeVectorInput, expression_tree_flat_no_selection)}) {
-		sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0), NumericCast<sljit_sw>(offset));
-		other_rows.push_back(sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0));
-	}
-	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
-	               offsetof(SljitNativeVectorInput, execute_sel));
-	other_rows.push_back(sljit_emit_cmp(compiler, SLJIT_NOT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0));
+//! Batches whose runs the runtime has the update carry (SljitNativeVectorInput::perfect_hash_carries_runs) keep each
+//! run's states in registers and return; other batches continue to the jump returned. The keys are all flat or all
+//! selected. A selected key is read at the entry its selection names: a scan hands an encoded key that repeats in runs
+//! over as a dictionary, and a computed key comes as its values over its column's entries. A NULL key takes its NULL
+//! slot, as in the update's other loops
+static sljit_jump *EmitSljitPerfectHashRunCarriedRows(struct sljit_compiler *compiler,
+                                                      const SljitPerfectHashFusedUpdatePlan &plan,
+                                                      const SljitPerfectHashRunCarriedPlan &run_plan,
+                                                      const vector<SljitNativeRegionExpressionPlan> &payloads,
+                                                      vector<sljit_jump *> &group_out_of_range) {
+	sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
+	               offsetof(SljitNativeVectorInput, perfect_hash_carries_runs));
+	auto other_rows = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
 	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
 	               offsetof(SljitNativeVectorInput, group_data_array));
 	for (idx_t group_idx = 0; group_idx < run_plan.key_data.size(); group_idx++) {
@@ -175,7 +170,7 @@ static vector<sljit_jump *> EmitSljitPerfectHashRunCarriedRows(struct sljit_comp
 			}
 			nullable_keys = keys_nullable;
 			sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
-			               offsetof(SljitNativeVectorInput, expression_tree_flat_all_valid));
+			               offsetof(SljitNativeVectorInput, perfect_hash_run_payloads_valid));
 			auto nullable_rows = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
 			for (auto shape : {SljitRunCarriedRowShape::FLAT, SljitRunCarriedRowShape::FLAT_NULLABLE}) {
 				if (shape == SljitRunCarriedRowShape::FLAT_NULLABLE) {
@@ -187,23 +182,23 @@ static vector<sljit_jump *> EmitSljitPerfectHashRunCarriedRows(struct sljit_comp
 			}
 		}
 	};
-	sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
-	               offsetof(SljitNativeVectorInput, perfect_hash_inputs_flat_no_selection));
-	auto keys_with_selections = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
-	emit_loops();
-	sljit_set_label(keys_with_selections, sljit_emit_label(compiler));
-	if (run_plan.key_selection.empty()) {
-		other_rows.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
-		return other_rows;
+	struct sljit_jump *flat_keys = nullptr;
+	if (!run_plan.key_selection.empty()) {
+		sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
+		               offsetof(SljitNativeVectorInput, group_selection_all_present));
+		flat_keys = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
+		// the runtime completes the keys' selections (SljitSourceVectorScratch::CompleteSelections)
+		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
+		               offsetof(SljitNativeVectorInput, group_sel_array));
+		for (idx_t group_idx = 0; group_idx < run_plan.key_selection.size(); group_idx++) {
+			sljit_emit_op1(compiler, SLJIT_MOV_P, run_plan.key_selection[group_idx], 0, SLJIT_MEM1(SLJIT_R0),
+			               SljitPointerArrayOffset(group_idx));
+		}
+		selected_keys = true;
+		emit_loops();
+		sljit_set_label(flat_keys, sljit_emit_label(compiler));
 	}
-	// the runtime completes the keys' selections (SljitSourceVectorScratch::CompleteSelections)
-	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
-	               offsetof(SljitNativeVectorInput, group_sel_array));
-	for (idx_t group_idx = 0; group_idx < run_plan.key_selection.size(); group_idx++) {
-		sljit_emit_op1(compiler, SLJIT_MOV_P, run_plan.key_selection[group_idx], 0, SLJIT_MEM1(SLJIT_R0),
-		               SljitPointerArrayOffset(group_idx));
-	}
-	selected_keys = true;
+	selected_keys = false;
 	emit_loops();
 	return other_rows;
 }
@@ -214,7 +209,7 @@ static unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativePerfectHashGroupedF
     const vector<SljitNativeRegionExpressionPlan> &group_expressions, const ExecutionRegionAggregateContract &contract,
     const vector<bool> &source_not_null, const vector<Value> &source_min_values, const vector<Value> &source_max_values,
     SljitNativeAggregateUpdateFunction &function, SljitPerfectHashGroupWitness &group_witness,
-    SljitCombinedSourceFacts &string_match_facts, string &error) {
+    SljitRunCarriedKeys &run_keys, SljitCombinedSourceFacts &string_match_facts, string &error) {
 	SljitPerfectHashFusedUpdatePlan update_plan;
 	if (!TryBuildSljitPerfectHashFusedUpdatePlan(predicate, payloads, aggregates, groups, group_expressions, contract,
 	                                             source_not_null, source_min_values, source_max_values, update_plan,
@@ -259,7 +254,7 @@ static unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativePerfectHashGroupedF
 		EmitInitSljitNativeVectorLoop(compiler);
 		auto other_rows =
 		    EmitSljitPerfectHashRunCarriedRows(compiler, update_plan, run_plan, payloads, group_out_of_range);
-		SetSljitJumpLabels(other_rows, sljit_emit_label(compiler));
+		sljit_set_label(other_rows, sljit_emit_label(compiler));
 	}
 	EmitZeroSljitDensePerfectHashAggregateReduction(compiler, dense_reduction_plan);
 	EmitInitSljitNativeVectorLoop(compiler);
@@ -328,6 +323,9 @@ static unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativePerfectHashGroupedF
 	sljit_emit_return_void(compiler);
 
 	group_witness = update_plan.group_witness;
+	run_keys = !run_plan.Ready()                ? SljitRunCarriedKeys::NONE
+	           : run_plan.key_selection.empty() ? SljitRunCarriedKeys::FLAT
+	                                            : SljitRunCarriedKeys::FLAT_OR_SELECTED;
 	string_match_facts.string_matches = update_plan.string_matches;
 	string_match_facts.match_only_sources = update_plan.string_match_only_sources;
 	return FinishSljitCode(compiler, function, error);
@@ -339,10 +337,10 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativePerfectHashGroupedFusedAgg
     const ExecutionRegionAggregateContract &contract, const vector<bool> &source_not_null,
     const vector<Value> &source_min_values, const vector<Value> &source_max_values,
     SljitNativeAggregateUpdateFunction &function, SljitPerfectHashGroupWitness &group_witness,
-    SljitCombinedSourceFacts &string_match_facts, string &error) {
+    SljitRunCarriedKeys &run_keys, SljitCombinedSourceFacts &string_match_facts, string &error) {
 	return BuildSljitNativePerfectHashGroupedFusedAggregateUpdateInternal(
 	    nullptr, payloads, aggregates, groups, group_expressions, contract, source_not_null, source_min_values,
-	    source_max_values, function, group_witness, string_match_facts, error);
+	    source_max_values, function, group_witness, run_keys, string_match_facts, error);
 }
 
 unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredPerfectHashGroupedFusedAggregateUpdate(
@@ -352,9 +350,11 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredPerfectHashGrouped
     const vector<bool> &source_not_null, const vector<Value> &source_min_values, const vector<Value> &source_max_values,
     SljitNativeAggregateUpdateFunction &function, SljitPerfectHashGroupWitness &group_witness,
     SljitCombinedSourceFacts &string_match_facts, string &error) {
+	// an update that filters its rows carries no runs
+	SljitRunCarriedKeys run_keys;
 	return BuildSljitNativePerfectHashGroupedFusedAggregateUpdateInternal(
 	    &predicate, payloads, aggregates, groups, group_expressions, contract, source_not_null, source_min_values,
-	    source_max_values, function, group_witness, string_match_facts, error);
+	    source_max_values, function, group_witness, run_keys, string_match_facts, error);
 }
 
 } // namespace duckdb

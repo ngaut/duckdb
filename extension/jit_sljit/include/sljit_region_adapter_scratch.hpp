@@ -164,9 +164,13 @@ struct SljitAggregatePayloadAdapterScratch {
 	//! Whether the perfect-hash update's rows run in interleaved streams (SljitNativeVectorInput::
 	//! keys_repeat), decided on the thread's first batch: unset until then
 	optional_idx perfect_hash_row_streams;
-	//! Whether the perfect-hash update's group keys repeat in runs (SljitNativeVectorInput::perfect_hash_key_runs),
-	//! decided with perfect_hash_row_streams
+	//! Whether the perfect-hash update's group keys repeat in runs (SljitNativeVectorInput::
+	//! perfect_hash_carries_runs), decided with perfect_hash_row_streams
 	bool perfect_hash_key_runs = false;
+	//! The perfect-hash update's computed keys as dictionaries over their columns' entries, and what evaluates each
+	//! (SljitExecutableRunCarriedUpdate::key_expressions)
+	unique_ptr<DataChunk> perfect_hash_entry_keys;
+	vector<SljitExpressionAdapterScratch> perfect_hash_entry_key_scratch;
 	unique_ptr<DataChunk> input_vector_groups;
 	vector<LogicalType> input_vector_group_types;
 	//! The group keys of the entries of the storage dictionary dictionary_group_keys_id, and the rows they resolve to

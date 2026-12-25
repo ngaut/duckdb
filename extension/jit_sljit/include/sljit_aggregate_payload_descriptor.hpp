@@ -62,6 +62,10 @@ struct SljitAggregatePayloadDescriptor {
 	}
 };
 
+//! The keys whose runs a perfect-hash update can carry in registers: none, keys read at the row, or these and keys read
+//! through their selections
+enum class SljitRunCarriedKeys : uint8_t { NONE, FLAT, FLAT_OR_SELECTED };
+
 //! The state bytes that prove a group touched, for an update that leaves its groups unmarked: an aggregate every valid
 //! row updates, its count or its sum's set flag
 struct SljitPerfectHashGroupWitness {

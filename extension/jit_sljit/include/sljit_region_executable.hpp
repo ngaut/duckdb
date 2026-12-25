@@ -414,6 +414,24 @@ struct SljitExecutableAggregatePayloadStage {
 	}
 };
 
+//! How a perfect-hash update brings a batch to the loops that carry its keys' runs in registers
+struct SljitExecutableRunCarriedUpdate {
+	SljitRunCarriedKeys keys = SljitRunCarriedKeys::NONE;
+	//! per group key, the expression of a computed key, which the runtime evaluates over its column's entries; a key
+	//! that is its column's value has none. Empty where no key is computed, or one has no such expression
+	vector<SljitExecutableRegionExpression> key_expressions;
+	//! the update's combined sources that its payloads read: the first ones, which the computed keys' columns follow
+	idx_t payload_source_count = 0;
+
+	idx_t CodeSize() const {
+		idx_t result = 0;
+		for (auto &expression : key_expressions) {
+			result += expression.CodeSize();
+		}
+		return result;
+	}
+};
+
 struct SljitExecutableAggregateUpdate {
 	SljitNativeAggregateUpdatePlan plan;
 	vector<SljitExecutableRegionExpression> payloads;
@@ -440,6 +458,7 @@ struct SljitExecutableAggregateUpdate {
 	SljitCompiledFunction<SljitNativeAggregateUpdateFunction> fused_payload_update;
 	//! A perfect-hash fused update that leaves the groups it touches unmarked
 	SljitPerfectHashGroupWitness fused_payload_group_witness;
+	SljitExecutableRunCarriedUpdate run_carried_update;
 
 	idx_t CodeSize() const {
 		idx_t result = 0;
@@ -452,6 +471,7 @@ struct SljitExecutableAggregateUpdate {
 		result += primitive_run_update.CodeSize();
 		result += payload_stage.CodeSize();
 		result += fused_payload_update.CodeSize();
+		result += run_carried_update.CodeSize();
 		return result;
 	}
 };

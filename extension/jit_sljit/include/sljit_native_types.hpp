@@ -409,8 +409,11 @@ struct SljitNativeVectorInput {
 	//! Consecutive rows that reach their states through aggregate_state_address_sel share them in runs, one run per
 	//! state, and every address is resolved: the update carries a run's state in registers
 	bool aggregate_state_address_runs = false;
-	//! The perfect-hash update's group keys repeat in runs: an update that carries a run's states in registers does
-	bool perfect_hash_key_runs = false;
+	//! The perfect-hash update carries each run's states in registers: its keys repeat in runs, every key is a column
+	//! or brought as one, and the payloads are flat
+	bool perfect_hash_carries_runs = false;
+	//! ... and no payload is NULL
+	bool perfect_hash_run_payloads_valid = false;
 };
 
 struct SljitNativePrimitiveRunLaneInput {

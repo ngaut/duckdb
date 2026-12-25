@@ -1,0 +1,289 @@
+# name: test/sql/jit/test_jit_run_carried_computed_keys.test
+# description: A perfect-hash update evaluates a computed key once per entry of an encoded column, and carries its runs
+# group: [jit]
+
+# A scan hands a run-length encoded column over as a dictionary. A key computed from that column alone, which cannot
+# fail, is evaluated over the dictionary's entries: its values with the column's selection are an encoded key, whose
+# runs the update carries in registers. Other computed keys are evaluated for every row.
+
+load {TEST_DIR}/jit_run_carried_computed_keys.db
+
+statement ok
+LOAD jit_sljit
+
+statement ok
+SET jit_event_log_size=100000
+
+statement ok
+SET jit_trace_runtime=true
+
+statement ok
+CREATE TABLE encoded AS SELECT
+  (i // 201)::INTEGER AS k,
+  ((i // 283) % 7)::INTEGER AS k2,
+  CASE WHEN (i // 223) % 5 = 3 THEN NULL ELSE (i // 223)::INTEGER END AS nk,
+  (hash(i) % 100)::INTEGER AS v,
+  CASE WHEN i % 7 = 0 THEN NULL ELSE (hash(i) % 100)::INTEGER END AS nv
+FROM range(400000) t(i)
+
+# fk repeats in runs as k does, and is flat
+statement ok
+CREATE TABLE mixed (k INTEGER, fk INTEGER USING COMPRESSION uncompressed, v INTEGER)
+
+statement ok
+INSERT INTO mixed SELECT k, k, v FROM encoded
+
+# the entries past 700 have no rows left, and k * 3000000 overflows for them
+statement ok
+CREATE TABLE deleted AS SELECT k, v FROM encoded
+
+statement ok
+CHECKPOINT
+
+statement ok
+DELETE FROM deleted WHERE k > 700
+
+query III
+SELECT vector_type(k), vector_type(fk), count(*) FROM mixed GROUP BY ALL
+----
+DICTIONARY_VECTOR	FLAT_VECTOR	400000
+
+statement ok
+CREATE MACRO q() AS TABLE
+SELECT 1 AS q, (k % 100)::INTEGER AS g, (NULL)::INTEGER AS g2, sum(v)::DOUBLE AS a, count(*)::DOUBLE AS b, min(v)::DOUBLE AS c, max(v)::DOUBLE AS d FROM encoded GROUP BY k % 100
+UNION ALL
+SELECT 2 AS q, (nk % 100)::INTEGER AS g, (NULL)::INTEGER AS g2, sum(v)::DOUBLE AS a, count(*)::DOUBLE AS b, min(v)::DOUBLE AS c, max(v)::DOUBLE AS d FROM encoded GROUP BY nk % 100
+UNION ALL
+SELECT 3 AS q, (CASE WHEN nk < 300 THEN 1 ELSE 2 END)::INTEGER AS g, (NULL)::INTEGER AS g2, sum(v)::DOUBLE AS a, count(*)::DOUBLE AS b, min(v)::DOUBLE AS c, max(v)::DOUBLE AS d FROM encoded GROUP BY CASE WHEN nk < 300 THEN 1 ELSE 2 END
+UNION ALL
+SELECT 4 AS q, (k % 100)::INTEGER AS g, (NULL)::INTEGER AS g2, sum(nv)::DOUBLE AS a, count(nv)::DOUBLE AS b, min(nv)::DOUBLE AS c, max(nv)::DOUBLE AS d FROM encoded GROUP BY k % 100
+UNION ALL
+SELECT 5 AS q, (k % 100)::INTEGER AS g, (NULL)::INTEGER AS g2, count(*)::DOUBLE AS a, NULL::DOUBLE AS b, NULL::DOUBLE AS c, NULL::DOUBLE AS d FROM encoded GROUP BY k % 100
+UNION ALL
+SELECT 6 AS q, (k % 100)::INTEGER AS g, (k2)::INTEGER AS g2, sum(v)::DOUBLE AS a, count(*)::DOUBLE AS b, min(nv)::DOUBLE AS c, NULL::DOUBLE AS d FROM encoded GROUP BY k % 100, k2
+UNION ALL
+SELECT 7 AS q, (k % 10)::INTEGER AS g, (nk % 11)::INTEGER AS g2, sum(v)::DOUBLE AS a, count(*)::DOUBLE AS b, min(nv)::DOUBLE AS c, NULL::DOUBLE AS d FROM encoded GROUP BY k % 10, nk % 11
+UNION ALL
+SELECT 8 AS q, (k % 100)::INTEGER AS g, (NULL)::INTEGER AS g2, sum(k)::DOUBLE AS a, count(*)::DOUBLE AS b, NULL::DOUBLE AS c, NULL::DOUBLE AS d FROM encoded GROUP BY k % 100
+UNION ALL
+SELECT 9 AS q, (fk % 5)::INTEGER AS g, (NULL)::INTEGER AS g2, sum(v)::DOUBLE AS a, count(*)::DOUBLE AS b, NULL::DOUBLE AS c, NULL::DOUBLE AS d FROM mixed GROUP BY fk % 5
+UNION ALL
+SELECT 10 AS q, (k % 10)::INTEGER AS g, (fk % 5)::INTEGER AS g2, sum(v)::DOUBLE AS a, count(*)::DOUBLE AS b, min(v)::DOUBLE AS c, NULL::DOUBLE AS d FROM mixed GROUP BY k % 10, fk % 5
+UNION ALL
+SELECT 11 AS q, ((k + k2) % 100)::INTEGER AS g, (NULL)::INTEGER AS g2, sum(v)::DOUBLE AS a, count(*)::DOUBLE AS b, NULL::DOUBLE AS c, NULL::DOUBLE AS d FROM encoded GROUP BY (k + k2) % 100
+
+statement ok
+SET jit_policy='off'
+
+statement ok
+CREATE TABLE expected AS FROM q()
+
+query III
+SELECT count(*), sum(a)::BIGINT, sum(b)::BIGINT FROM expected
+----
+1418	573782656	3942857
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+foreach policy auto generated
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE OR REPLACE TABLE actual AS FROM q()
+
+query I
+SELECT count(*) FROM ((FROM expected EXCEPT ALL FROM actual) UNION ALL (FROM actual EXCEPT ALL FROM expected))
+----
+0
+
+endloop
+
+endloop
+
+# which keys the update carried the runs of
+statement ok
+SET threads=1
+
+# a remainder
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+CREATE OR REPLACE TABLE ignored AS SELECT k % 100, sum(v), count(*), min(v), max(v) FROM encoded GROUP BY k % 100
+
+query II
+SELECT count(*) FILTER (jit_runtime_path_counts LIKE '%loop.perfect_hash.runs.selected_keys=%') > 0,
+       count(*) FILTER (jit_runtime_path_counts LIKE '%owns_perfect_hash_group_lookup=%') > 0
+FROM duckdb_jit_events() WHERE phase = 'runtime'
+----
+true	true
+
+# a remainder of a column with NULLs, whose NULLs are a group
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+CREATE OR REPLACE TABLE ignored AS SELECT nk % 100, sum(v), count(*), min(v), max(v) FROM encoded GROUP BY nk % 100
+
+query II
+SELECT count(*) FILTER (jit_runtime_path_counts LIKE '%loop.perfect_hash.runs.selected_keys=%') > 0,
+       count(*) FILTER (jit_runtime_path_counts LIKE '%owns_perfect_hash_group_lookup=%') > 0
+FROM duckdb_jit_events() WHERE phase = 'runtime'
+----
+true	true
+
+# a NULL that decides as FALSE
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+CREATE OR REPLACE TABLE ignored AS SELECT CASE WHEN nk < 300 THEN 1 ELSE 2 END, sum(v), count(*), min(v), max(v) FROM encoded GROUP BY CASE WHEN nk < 300 THEN 1 ELSE 2 END
+
+query II
+SELECT count(*) FILTER (jit_runtime_path_counts LIKE '%loop.perfect_hash.runs.selected_keys=%') > 0,
+       count(*) FILTER (jit_runtime_path_counts LIKE '%owns_perfect_hash_group_lookup=%') > 0
+FROM duckdb_jit_events() WHERE phase = 'runtime'
+----
+true	true
+
+# payloads with NULLs
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+CREATE OR REPLACE TABLE ignored AS SELECT k % 100, sum(nv), count(nv), min(nv), max(nv) FROM encoded GROUP BY k % 100
+
+query II
+SELECT count(*) FILTER (jit_runtime_path_counts LIKE '%loop.perfect_hash.runs.selected_keys=%') > 0,
+       count(*) FILTER (jit_runtime_path_counts LIKE '%owns_perfect_hash_group_lookup=%') > 0
+FROM duckdb_jit_events() WHERE phase = 'runtime'
+----
+true	true
+
+# no payload column at all
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+CREATE OR REPLACE TABLE ignored AS SELECT k % 100, count(*) FROM encoded GROUP BY k % 100
+
+query II
+SELECT count(*) FILTER (jit_runtime_path_counts LIKE '%loop.perfect_hash.runs.selected_keys=%') > 0,
+       count(*) FILTER (jit_runtime_path_counts LIKE '%owns_perfect_hash_group_lookup=%') > 0
+FROM duckdb_jit_events() WHERE phase = 'runtime'
+----
+true	true
+
+# a computed key beside an encoded column
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+CREATE OR REPLACE TABLE ignored AS SELECT k % 100, k2, sum(v), count(*), min(nv) FROM encoded GROUP BY k % 100, k2
+
+query II
+SELECT count(*) FILTER (jit_runtime_path_counts LIKE '%loop.perfect_hash.runs.selected_keys=%') > 0,
+       count(*) FILTER (jit_runtime_path_counts LIKE '%owns_perfect_hash_group_lookup=%') > 0
+FROM duckdb_jit_events() WHERE phase = 'runtime'
+----
+true	true
+
+# two computed keys
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+CREATE OR REPLACE TABLE ignored AS SELECT k % 10, nk % 11, sum(v), count(*), min(nv) FROM encoded GROUP BY k % 10, nk % 11
+
+query II
+SELECT count(*) FILTER (jit_runtime_path_counts LIKE '%loop.perfect_hash.runs.selected_keys=%') > 0,
+       count(*) FILTER (jit_runtime_path_counts LIKE '%owns_perfect_hash_group_lookup=%') > 0
+FROM duckdb_jit_events() WHERE phase = 'runtime'
+----
+true	true
+
+# a payload that reads the key's column is no flat payload
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+CREATE OR REPLACE TABLE ignored AS SELECT k % 100, sum(k), count(*) FROM encoded GROUP BY k % 100
+
+query II
+SELECT count(*) FILTER (jit_runtime_path_counts LIKE '%loop.perfect_hash.runs.selected_keys=%') > 0,
+       count(*) FILTER (jit_runtime_path_counts LIKE '%owns_perfect_hash_group_lookup=%') > 0
+FROM duckdb_jit_events() WHERE phase = 'runtime'
+----
+false	true
+
+# a computed key over a flat column
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+CREATE OR REPLACE TABLE ignored AS SELECT fk % 5, sum(v), count(*) FROM mixed GROUP BY fk % 5
+
+query II
+SELECT count(*) FILTER (jit_runtime_path_counts LIKE '%loop.perfect_hash.runs.selected_keys=%') > 0,
+       count(*) FILTER (jit_runtime_path_counts LIKE '%owns_perfect_hash_group_lookup=%') > 0
+FROM duckdb_jit_events() WHERE phase = 'runtime'
+----
+false	true
+
+# a key evaluated per entry beside one that is not: neither comes as a column
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+CREATE OR REPLACE TABLE ignored AS SELECT k % 10, fk % 5, sum(v), count(*), min(v) FROM mixed GROUP BY k % 10, fk % 5
+
+query II
+SELECT count(*) FILTER (jit_runtime_path_counts LIKE '%loop.perfect_hash.runs.selected_keys=%') > 0,
+       count(*) FILTER (jit_runtime_path_counts LIKE '%owns_perfect_hash_group_lookup=%') > 0
+FROM duckdb_jit_events() WHERE phase = 'runtime'
+----
+false	true
+
+# a key that reads two columns
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+CREATE OR REPLACE TABLE ignored AS SELECT (k + k2) % 100, sum(v), count(*) FROM encoded GROUP BY (k + k2) % 100
+
+query II
+SELECT count(*) FILTER (jit_runtime_path_counts LIKE '%loop.perfect_hash.runs.selected_keys=%') > 0,
+       count(*) FILTER (jit_runtime_path_counts LIKE '%owns_perfect_hash_group_lookup=%') > 0
+FROM duckdb_jit_events() WHERE phase = 'runtime'
+----
+false	true
+
+# a key that can fail is evaluated for the rows alone: an entry without rows would fail
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+CREATE OR REPLACE TABLE ignored AS
+SELECT (k * 3000000) % 7 AS g, sum(v) AS s, count(*) AS c FROM deleted GROUP BY (k * 3000000) % 7
+
+query II
+SELECT count(*) FILTER (jit_runtime_path_counts LIKE '%loop.perfect_hash.runs.selected_keys=%') > 0,
+       count(*) FILTER (jit_runtime_path_counts LIKE '%owns_perfect_hash_group_lookup=%') > 0
+FROM duckdb_jit_events() WHERE phase = 'runtime'
+----
+false	true
+
+query II
+SELECT sum(c), sum(s) = (SELECT sum(v) FROM deleted) FROM ignored
+----
+140901	true
+
+statement error
+SELECT (k * 3000000) % 7 AS g, sum(v), count(*) FROM encoded GROUP BY (k * 3000000) % 7
+----
+Overflow in multiplication
