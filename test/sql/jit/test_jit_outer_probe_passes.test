@@ -32,6 +32,13 @@ SELECT k::BIGINT * 1000003 AS fk, (k % 10)::INTEGER AS cat FROM range(20000) t(k
 statement ok
 CREATE TABLE dup AS SELECT fk, n::INTEGER AS n FROM dim, range(3) r(n)
 
+# a build side whose table and bloom filter leave the caches near the core: its probes prefetch
+statement ok
+CREATE TABLE large_dim AS SELECT k::BIGINT * 1000003 AS fk, (k % 10)::INTEGER AS cat FROM range(1200000) t(k)
+
+statement ok
+CREATE TABLE large_fact AS SELECT (hash(i) % 2400000)::BIGINT * 1000003 AS fk, (i % 100)::INTEGER AS v FROM range(200000) t(i)
+
 statement ok
 CHECKPOINT
 
@@ -137,6 +144,27 @@ SELECT count(*) FILTER (WHERE matched), count(*) FILTER (WHERE NOT matched), cou
 FROM (SELECT nk IN (SELECT fk FROM dim) AS matched FROM fact)
 ----
 109091	163636	27273
+
+# half the probe rows find a row of the large build side
+query II
+SELECT count(*), sum(v) FROM large_fact WHERE fk NOT IN (SELECT fk FROM large_dim)
+----
+99817	4944045
+
+query II
+SELECT count(*), sum(v) FROM large_fact WHERE fk IN (SELECT fk FROM large_dim) OR v = 3
+----
+101178	4958940
+
+query III
+SELECT sum(v), sum(cat), count(*) FROM large_fact JOIN large_dim USING (fk)
+----
+4955955	451299	100183
+
+query III
+SELECT sum(v), count(cat), count(*) FROM large_fact LEFT JOIN large_dim USING (fk)
+----
+9900000	100183	200000
 
 endloop
 

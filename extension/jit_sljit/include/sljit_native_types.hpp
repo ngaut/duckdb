@@ -477,62 +477,6 @@ struct SljitHashJoinChainWalk {
 	idx_t kept = 0;
 };
 
-//! Which of two ways a thread runs a step whose cost the data decides: after its first batches warm the caches, the
-//! next ones time both ways in turn (first, second, second, first, which cancels a cost that drifts as the thread
-//! warms), and the second way runs the rest only where its median time per row came out clearly lower (by a quarter).
-//! The first way is the one whose cost the data moves least: it runs the batches that are not timed, which a region
-//! that measures its first chunks against DuckDB's operators reads its own cost from, and timings that come out about
-//! even keep it
-struct SljitTimedChoice {
-	static constexpr idx_t WARM_BATCHES = 4;
-	static constexpr idx_t TIMED_BATCHES = 16;
-
-	bool Decided() const {
-		return batches >= WARM_BATCHES + TIMED_BATCHES;
-	}
-	bool Timing() const {
-		return batches >= WARM_BATCHES && !Decided();
-	}
-	bool RunsSecond() const {
-		return Decided() ? second : Timing() && TimesSecond(batches - WARM_BATCHES);
-	}
-	//! A batch that is not timed only counts
-	void Record(int64_t nanos, idx_t rows) {
-		if (Timing()) {
-			costs[batches - WARM_BATCHES] = rows == 0 ? 0 : nanos * 1024 / NumericCast<int64_t>(rows);
-		}
-		batches++;
-		if (batches != WARM_BATCHES + TIMED_BATCHES) {
-			return;
-		}
-		int64_t first_costs[TIMED_BATCHES / 2];
-		int64_t second_costs[TIMED_BATCHES / 2];
-		idx_t first_count = 0;
-		idx_t second_count = 0;
-		for (idx_t idx = 0; idx < TIMED_BATCHES; idx++) {
-			if (TimesSecond(idx)) {
-				second_costs[second_count++] = costs[idx];
-			} else {
-				first_costs[first_count++] = costs[idx];
-			}
-		}
-		const auto middle = TIMED_BATCHES / 4;
-		std::nth_element(first_costs, first_costs + middle, first_costs + TIMED_BATCHES / 2);
-		std::nth_element(second_costs, second_costs + middle, second_costs + TIMED_BATCHES / 2);
-		second = second_costs[middle] * 4 < first_costs[middle] * 3;
-	}
-
-private:
-	static bool TimesSecond(idx_t timed_batch) {
-		return timed_batch % 4 == 1 || timed_batch % 4 == 2;
-	}
-
-	idx_t batches = 0;
-	//! per timed batch, nanoseconds per 1024 rows
-	int64_t costs[TIMED_BATCHES];
-	bool second = false;
-};
-
 //! Whether a probe's bloom filter rejects enough rows to pay for testing them, decided by the share of its rows the
 //! last chunk that tested the filter rejected: below one row in eight, testing a row costs more than the probes the
 //! rejected rows save, and the probe tests one chunk in sixteen, which keeps the verdict current
@@ -589,8 +533,6 @@ struct SljitNativeRegularHashJoinProbeInput {
 	idx_t selected_count = 0;
 	idx_t input_offset = 0;
 	data_ptr_t resume_row_pointer = nullptr;
-	//! How a mark probe of a table without chains runs: in rounds, or a row at a time (the second way)
-	SljitTimedChoice *mark_probe_choice = nullptr;
 	//! A probe's lists: probe rows and each one's build row, STANDARD_VECTOR_SIZE entries each (a chain walk keeps its
 	//! place in them)
 	sel_t *probe_rows = nullptr;

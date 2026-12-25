@@ -45,27 +45,27 @@ static bool SljitHashJoinCanUseAllValidChainMarkSelectionProbe(const SljitNative
 	       can_use_chain_input;
 }
 
-template <class KEY_READER, bool SELECTED, bool CHAIN>
+template <class KEY_READER, bool SELECTED>
 static void ExecuteAllValidSingleKeyMarkSelectionProbeForInput(const SljitNativeHashJoinProbePlan &plan,
                                                                SljitNativeRegularHashJoinProbeInput &input,
                                                                SljitHashJoinMarkSelectionMode mark_selection_mode) {
 	SljitHashJoinSingleKeyMatcher<KEY_READER> matcher(plan, input);
 	switch (mark_selection_mode) {
 	case SljitHashJoinMarkSelectionMode::NONE:
-		return ExecuteAllValidHashJoinEqualityMarkSelectionProbeWithMatcher<SELECTED, CHAIN,
+		return ExecuteAllValidHashJoinEqualityMarkSelectionProbeWithMatcher<SELECTED,
 		                                                                    SljitHashJoinMarkSelectionMode::NONE>(
 		    plan, input, matcher);
 	case SljitHashJoinMarkSelectionMode::MATCHES:
-		return ExecuteAllValidHashJoinEqualityMarkSelectionProbeWithMatcher<SELECTED, CHAIN,
+		return ExecuteAllValidHashJoinEqualityMarkSelectionProbeWithMatcher<SELECTED,
 		                                                                    SljitHashJoinMarkSelectionMode::MATCHES>(
 		    plan, input, matcher);
 	case SljitHashJoinMarkSelectionMode::NON_MATCHES:
 		return ExecuteAllValidHashJoinEqualityMarkSelectionProbeWithMatcher<
-		    SELECTED, CHAIN, SljitHashJoinMarkSelectionMode::NON_MATCHES>(plan, input, matcher);
+		    SELECTED, SljitHashJoinMarkSelectionMode::NON_MATCHES>(plan, input, matcher);
 	}
 }
 
-template <bool SELECTED, bool CHAIN>
+template <bool SELECTED>
 struct SljitAllValidSingleKeyMarkSelectionProbeDispatch {
 	const SljitNativeHashJoinProbePlan &plan;
 	SljitNativeRegularHashJoinProbeInput &input;
@@ -73,8 +73,7 @@ struct SljitAllValidSingleKeyMarkSelectionProbeDispatch {
 
 	template <class KEY_READER>
 	void Execute() {
-		ExecuteAllValidSingleKeyMarkSelectionProbeForInput<KEY_READER, SELECTED, CHAIN>(plan, input,
-		                                                                                mark_selection_mode);
+		ExecuteAllValidSingleKeyMarkSelectionProbeForInput<KEY_READER, SELECTED>(plan, input, mark_selection_mode);
 	}
 };
 
@@ -95,7 +94,7 @@ static bool TryExecuteAllValidSingleKeyMarkSelectionProbe(const SljitNativeHashJ
 			return false;
 		}
 	}
-	SljitAllValidSingleKeyMarkSelectionProbeDispatch<SELECTED, CHAIN> dispatch {plan, input, mark_selection_mode};
+	SljitAllValidSingleKeyMarkSelectionProbeDispatch<SELECTED> dispatch {plan, input, mark_selection_mode};
 	return SljitDispatchHashJoinSingleKeyReader(plan, input, dispatch);
 }
 

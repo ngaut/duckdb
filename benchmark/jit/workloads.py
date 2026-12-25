@@ -617,8 +617,8 @@ GENERIC_WORKLOADS = (
             "SELECT cat, sum(v) AS value FROM __jit_generic_outer_fact "
             "LEFT JOIN (SELECT fk, cat FROM __jit_generic_outer_dim WHERE cat < 6) USING (fk) GROUP BY cat"
         ),
-        "floor": {1: 1.59, 4: 1.51},
-        "ceiling": {1: 727_800_000, 4: 733_100_000},
+        "floor": {1: 1.80, 4: 1.75},
+        "ceiling": {1: 603_200_000, 4: 605_900_000},
         "compiled": {1: True, 4: True},
     },
     {
@@ -633,13 +633,24 @@ GENERIC_WORKLOADS = (
         "compiled": {1: True, 4: True},
     },
     {
+        "name": "join_anti_half_matching",
+        "setup_sql": OUTER_JOIN_SETUP_SQL,
+        "sql": (
+            "SELECT count(*) AS value FROM __jit_generic_outer_fact "
+            "WHERE fk NOT IN (SELECT fk FROM __jit_generic_outer_dim WHERE cat < 6)"
+        ),
+        "floor": {1: 1.00, 4: 1.00},
+        "ceiling": {1: 300_900_000, 4: 303_800_000},
+        "compiled": {1: True, 4: True},
+    },
+    {
         "name": "join_mark_beside_filter",
         "setup_sql": OUTER_JOIN_SETUP_SQL,
         "sql": (
             "SELECT count(*) AS value FROM __jit_generic_outer_fact "
             "WHERE fk IN (SELECT fk FROM __jit_generic_outer_dim WHERE cat < 6) OR v = 3"
         ),
-        "floor": {1: 1.07, 4: 1.06},
+        "floor": {1: 1.22, 4: 1.18},
         "ceiling": {1: 299_700_000, 4: 301_100_000},
         "compiled": {1: True, 4: True},
     },

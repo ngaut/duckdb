@@ -10,6 +10,8 @@
 
 #include "sljit_hash_join_all_valid_probe_base_runtime.hpp"
 
+#include <algorithm>
+
 namespace duckdb {
 
 template <bool MARK_BUILD_MATCH>
@@ -100,20 +102,25 @@ struct SljitHashJoinMarkSelectionConsumer {
 	    : input(input), match_sel(input.match_sel), selected_count(input.selected_count), build_match_marker(plan) {
 	}
 
-	inline void EmitMatch(const idx_t row_idx, const data_ptr_t row_location) {
-		build_match_marker.Mark(row_location);
-		if constexpr (MARKS_ROWS) {
-			match_sel[row_idx] = 1;
-		} else if constexpr (MODE == SljitHashJoinMarkSelectionMode::MATCHES) {
-			Emit(row_idx);
+	//! Emits the rows from the input offset on, of which those listed matched the build rows beside them
+	void EmitMatches(const sel_t *__restrict rows, data_ptr_t const *pointers, const idx_t matched) {
+		for (idx_t match_idx = 0; match_idx < matched; match_idx++) {
+			build_match_marker.Mark(pointers[match_idx]);
 		}
-	}
-
-	inline void EmitNoMatch(const idx_t row_idx) {
-		if constexpr (MARKS_ROWS) {
-			match_sel[row_idx] = 0;
-		} else if constexpr (MODE == SljitHashJoinMarkSelectionMode::NON_MATCHES) {
-			Emit(row_idx);
+		if constexpr (MODE == SljitHashJoinMarkSelectionMode::MATCHES) {
+			std::copy_n(rows, matched, match_sel + selected_count);
+			selected_count += matched;
+			return;
+		}
+		// which rows match is as random as the keys: their outcomes are laid out, then emitted without a branch
+		const auto begin = input.input_offset;
+		bool outcomes[STANDARD_VECTOR_SIZE];
+		std::fill_n(outcomes, input.count - begin, false);
+		for (idx_t match_idx = 0; match_idx < matched; match_idx++) {
+			outcomes[rows[match_idx] - begin] = true;
+		}
+		for (idx_t row_idx = begin; row_idx < input.count; row_idx++) {
+			EmitOutcome(row_idx, outcomes[row_idx - begin]);
 		}
 	}
 
@@ -139,10 +146,6 @@ struct SljitHashJoinMarkSelectionConsumer {
 	}
 
 private:
-	inline void Emit(const idx_t row_idx) {
-		match_sel[selected_count++] = UnsafeNumericCast<sel_t>(row_idx);
-	}
-
 	SljitNativeRegularHashJoinProbeInput &input;
 	sel_t *__restrict match_sel;
 	idx_t selected_count;

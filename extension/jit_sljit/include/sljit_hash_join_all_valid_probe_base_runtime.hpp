@@ -169,6 +169,8 @@ static inline data_ptr_t SljitHashJoinFindFirstChainPointer(const SljitNativeReg
 //! How many listed rows ahead a probe pass prefetches the memory a row will read: enough to cover a load from memory
 //! while the rows between run, mispredicted steps along a bucket's probe sequence included
 static constexpr idx_t SLJIT_HASH_JOIN_PROBE_PREFETCH_DISTANCE = 64;
+//! A table below this size stays in the caches near the core, where a prefetch costs more than the load it speeds up
+static constexpr idx_t SLJIT_HASH_JOIN_PREFETCH_BYTES = 1 << 20;
 
 //! Looks keys up in a direct table (ExecutionHashJoinLookup::ROWS or BITMAP) without a branch
 struct SljitHashJoinDirectory {
@@ -212,6 +214,24 @@ static idx_t SljitHashJoinListDirectoryMatches(const SljitNativeRegularHashJoinP
 	return matched;
 }
 
+//! Visits the first count listed rows in order. While it visits a row, a pass over a table large enough to leave the
+//! caches near the core prefetches what the row SLJIT_HASH_JOIN_PROBE_PREFETCH_DISTANCE further on reads
+template <class PREFETCH, class VISIT>
+static inline void SljitHashJoinPrefetchingPass(const idx_t count, const idx_t table_bytes, const PREFETCH &prefetch,
+                                                const VISIT &visit) {
+	constexpr auto distance = SLJIT_HASH_JOIN_PROBE_PREFETCH_DISTANCE;
+	idx_t list_idx = 0;
+	if (table_bytes >= SLJIT_HASH_JOIN_PREFETCH_BYTES) {
+		for (; list_idx + distance < count; list_idx++) {
+			prefetch(list_idx + distance);
+			visit(list_idx);
+		}
+	}
+	for (; list_idx < count; list_idx++) {
+		visit(list_idx);
+	}
+}
+
 //! Keeps, of the first count rows listed, those whose keys match a build row, each with the first build row it
 //! matches, in their order. The rows run in passes, each prefetching what a row further on reads: the rows' hashes,
 //! then the bloom filter's verdicts and the entries the rows' buckets lead to, then the keys of the build rows those
@@ -220,7 +240,7 @@ static idx_t SljitHashJoinListDirectoryMatches(const SljitNativeRegularHashJoinP
 //! though its salt matches sends its probe row along its bucket's sequence alone
 template <bool SELECTED, bool USE_SALT, bool HAS_BLOOM, class MATCHER>
 static idx_t SljitHashJoinKeepFirstMatches(const SljitNativeRegularHashJoinProbeInput &input, const MATCHER &matcher,
-                                           sel_t *__restrict rows, data_ptr_t *__restrict pointers, const idx_t count) {
+                                           sel_t *__restrict rows, data_ptr_t *__restrict pointers, idx_t count) {
 	constexpr auto distance = SLJIT_HASH_JOIN_PROBE_PREFETCH_DISTANCE;
 	const auto key_sel = SELECTED ? input.source_sel[0] : nullptr;
 	const uint64_t *__restrict entries = input.entries;
@@ -250,27 +270,35 @@ static idx_t SljitHashJoinKeepFirstMatches(const SljitNativeRegularHashJoinProbe
 		    cast_uint64_to_pointer(other_salt ? hash : cast_pointer_to_uint64(entry_decoder.Pointer(entry)));
 		return other_salt;
 	};
-	idx_t next_count = 0;
-	idx_t rejected = 0;
-	for (idx_t list_idx = 0; list_idx < count; list_idx++) {
-		if (list_idx + distance < count) {
-			const auto ahead = cast_pointer_to_uint64(pointers[list_idx + distance]);
-			if constexpr (HAS_BLOOM) {
-				__builtin_prefetch(input.bloom_filter_bits + HashBloomFilterSector(ahead, input.bloom_filter_bitmask));
-			}
-			SljitPrefetchHashJoinEntry(entries, bucket(ahead));
-		}
-		const auto hash = cast_pointer_to_uint64(pointers[list_idx]);
-		const bool may_match = SljitBloomFilterMayContainTemplated<HAS_BLOOM>(input, hash);
-		rejected += !may_match;
-		// a row the bloom filter rejects reads as one with an empty entry
-		const auto entry = entries[bucket(hash)] & (uint64_t(0) - uint64_t(may_match));
-		next_rows[next_count] = UnsafeNumericCast<sel_t>(list_idx);
-		next_count += look_up(list_idx, hash, entry);
-	}
 	if constexpr (HAS_BLOOM) {
-		input.bloom_filter_verdict->Record(count, rejected);
+		// the rows the filter passes move to the front, and those alone read the table
+		idx_t passed = 0;
+		SljitHashJoinPrefetchingPass(
+		    count, (input.bloom_filter_bitmask + 1) * sizeof(uint64_t),
+		    [&](idx_t ahead_idx) {
+			    const auto ahead = cast_pointer_to_uint64(pointers[ahead_idx]);
+			    __builtin_prefetch(input.bloom_filter_bits + HashBloomFilterSector(ahead, input.bloom_filter_bitmask));
+		    },
+		    [&](idx_t list_idx) {
+			    const auto hash = cast_pointer_to_uint64(pointers[list_idx]);
+			    rows[passed] = rows[list_idx];
+			    pointers[passed] = cast_uint64_to_pointer(hash);
+			    passed += SljitBloomFilterMayContainTemplated<true>(input, hash);
+		    });
+		input.bloom_filter_verdict->Record(count, count - passed);
+		count = passed;
 	}
+	idx_t next_count = 0;
+	SljitHashJoinPrefetchingPass(
+	    count, (bitmask + 1) * sizeof(uint64_t),
+	    [&](idx_t ahead_idx) {
+		    SljitPrefetchHashJoinEntry(entries, bucket(cast_pointer_to_uint64(pointers[ahead_idx])));
+	    },
+	    [&](idx_t list_idx) {
+		    const auto hash = cast_pointer_to_uint64(pointers[list_idx]);
+		    next_rows[next_count] = UnsafeNumericCast<sel_t>(list_idx);
+		    next_count += look_up(list_idx, hash, entries[bucket(hash)]);
+	    });
 	for (idx_t round = 1; next_count > 0; round++) {
 		const auto round_count = next_count;
 		next_count = 0;
