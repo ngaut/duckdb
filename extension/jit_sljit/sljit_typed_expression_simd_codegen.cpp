@@ -371,104 +371,130 @@ static vector<int64_t> SljitSimdStringMatchWords(const SljitStringMatch &match, 
 	return {static_cast<int64_t>(prefix << 32) ^ SLJIT_SIMD_SIGN_BIT, SLJIT_SIMD_SIGN_BIT};
 }
 
-// Recursively validate a MASK subtree (comparisons combined by conjunctions).
-// Each comparison anchors its own element width, so a conjunction may mix
-// 32-bit and 64-bit comparisons: 64-bit masks are evaluated per half and
-// narrowed to the 32-bit loop width before combining.
-static bool CheckSljitSimdEligibleMask(const ExecutionExpressionIR &node,
-                                       set<std::pair<int64_t, sljit_s32>> &distinct_constants, bool &needs_all_ones,
-                                       idx_t &node_count, bool &has_scale32, bool &has_scale64, bool &has_or,
-                                       bool string_headers) {
-	node_count++;
+//! What packed lanes test, besides the AND and OR that combine the tests
+enum class SljitSimdMaskLeafKind : uint8_t {
+	//! a string match the rows' string_ts decide
+	STRING_MATCH,
+	//! a comparison of two packed values
+	COMPARISON,
+	//! a BOOLEAN column: its bytes, 0 or 1, subtract from a zero register into the mask
+	BOOLEAN_COLUMN,
+	//! TRUE, which keeps every lane (an unfiltered aggregate's predicate): the all-ones register
+	TRUE_CONSTANT
+};
+
+//! One test of a packed mask. Everything that walks a mask reads its tests here: the plan's check and its register
+//! budget, the constants broadcast before the loop, and the emitter. A new kind of test is one more case here and one
+//! in each switch over the kind.
+struct SljitSimdMaskLeaf {
+	SljitSimdMaskLeafKind kind = SljitSimdMaskLeafKind::TRUE_CONSTANT;
+	//! The lane scale its values compare at: each comparison anchors its own, so a conjunction may mix 32-bit and
+	//! 64-bit ones. 0 for a test that takes the loop's.
+	sljit_s32 scale = 0;
+	//! A comparison of DOUBLEs
+	bool floating = false;
+	//! Whether it reads the all-ones register: to complement its mask, or as the mask itself
+	bool needs_all_ones = false;
+	//! The constants its lanes compare with, in the emitter's order: each is broadcast at `scale` into a register that
+	//! outlives the loop
+	vector<int64_t> constants;
+	//! The match of a STRING_MATCH
 	SljitStringMatch match;
-	if (TryReadSljitSimdStringMatch(node, match)) {
-		if (!string_headers) {
-			return false;
-		}
-		for (auto &constant : match.constants) {
-			for (auto word : SljitSimdStringMatchWords(match, constant)) {
-				distinct_constants.insert({word, 3});
+	//! The nodes of the expression it covers
+	idx_t node_count = 1;
+};
+
+static bool TryReadSljitSimdMaskLeaf(const ExecutionExpressionIR &node, SljitSimdMaskLeaf &leaf) {
+	if (TryReadSljitSimdStringMatch(node, leaf.match)) {
+		leaf.kind = SljitSimdMaskLeafKind::STRING_MATCH;
+		leaf.scale = 3;
+		for (auto &constant : leaf.match.constants) {
+			for (auto word : SljitSimdStringMatchWords(leaf.match, constant)) {
+				leaf.constants.push_back(word);
 			}
 		}
-		needs_all_ones = needs_all_ones || SljitSimdStringMatchComplements(match);
-		has_scale64 = true;
+		leaf.needs_all_ones = SljitSimdStringMatchComplements(leaf.match);
 		return true;
 	}
 	switch (node.kind) {
 	case ExecutionExpressionIRKind::BINARY: {
-		if (!node.left || !node.right) {
-			return false;
-		}
 		bool negate;
 		sljit_s32 packed_op;
-		if (!SljitSimdComparisonOperation(node.binary_op, packed_op, negate)) {
+		if (!node.left || !node.right || !SljitSimdComparisonOperation(node.binary_op, packed_op, negate)) {
 			return false;
 		}
-		sljit_s32 comparison_scale = 0;
-		vector<int64_t> constants;
-		const bool floating = SljitSimdIsDoubleComparison(node);
-		if (!CheckSljitSimdEligibleValue(*node.left, comparison_scale, constants, node_count, floating) ||
-		    !CheckSljitSimdEligibleValue(*node.right, comparison_scale, constants, node_count, floating)) {
+		leaf.kind = SljitSimdMaskLeafKind::COMPARISON;
+		leaf.floating = SljitSimdIsDoubleComparison(node);
+		if (!CheckSljitSimdEligibleValue(*node.left, leaf.scale, leaf.constants, leaf.node_count, leaf.floating) ||
+		    !CheckSljitSimdEligibleValue(*node.right, leaf.scale, leaf.constants, leaf.node_count, leaf.floating)) {
 			return false;
 		}
-		if (comparison_scale != 2 && comparison_scale != 3) {
+		if (leaf.scale != 2 && leaf.scale != 3) {
 			return false; // no reference to anchor the comparison width
 		}
-		if (floating) {
+		if (leaf.floating) {
 			// a NaN lane's mask negates an equality, as do >=, <= and <>
-			if (!SljitSimdFloat64CompareSupported()) {
-				return false;
-			}
-			needs_all_ones = true;
-		} else {
-			auto elem_type = SljitSimdElementTypeForScale(comparison_scale);
-			if (!SljitSimd128Op2Supported(elem_type, packed_op) ||
-			    (negate && !SljitSimd128Op2Supported(elem_type, SLJIT_SIMD_OP2_XOR))) {
-				return false;
-			}
-			needs_all_ones = needs_all_ones || negate;
+			leaf.needs_all_ones = true;
+			return SljitSimdFloat64CompareSupported();
 		}
-		for (auto value : constants) {
-			distinct_constants.insert({value, comparison_scale});
-		}
-		has_scale32 = has_scale32 || comparison_scale == 2;
-		has_scale64 = has_scale64 || comparison_scale == 3;
-		return true;
+		auto elem_type = SljitSimdElementTypeForScale(leaf.scale);
+		leaf.needs_all_ones = negate;
+		return SljitSimd128Op2Supported(elem_type, packed_op) &&
+		       (!negate || SljitSimd128Op2Supported(elem_type, SLJIT_SIMD_OP2_XOR));
 	}
 	case ExecutionExpressionIRKind::REFERENCE:
-		// a BOOLEAN column's bytes, 0 or 1, subtract from a zero register into the mask (EmitSljitSimdBooleanMask)
-		if (node.physical_type != PhysicalType::BOOL) {
-			return false;
-		}
-		distinct_constants.insert({0, 0});
-		return true;
+		leaf.kind = SljitSimdMaskLeafKind::BOOLEAN_COLUMN;
+		leaf.constants.push_back(0);
+		return node.physical_type == PhysicalType::BOOL;
 	case ExecutionExpressionIRKind::CONSTANT:
-		// TRUE keeps every lane (an unfiltered aggregate's predicate): the all-ones register
-		if (node.physical_type != PhysicalType::BOOL || node.constant.IsNull() || !BooleanValue::Get(node.constant)) {
-			return false;
-		}
-		needs_all_ones = true;
-		return true;
-	case ExecutionExpressionIRKind::CONJUNCTION: {
-		if (node.conjunction_op != ExecutionExpressionConjunctionOp::AND &&
-		    node.conjunction_op != ExecutionExpressionConjunctionOp::OR) {
-			return false;
-		}
-		if (node.children.empty()) {
-			return false;
-		}
-		has_or = has_or || node.conjunction_op == ExecutionExpressionConjunctionOp::OR;
-		for (auto &child : node.children) {
-			if (!CheckSljitSimdEligibleMask(*child, distinct_constants, needs_all_ones, node_count, has_scale32,
-			                                has_scale64, has_or, string_headers)) {
-				return false;
-			}
-		}
-		return true;
-	}
+		leaf.kind = SljitSimdMaskLeafKind::TRUE_CONSTANT;
+		leaf.needs_all_ones = true;
+		return node.physical_type == PhysicalType::BOOL && !node.constant.IsNull() && BooleanValue::Get(node.constant);
 	default:
 		return false;
 	}
+}
+
+//! What a mask of tests combined by AND and OR needs
+struct SljitSimdMaskFacts {
+	set<std::pair<int64_t, sljit_s32>> distinct_constants;
+	bool needs_all_ones = false;
+	idx_t node_count = 0;
+	bool has_scale32 = false;
+	bool has_scale64 = false;
+	bool has_or = false;
+};
+
+static bool CheckSljitSimdEligibleMask(const ExecutionExpressionIR &node, SljitSimdMaskFacts &facts,
+                                       bool string_headers) {
+	if (node.kind == ExecutionExpressionIRKind::CONJUNCTION) {
+		if ((node.conjunction_op != ExecutionExpressionConjunctionOp::AND &&
+		     node.conjunction_op != ExecutionExpressionConjunctionOp::OR) ||
+		    node.children.empty()) {
+			return false;
+		}
+		facts.node_count++;
+		facts.has_or = facts.has_or || node.conjunction_op == ExecutionExpressionConjunctionOp::OR;
+		for (auto &child : node.children) {
+			if (!CheckSljitSimdEligibleMask(*child, facts, string_headers)) {
+				return false;
+			}
+		}
+		return true;
+	}
+	SljitSimdMaskLeaf leaf;
+	if (!TryReadSljitSimdMaskLeaf(node, leaf) ||
+	    (leaf.kind == SljitSimdMaskLeafKind::STRING_MATCH && !string_headers)) {
+		return false;
+	}
+	for (auto constant : leaf.constants) {
+		facts.distinct_constants.insert({constant, leaf.scale});
+	}
+	facts.needs_all_ones = facts.needs_all_ones || leaf.needs_all_ones;
+	facts.node_count += leaf.node_count;
+	facts.has_scale32 = facts.has_scale32 || leaf.scale == 2;
+	facts.has_scale64 = facts.has_scale64 || leaf.scale == 3;
+	return true;
 }
 
 // Resolve the anchored element scale of a value subtree (0 when only constants).
@@ -490,13 +516,6 @@ static sljit_s32 SljitSimdSubtreeScale(const ExecutionExpressionIR &node) {
 	}
 }
 
-// Simulate the mask emitter's exact temp allocation/free discipline to find the
-// peak simultaneous vector temporaries (register pressure). This mirrors
-// EmitSljitSimdMask: a subtree's result stays live until its parent has allocated
-// its own destination and finished the op (so a binary node holds left result +
-// right result + destination at once); constants are persistent, not temps. `live`
-// is incremented by the net temp the node's result occupies. Over-estimates only
-// when the free list could reuse a slot, which is safe.
 //! The column a comparison with a constant reads directly, or INVALID_INDEX
 static idx_t SljitSimdComparedColumn(const ExecutionExpressionIR &node) {
 	if (node.kind != ExecutionExpressionIRKind::BINARY ||
@@ -523,20 +542,12 @@ static idx_t SljitSimdComparedColumnRunEnd(const ExecutionExpressionIR &conjunct
 	return end;
 }
 
-static void SljitSimdSimulateRegPressure(const ExecutionExpressionIR &node, idx_t &live, idx_t &peak) {
-	SljitStringMatch match;
-	if (TryReadSljitSimdStringMatch(node, match)) {
-		// the rows' two words, a constant's two masks and the match's own
-		peak = MaxValue<idx_t>(peak, live + 5);
-		live++;
-		return;
-	}
+// The peak of simultaneous vector temporaries (register pressure), by the emitters' allocation and free discipline: a
+// subtree's result stays live until its parent has allocated its own destination and finished the op (so a binary node
+// holds left result + right result + destination at once); constants are persistent, not temps. `live` is incremented
+// by the net temp the node's result occupies. Over-estimates only when the free list could reuse a slot, which is safe.
+static void SljitSimdSimulateValuePressure(const ExecutionExpressionIR &node, idx_t &live, idx_t &peak) {
 	switch (node.kind) {
-	case ExecutionExpressionIRKind::REFERENCE:
-		live++;
-		// a BOOLEAN column's mask is its bytes subtracted from zero into a second register
-		peak = MaxValue<idx_t>(peak, live + (node.physical_type == PhysicalType::BOOL ? 1 : 0));
-		return;
 	case ExecutionExpressionIRKind::CONSTANT:
 		return; // persistent broadcast register, not a temp
 	case ExecutionExpressionIRKind::CAST: {
@@ -545,28 +556,28 @@ static void SljitSimdSimulateRegPressure(const ExecutionExpressionIR &node, idx_
 			// two 64-bit loads, then their narrowing into the destination
 			peak = MaxValue<idx_t>(peak, live + 3);
 		}
-		live++;
-		peak = MaxValue<idx_t>(peak, live);
-		return;
+		break;
 	}
-	case ExecutionExpressionIRKind::BINARY: {
-		SljitSimdSimulateRegPressure(*node.left, live, peak);
-		SljitSimdSimulateRegPressure(*node.right, live, peak);
-		live++; // destination allocated while both operand results are still live
-		// a DOUBLE comparison ranks NaN through one mask per operand
-		peak = MaxValue<idx_t>(peak, live + (SljitSimdIsDoubleComparison(node) ? 2 : 0));
-		if (node.left->kind != ExecutionExpressionIRKind::CONSTANT) {
-			live--;
-		}
-		if (node.right->kind != ExecutionExpressionIRKind::CONSTANT) {
-			live--;
-		}
-		return;
+	case ExecutionExpressionIRKind::BINARY:
+		SljitSimdSimulateValuePressure(*node.left, live, peak);
+		SljitSimdSimulateValuePressure(*node.right, live, peak);
+		// the destination is allocated while both operand results are still live
+		peak = MaxValue<idx_t>(peak, live + 1);
+		live -= node.left->kind != ExecutionExpressionIRKind::CONSTANT ? 1 : 0;
+		live -= node.right->kind != ExecutionExpressionIRKind::CONSTANT ? 1 : 0;
+		break;
+	default:
+		break;
 	}
-	case ExecutionExpressionIRKind::CONJUNCTION: {
+	live++;
+	peak = MaxValue<idx_t>(peak, live);
+}
+
+static void SljitSimdSimulateRegPressure(const ExecutionExpressionIR &node, idx_t &live, idx_t &peak) {
+	if (node.kind == ExecutionExpressionIRKind::CONJUNCTION) {
 		SljitSimdSimulateRegPressure(*node.children[0], live, peak);
 		if (node.children[0]->kind == ExecutionExpressionIRKind::CONSTANT) {
-			live++; // constant first child is copied into a temp accumulator
+			live++; // TRUE as the first child is copied into a temp accumulator
 			peak = MaxValue<idx_t>(peak, live);
 		}
 		for (idx_t begin = 0; begin < node.children.size(); begin++) {
@@ -583,10 +594,33 @@ static void SljitSimdSimulateRegPressure(const ExecutionExpressionIR &node, idx_
 		}
 		return;
 	}
-	default:
-		live++;
-		peak = MaxValue<idx_t>(peak, live);
+	SljitSimdMaskLeaf leaf;
+	if (!TryReadSljitSimdMaskLeaf(node, leaf)) {
+		SljitSimdSimulateValuePressure(node, live, peak);
 		return;
+	}
+	switch (leaf.kind) {
+	case SljitSimdMaskLeafKind::STRING_MATCH:
+		// the rows' two words, a constant's two masks and the match's own
+		peak = MaxValue<idx_t>(peak, live + 5);
+		live++;
+		return;
+	case SljitSimdMaskLeafKind::COMPARISON:
+		SljitSimdSimulateValuePressure(*node.left, live, peak);
+		SljitSimdSimulateValuePressure(*node.right, live, peak);
+		live++; // the mask is allocated while both operand results are still live
+		// a DOUBLE comparison ranks NaN through one mask per operand
+		peak = MaxValue<idx_t>(peak, live + (leaf.floating ? 2 : 0));
+		live -= node.left->kind != ExecutionExpressionIRKind::CONSTANT ? 1 : 0;
+		live -= node.right->kind != ExecutionExpressionIRKind::CONSTANT ? 1 : 0;
+		return;
+	case SljitSimdMaskLeafKind::BOOLEAN_COLUMN:
+		live++;
+		// its mask is its bytes subtracted from zero into a second register
+		peak = MaxValue<idx_t>(peak, live + 1);
+		return;
+	case SljitSimdMaskLeafKind::TRUE_CONSTANT:
+		return; // the all-ones register, not a temp
 	}
 }
 
@@ -597,31 +631,37 @@ static idx_t SljitSimdMaxLiveTemps(const ExecutionExpressionIR &node) {
 	return MaxValue<idx_t>(peak, 1);
 }
 
-static idx_t SljitSimdScalarOperationCount(const ExecutionExpressionIR &node) {
-	idx_t result = 0;
-	SljitStringMatch match;
-	if (TryReadSljitSimdStringMatch(node, match)) {
-		return match.constants.size();
+//! The arithmetic operations of a packed value
+static idx_t SljitSimdValueOperationCount(const ExecutionExpressionIR &node) {
+	if (node.kind != ExecutionExpressionIRKind::BINARY) {
+		return 0;
 	}
-	switch (node.kind) {
-	case ExecutionExpressionIRKind::BINARY:
-		result = 1;
-		if (node.left) {
-			result += SljitSimdScalarOperationCount(*node.left);
-		}
-		if (node.right) {
-			result += SljitSimdScalarOperationCount(*node.right);
-		}
-		return result;
-	case ExecutionExpressionIRKind::CONJUNCTION:
-		result = node.children.empty() ? 0 : node.children.size() - 1;
+	return 1 + SljitSimdValueOperationCount(*node.left) + SljitSimdValueOperationCount(*node.right);
+}
+
+//! The scalar operations a packed mask stands for
+static idx_t SljitSimdScalarOperationCount(const ExecutionExpressionIR &node) {
+	if (node.kind == ExecutionExpressionIRKind::CONJUNCTION) {
+		idx_t result = node.children.empty() ? 0 : node.children.size() - 1;
 		for (auto &child : node.children) {
 			result += SljitSimdScalarOperationCount(*child);
 		}
 		return result;
-	default:
+	}
+	SljitSimdMaskLeaf leaf;
+	if (!TryReadSljitSimdMaskLeaf(node, leaf)) {
 		return 0;
 	}
+	switch (leaf.kind) {
+	case SljitSimdMaskLeafKind::STRING_MATCH:
+		return leaf.match.constants.size();
+	case SljitSimdMaskLeafKind::COMPARISON:
+		return 1 + SljitSimdValueOperationCount(*node.left) + SljitSimdValueOperationCount(*node.right);
+	case SljitSimdMaskLeafKind::BOOLEAN_COLUMN:
+	case SljitSimdMaskLeafKind::TRUE_CONSTANT:
+		return 0;
+	}
+	return 0;
 }
 
 SljitTypedExpressionTreeSimdPlan TryPlanSljitTypedExpressionTreeSimd(const ExecutionExpressionIR &root,
@@ -630,27 +670,12 @@ SljitTypedExpressionTreeSimdPlan TryPlanSljitTypedExpressionTreeSimd(const Execu
 	if (getenv("DUCKDB_JIT_NO_SIMD")) {
 		return plan; // A/B measurement toggle: fall back to the scalar fast path
 	}
-	// The root must produce a boolean mask (a comparison, a string match, a BOOLEAN column, TRUE, or a conjunction of
-	// them).
-	SljitStringMatch match;
-	if (root.kind != ExecutionExpressionIRKind::CONJUNCTION && root.kind != ExecutionExpressionIRKind::REFERENCE &&
-	    root.kind != ExecutionExpressionIRKind::CONSTANT &&
-	    !(root.kind == ExecutionExpressionIRKind::BINARY &&
-	      SljitTypedExpressionTreeComparisonSupported(root.binary_op)) &&
-	    !TryReadSljitSimdStringMatch(root, match)) {
+	// The root must produce a mask: a test (SljitSimdMaskLeaf) or tests that AND and OR combine
+	SljitSimdMaskFacts facts;
+	if (!CheckSljitSimdEligibleMask(root, facts, string_headers)) {
 		return plan;
 	}
-	set<std::pair<int64_t, sljit_s32>> distinct_constants;
-	bool needs_all_ones = false;
-	idx_t node_count = 0;
-	bool has_scale32 = false;
-	bool has_scale64 = false;
-	bool has_or = false;
-	if (!CheckSljitSimdEligibleMask(root, distinct_constants, needs_all_ones, node_count, has_scale32, has_scale64,
-	                                has_or, string_headers)) {
-		return plan;
-	}
-	const bool mixed = has_scale32 && has_scale64;
+	const bool mixed = facts.has_scale32 && facts.has_scale64;
 	if (mixed && !GetSljitTargetCapabilities().IsArm64()) {
 		return plan; // 64->32 mask narrowing (UZP1) is emitted as a raw ARM64 instruction
 	}
@@ -659,30 +684,30 @@ SljitTypedExpressionTreeSimdPlan TryPlanSljitTypedExpressionTreeSimd(const Execu
 	// the vector register file with margin. This uses true register pressure, not
 	// node count. Mixed-width masks hold up to two extra half-masks while narrowing.
 	auto max_live = SljitSimdMaxLiveTemps(root) + (mixed ? 2 : 0);
-	auto persistent = distinct_constants.size() + (needs_all_ones ? 1 : 0);
+	auto persistent = facts.distinct_constants.size() + (facts.needs_all_ones ? 1 : 0);
 	if (persistent + max_live + 1 + SLJIT_SIMD_UNIFORM_BLOCK_VECTOR_REGISTERS > 28) {
 		return plan;
 	}
 	// Mixed masks combine at the 32-bit width (4 lanes); pure trees keep their width, and BOOLEAN columns alone take
 	// the width the caller's values need
-	const auto loop_scale = mixed         ? sljit_s32(2)
-	                        : has_scale64 ? sljit_s32(3)
-	                        : has_scale32 ? sljit_s32(2)
-	                                      : unanchored_scale;
+	const auto loop_scale = mixed               ? sljit_s32(2)
+	                        : facts.has_scale64 ? sljit_s32(3)
+	                        : facts.has_scale32 ? sljit_s32(2)
+	                                            : unanchored_scale;
 	plan.supported = true;
 	plan.mixed_width = mixed;
 	plan.elem_scale = loop_scale;
 	plan.lanes = loop_scale == 2 ? 4 : 2;
 	plan.simd_type = SLJIT_SIMD_REG_128 | (loop_scale == 2 ? SLJIT_SIMD_ELEM_32 : SLJIT_SIMD_ELEM_64);
-	plan.constant_count = distinct_constants.size();
-	plan.needs_all_ones = needs_all_ones;
-	plan.node_count = node_count;
+	plan.constant_count = facts.distinct_constants.size();
+	plan.needs_all_ones = facts.needs_all_ones;
+	plan.node_count = facts.node_count;
 	plan.scalar_operation_count = SljitSimdScalarOperationCount(root);
 	plan.root_is_conjunction = root.kind == ExecutionExpressionIRKind::CONJUNCTION;
-	plan.has_or = has_or;
+	plan.has_or = facts.has_or;
 	plan.max_live_temps = max_live;
 	// Row-skip null semantics hold only for AND-only trees.
-	if (!has_or) {
+	if (!facts.has_or) {
 		CollectSljitTypedExpressionTreeReferences(root, plan.source_refs);
 		plan.nullable_capable = !plan.source_refs.empty();
 	}
@@ -1175,12 +1200,13 @@ static void EmitSljitSimdDoubleComparison(struct sljit_compiler *compiler, const
 }
 
 SljitSimdValue EmitSljitSimdComparisonAt(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
-                                         SljitSimdEmitContext &ctx, sljit_s32 scale, sljit_sw row_offset) {
+                                         const SljitSimdMaskLeaf &leaf, SljitSimdEmitContext &ctx, sljit_s32 scale,
+                                         sljit_sw row_offset) {
 	auto left = EmitSljitSimdValueExpr(compiler, *node.left, ctx, scale, row_offset);
 	auto right = EmitSljitSimdValueExpr(compiler, *node.right, ctx, scale, row_offset);
 	auto dst = AllocSimdTemp(ctx);
 	auto st = SljitSimdTypeForScale(scale);
-	if (SljitSimdIsDoubleComparison(node)) {
+	if (leaf.floating) {
 		D_ASSERT(scale == 3);
 		EmitSljitSimdDoubleComparison(compiler, node, ctx, dst, left.reg, right.reg);
 		FreeSimdValue(ctx, left);
@@ -1310,23 +1336,16 @@ static SljitSimdValue EmitSljitSimdStringMatchMask(struct sljit_compiler *compil
 // evaluated for both row halves and the two 2x64 masks are narrowed into one
 // 4x32 mask; otherwise the comparison width equals the loop width.
 SljitSimdValue EmitSljitSimdComparisonMask(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
-                                           SljitSimdEmitContext &ctx) {
-	auto comparison_scale = SljitSimdSubtreeScale(*node.left);
-	if (comparison_scale == 0) {
-		comparison_scale = SljitSimdSubtreeScale(*node.right);
-	}
-	if (comparison_scale == 0) {
-		throw InternalException("SLJIT SIMD comparison has no anchored element width");
-	}
-	if (!ctx.mixed || comparison_scale == ctx.scale) {
-		return EmitSljitSimdComparisonAt(compiler, node, ctx, ctx.scale, 0);
+                                           const SljitSimdMaskLeaf &leaf, SljitSimdEmitContext &ctx) {
+	if (!ctx.mixed || leaf.scale == ctx.scale) {
+		return EmitSljitSimdComparisonAt(compiler, node, leaf, ctx, ctx.scale, 0);
 	}
 	if (!GetSljitTargetCapabilities().IsArm64()) {
 		throw InternalException("SLJIT SIMD mixed-width mask narrowing requires ARM64");
 	}
-	D_ASSERT(comparison_scale == 3 && ctx.scale == 2);
-	auto lo = EmitSljitSimdComparisonAt(compiler, node, ctx, 3, 0);
-	auto hi = EmitSljitSimdComparisonAt(compiler, node, ctx, 3, 2);
+	D_ASSERT(leaf.scale == 3 && ctx.scale == 2);
+	auto lo = EmitSljitSimdComparisonAt(compiler, node, leaf, ctx, 3, 0);
+	auto hi = EmitSljitSimdComparisonAt(compiler, node, leaf, ctx, 3, 2);
 	auto dst = AllocSimdTemp(ctx);
 	EmitSljitSimdUzp1Narrow(compiler, dst, lo.reg, hi.reg);
 	FreeSimdValue(ctx, lo);
@@ -1383,38 +1402,29 @@ static SljitSimdValue EmitSljitSimdBooleanMask(struct sljit_compiler *compiler, 
 	return {mask, true};
 }
 
+//! The mask of a test or of the tests a conjunction combines. A payload's packed value is emitted here too, as what
+//! its lanes hold.
 SljitSimdValue EmitSljitSimdMask(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
                                  SljitSimdEmitContext &ctx) {
-	SljitStringMatch match;
-	if (TryReadSljitSimdStringMatch(node, match)) {
-		return EmitSljitSimdStringMatchMask(compiler, match, ctx);
-	}
-	switch (node.kind) {
-	case ExecutionExpressionIRKind::BINARY:
-		if (SljitTypedExpressionTreeComparisonSupported(node.binary_op)) {
-			return EmitSljitSimdComparisonMask(compiler, node, ctx);
-		}
-		// A bare value expression used where a mask is expected only happens for
-		// pure-width payload evaluation; route through the value emitter.
-		return EmitSljitSimdValueExpr(compiler, node, ctx, ctx.scale, 0);
-	case ExecutionExpressionIRKind::REFERENCE:
-		if (node.physical_type == PhysicalType::BOOL) {
-			return EmitSljitSimdBooleanMask(compiler, node, ctx);
-		}
-		return EmitSljitSimdValueExpr(compiler, node, ctx, ctx.scale, 0);
-	case ExecutionExpressionIRKind::CONSTANT:
-		if (node.physical_type == PhysicalType::BOOL) {
-			D_ASSERT(ctx.all_ones_reg >= 0);
-			return {ctx.all_ones_reg, false};
-		}
-		return EmitSljitSimdValueExpr(compiler, node, ctx, ctx.scale, 0);
-	case ExecutionExpressionIRKind::CAST:
-		return EmitSljitSimdValueExpr(compiler, node, ctx, ctx.scale, 0);
-	case ExecutionExpressionIRKind::CONJUNCTION:
+	if (node.kind == ExecutionExpressionIRKind::CONJUNCTION) {
 		return EmitSljitSimdConjunction(compiler, node, ctx);
-	default:
-		throw InternalException("Unsupported SLJIT SIMD node kind");
 	}
+	SljitSimdMaskLeaf leaf;
+	if (!TryReadSljitSimdMaskLeaf(node, leaf)) {
+		return EmitSljitSimdValueExpr(compiler, node, ctx, ctx.scale, 0);
+	}
+	switch (leaf.kind) {
+	case SljitSimdMaskLeafKind::STRING_MATCH:
+		return EmitSljitSimdStringMatchMask(compiler, leaf.match, ctx);
+	case SljitSimdMaskLeafKind::COMPARISON:
+		return EmitSljitSimdComparisonMask(compiler, node, leaf, ctx);
+	case SljitSimdMaskLeafKind::BOOLEAN_COLUMN:
+		return EmitSljitSimdBooleanMask(compiler, node, ctx);
+	case SljitSimdMaskLeafKind::TRUE_CONSTANT:
+		D_ASSERT(ctx.all_ones_reg >= 0);
+		return {ctx.all_ones_reg, false};
+	}
+	throw InternalException("Unsupported SLJIT SIMD mask test");
 }
 
 // Load the lane-bit positions {1,2,...} into ctx.lane_bits_reg through the
@@ -1580,49 +1590,22 @@ void EmitSljitSimdBroadcastValueConstants(struct sljit_compiler *compiler, const
 }
 
 // Broadcast every distinct (value, width) constant of a MASK tree into a
-// persistent vector register before the loop starts. Each comparison's constants
-// broadcast at that comparison's anchored width.
+// persistent vector register before the loop starts. Each test's constants
+// broadcast at that test's width.
 void EmitSljitSimdBroadcastConstants(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
                                      SljitSimdEmitContext &ctx) {
-	SljitStringMatch match;
-	if (TryReadSljitSimdStringMatch(node, match)) {
-		for (auto &constant : match.constants) {
-			for (auto word : SljitSimdStringMatchWords(match, constant)) {
-				EmitSljitSimdBroadcastConstant(compiler, word, ctx, 3);
-			}
-		}
-		return;
-	}
-	switch (node.kind) {
-	case ExecutionExpressionIRKind::BINARY: {
-		D_ASSERT(SljitTypedExpressionTreeComparisonSupported(node.binary_op));
-		auto comparison_scale = SljitSimdSubtreeScale(*node.left);
-		if (comparison_scale == 0) {
-			comparison_scale = SljitSimdSubtreeScale(*node.right);
-		}
-		if (comparison_scale == 0) {
-			comparison_scale = ctx.scale;
-		}
-		EmitSljitSimdBroadcastValueConstants(compiler, *node.left, ctx, comparison_scale);
-		EmitSljitSimdBroadcastValueConstants(compiler, *node.right, ctx, comparison_scale);
-		return;
-	}
-	case ExecutionExpressionIRKind::CONJUNCTION:
+	if (node.kind == ExecutionExpressionIRKind::CONJUNCTION) {
 		for (auto &child : node.children) {
 			EmitSljitSimdBroadcastConstants(compiler, *child, ctx);
 		}
 		return;
-	case ExecutionExpressionIRKind::REFERENCE:
-		// a BOOLEAN column's mask subtracts its bytes from zero
-		if (node.physical_type == PhysicalType::BOOL) {
-			EmitSljitSimdBroadcastConstant(compiler, 0, ctx, ctx.scale);
-		}
-		return;
-	case ExecutionExpressionIRKind::CONSTANT:
-		// TRUE is the all-ones register
-		return;
-	default:
-		throw InternalException("Unsupported SLJIT SIMD mask node kind");
+	}
+	SljitSimdMaskLeaf leaf;
+	if (!TryReadSljitSimdMaskLeaf(node, leaf)) {
+		throw InternalException("Unsupported SLJIT SIMD mask test");
+	}
+	for (auto constant : leaf.constants) {
+		EmitSljitSimdBroadcastConstant(compiler, constant, ctx, leaf.scale != 0 ? leaf.scale : ctx.scale);
 	}
 }
 
