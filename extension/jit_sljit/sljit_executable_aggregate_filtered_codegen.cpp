@@ -280,20 +280,13 @@ bool SljitTryBuildFilteredAggregateUpdate(SljitExecutableRegionOp &filter_op, Sl
 	D_ASSERT(filter_op.Filter());
 	auto &filter = filter_op.Filter()->expression;
 	auto &aggregate_update = aggregate_op.AggregateUpdate();
-	if (aggregate_update.filtered_update.IsExecutable() || aggregate_update.filtered_ungrouped_kernel.IsExecutable() ||
-	    !aggregate_update.plan.generated_update || aggregate_update.payloads.empty() ||
-	    aggregate_update.payloads.size() != aggregate_update.plan.sink_info.aggregates.size()) {
+	if (aggregate_update.filtered_update.IsExecutable() || aggregate_update.filtered_ungrouped_kernel.IsExecutable()) {
 		return true;
 	}
-	if (!filter.plan.expression_tree) {
-		return true;
-	}
-	auto &aggregates = aggregate_update.plan.sink_info.aggregates;
-	for (idx_t payload_idx = 0; payload_idx < aggregates.size(); payload_idx++) {
-		if (SljitAggregateReadsHugeintColumn(aggregates[payload_idx], aggregate_update.payloads[payload_idx].plan)) {
-			return true;
-		}
-	}
+	// the plan placed the filter in this aggregate's kernel (SljitFilterPlacement::AGGREGATE_KERNEL)
+	D_ASSERT(filter.plan.expression_tree && aggregate_update.plan.generated_update);
+	D_ASSERT(!aggregate_update.payloads.empty() &&
+	         aggregate_update.payloads.size() == aggregate_update.plan.sink_info.aggregates.size());
 
 	if (aggregate_update.plan.GeneratesUpdate(ExecutionRegionSinkKind::PERFECT_HASH_AGGREGATE_UPDATE)) {
 		SljitExecutableFilteredAggregateUpdate filtered_update;

@@ -220,6 +220,15 @@ struct SljitNativeAggregateUpdatePlan {
 	}
 };
 
+//! Where a filter decides its rows. The region's plan places each filter once; the executable builds what it says
+enum class SljitFilterPlacement : uint8_t {
+	//! its own kernel selects the rows it keeps
+	SELECTION,
+	//! the aggregate right after it takes it as its update kernel's predicate, and updates in one pass over every row.
+	//! A kernel that cannot be built for the aggregate leaves the filter a selection
+	AGGREGATE_KERNEL,
+};
+
 class SljitNativeRegionOpPlan {
 public:
 	explicit SljitNativeRegionOpPlan(SljitNativeRegionOpKind kind = SljitNativeRegionOpKind::FILTER) {
@@ -306,6 +315,8 @@ public:
 	bool input_is_operator_input = false;
 	//! Lowering-only estimate; executable plans never retain it.
 	idx_t estimated_input_count = 0;
+	//! a filter's placement
+	SljitFilterPlacement filter_placement = SljitFilterPlacement::SELECTION;
 	vector<LogicalType> input_types;
 	vector<LogicalType> output_types;
 
@@ -331,7 +342,7 @@ struct SljitNativeRegionPlan {
 	//! hold the table filters still runs it
 	bool source_filter_reads_beyond_table_filters = false;
 	//! The source reads compressed storage, where a filter that runs before the aggregate saves decoding the other
-	//! columns' rejected rows
+	//! columns' rejected rows. A fact the filters' placement reads; the executable reads the placement
 	bool source_compressed = false;
 	vector<LogicalType> source_output_types;
 	vector<idx_t> source_distinct_counts;

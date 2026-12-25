@@ -606,6 +606,37 @@ static bool SljitAggregateTakesFilterInKernel(const SljitNativeAggregateUpdatePl
 	return true;
 }
 
+//! A string filter that runs behind a packed prefix over compressed storage stays a selection: it rejects most rows a
+//! lane group at a time, and the scan decodes the other columns only for the rows it keeps, where an aggregate's
+//! kernel reads every row's columns
+static bool SljitFilterStaysSelection(const SljitNativeRegionPlan &region,
+                                      const SljitNativeRegionExpressionPlan &filter) {
+	return region.source_compressed && SljitStringFilterHasPackedPrefix(filter);
+}
+
+//! Places the filter right before the region's aggregate (SljitFilterPlacement): in the kernel of an aggregate whose
+//! update is generated from payloads that read no 128-bit column, unless the filter stays a selection
+static void PlaceSljitRegionFilters(SljitNativeRegionPlan &region) {
+	auto &ops = region.ops;
+	if (ops.size() < 2 || ops.back().Kind() != SljitNativeRegionOpKind::AGGREGATE_UPDATE ||
+	    ops[ops.size() - 2].Kind() != SljitNativeRegionOpKind::FILTER) {
+		return;
+	}
+	auto &filter_op = ops[ops.size() - 2];
+	auto &aggregate = ops.back().AggregateUpdate();
+	auto &aggregates = aggregate.sink_info.aggregates;
+	if (!filter_op.Filter().expression_tree || !aggregate.generated_update || aggregate.payloads.empty() ||
+	    aggregate.payloads.size() != aggregates.size() || SljitFilterStaysSelection(region, filter_op.Filter())) {
+		return;
+	}
+	for (idx_t aggregate_idx = 0; aggregate_idx < aggregates.size(); aggregate_idx++) {
+		if (SljitAggregateReadsHugeintColumn(aggregates[aggregate_idx], aggregate.payloads[aggregate_idx])) {
+			return;
+		}
+	}
+	filter_op.filter_placement = SljitFilterPlacement::AGGREGATE_KERNEL;
+}
+
 //! A filter right after the source's generated filters (past the source's layout repair, which only picks columns)
 //! that the region's aggregate takes in its kernel joins them in one predicate: the aggregate updates in one pass over
 //! every row instead of after a selection. The joined filter is no longer the table filters alone, so it is not the
@@ -647,13 +678,10 @@ static void SljitJoinSourceFilterWithNextFilter(SljitNativeRegionPlan &region, b
 	    !SljitAggregateTakesFilterInKernel(ops[aggregate_idx].AggregateUpdate(), projections)) {
 		return;
 	}
-	// a string table filter that runs behind a packed prefix stays apart over compressed storage: joined, it would run
-	// in the aggregate's kernel, which reads every row's columns
 	auto &table_filter = ops[0].Filter();
 	auto &next_filter = ops[next_idx].Filter();
 	if (!table_filter.expression_tree || !next_filter.expression_tree ||
-	    !SljitExpressionIRCannotThrow(*next_filter.expression_tree) ||
-	    (region.source_compressed && SljitStringFilterHasPackedPrefix(table_filter))) {
+	    !SljitExpressionIRCannotThrow(*next_filter.expression_tree)) {
 		return;
 	}
 	auto root = make_uniq<ExecutionExpressionIR>();
@@ -688,7 +716,10 @@ static void SljitJoinSourceFilterWithNextFilter(SljitNativeRegionPlan &region, b
 	}
 	SljitNativeRegionExpressionPlan joined;
 	string error;
-	if (!TryLowerNativeRegionExpression(fragment, true, joined, error, render_diagnostics)) {
+	// joined, the filters must be one the aggregate's kernel takes: a selection has nothing to gain from giving up the
+	// source's filter
+	if (!TryLowerNativeRegionExpression(fragment, true, joined, error, render_diagnostics) ||
+	    SljitFilterStaysSelection(region, joined)) {
 		return;
 	}
 	ops[0].Filter() = std::move(joined);
@@ -854,6 +885,7 @@ ExecutionRegionLoweringPlan BuildSljitRegionPlan(const ExecutionRegionIR &region
 		FusePrimitiveAggregateUpdates(native_region, native_region.source_output_types, render_diagnostics);
 		ApplySljitAggregateUpdateInputEstimate(native_region.ops, candidate.estimated_cardinality);
 		ElideSljitNativeRegionStatsProvenChecks(native_region);
+		PlaceSljitRegionFilters(native_region);
 		if (candidate.estimated_cardinality < SLJIT_FLAT_NULLABLE_FAST_PATH_MIN_CARDINALITY) {
 			DisableSljitRegionFlatNullableFastPath(native_region);
 		}

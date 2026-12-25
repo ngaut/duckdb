@@ -177,13 +177,6 @@ static idx_t SljitBuildExecutableDistinctGroupDomainSize(const SljitExecutableAg
 	return domain_size;
 }
 
-static bool SljitCanBuildFilteredAggregateUpdate(const vector<SljitNativeRegionOpPlan> &ops, idx_t op_idx) {
-	if (op_idx == 0 || op_idx + 1 != ops.size() || ops[op_idx].Kind() != SljitNativeRegionOpKind::AGGREGATE_UPDATE) {
-		return false;
-	}
-	return ops[op_idx - 1].Kind() == SljitNativeRegionOpKind::FILTER;
-}
-
 //! A hash aggregate the region updates hands its pipeline to DuckDB's operators unless generated group runs or an
 //! index over a bounded key domain update it
 static bool SljitRegionMayContinueNatively(const SljitNativeRegionPlan &region) {
@@ -450,11 +443,8 @@ bool BuildSljitExecutableRegion(const SljitNativeRegionPlan &region, SljitExecut
 			    SljitBuildExecutableDistinctGroupDomainSize(executable_op.AggregateUpdate());
 		}
 		executable.ops.push_back(std::move(executable_op));
-		// a string filter that runs behind a packed prefix stays a filter over compressed storage: it rejects most rows
-		// a lane group at a time, and the scan decodes the other columns only for the rows it keeps (the fused kernel
-		// reads every row)
-		if (SljitCanBuildFilteredAggregateUpdate(region.ops, op_idx) &&
-		    !(region.source_compressed && SljitStringFilterHasPackedPrefix(region.ops[op_idx - 1].Filter()))) {
+		if (op_idx > 0 && region.ops[op_idx - 1].Kind() == SljitNativeRegionOpKind::FILTER &&
+		    region.ops[op_idx - 1].filter_placement == SljitFilterPlacement::AGGREGATE_KERNEL) {
 			auto &filter_op = executable.ops[op_idx - 1];
 			auto &aggregate_update_op = executable.ops[op_idx];
 			if (!SljitTryBuildFilteredAggregateUpdate(filter_op, aggregate_update_op, error, current_not_null,

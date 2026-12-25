@@ -522,6 +522,7 @@ static void AppendOpKey(SljitArtifactKeyWriter &key, const SljitNativeRegionOpPl
 	key.Field("output_types", op.output_types);
 	switch (op.Kind()) {
 	case SljitNativeRegionOpKind::FILTER:
+		key.Field("filter_placement", static_cast<uint8_t>(op.filter_placement));
 		key.Nested("filter", [&]() { AppendSljitExpressionArtifactKey(key, op.Filter()); });
 		break;
 	case SljitNativeRegionOpKind::PROJECTION:
@@ -594,7 +595,6 @@ static void AppendSljitRegionArtifactSemanticKey(SljitArtifactKeyWriter &key, co
 	key.Field("cast_error_count", region.cast_errors.size());
 	key.Field("scan_filter_mode", region.scan_filter_mode);
 	key.Field("source_filter_reads_beyond_table_filters", region.source_filter_reads_beyond_table_filters);
-	key.Field("source_compressed", region.source_compressed);
 	key.Field("source_types", region.source_output_types);
 	key.Field("source_not_null", region.source_not_null);
 	key.Field("scan_filter_count", region.scan_filters.size());
