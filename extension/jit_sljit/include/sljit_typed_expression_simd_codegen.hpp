@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "sljit_loop_version.hpp"
 #include "sljit_codegen_internal.hpp"
 #include "sljit_native_types.hpp"
 
@@ -90,7 +91,8 @@ unique_ptr<ExecutionExpressionIR> CopySljitConjunctionRange(const ExecutionExpre
 // advances S1 to the last full lane group, and writes selected_count back before
 // the caller's scalar fast loop handles the < lanes tail. `mask_offset` is a
 // 16-byte, 16-aligned scratch slot in the local frame.
-void EmitSljitTypedExpressionTreeSimdSelectLoop(struct sljit_compiler *compiler, const ExecutionExpressionIR &root,
+void EmitSljitTypedExpressionTreeSimdSelectLoop(struct sljit_compiler *compiler, SljitLoopKernel kernel,
+                                                const ExecutionExpressionIR &root,
                                                 const SljitTypedExpressionTreeSimdPlan &plan, sljit_sw mask_offset,
                                                 const vector<idx_t> *validity_refs = nullptr);
 
@@ -158,7 +160,7 @@ struct SljitSimdPackedUpdate {
 //! the predicate's mask. Advances S1 to the last full lane group; the caller's scalar loop takes the tail.
 //! scratch_offset is a 16-byte, 16-aligned frame slot
 void EmitSljitTypedExpressionTreeSimdAggregateLoop(
-    struct sljit_compiler *compiler, const ExecutionExpressionIR &predicate,
+    struct sljit_compiler *compiler, SljitLoopKernel kernel, const ExecutionExpressionIR &predicate,
     const SljitTypedExpressionTreeSimdPlan &plan, const vector<SljitSimdPackedUpdate> &updates, sljit_sw scratch_offset,
     const vector<idx_t> *validity_refs = nullptr, const vector<SljitTypedExpressionTreeLoopHoist> *hoists = nullptr);
 
@@ -187,7 +189,7 @@ static constexpr sljit_sw SLJIT_SIMD_COMPACT_CLUSTERED_CHANGES = 2;
 // SLJIT_SIMD_COMPACT_SAMPLE_GROUPS groups and leaves in R4 the changes they showed
 // (SLJIT_SIMD_COMPACT_CLUSTERED_CHANGES; the stack word there is scratch). Assumes flat, all-valid rows and an output
 // selection with room for the input's rows; advances S1 past the groups it ran.
-void EmitSljitTypedExpressionTreeSimdCompactLoop(struct sljit_compiler *compiler,
+void EmitSljitTypedExpressionTreeSimdCompactLoop(struct sljit_compiler *compiler, SljitLoopKernel kernel,
                                                  const ExecutionExpressionIR &predicate,
                                                  const SljitTypedExpressionTreeSimdPlan &plan,
                                                  sljit_s32 output_selection, sljit_s32 count, SljitOperand tables,
@@ -206,7 +208,7 @@ void EmitSljitTypedExpressionTreeSimdCompactLoop(struct sljit_compiler *compiler
 // 16-aligned scratch block: the first 16 bytes retain nullable lane bits and the
 // final word holds the mixed mask.
 void EmitSljitTypedExpressionTreeSimdHybridFilterLoop(
-    struct sljit_compiler *compiler, const ExecutionExpressionIR &predicate,
+    struct sljit_compiler *compiler, SljitLoopKernel kernel, const ExecutionExpressionIR &predicate,
     const SljitTypedExpressionTreeSimdPlan &plan, sljit_sw mask_offset, const std::function<void()> &emit_matching_row,
     const vector<idx_t> *validity_refs = nullptr, const vector<SljitTypedExpressionTreeLoopHoist> *hoists = nullptr);
 

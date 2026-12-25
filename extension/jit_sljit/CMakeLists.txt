@@ -54,6 +54,7 @@ set(JIT_SLJIT_EXTENSION_FILES
     sljit_hash_join_probe_perfect_codegen.cpp
     sljit_hash_join_probe_regular_codegen.cpp
     sljit_grouped_aggregate_preaggregation_runtime.cpp
+    sljit_loop_version.cpp
     sljit_native_codegen.cpp
     sljit_native_decimal128_multiply_codegen.cpp
     sljit_native_integer_plan.cpp

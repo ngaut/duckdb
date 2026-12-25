@@ -28,6 +28,7 @@ both ways.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import concurrent.futures
 import json
 import random
@@ -801,13 +802,27 @@ class RunResult:
     returncode: int
     output: str
     seconds: float
+    # the generated loops the query's rows ran on, when the run asked for them
+    loops: frozenset[str] = frozenset()
 
 
-def run_query(duckdb: Path, database: Path, settings: str, threads: int, sql: str, timeout: int) -> RunResult:
+LOOPS_MARKER = "--jit-loop-versions--"
+# a traced run names each generated loop that ran in its runtime paths
+LOOPS_SETTINGS = "SET jit_trace_runtime=true;\nSET jit_event_log_size=1000;\n"
+LOOPS_SQL = (
+    f".print {LOOPS_MARKER}\n"
+    "SELECT DISTINCT split_part(path, '=', 1) FROM (SELECT unnest(string_split(jit_runtime_path_counts, ';')) AS path "
+    "FROM duckdb_jit_events() WHERE phase = 'runtime') WHERE path LIKE 'loop.%';\n"
+)
+
+
+def run_query(
+    duckdb: Path, database: Path, settings: str, threads: int, sql: str, timeout: int, loops: bool = False
+) -> RunResult:
     # an in-memory session reads the database through a read-only attachment, so a CTAS can write to memory
     script = (
-        f"ATTACH '{database}' AS tpch (READ_ONLY);\nUSE tpch;\nSET threads={threads};\n{settings}\n.mode csv\n"
-        f"{sql};\n"
+        f"ATTACH '{database}' AS tpch (READ_ONLY);\nUSE tpch;\nSET threads={threads};\n{settings}\n"
+        f"{LOOPS_SETTINGS if loops else ''}.mode csv\n{sql};\n{LOOPS_SQL if loops else ''}"
     )
     start = time.monotonic()
     try:
@@ -819,8 +834,9 @@ def run_query(duckdb: Path, database: Path, settings: str, threads: int, sql: st
             timeout=timeout,
             env=duckdb_shell_environment(),
         )
-        output = (result.stdout + result.stderr).strip()
-        return RunResult(result.returncode, output, time.monotonic() - start)
+        output, _, listed = result.stdout.partition(f"{LOOPS_MARKER}\n")
+        names = frozenset(line.strip() for line in listed.splitlines() if line.startswith("loop."))
+        return RunResult(result.returncode, (output + result.stderr).strip(), time.monotonic() - start, names)
     except subprocess.TimeoutExpired:
         return RunResult(-1, "TIMEOUT", time.monotonic() - start)
 
@@ -878,9 +894,13 @@ def check(args: argparse.Namespace, index: int, sql: str, threads: int) -> dict:
         record["off_returncode"] = off.returncode
         return record
     for name in ("default", "forced"):
-        run = run_query(args.duckdb, args.database, args.settings + CONFIGS[name], threads, sql, args.timeout)
+        # the forced run reports its loops; the default one runs as a user's query does, untraced
+        run = run_query(
+            args.duckdb, args.database, args.settings + CONFIGS[name], threads, sql, args.timeout, name == "forced"
+        )
         verdict = classify(off, run)
         record["results"][name] = verdict
+        record["loops"] = sorted(set(record.get("loops", [])) | run.loops)
         if verdict != "ok":
             record.setdefault("outputs", {})[name] = output_excerpt(run.output)
     return record
@@ -1016,6 +1036,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("replay contains no queries")
     records = []
     summary = {"attempted": 0, "compared": 0, "inconclusive": 0, "findings": 0}
+    loops: Counter = Counter()
     with (
         tempfile.TemporaryDirectory(prefix="duckdb_jit_fuzz_") as directory,
         concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool,
@@ -1026,6 +1047,7 @@ def main(argv: list[str] | None = None) -> int:
         for future in concurrent.futures.as_completed(futures):
             record = future.result()
             summary["attempted"] += 1
+            loops.update(record.get("loops", []))
             incomplete = bool(record.get("reference_failure")) or any(
                 verdict in ("oom", "timeout", "crash", "process_error") for verdict in record["results"].values()
             )
@@ -1044,8 +1066,13 @@ def main(argv: list[str] | None = None) -> int:
         f"attempted {summary['attempted']} queries and sessions, compared {summary['compared']}, "
         f"{summary['inconclusive']} inconclusive, {summary['findings']} with findings"
     )
+    # the queries that ran each generated loop: a loop no query reached was not tested
+    print(f"generated loops reached: {len(loops)}")
+    for name, queries in sorted(loops.items()):
+        print(f"  {name} {queries}")
     if args.report:
-        args.report.write_text(json.dumps({"summary": summary, "records": records}, indent=2) + "\n", encoding="utf-8")
+        report = {"summary": summary, "loops": dict(sorted(loops.items())), "records": records}
+        args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     return 1 if summary["findings"] else 2 if summary["inconclusive"] else 0
 
 

@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "sljit_loop_version.hpp"
 #include "duckdb/execution/execution_hash_join_runtime.hpp"
 #include "duckdb/common/bswap.hpp"
 #include "duckdb/common/types/hugeint.hpp"
@@ -355,6 +356,8 @@ struct SljitNativeVectorInput {
 	int64_t overflow_value = 0;
 	//! the right operand of an overflowing integer operation
 	int64_t overflow_right_value = 0;
+	//! per loop version, the kernel that ran this call's rows on it plus one (SljitLoopMark)
+	uint8_t loop_versions[SLJIT_LOOP_VERSION_COUNT] = {};
 	idx_t string_decompress_source_size = 0;
 	idx_t active_source_index = 0;
 	idx_t active_result_index = 0;

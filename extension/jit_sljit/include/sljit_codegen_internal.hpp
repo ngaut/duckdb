@@ -292,6 +292,16 @@ vector<struct sljit_jump *> EmitSljitRowLoop(struct sljit_compiler *compiler, EM
 	EmitSljitRowLoopLatch(compiler, loop, exits);
 	return exits;
 }
+//! The same loop, with on_entry emitted once for a batch that has a row
+template <class EMIT_ROW, class ON_ENTRY>
+vector<struct sljit_jump *> EmitSljitRowLoop(struct sljit_compiler *compiler, EMIT_ROW emit_row, ON_ENTRY on_entry) {
+	vector<struct sljit_jump *> exits {sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_S1, 0, SLJIT_S2, 0)};
+	on_entry();
+	auto loop = EmitSljitLoopHeadLabel(compiler);
+	emit_row();
+	EmitSljitRowLoopLatch(compiler, loop, exits);
+	return exits;
+}
 void EmitLoadLogicalIndex(struct sljit_compiler *compiler, sljit_s32 target);
 void EmitLoadSourceIndex(struct sljit_compiler *compiler, sljit_sw sel_offset, sljit_s32 logical_index,
                          sljit_s32 target);

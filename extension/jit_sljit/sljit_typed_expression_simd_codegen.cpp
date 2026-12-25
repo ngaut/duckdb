@@ -809,6 +809,8 @@ namespace {
 // masks are combined at); individual comparisons may evaluate at a different
 // width and narrow (mixed mode).
 struct SljitSimdEmitContext {
+	//! the mark of the packed loop being emitted
+	SljitLoopMark loop_mark;
 	sljit_s32 simd_type;
 	sljit_s32 scale;
 	bool mixed = false;
@@ -1442,9 +1444,14 @@ struct SljitSimdLaneLoop {
 	struct sljit_jump *skip;
 };
 
-static SljitSimdLaneLoop EmitSljitSimdLaneLoopEntry(struct sljit_compiler *compiler, sljit_s32 lanes) {
+//! mark: the loop a batch with a whole lane group runs; none for a sample's groups
+static SljitSimdLaneLoop EmitSljitSimdLaneLoopEntry(struct sljit_compiler *compiler, sljit_s32 lanes,
+                                                    optional_ptr<const SljitLoopMark> mark) {
 	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, SLJIT_S1, 0, SLJIT_IMM, lanes);
 	auto skip = sljit_emit_cmp(compiler, SLJIT_GREATER, SLJIT_R0, 0, SLJIT_S2, 0);
+	if (mark) {
+		EmitSljitLoopMark(compiler, *mark);
+	}
 	return {EmitSljitLoopHeadLabel(compiler), skip};
 }
 
@@ -1458,17 +1465,17 @@ static void EmitSljitSimdLaneLoopLatch(struct sljit_compiler *compiler, const Sl
 
 // Two lane groups per iteration accumulate into independent register sets: one accumulator chain would bound the
 // loop at its latency instead of its throughput. At most one whole group is left for the guarded single group.
-static void EmitSljitSimdPairedLaneLoop(struct sljit_compiler *compiler, sljit_s32 lanes,
+static void EmitSljitSimdPairedLaneLoop(struct sljit_compiler *compiler, sljit_s32 lanes, const SljitLoopMark &mark,
                                         const std::function<void(idx_t accumulator_set)> &emit_group) {
 	auto emit_step = [&](idx_t accumulator_set) {
 		emit_group(accumulator_set);
 		sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_S1, 0, SLJIT_S1, 0, SLJIT_IMM, lanes);
 	};
-	auto pair_loop = EmitSljitSimdLaneLoopEntry(compiler, 2 * lanes);
+	auto pair_loop = EmitSljitSimdLaneLoopEntry(compiler, 2 * lanes, mark);
 	emit_step(0);
 	emit_step(1);
 	EmitSljitSimdLaneLoopLatch(compiler, pair_loop, 2 * lanes);
-	auto single_group = EmitSljitSimdLaneLoopEntry(compiler, lanes);
+	auto single_group = EmitSljitSimdLaneLoopEntry(compiler, lanes, mark);
 	emit_step(0);
 	sljit_set_label(single_group.skip, sljit_emit_label(compiler));
 }
@@ -1699,7 +1706,7 @@ static void EmitSljitSimdUniformBlocks(struct sljit_compiler *compiler, const Sl
                                        SljitSimdEmitContext &ctx, sljit_s32 mask_reduce_reg, sljit_s32 any_reg,
                                        sljit_s32 all_reg, EMIT_MASK &emit_mask, EMIT_MASK_BITS &emit_mask_bits) {
 	const sljit_s32 block_rows = SLJIT_SIMD_UNIFORM_BLOCK_GROUPS * plan.lanes;
-	auto block_loop = EmitSljitSimdLaneLoopEntry(compiler, block_rows);
+	auto block_loop = EmitSljitSimdLaneLoopEntry(compiler, block_rows, ctx.loop_mark);
 	for (sljit_s32 group = 0; group < SLJIT_SIMD_UNIFORM_BLOCK_GROUPS; group++) {
 		auto mask = emit_mask();
 		EmitSljitSimdOp2(compiler, ctx.simd_type | SLJIT_SIMD_OP2_OR, SLJIT_VR(any_reg),
@@ -1748,6 +1755,7 @@ idx_t SljitTypedExpressionTreeSimdMaskRegisterCount(const SljitTypedExpressionTr
 void EmitSljitTypedExpressionTreeSimdBooleanLoop(struct sljit_compiler *compiler, const ExecutionExpressionIR &root,
                                                  const SljitTypedExpressionTreeSimdPlan &plan) {
 	SljitSimdEmitContext ctx;
+	ctx.loop_mark = {SljitLoopKernel::VECTOR, SljitPackedLoopVersion(SljitPackedLoop::VECTOR, false)};
 	ctx.simd_type = plan.simd_type;
 	ctx.scale = plan.elem_scale;
 	ctx.mixed = plan.mixed_width;
@@ -1762,7 +1770,7 @@ void EmitSljitTypedExpressionTreeSimdBooleanLoop(struct sljit_compiler *compiler
 	const bool four_lanes = plan.lanes == 4;
 	const sljit_sw spread = four_lanes ? 0x204081 : 0x81;
 	const sljit_sw lane_bytes = four_lanes ? 0x01010101 : 0x0101;
-	auto loop = EmitSljitSimdLaneLoopEntry(compiler, plan.lanes);
+	auto loop = EmitSljitSimdLaneLoopEntry(compiler, plan.lanes, ctx.loop_mark);
 	auto mask = EmitSljitSimdMask(compiler, root, ctx);
 	sljit_emit_simd_sign(compiler, ctx.simd_type | SLJIT_SIMD_STORE | SLJIT_32, SLJIT_VR(mask.reg), SLJIT_R3, 0);
 	FreeSimdValue(ctx, mask);
@@ -1778,12 +1786,13 @@ void EmitSljitTypedExpressionTreeSimdBooleanLoop(struct sljit_compiler *compiler
 void EmitSljitTypedExpressionTreeSimdValueLoop(struct sljit_compiler *compiler, const ExecutionExpressionIR &root,
                                                const SljitTypedExpressionTreeSimdPlan &plan) {
 	SljitSimdEmitContext ctx;
+	ctx.loop_mark = {SljitLoopKernel::VECTOR, SljitPackedLoopVersion(SljitPackedLoop::VECTOR, false)};
 	ctx.simd_type = plan.simd_type;
 	ctx.scale = plan.elem_scale;
 	EmitSljitSimdBroadcastValueConstants(compiler, root, ctx, plan.elem_scale);
 	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_S0),
 	               offsetof(SljitNativeVectorInput, result_data));
-	auto loop = EmitSljitSimdLaneLoopEntry(compiler, plan.lanes);
+	auto loop = EmitSljitSimdLaneLoopEntry(compiler, plan.lanes, ctx.loop_mark);
 	auto value = EmitSljitSimdValueExpr(compiler, root, ctx, plan.elem_scale, 0);
 	sljit_emit_simd_mov(compiler, plan.simd_type | SLJIT_SIMD_STORE, SLJIT_VR(value.reg),
 	                    SLJIT_MEM2(SLJIT_R2, SLJIT_S1), plan.elem_scale);
@@ -1798,6 +1807,7 @@ void EmitSljitTypedExpressionTreeSimdProjectionLoop(struct sljit_compiler *compi
                                                     const vector<SljitTypedExpressionTreeLoopHoist> *hoists) {
 	D_ASSERT(!values.empty());
 	SljitSimdEmitContext ctx;
+	ctx.loop_mark = {SljitLoopKernel::VECTOR, SljitPackedLoopVersion(SljitPackedLoop::VECTOR, false)};
 	ctx.simd_type = SljitSimdTypeForScale(values[0].scale);
 	ctx.scale = values[0].scale;
 	if (hoists) {
@@ -1811,7 +1821,7 @@ void EmitSljitTypedExpressionTreeSimdProjectionLoop(struct sljit_compiler *compi
 	for (auto &value : values) {
 		EmitSljitSimdBroadcastValueConstants(compiler, *value.root, ctx, value.scale);
 	}
-	auto loop = EmitSljitSimdLaneLoopEntry(compiler, rows);
+	auto loop = EmitSljitSimdLaneLoopEntry(compiler, rows, ctx.loop_mark);
 	for (auto &value : values) {
 		const sljit_s32 lanes = value.scale == 2 ? 4 : 2;
 		auto base = value.result_operand;
@@ -1836,10 +1846,12 @@ void EmitSljitTypedExpressionTreeSimdProjectionLoop(struct sljit_compiler *compi
 	EmitSljitSimdLaneLoopLatch(compiler, loop, rows);
 }
 
-void EmitSljitTypedExpressionTreeSimdSelectLoop(struct sljit_compiler *compiler, const ExecutionExpressionIR &root,
+void EmitSljitTypedExpressionTreeSimdSelectLoop(struct sljit_compiler *compiler, SljitLoopKernel kernel,
+                                                const ExecutionExpressionIR &root,
                                                 const SljitTypedExpressionTreeSimdPlan &plan, sljit_sw mask_offset,
                                                 const vector<idx_t> *validity_refs) {
 	SljitSimdEmitContext ctx;
+	ctx.loop_mark = {kernel, SljitPackedLoopVersion(SljitPackedLoop::SELECT, validity_refs != nullptr)};
 	ctx.simd_type = plan.simd_type;
 	ctx.scale = plan.elem_scale;
 	ctx.mixed = plan.mixed_width;
@@ -1914,7 +1926,7 @@ void EmitSljitTypedExpressionTreeSimdSelectLoop(struct sljit_compiler *compiler,
 	auto whole_batch = sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_R0, 0, SLJIT_S2, 0);
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S2, 0, SLJIT_R0, 0);
 	sljit_set_label(whole_batch, sljit_emit_label(compiler));
-	auto sample_loop = EmitSljitSimdLaneLoopEntry(compiler, plan.lanes);
+	auto sample_loop = EmitSljitSimdLaneLoopEntry(compiler, plan.lanes, nullptr);
 	emit_mask_bits();
 	// the class: (some lane kept) + (every lane kept)
 	sljit_emit_op2u(compiler, SLJIT_SUB | SLJIT_SET_Z, SLJIT_R3, 0, SLJIT_IMM, 0);
@@ -1945,7 +1957,7 @@ void EmitSljitTypedExpressionTreeSimdSelectLoop(struct sljit_compiler *compiler,
 	vector<sljit_jump *> classified {sljit_emit_cmp(compiler, SLJIT_LESS, SLJIT_R3, 0, SLJIT_R0, 0)};
 
 	// A mask that varies: every group compacts its lanes without a branch (EmitSljitCompactLanes)
-	auto compact_loop = EmitSljitSimdLaneLoopEntry(compiler, plan.lanes);
+	auto compact_loop = EmitSljitSimdLaneLoopEntry(compiler, plan.lanes, ctx.loop_mark);
 	emit_mask_bits();
 	EmitSljitCompactLanes(compiler, plan.lanes);
 	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_S1, 0, SLJIT_S1, 0, SLJIT_IMM, plan.lanes);
@@ -1957,7 +1969,7 @@ void EmitSljitTypedExpressionTreeSimdSelectLoop(struct sljit_compiler *compiler,
 	SetSljitJumpLabels(classified, sljit_emit_label(compiler));
 	EmitSljitSimdUniformBlocks(compiler, plan, ctx, mask_reduce_reg, block_any_reg, block_all_reg, emit_mask,
 	                           emit_mask_bits);
-	auto simd_loop = EmitSljitSimdLaneLoopEntry(compiler, plan.lanes);
+	auto simd_loop = EmitSljitSimdLaneLoopEntry(compiler, plan.lanes, ctx.loop_mark);
 	auto mask = emit_mask();
 	// Classify all-true/all-false masks cheaply. ARM64 uses a two-instruction
 	// horizontal lane sum; other backends use their native movemask. The full
@@ -2050,7 +2062,7 @@ static void EmitSljitSimdSignExtendHalf(struct sljit_compiler *compiler, sljit_s
 	sljit_emit_op_custom(compiler, &instruction, sizeof(instruction));
 }
 
-void EmitSljitTypedExpressionTreeSimdAggregateLoop(struct sljit_compiler *compiler,
+void EmitSljitTypedExpressionTreeSimdAggregateLoop(struct sljit_compiler *compiler, SljitLoopKernel kernel,
                                                    const ExecutionExpressionIR &predicate,
                                                    const SljitTypedExpressionTreeSimdPlan &plan,
                                                    const vector<SljitSimdPackedUpdate> &updates,
@@ -2059,6 +2071,7 @@ void EmitSljitTypedExpressionTreeSimdAggregateLoop(struct sljit_compiler *compil
 	// under 4 int32 mask lanes an int32 sum widens into its 64-bit lanes (SADALP) and an int64 sum takes the mask in
 	// two halves (SSHLL, SSHLL2) over two loads; under 2 int64 mask lanes an int64 sum adds
 	SljitSimdEmitContext ctx;
+	ctx.loop_mark = {kernel, SljitPackedLoopVersion(SljitPackedLoop::AGGREGATE, validity_refs != nullptr)};
 	ctx.simd_type = plan.simd_type;
 	ctx.scale = plan.elem_scale;
 	ctx.mixed = plan.mixed_width;
@@ -2144,7 +2157,7 @@ void EmitSljitTypedExpressionTreeSimdAggregateLoop(struct sljit_compiler *compil
 		                 0);
 	};
 	const bool filters = predicate.kind != ExecutionExpressionIRKind::CONSTANT;
-	EmitSljitSimdPairedLaneLoop(compiler, plan.lanes, [&](idx_t set) {
+	EmitSljitSimdPairedLaneLoop(compiler, plan.lanes, ctx.loop_mark, [&](idx_t set) {
 		SljitSimdValue mask {};
 		if (filters || validity_refs || counts_predicate) {
 			mask = EmitSljitSimdMask(compiler, predicate, ctx);
@@ -2240,13 +2253,14 @@ const SljitSimdCompactTables &GetSljitSimdCompactTables() {
 	return tables;
 }
 
-void EmitSljitTypedExpressionTreeSimdCompactLoop(struct sljit_compiler *compiler,
+void EmitSljitTypedExpressionTreeSimdCompactLoop(struct sljit_compiler *compiler, SljitLoopKernel kernel,
                                                  const ExecutionExpressionIR &predicate,
                                                  const SljitTypedExpressionTreeSimdPlan &plan,
                                                  sljit_s32 output_selection, sljit_s32 count, SljitOperand tables,
                                                  sljit_sw sample_end_offset) {
 	D_ASSERT(plan.lanes == 2 || plan.lanes == 4);
 	SljitSimdEmitContext ctx;
+	ctx.loop_mark = {kernel, SljitPackedLoopVersion(SljitPackedLoop::COMPACT, false)};
 	ctx.simd_type = plan.simd_type;
 	ctx.scale = plan.elem_scale;
 	ctx.mixed = plan.mixed_width;
@@ -2269,7 +2283,7 @@ void EmitSljitTypedExpressionTreeSimdCompactLoop(struct sljit_compiler *compiler
 		               NumericCast<sljit_sw>(SLJIT_SIMD_COMPACT_SAMPLE_GROUPS * plan.lanes));
 		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), sample_end_offset, SLJIT_R1, 0);
 	}
-	auto loop = EmitSljitSimdLaneLoopEntry(compiler, plan.lanes);
+	auto loop = EmitSljitSimdLaneLoopEntry(compiler, plan.lanes, ctx.loop_mark);
 	auto mask = EmitSljitSimdMask(compiler, predicate, ctx);
 	sljit_emit_simd_sign(compiler, ctx.simd_type | SLJIT_SIMD_STORE | SLJIT_32, SLJIT_VR(mask.reg), SLJIT_R3, 0);
 	FreeSimdValue(ctx, mask);
@@ -2313,10 +2327,11 @@ void EmitSljitTypedExpressionTreeSimdCompactLoop(struct sljit_compiler *compiler
 }
 
 void EmitSljitTypedExpressionTreeSimdHybridFilterLoop(
-    struct sljit_compiler *compiler, const ExecutionExpressionIR &predicate,
+    struct sljit_compiler *compiler, SljitLoopKernel kernel, const ExecutionExpressionIR &predicate,
     const SljitTypedExpressionTreeSimdPlan &plan, sljit_sw mask_offset, const std::function<void()> &emit_matching_row,
     const vector<idx_t> *validity_refs, const vector<SljitTypedExpressionTreeLoopHoist> *hoists) {
 	SljitSimdEmitContext ctx;
+	ctx.loop_mark = {kernel, SljitPackedLoopVersion(SljitPackedLoop::HYBRID, validity_refs != nullptr)};
 	ctx.simd_type = plan.simd_type;
 	ctx.scale = plan.elem_scale;
 	ctx.mixed = plan.mixed_width;
@@ -2336,7 +2351,7 @@ void EmitSljitTypedExpressionTreeSimdHybridFilterLoop(
 	const auto mask_reduce_reg = GetSljitTargetCapabilities().IsArm64() ? ctx.next_temp++ : 0;
 
 	// S1 is the flat row base, lane-aligned on entry.
-	auto simd_loop = EmitSljitSimdLaneLoopEntry(compiler, plan.lanes);
+	auto simd_loop = EmitSljitSimdLaneLoopEntry(compiler, plan.lanes, ctx.loop_mark);
 
 	// Keep packed conjunction evaluation branchless. Classifying intermediate
 	// masks serializes the vector pipeline and costs more than the comparisons it

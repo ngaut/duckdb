@@ -96,7 +96,7 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeGroupedFusedTypedExpressio
 
 	// A flat row's state pointer lives in S4. A selected row keeps its logical row and state pointer in stack slots:
 	// the update borrows S3 for the state pointer and restores the logical row after each payload
-	SljitRowShapeLoops loops(compiler, overflows);
+	SljitRowShapeLoops loops(compiler, overflows, SljitLoopKernel::GROUPED_AGGREGATE);
 	loops.row_start = [&](SljitRowShape shape) {
 		if (shape == SljitRowShape::FLAT_VALID || shape == SljitRowShape::FLAT_NULLABLE) {
 			EmitLoadGroupedAggregateStateAddress(compiler, SLJIT_S4, SLJIT_S1);

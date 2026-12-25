@@ -106,13 +106,29 @@ void SljitRowShapeLoops::EmitRow(SljitRowShape shape, const SljitTreeRowAccess &
 	}
 }
 
+void SljitRowShapeLoops::EmitLoopMark(uint8_t version) {
+	if (!sampling) {
+		EmitSljitLoopMark(compiler, {kernel, version});
+	}
+}
+
+void SljitRowShapeLoops::EmitShapeLoopMark(SljitRowShape shape) {
+	const auto mode = guarding  ? SljitRowLoopMode::GUARDED
+	                  : folding ? SljitRowLoopMode::FOLDED
+	                            : SljitRowLoopMode::BRANCHING;
+	EmitLoopMark(SljitRowLoopVersion(static_cast<idx_t>(shape), mode));
+}
+
 //! A row the predicate rejects takes only the back-edge; a row it keeps jumps to the row and a back-edge of its own
 vector<sljit_jump *> SljitRowShapeLoops::EmitFlatValidLoop(const std::function<void()> &row_start_override) {
 	const auto row = Access(SljitRowShape::FLAT_VALID);
 	if (!predicate || sampling || GuardsRow(row)) {
-		return EmitSljitRowLoop(compiler, [&]() { EmitRow(SljitRowShape::FLAT_VALID, row, row_start_override); });
+		return EmitSljitRowLoop(
+		    compiler, [&]() { EmitRow(SljitRowShape::FLAT_VALID, row, row_start_override); },
+		    [&]() { EmitShapeLoopMark(SljitRowShape::FLAT_VALID); });
 	}
 	vector<sljit_jump *> exits {sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_S1, 0, SLJIT_S2, 0)};
+	EmitShapeLoopMark(SljitRowShape::FLAT_VALID);
 	auto loop = EmitSljitLoopHeadLabel(compiler);
 	if (row_start_override) {
 		row_start_override();
@@ -134,9 +150,12 @@ vector<sljit_jump *> SljitRowShapeLoops::EmitFlatValidLoop(const std::function<v
 vector<sljit_jump *> SljitRowShapeLoops::EmitFlatNullAwareLoop(const std::function<void()> &row_start_override) {
 	const auto row = Access(SljitRowShape::FLAT_NULLABLE);
 	if (!predicate || sampling || GuardsRow(row)) {
-		return EmitSljitRowLoop(compiler, [&]() { EmitRow(SljitRowShape::FLAT_NULLABLE, row, row_start_override); });
+		return EmitSljitRowLoop(
+		    compiler, [&]() { EmitRow(SljitRowShape::FLAT_NULLABLE, row, row_start_override); },
+		    [&]() { EmitShapeLoopMark(SljitRowShape::FLAT_NULLABLE); });
 	}
 	vector<sljit_jump *> exits {sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_S1, 0, SLJIT_S2, 0)};
+	EmitShapeLoopMark(SljitRowShape::FLAT_NULLABLE);
 	auto loop = EmitSljitLoopHeadLabel(compiler);
 	if (row_start_override) {
 		row_start_override();
@@ -184,33 +203,39 @@ vector<sljit_jump *> SljitRowShapeLoops::EmitCombinedMaskLoop() {
 	// rows without NULLs run as in a valid batch, through the hoists this loop loaded (not the FLAT_VALID loop's own)
 	const auto valid_row = SljitRowShapeAccess(SljitRowShape::FLAT_VALID, hoists);
 	const auto null_row = Access(SljitRowShape::FLAT_NULLABLE);
-	return EmitSljitRowLoop(compiler, [&]() {
-		if (row_start) {
-			row_start(SljitRowShape::FLAT_NULLABLE);
-		}
-		sljit_get_local_base(compiler, SLJIT_R3, 0, combined_validity_offset);
-		auto has_null = EmitJumpIfSljitValidityBitClear(compiler, SLJIT_R3, SLJIT_S1, SLJIT_R0);
-		auto rejected = EmitPredicatedRow(SljitRowShape::FLAT_VALID, valid_row);
-		rejected.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
-		sljit_set_label(has_null, sljit_emit_label(compiler));
-		auto null_rejected = EmitRejectJumps(null_row);
-		emit_row(SljitRowShape::FLAT_NULLABLE, null_row);
-		rejected.insert(rejected.end(), null_rejected.begin(), null_rejected.end());
-		SetSljitJumpLabels(rejected, sljit_emit_label(compiler));
-	});
+	return EmitSljitRowLoop(
+	    compiler,
+	    [&]() {
+		    if (row_start) {
+			    row_start(SljitRowShape::FLAT_NULLABLE);
+		    }
+		    sljit_get_local_base(compiler, SLJIT_R3, 0, combined_validity_offset);
+		    auto has_null = EmitJumpIfSljitValidityBitClear(compiler, SLJIT_R3, SLJIT_S1, SLJIT_R0);
+		    auto rejected = EmitPredicatedRow(SljitRowShape::FLAT_VALID, valid_row);
+		    rejected.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
+		    sljit_set_label(has_null, sljit_emit_label(compiler));
+		    auto null_rejected = EmitRejectJumps(null_row);
+		    emit_row(SljitRowShape::FLAT_NULLABLE, null_row);
+		    rejected.insert(rejected.end(), null_rejected.begin(), null_rejected.end());
+		    SetSljitJumpLabels(rejected, sljit_emit_label(compiler));
+	    },
+	    [&]() { EmitLoopMark(SljitCombinedMaskLoopVersion()); });
 }
 
 vector<sljit_jump *> SljitRowShapeLoops::EmitLogicalRowLoop(SljitRowShape shape,
                                                             const std::function<void()> &row_start_override) {
 	const auto row = Access(shape);
-	return EmitSljitRowLoop(compiler, [&]() {
-		if (logical_selection.operand) {
-			EmitLoadSljitHoistedLogicalIndex(compiler, logical_selection);
-		} else {
-			EmitLoadSljitExpressionTreeLogicalIndex(compiler);
-		}
-		EmitRow(shape, row, row_start_override);
-	});
+	return EmitSljitRowLoop(
+	    compiler,
+	    [&]() {
+		    if (logical_selection.operand) {
+			    EmitLoadSljitHoistedLogicalIndex(compiler, logical_selection);
+		    } else {
+			    EmitLoadSljitExpressionTreeLogicalIndex(compiler);
+		    }
+		    EmitRow(shape, row, row_start_override);
+	    },
+	    [&]() { EmitShapeLoopMark(shape); });
 }
 
 vector<sljit_jump *> SljitRowShapeLoops::EmitSampledGuardLoop(SljitRowShape shape,
@@ -302,18 +327,21 @@ vector<sljit_jump *> SljitRowShapeLoops::EmitShapeRowLoop(SljitRowShape shape,
 
 vector<sljit_jump *> SljitRowShapeLoops::EmitSourcesCheckedLoop(const vector<idx_t> &source_refs) {
 	const auto row = SljitRowShapeAccess(SljitRowShape::FLAT_VALID, hoists);
-	return EmitSljitRowLoop(compiler, [&]() {
-		if (row_start) {
-			row_start(SljitRowShape::FLAT_NULLABLE);
-		}
-		vector<sljit_jump *> rejected;
-		for (auto source_index : source_refs) {
-			rejected.push_back(EmitJumpIfSljitExpressionTreeFlatSourceNull(compiler, source_index));
-		}
-		auto predicate_false = EmitPredicatedRow(SljitRowShape::FLAT_VALID, row);
-		rejected.insert(rejected.end(), predicate_false.begin(), predicate_false.end());
-		SetSljitJumpLabels(rejected, sljit_emit_label(compiler));
-	});
+	return EmitSljitRowLoop(
+	    compiler,
+	    [&]() {
+		    if (row_start) {
+			    row_start(SljitRowShape::FLAT_NULLABLE);
+		    }
+		    vector<sljit_jump *> rejected;
+		    for (auto source_index : source_refs) {
+			    rejected.push_back(EmitJumpIfSljitExpressionTreeFlatSourceNull(compiler, source_index));
+		    }
+		    auto predicate_false = EmitPredicatedRow(SljitRowShape::FLAT_VALID, row);
+		    rejected.insert(rejected.end(), predicate_false.begin(), predicate_false.end());
+		    SetSljitJumpLabels(rejected, sljit_emit_label(compiler));
+	    },
+	    [&]() { EmitLoopMark(SljitSourcesCheckedLoopVersion()); });
 }
 
 vector<sljit_jump *> SljitRowShapeLoops::EmitShape(SljitRowShape shape) {

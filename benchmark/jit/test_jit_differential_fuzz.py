@@ -209,6 +209,12 @@ class CampaignTest(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertEqual(report["summary"]["findings"], 1)
 
+    def test_report_counts_the_queries_that_reached_each_generated_loop(self):
+        ran = RunResult(0, "1", 0, frozenset({"loop.select.packed.select", "loop.select.flat_valid.branching"}))
+        status, report = self.run_campaign([RunResult(0, "1", 0), RunResult(0, "1", 0), ran] * 2, queries=2)
+        self.assertEqual(status, 0)
+        self.assertEqual(report["loops"], {"loop.select.flat_valid.branching": 2, "loop.select.packed.select": 2})
+
     def test_results_and_expected_errors_both_count_as_comparisons(self):
         for result in (RunResult(0, "1", 0), RunResult(1, "Out of Range Error: x", 0)):
             status, report = self.run_campaign([result] * 3)

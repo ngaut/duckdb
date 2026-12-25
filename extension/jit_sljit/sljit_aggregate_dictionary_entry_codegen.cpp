@@ -445,7 +445,7 @@ BuildSljitNativeDictionaryEntryAggregateUpdate(const ExecutionExpressionIR *pred
 		}
 	};
 
-	SljitRowShapeLoops loops(compiler, overflows);
+	SljitRowShapeLoops loops(compiler, overflows, SljitLoopKernel::DICTIONARY_ENTRY_AGGREGATE);
 	loops.predicate = predicate;
 	loops.flat_valid_hoists = flat_hoists.empty() ? nullptr : &flat_hoists;
 	loops.row_start = [&](SljitRowShape shape) {

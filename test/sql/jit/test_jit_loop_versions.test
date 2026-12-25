@@ -1,0 +1,153 @@
+# name: test/sql/jit/test_jit_loop_versions.test
+# description: A traced run names the generated loop each kernel ran a query's rows on
+# group: [jit]
+
+# Each kernel's row loops and packed loops report that they ran as runtime paths named loop.<kernel>.<version>. The
+# queries here pin the loops other tests mean to exercise: a test whose rows took another loop passes without testing
+# its own.
+
+require jit_sljit
+
+statement ok
+SET threads=1
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+SET jit_trace_runtime=true
+
+statement ok
+SET jit_event_log_size=1000
+
+# a temporary table keeps its columns flat; pd keeps its rows in runs, the hashed columns at random
+statement ok
+CREATE TEMP TABLE flat_rows AS
+SELECT i AS id, (hash(i) % 50)::INTEGER AS d, (hash(i * 3) % 1000)::BIGINT AS b, (i % 50)::INTEGER AS pd,
+       CASE hash(i * 5) % 5 WHEN 0 THEN 'AB' WHEN 1 THEN 'ABC' ELSE 'a string longer than twelve bytes' END AS s,
+       CASE WHEN hash(i * 7) % 5 > 0 THEN s END AS ns,
+       CASE WHEN hash(i * 11) % 3 > 0 THEN b END AS v,
+       CASE WHEN hash(i * 13) % 4 > 0 THEN d END AS nd
+FROM range(100003) r(i)
+
+# comparisons and a string match in packed lanes, sums under their masks
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT count(*), sum(id) FROM flat_rows WHERE d + b < 700 AND s = 'ABC'
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.ungrouped.packed.aggregate=%'
+----
+true
+
+# the same over a column with NULLs: the lanes' validity joins the masks, and the last rows test theirs
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT count(*), sum(id) FROM flat_rows WHERE d + b < 700 AND ns = 'ABC'
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.ungrouped.packed.aggregate.nullable=%'
+----
+true
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.ungrouped.flat_nullable.sources_checked=%'
+----
+true
+
+# a payload with NULLs of its own, kept at random: rows update by the predicate's outcome and the payload's validity
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT count(*), sum(v) FROM flat_rows WHERE d < 25
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.ungrouped.flat_nullable.guarded=%'
+----
+true
+
+# rows kept at random without NULLs
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT count(*), sum(id) FROM flat_rows WHERE d < 20 AND b < 500
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.ungrouped.flat_valid.guarded=%'
+----
+true
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.ungrouped.packed.aggregate=%'
+----
+true
+
+# rows kept in runs: a branch on the predicate predicts them
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT count(*), sum(id) FROM flat_rows WHERE pd < 25 AND b >= 0
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.ungrouped.flat_valid.branching=%'
+----
+true
+
+# a filter's selection from packed masks
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT id FROM flat_rows WHERE d < 10 AND b < 500
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.select.packed.select=%'
+----
+true
+
+# a filter over a column with NULLs
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT id FROM flat_rows WHERE nd < 10
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.select.flat_nullable.branching=%'
+----
+true
+
+# a projection's values in packed lanes
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT d + b, b * 2 FROM flat_rows
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.vector.packed.vector=%'
+----
+true

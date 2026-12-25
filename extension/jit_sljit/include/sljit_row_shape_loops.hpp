@@ -8,6 +8,7 @@
 #pragma once
 
 #include "sljit_codegen_internal.hpp"
+#include "sljit_loop_version.hpp"
 #include "sljit_typed_expression_plan.hpp"
 
 #include <functional>
@@ -46,12 +47,15 @@ SljitTreeRowAccess SljitRowShapeAccess(SljitRowShape shape, const vector<SljitTy
 //! keeps. Every shape evaluates the predicate and the row with the one evaluator; the kernel hooks in what is its own:
 //! a row's prologue, the loop entry and exits (accumulator registers), packed preludes, or a whole loop of its own
 struct SljitRowShapeLoops {
-	SljitRowShapeLoops(struct sljit_compiler *compiler, vector<SljitArithmeticOverflowSite> &overflows)
-	    : compiler(compiler), overflows(overflows) {
+	SljitRowShapeLoops(struct sljit_compiler *compiler, vector<SljitArithmeticOverflowSite> &overflows,
+	                   SljitLoopKernel kernel)
+	    : compiler(compiler), overflows(overflows), kernel(kernel) {
 	}
 
 	struct sljit_compiler *compiler;
 	vector<SljitArithmeticOverflowSite> &overflows;
+	//! the kernel whose loops these are, for their marks
+	SljitLoopKernel kernel;
 	optional_ptr<const ExecutionExpressionIR> predicate;
 	//! the hoisted data pointers, constants and selections every shape reads its sources through
 	const vector<SljitTypedExpressionTreeLoopHoist> *hoists = nullptr;
@@ -147,6 +151,10 @@ private:
 	//! (EmitSljitTypedExpressionTreeFoldedJumps)
 	bool folding = false;
 	bool sampling = false;
+
+	//! marks the shape's row loop in the mode being emitted; a sample's rows are no loop of their own
+	void EmitShapeLoopMark(SljitRowShape shape);
+	void EmitLoopMark(uint8_t version);
 };
 
 } // namespace duckdb

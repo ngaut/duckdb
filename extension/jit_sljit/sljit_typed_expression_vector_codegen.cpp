@@ -172,7 +172,7 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeTypedExpressionTree(const 
 	EmitInitSljitNativeExpressionVectorLoop(compiler);
 
 	vector<SljitArithmeticOverflowSite> overflows;
-	SljitRowShapeLoops loops(compiler, overflows);
+	SljitRowShapeLoops loops(compiler, overflows, SljitLoopKernel::VECTOR);
 	loops.flat_valid_hoists = fast_hoists.empty() ? nullptr : &fast_hoists;
 	loops.flat_nullable_shape = emit_flat_nullable_fast_path;
 	loops.logical_shape = true;

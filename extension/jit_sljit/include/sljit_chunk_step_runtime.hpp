@@ -42,7 +42,7 @@ public:
 	    SljitRegionExecutionScratch &scratch, SljitFullPipelineTerminalRuntimeState &terminal_state,
 	    optional_ptr<SljitExecutableNativeContinuation> native_continuation_plan,
 	    std::array<SljitNativeLegPool, 2> &native_leg_pools)
-	    : kernel(kernel_p), runtime(runtime_p),
+	    : kernel(kernel_p), runtime(runtime_p), traces_runtime(runtime_p.TraceRuntime()),
 	      hash_join_probe(SljitMakeRecordedHashJoinProbeCallback(kernel_p, runtime_p, runtime_p.ExecutionOperators())),
 	      executor(runtime_p, result, ops, recipe, hash_join_probe, source_distinct_counts,
 	               shared_predicate_classifications, scratch, terminal_state),
@@ -52,6 +52,7 @@ public:
 
 	optional_ptr<DataChunk> ContinuesNatively(DataChunk &input, ExecutionSourceChunkProof proof) override {
 		SljitCastErrorScope cast_errors(SljitCastErrorBindings(runtime));
+		SljitLoopVersionScope loop_versions(runtime, traces_runtime);
 		return native_continuation.ContinuesNatively(
 		    input, proof.table_filters_hold, proof.source_nanos,
 		    [&](const SljitExecutableNativeContinuation &plan) { return executor.HandsOverToNative(input, plan); },
@@ -66,16 +67,19 @@ public:
 
 	SinkResultType ExecuteChunk(DataChunk &input, ExecutionSourceChunkProof proof) override {
 		SljitCastErrorScope cast_errors(SljitCastErrorBindings(runtime));
+		SljitLoopVersionScope loop_versions(runtime, traces_runtime);
 		return SljitChunkStepResult(executor.ExecuteChunk(input, proof), result);
 	}
 
 	SinkResultType FlushChunks() override {
 		SljitCastErrorScope cast_errors(SljitCastErrorBindings(runtime));
+		SljitLoopVersionScope loop_versions(runtime, traces_runtime);
 		return SljitChunkStepResult(executor.FlushChunks(), result);
 	}
 
 	SinkResultType FinishChunks() override {
 		SljitCastErrorScope cast_errors(SljitCastErrorBindings(runtime));
+		SljitLoopVersionScope loop_versions(runtime, traces_runtime);
 		auto flushed = SljitChunkStepResult(executor.FlushChunks(), result);
 		kernel.RecordExecutedFilterRows(runtime);
 		return flushed;
@@ -84,6 +88,8 @@ public:
 private:
 	KERNEL &kernel;
 	ExecutionRegionRuntime &runtime;
+	//! a step's runtime traces from its binding on, or never
+	const bool traces_runtime;
 	ExecutionRegionResult result = ExecutionRegionResult::NOT_FINISHED;
 	HashJoinProbeExecutor hash_join_probe;
 	SljitFullPipelinePrimitiveSequenceBatchExecutor<HashJoinProbeExecutor> executor;

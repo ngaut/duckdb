@@ -117,3 +117,28 @@ only_null_values	true	true	0	0.0
 endloop
 
 endloop
+
+# the rows of a flat batch with NULLs update without a branch
+statement ok
+SET threads=1
+
+statement ok
+SET jit_policy='auto'
+
+statement ok
+SET jit_trace_runtime=true
+
+statement ok
+SET jit_event_log_size=1000
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT count(*), sum(v), sum(x) FROM flat_rows WHERE s IN ('MAIL', 'SHIP')
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.ungrouped.flat_nullable.guarded=%'
+----
+true

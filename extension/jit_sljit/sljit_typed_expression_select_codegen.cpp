@@ -610,8 +610,9 @@ static vector<sljit_jump *> EmitSljitSelectPackedPrefix(struct sljit_compiler *c
 	sljit_emit_op1(compiler, SLJIT_MOV_P, prefix.compact_tables.operand, prefix.compact_tables.operand_w, SLJIT_IMM,
 	               reinterpret_cast<sljit_sw>(&GetSljitSimdCompactTables()));
 	auto emit_compaction = [&](sljit_sw sample_end_offset) {
-		EmitSljitTypedExpressionTreeSimdCompactLoop(compiler, *plan.packed_prefix, plan.simd, prefix.output_selection,
-		                                            prefix.match_count, prefix.compact_tables, sample_end_offset);
+		EmitSljitTypedExpressionTreeSimdCompactLoop(compiler, SljitLoopKernel::SELECT, *plan.packed_prefix, plan.simd,
+		                                            prefix.output_selection, prefix.match_count, prefix.compact_tables,
+		                                            sample_end_offset);
 	};
 	auto emit_passes = [&](bool dictionary) {
 		auto emit_residual_row = [&]() {
@@ -635,8 +636,8 @@ static vector<sljit_jump *> EmitSljitSelectPackedPrefix(struct sljit_compiler *c
 		emit_residual_pass();
 		auto random_rows = sljit_emit_cmp(compiler, SLJIT_GREATER, SLJIT_MEM1(SLJIT_SP), prefix.changes, SLJIT_IMM,
 		                                  SLJIT_SIMD_COMPACT_CLUSTERED_CHANGES);
-		EmitSljitTypedExpressionTreeSimdHybridFilterLoop(compiler, *plan.packed_prefix, plan.simd, prefix.mask,
-		                                                 emit_residual_row);
+		EmitSljitTypedExpressionTreeSimdHybridFilterLoop(compiler, SljitLoopKernel::SELECT, *plan.packed_prefix,
+		                                                 plan.simd, prefix.mask, emit_residual_row);
 		auto clustered_done = sljit_emit_jump(compiler, SLJIT_JUMP);
 		sljit_set_label(random_rows, sljit_emit_label(compiler));
 		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), prefix.start, prefix.match_count, 0);
@@ -785,7 +786,7 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeTypedExpressionTreeSelect(
 	EmitSljitTypedExpressionTreeConstantHoists(compiler, hoists);
 
 	vector<SljitArithmeticOverflowSite> overflows;
-	SljitRowShapeLoops loops(compiler, overflows);
+	SljitRowShapeLoops loops(compiler, overflows, SljitLoopKernel::SELECT);
 	loops.predicate = &root;
 	loops.flat_nullable_shape = emit_flat_nullable_fast_path;
 	loops.logical_shape = true;
@@ -793,7 +794,8 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeTypedExpressionTreeSelect(
 	loops.prelude = [&](SljitRowShape) {
 		// full lane groups packed, S1 left at the first row of the scalar remainder
 		if (simd_plan.supported) {
-			EmitSljitTypedExpressionTreeSimdSelectLoop(compiler, root, simd_plan, simd_mask_offset);
+			EmitSljitTypedExpressionTreeSimdSelectLoop(compiler, SljitLoopKernel::SELECT, root, simd_plan,
+			                                           simd_mask_offset);
 		}
 	};
 	loops.emit_shape = [&](SljitRowShape shape, vector<sljit_jump *> &exits) {
@@ -820,8 +822,8 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeTypedExpressionTreeSelect(
 				return false;
 			}
 			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_IMM, 0);
-			EmitSljitTypedExpressionTreeSimdSelectLoop(compiler, root, simd_plan, simd_mask_offset,
-			                                           &simd_plan.source_refs);
+			EmitSljitTypedExpressionTreeSimdSelectLoop(compiler, SljitLoopKernel::SELECT, root, simd_plan,
+			                                           simd_mask_offset, &simd_plan.source_refs);
 			exits = loops.EmitSourcesCheckedLoop(simd_plan.source_refs);
 			return true;
 		case SljitRowShape::LOGICAL_VALID:

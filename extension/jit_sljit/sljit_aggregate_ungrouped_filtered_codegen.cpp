@@ -812,7 +812,7 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 			CollectSljitTypedExpressionTreeReferences(*payloads[payload_idx].expression_tree, row_source_refs);
 		}
 	}
-	SljitRowShapeLoops loops(compiler, overflows);
+	SljitRowShapeLoops loops(compiler, overflows, SljitLoopKernel::UNGROUPED_AGGREGATE);
 	// an unfiltered aggregate's predicate is TRUE: its loops test nothing
 	if (predicate.kind != ExecutionExpressionIRKind::CONSTANT) {
 		loops.predicate = &predicate;
@@ -959,12 +959,14 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 	auto emit_packed_loop = [&](const vector<idx_t> *validity_refs) {
 		if (simd_is_aggregate) {
 			// counts and sums full lane groups
-			EmitSljitTypedExpressionTreeSimdAggregateLoop(compiler, predicate, simd_plan, simd_updates,
-			                                              simd_mask_offset, validity_refs, hoists);
+			EmitSljitTypedExpressionTreeSimdAggregateLoop(compiler, SljitLoopKernel::UNGROUPED_AGGREGATE, predicate,
+			                                              simd_plan, simd_updates, simd_mask_offset, validity_refs,
+			                                              hoists);
 		} else if (simd_is_hybrid) {
 			// the predicate mask packed, the payload updates scalar per kept lane
-			EmitSljitTypedExpressionTreeSimdHybridFilterLoop(compiler, predicate, simd_plan, simd_mask_offset,
-			                                                 emit_payload_updates, validity_refs, hoists);
+			EmitSljitTypedExpressionTreeSimdHybridFilterLoop(compiler, SljitLoopKernel::UNGROUPED_AGGREGATE, predicate,
+			                                                 simd_plan, simd_mask_offset, emit_payload_updates,
+			                                                 validity_refs, hoists);
 		}
 	};
 	loops.prelude = [&](SljitRowShape) {
@@ -1005,7 +1007,8 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S4, 0, SLJIT_IMM, 0);
 		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_MEM1(SLJIT_SP), prefix_tables_offset, SLJIT_IMM,
 		               reinterpret_cast<sljit_sw>(&GetSljitSimdCompactTables()));
-		EmitSljitTypedExpressionTreeSimdCompactLoop(compiler, *packed_prefix, prefix_plan, SLJIT_S3, SLJIT_S4,
+		EmitSljitTypedExpressionTreeSimdCompactLoop(compiler, SljitLoopKernel::UNGROUPED_AGGREGATE, *packed_prefix,
+		                                            prefix_plan, SLJIT_S3, SLJIT_S4,
 		                                            SljitOperand::Stack(prefix_tables_offset));
 		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), prefix_tail_offset, SLJIT_S1, 0);
 		// the selection's end in R0 and then its slot, S4 its first row

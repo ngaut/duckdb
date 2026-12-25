@@ -261,8 +261,9 @@ static sljit_jump *EmitSljitPerfectHashUpdateLoop(const SljitPerfectHashFusedUpd
 		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_MEM1(SLJIT_SP), tables_offset, SLJIT_IMM,
 		               reinterpret_cast<sljit_sw>(&GetSljitSimdCompactTables()));
 		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S4, 0, SLJIT_IMM, 0);
-		EmitSljitTypedExpressionTreeSimdCompactLoop(compiler, *context.predicate, context.compact_simd_plan, cursor,
-		                                            SLJIT_S4, SljitOperand::Stack(tables_offset));
+		EmitSljitTypedExpressionTreeSimdCompactLoop(compiler, SljitLoopKernel::PERFECT_HASH_AGGREGATE,
+		                                            *context.predicate, context.compact_simd_plan, cursor, SLJIT_S4,
+		                                            SljitOperand::Stack(tables_offset));
 		sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R0, 0, SLJIT_S4, 0, SLJIT_IMM, 2);
 		sljit_emit_op2(compiler, SLJIT_ADD, cursor, 0, cursor, 0, SLJIT_R0, 0);
 	}
@@ -411,8 +412,8 @@ static sljit_jump *EmitSljitPerfectHashFlatFastLoop(const SljitPerfectHashFusedU
 	if (update_plan.predicate_simd_plan.supported) {
 		loop_options.branching_prelude = [&]() {
 			EmitSljitTypedExpressionTreeSimdHybridFilterLoop(
-			    compiler, *context.predicate, update_plan.predicate_simd_plan, update_plan.predicate_simd_mask_offset,
-			    [&]() {
+			    compiler, SljitLoopKernel::PERFECT_HASH_AGGREGATE, *context.predicate, update_plan.predicate_simd_plan,
+			    update_plan.predicate_simd_mask_offset, [&]() {
 				    EmitSljitPerfectHashSimdLaneRowUpdate(context, loop_options.group_lookup,
 				                                          loop_options.payload_update, data_hoists, false);
 			    });
@@ -471,8 +472,8 @@ EmitSljitPerfectHashFlatPayloadDictionaryGroupLoop(const SljitPerfectHashFusedUp
 	loop_options.payload_update = SljitPerfectHashPayloadUpdateOptionsForLoop(true, true, false, data_hoists);
 	if (update_plan.predicate_simd_plan.supported) {
 		EmitSljitTypedExpressionTreeSimdHybridFilterLoop(
-		    compiler, *context.predicate, update_plan.predicate_simd_plan, update_plan.predicate_simd_mask_offset,
-		    [&]() {
+		    compiler, SljitLoopKernel::PERFECT_HASH_AGGREGATE, *context.predicate, update_plan.predicate_simd_plan,
+		    update_plan.predicate_simd_mask_offset, [&]() {
 			    EmitSljitPerfectHashSimdLaneRowUpdate(context, loop_options.group_lookup, loop_options.payload_update,
 			                                          data_hoists,
 			                                          loop_options.load_fast_group_dictionary_runtime_array_base);
@@ -497,12 +498,12 @@ EmitSljitPerfectHashFlatPayloadSelectedGroupLoop(const SljitPerfectHashFusedUpda
 	loop_options.group_lookup.group_sel_array_base_reg = SljitPerfectHashGroupSelectionArrayBaseReg();
 	loop_options.payload_update = SljitPerfectHashPayloadUpdateOptionsForLoop(true, true, false, data_hoists);
 	if (update_plan.predicate_simd_plan.supported) {
-		EmitSljitTypedExpressionTreeSimdHybridFilterLoop(compiler, *context.predicate, update_plan.predicate_simd_plan,
-		                                                 update_plan.predicate_simd_mask_offset, [&]() {
-			                                                 EmitSljitPerfectHashSimdLaneRowUpdate(
-			                                                     context, loop_options.group_lookup,
-			                                                     loop_options.payload_update, data_hoists, false);
-		                                                 });
+		EmitSljitTypedExpressionTreeSimdHybridFilterLoop(
+		    compiler, SljitLoopKernel::PERFECT_HASH_AGGREGATE, *context.predicate, update_plan.predicate_simd_plan,
+		    update_plan.predicate_simd_mask_offset, [&]() {
+			    EmitSljitPerfectHashSimdLaneRowUpdate(context, loop_options.group_lookup, loop_options.payload_update,
+			                                          data_hoists, false);
+		    });
 	}
 	return EmitSljitPerfectHashUpdateLoop(context, loop_options);
 }
