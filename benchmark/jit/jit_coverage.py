@@ -12,6 +12,12 @@ why, and its speed against DuckDB's operators:
 
     python3 benchmark/jit/jit_coverage.py
     python3 benchmark/jit/jit_coverage.py --family types --threads 4 --report coverage.json
+
+The shapes run with the JIT's measured native legs off: a pipeline the JIT compiles runs its generated code for every
+row, where production would fall back to DuckDB's operators once it measured them faster. That fallback keeps a slow
+generated path out of the workload gates' sight, so --gate holds the generated code itself to a floor:
+
+    python3 benchmark/jit/jit_coverage.py --gate
 """
 
 from __future__ import annotations
@@ -28,6 +34,26 @@ from duckdb_shell import DuckDBShell, create_database, duckdb_shell_quote, repo_
 
 ROWS = 4_000_000
 RUN_LENGTH = 64
+
+# A shape's generated code runs at this share of the speed of DuckDB's operators, or faster
+GENERATED_FLOOR = 0.95
+# A shape the JIT leaves to DuckDB's operators executes at most this many of their instructions, and the fixed cost of
+# deciding so
+LEFT_INSTRUCTION_SHARE = 1.02
+LEFT_INSTRUCTION_SLACK = 500_000
+# A shape under a threshold is measured again with this many samples before it fails
+CONFIRM_REPEATS = 7
+# The shapes whose generated code runs below the floor, and what holds each there. Production leaves them through its
+# measured native legs. A shape leaves the list with the change that lifts it over the floor, or that makes the cost
+# model decline it: the gate fails on a listed shape that no longer loses
+GENERATED_BELOW_FLOOR: dict[tuple[str, str], str] = {
+    ("types", "clustered/int"): "the perfect-hash update looks up every row's group: DuckDB resolves a key's run once",
+    ("types", "clustered/nullable_int"): "the perfect-hash update looks up every row's group",
+    ("expressions", "clustered/modulo_key"): "the perfect-hash update looks up every row's group",
+    ("joins", "anti"): "few rows match: both no-chain probes cost more than DuckDB's hash and bloom filter passes",
+    ("joins", "left_join_ungrouped"): "the matched and the unmatched rows reach the aggregate as two selected batches",
+    ("joins", "mark_beside_filter"): "a MARK join whose mark is a column probes a row at a time in generated code",
+}
 
 # group keys: name -> expression over the key ordinal k (clustered or random)
 KEYS = {
@@ -175,6 +201,11 @@ def shapes(family: str | None) -> list[tuple[str, str, str]]:
         "ubigint_key": "SELECT name, sum(v) FROM random JOIN dim USING (ufk) GROUP BY name",
         "varchar_key": "SELECT cat, sum(v) FROM random JOIN dim ON random.s = 'key_' || (dim.fk // 1000003) GROUP BY cat",
         "left_join": "SELECT cat, sum(v) FROM random LEFT JOIN (FROM dim WHERE cat < 6) USING (fk) GROUP BY cat",
+        "left_join_all_matching": "SELECT cat, sum(v) FROM random LEFT JOIN dim USING (fk) GROUP BY cat",
+        "left_join_ungrouped": "SELECT sum(v), count(cat) FROM random LEFT JOIN (FROM dim WHERE cat < 6) USING (fk)",
+        "semi_half_matching": "SELECT sum(v) FROM random WHERE fk IN (SELECT fk FROM dim WHERE cat < 6)",
+        "anti_half_matching": "SELECT count(*) FROM random WHERE fk NOT IN (SELECT fk FROM dim WHERE cat < 6)",
+        "mark_beside_filter": "SELECT count(*) FROM random WHERE fk IN (SELECT fk FROM dim WHERE cat < 6) OR v = 3",
         "two_key": "SELECT name, sum(v) FROM random JOIN dim ON random.fk = dim.fk AND random.key_second = dim.cat % 7 "
         "GROUP BY name",
         "filtered_both_sides": "SELECT name, sum(v) FROM random JOIN dim USING (fk) WHERE cat = 3 AND v < 50 "
@@ -244,13 +275,18 @@ def classify(events: list[dict]) -> tuple[str, str]:
     return "declined", f"cost model: {reason.group(1) if reason else main['status']} (work {work})"
 
 
-def measure(duckdb: Path, database: Path, sql: str, policy: str, threads: int, repeats: int) -> tuple[float, float]:
+def measure(duckdb: Path, database: Path, sql: str, policy: str, threads: int, repeats: int) -> dict:
     with DuckDBShell(duckdb) as shell:
         shell.run(f".open --readonly {duckdb_shell_quote(database)}\n{settings(policy, threads, False)}")
         statement = f"CREATE OR REPLACE TEMP TABLE coverage_result AS {sql};"
         shell.run(statement)
         usages = [shell.measure(statement) for _ in range(repeats)]
-    return statistics.median(u.cycles for u in usages), statistics.median(u.instructions for u in usages)
+    return {
+        "cycles": statistics.median(u.cycles for u in usages),
+        "instructions": statistics.median(u.instructions for u in usages),
+        # the host's other work only adds to a sample's cycles
+        "least_cycles": min(u.cycles for u in usages),
+    }
 
 
 def trace(duckdb: Path, database: Path, sql: str, threads: int) -> tuple[list[dict], bool]:
@@ -269,6 +305,57 @@ def trace(duckdb: Path, database: Path, sql: str, threads: int) -> tuple[list[di
     return events, expected == actual
 
 
+def measure_shape(args, family: str, shape: str, sql: str, repeats: int) -> dict:
+    events, matches = trace(args.duckdb, args.database, sql, args.threads)
+    outcome, reason = classify(events)
+    native = measure(args.duckdb, args.database, sql, "off", args.threads, repeats)
+    jit = measure(args.duckdb, args.database, sql, "auto", args.threads, repeats)
+    return {
+        "family": family,
+        "shape": shape,
+        "outcome": outcome if matches else "WRONG_RESULT",
+        "reason": reason,
+        "speedup": native["cycles"] / jit["cycles"],
+        "least_cycles_speedup": native["least_cycles"] / jit["least_cycles"],
+        "native_cycles": native["cycles"],
+        "jit_cycles": jit["cycles"],
+        "native_instructions": native["instructions"],
+        "jit_instructions": jit["instructions"],
+        "instruction_ratio": native["instructions"] / jit["instructions"],
+        "sql": sql,
+    }
+
+
+def gate_failure(result: dict, below_floor: dict[tuple[str, str], str] | None = None) -> str | None:
+    """Why the shape fails the gate, if it does"""
+    below_floor = GENERATED_BELOW_FLOOR if below_floor is None else below_floor
+    listed = (result["family"], result["shape"]) in below_floor
+    if result["outcome"] == "WRONG_RESULT":
+        return "the JIT's result differs from DuckDB's"
+    speedup = result["least_cycles_speedup"]
+    if result["outcome"] != "generated":
+        if listed:
+            return "is listed in GENERATED_BELOW_FLOOR, but no generated code runs it: remove it from the list"
+        allowed = result["native_instructions"] * LEFT_INSTRUCTION_SHARE + LEFT_INSTRUCTION_SLACK
+        if result["jit_instructions"] > allowed:
+            share = result["jit_instructions"] / result["native_instructions"]
+            return f"is left to DuckDB's operators, at {share:.3f} of their instructions"
+        return None
+    if listed:
+        if speedup >= 1.0:
+            return f"is listed in GENERATED_BELOW_FLOOR, but runs at {speedup:.2f}x: remove it from the list"
+        return None
+    if speedup < GENERATED_FLOOR:
+        return f"generated code runs at {speedup:.2f}x of DuckDB's operators (floor {GENERATED_FLOOR:.2f}x)"
+    return None
+
+
+def needs_confirmation(result: dict) -> bool:
+    """Whether a first measurement leaves the shape's verdict open: it fails, or it is a listed shape, whose samples
+    decide whether it still belongs on the list"""
+    return gate_failure(result) is not None or (result["family"], result["shape"]) in GENERATED_BELOW_FLOOR
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--duckdb", type=Path, default=repo_root() / "build" / "reldebug" / "duckdb")
@@ -279,6 +366,7 @@ def main() -> int:
     parser.add_argument("--threads", type=int, default=1)
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--report", type=Path)
+    parser.add_argument("--gate", action="store_true", help="fail on a shape under its threshold")
     args = parser.parse_args()
 
     if args.rebuild or not args.database.exists():
@@ -289,25 +377,13 @@ def main() -> int:
     for family, shape, sql in shapes(args.family):
         if args.shape and args.shape not in shape:
             continue
-        events, matches = trace(args.duckdb, args.database, sql, args.threads)
-        outcome, reason = classify(events)
-        native_cycles, native_instructions = measure(args.duckdb, args.database, sql, "off", args.threads, args.repeats)
-        jit_cycles, jit_instructions = measure(args.duckdb, args.database, sql, "auto", args.threads, args.repeats)
-        result = {
-            "family": family,
-            "shape": shape,
-            "outcome": outcome if matches else "WRONG_RESULT",
-            "reason": reason,
-            "speedup": native_cycles / jit_cycles,
-            "native_cycles": native_cycles,
-            "jit_cycles": jit_cycles,
-            "instruction_ratio": native_instructions / jit_instructions,
-            "sql": sql,
-        }
+        result = measure_shape(args, family, shape, sql, args.repeats)
+        if args.gate and needs_confirmation(result):
+            result = measure_shape(args, family, shape, sql, CONFIRM_REPEATS)
         results.append(result)
         print(
             f"{family:10s} {shape:40s} {result['outcome']:12s} {result['speedup']:5.2f}x "
-            f"{native_cycles / 1e6:7.1f}M  {reason}",
+            f"{result['native_cycles'] / 1e6:7.1f}M  {result['reason']}",
             flush=True,
         )
 
@@ -326,7 +402,16 @@ def main() -> int:
         )
     if args.report:
         args.report.write_text(json.dumps(results, indent=1))
-    return 1 if any(r["outcome"] == "WRONG_RESULT" for r in results) else 0
+    if any(r["outcome"] == "WRONG_RESULT" for r in results):
+        return 1
+    if not args.gate:
+        return 0
+    failures = [(r, gate_failure(r)) for r in results]
+    failures = [(r, failure) for r, failure in failures if failure]
+    for r, failure in failures:
+        print(f"FAILED {r['family']} {r['shape']}: {failure}  [{r['reason']}]")
+    print("generated code gate " + ("failed" if failures else "passed"))
+    return 1 if failures else 0
 
 
 if __name__ == "__main__":

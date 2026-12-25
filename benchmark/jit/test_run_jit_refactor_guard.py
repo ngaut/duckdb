@@ -28,8 +28,9 @@ class ChecksTest(unittest.TestCase):
 
     def test_result_checks_run_side_by_side_and_the_performance_gates_run_alone_last(self) -> None:
         full = checks("full")
-        gates = [check for check in full if "performance gate" in check.name]
+        gates = [check for check in full if check.name.endswith("gate") or "performance gate" in check.name]
         self.assertEqual(full[-len(gates) :], gates)
+        self.assertEqual(gates[0].name, "generated code gate")
         self.assertFalse(any(check.concurrent for check in gates))
         self.assertFalse(any(check.concurrent for check in full if "build" in check.name))
         results = [check for check in full if check.concurrent]
@@ -73,7 +74,7 @@ class ChecksTest(unittest.TestCase):
         self.assertEqual(
             {name for name in full if "performance gate" not in name},
             {f"forced JIT suite {suite}" for suite in guard.FORCED_JIT_SUITES if suite != guard.FORCED_JIT_TESTS}
-            | {"assertion build", "assertion JIT unit suite"},
+            | {"assertion build", "assertion JIT unit suite", "generated code gate"},
         )
 
     def test_the_full_guard_runs_the_longer_fuzz_campaign(self) -> None:

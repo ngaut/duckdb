@@ -5,11 +5,10 @@
 #   unit  builds, then checks the architecture boundaries, the generated sources, the harness's own tests, the JIT
 #         unit suite, the JIT's SQL tests with the JIT forced on and a differential fuzz campaign
 #   full  also builds the assertion build, runs a longer campaign, the other SQL suites with the JIT forced on and the
-#         JIT unit suite in the assertion build, and then the performance gates
+#         JIT unit suite in the assertion build, and then the generated code gate and the performance gates
 #
 # The checks that only verify results run side by side, the longest first, so that none starts late and outlasts the
-# others; the builds come first and the performance gates last, alone, so that nothing else runs while they count
-# cycles.
+# others; the builds come first and the gates last, alone, so that nothing else runs while they count cycles.
 #
 # A full guard that passes records the git tree of the files it verified. The pre-push hook pushes a commit only when
 # that is the commit's tree.
@@ -130,6 +129,9 @@ def checks(level: str) -> list[Check]:
     results = result_checks(RESULT_PROCESSES // min(CONCURRENT_CHECKS, len(result_checks(1))))
     if level == "unit":
         return builds + sources + results
+    # the workload gates measure production, which leaves a slow generated path through its measured native legs: the
+    # matrix of query shapes holds the generated code itself to its floor
+    generated_code = Check("generated code gate", script("benchmark/jit/jit_coverage.py", "--gate", "--repeats", "2"))
     gates = [
         Check(
             f"{suite} performance gate on {threads} threads",
@@ -138,7 +140,7 @@ def checks(level: str) -> list[Check]:
         )
         for suite, threads in PERFORMANCE_GATES
     ]
-    return builds + sources + results + gates
+    return builds + sources + results + [generated_code] + gates
 
 
 def run(check: Check) -> None:

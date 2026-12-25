@@ -35,8 +35,8 @@ The guard stops at the first check that fails. It has no options: a level is
 the same checks for every change. The builds run first; the checks that only
 verify results then run side by side, four at a time and the longest first,
 on twelve test processes in all (three per check; four for each of the three
-result checks of `unit`). The performance gates run last and alone, so that
-nothing else runs while they count cycles. Every check prints how long it took.
+result checks of `unit`). The gates run last and alone, so that nothing else
+runs while they count cycles. Every check prints how long it took.
 
 `unit` runs:
 
@@ -59,8 +59,8 @@ by side:
 - the assertion build's JIT unit suite (`build/relassert/test/run "[jit]"`), which runs the
   debug-only checks and stops at the first undefined behavior;
 
-and then runs the performance gates: `generic` and `encodings` on one and on four threads, `tpch` on one and on
-eight.
+and then runs the generated code gate (`jit_coverage.py --gate`) and the performance gates: `generic` and `encodings`
+on one and on four threads, `tpch` on one and on eight.
 
 ### Git hooks
 
@@ -221,6 +221,38 @@ The gate writes to `--out-dir` (a new temporary directory by default):
 - `counters.json`: the `duckdb_jit_counters()` rows of every sample.
 
 The exit code is 1 when any workload fails.
+
+## Generated code gate
+
+```sh
+python3 benchmark/jit/jit_coverage.py --gate
+python3 benchmark/jit/jit_coverage.py --family joins --report coverage.json
+```
+
+`jit_coverage.py` runs a matrix of query shapes, each varying one axis of what
+the JIT specializes on (group key type, key count, key order, aggregate,
+filter, join), and reports for each where the JIT left it and why: generated
+code ran it, generated code handed most rows to DuckDB's operators, or the
+cost model declined it.
+
+The matrix runs with the measured native legs off (`jit_measure_native_legs`):
+a pipeline the JIT compiles runs its generated code for every row. Production
+falls back to DuckDB's operators once it measured them faster, which keeps a
+slow generated path out of the performance gates' sight; here it shows.
+`--gate` fails on:
+
+- a shape whose result differs from DuckDB's;
+- a shape whose generated code runs below 0.95 of the speed of DuckDB's
+  operators, by the cheapest of its samples;
+- a shape left to DuckDB's operators that executes more than 1.02 of their
+  instructions and the fixed cost of the decision.
+
+A shape under a threshold is measured again with more samples before it
+fails. `GENERATED_BELOW_FLOOR` in the script lists the shapes whose generated
+code is known to run below the floor, and what holds each there. The list only
+shrinks: the gate also fails on a listed shape that no longer loses, or that
+no generated code runs any more, until the change that fixed it removes it. A
+new kernel or a new way to run a query gets its shapes in the matrix with it.
 
 ## Comparing two builds
 
