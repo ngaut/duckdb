@@ -199,7 +199,10 @@ enum class ExecutionRegionStageExecutionKind : uint8_t {
 	MISSING_CONTRACT
 };
 enum class ExecutionRunnerKind : uint8_t { VECTORIZED, COMPILED_VECTORIZED, COMPILED_GPU };
-enum class ExecutionRegionPolicyMode : uint8_t { AUTO, OFF };
+//! AUTO runs the compiled regions the cost model selects, and leaves one whose generated code it measures slower than
+//! DuckDB's operators. GENERATED runs every region a backend lowers, its generated code for every row: what tests and
+//! measurements of the generated code itself ask for. OFF runs DuckDB's operators alone
+enum class ExecutionRegionPolicyMode : uint8_t { AUTO, GENERATED, OFF };
 enum class ExecutionRegionResult : uint8_t { NOT_FINISHED, FINISHED, INTERRUPTED };
 enum class ExecutionRegionJitRuntimeProof : uint8_t {
 	//! Executed accelerated work, either generated code or a precompiled backend kernel, never delegation or setup.

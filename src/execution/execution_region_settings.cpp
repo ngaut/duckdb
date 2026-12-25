@@ -29,7 +29,8 @@ bool ExecutionRegionSettings::TraceRuntime(ClientContext &context) {
 }
 
 bool ExecutionRegionSettings::MeasureNativeLegs(ClientContext &context) {
-	return Settings::Get<JitMeasureNativeLegsSetting>(context);
+	return Policy(context) != ExecutionRegionPolicyMode::GENERATED &&
+	       Settings::Get<JitMeasureNativeLegsSetting>(context);
 }
 
 bool ExecutionRegionSettings::TraceVectorizedBaseline(ClientContext &context) {
@@ -62,6 +63,9 @@ ExecutionRegionPolicyMode ExecutionRegionSettings::Policy(ClientContext &context
 	auto policy = Settings::Get<JitPolicySetting>(context);
 	if (StringUtil::CIEquals(policy, "auto")) {
 		return ExecutionRegionPolicyMode::AUTO;
+	}
+	if (StringUtil::CIEquals(policy, "generated")) {
+		return ExecutionRegionPolicyMode::GENERATED;
 	}
 	if (StringUtil::CIEquals(policy, "off")) {
 		return ExecutionRegionPolicyMode::OFF;

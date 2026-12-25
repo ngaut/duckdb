@@ -98,6 +98,17 @@ PhysicalRunnerCostParameters BuildPhysicalRunnerCostParameters(ClientContext &co
 	compiled.full_pipeline_benefit = Settings::Get<JitCboFullPipelineBenefitSetting>(context);
 	compiled.startup_base_cost = Settings::Get<JitCboStartupBaseCostSetting>(context);
 	compiled.startup_margin_basis_points = Settings::Get<JitCboStartupMarginBasisPointsSetting>(context);
+	if (ExecutionRegionSettings::Policy(context) == ExecutionRegionPolicyMode::GENERATED) {
+		// every stage a backend lowers pays, and nothing is owed before it does: the cost model selects every
+		// region that lowers
+		static constexpr idx_t EVERY_STAGE_PAYS = 4096;
+		compiled.generated_stage_benefit = EVERY_STAGE_PAYS;
+		compiled.native_operator_stage_benefit = EVERY_STAGE_PAYS;
+		compiled.materialization_elision_benefit = EVERY_STAGE_PAYS;
+		compiled.full_pipeline_benefit = EVERY_STAGE_PAYS;
+		compiled.startup_base_cost = 0;
+		compiled.startup_margin_basis_points = 0;
+	}
 	auto &gpu = result.gpu;
 	gpu.available = manager.HasAvailableBackendForRunner(context, ExecutionRunnerKind::COMPILED_GPU);
 	gpu.generated_stage_benefit = Settings::Get<GpuCboGeneratedStageBenefitSetting>(context);

@@ -44,9 +44,10 @@
   ],
   "skip_tests": [
     {
-      "reason": "This config intentionally overrides default JIT settings asserted by the framework smoke test.",
+      "reason": "This config intentionally overrides default JIT settings these tests assert.",
       "paths": [
-        "test/sql/jit/test_jit_framework.test"
+        "test/sql/jit/test_jit_framework.test",
+        "test/sql/jit/test_jit_generated_policy.test"
       ]
     },
     {

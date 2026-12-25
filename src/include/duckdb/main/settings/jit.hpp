@@ -257,8 +257,9 @@ struct JitPolicySetting {
 	using RETURN_TYPE = string;
 	static constexpr const char *Name = "jit_policy";
 	static constexpr const char *Description =
-	    "Execution-region execution policy: auto runs only CBO-selected compiled-vectorized regions, off disables "
-	    "compiled-vectorized execution";
+	    "Execution-region execution policy: auto runs only CBO-selected compiled-vectorized regions and leaves one "
+	    "measured slower than DuckDB's operators, generated runs every region a backend lowers on its generated code "
+	    "alone, off disables compiled-vectorized execution";
 	static constexpr const char *InputType = "VARCHAR";
 	static constexpr bool IsDebug = false;
 	static constexpr bool IsDeprecated = false;

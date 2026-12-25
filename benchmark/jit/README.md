@@ -254,6 +254,50 @@ shrinks: the gate also fails on a listed shape that no longer loses, or that
 no generated code runs any more, until the change that fixed it removes it. A
 new kernel or a new way to run a query gets its shapes in the matrix with it.
 
+## Working on one query
+
+```sh
+python3 benchmark/jit/jit_measure.py "SELECT key_int, sum(v) FROM clustered GROUP BY ALL"
+python3 benchmark/jit/jit_profile.py --policy off "SELECT key_int, sum(v) FROM clustered GROUP BY ALL"
+python3 benchmark/jit/jit_mutants.py mutants.json
+```
+
+`jit_measure.py` gives one query's cycles and instructions under each way the
+JIT can run it: `off`, `auto` (production), `auto` without its measured native
+legs, and `generated`. A query slower without the legs than with them has
+generated code that production falls back from. `--base` measures a second
+build beside the first.
+
+`jit_profile.py` runs the query in a loop under one policy while `sample`
+samples the process (macOS), and lists the functions the samples of working
+threads end in; generated code counts as `GENERATED`. The difference between
+the `off` and the `generated` profile is what the JIT pays for that DuckDB's
+operators do not.
+
+`jit_mutants.py` checks that tests fail when the code they cover is broken. Its
+specification names the tests and the mutants, each one replacement of text in
+a source file. The tests must pass on the code as it is; each mutant is then
+applied, built and tested by itself, and reported as caught or survived. Every
+build is the whole default target, since the test runner executes its own copy
+of the engine, which a build of the shell alone leaves stale. The sources are
+restored whatever happens.
+
+All three default to the coverage matrix's database
+(`~/.cache/duckdb_jit_coverage.duckdb`, which `jit_coverage.py` creates);
+`--database` names another.
+
+### Policies
+
+`jit_policy` selects how compiled regions run:
+
+- `auto`: the cost model selects the regions that repay their startup, and a
+  compiled region whose sink also takes chunks from DuckDB's operators measures
+  both on its first chunks and keeps the faster;
+- `generated`: every region a backend lowers runs, on its generated code for
+  every row. A test of a generated path and a measurement of generated code
+  set this one policy;
+- `off`: DuckDB's operators alone.
+
 ## Comparing two builds
 
 ```sh

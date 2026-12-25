@@ -1715,7 +1715,7 @@
     },
     {
         "name": "jit_policy",
-        "description": "Execution-region execution policy: auto runs only CBO-selected compiled-vectorized regions, off disables compiled-vectorized execution",
+        "description": "Execution-region execution policy: auto runs only CBO-selected compiled-vectorized regions and leaves one measured slower than DuckDB's operators, generated runs every region a backend lowers on its generated code alone, off disables compiled-vectorized execution",
         "section": "jit",
         "type": "VARCHAR",
         "default_scope": "local",

@@ -578,6 +578,8 @@ const char *ExecutionRegionPolicyModeToString(ExecutionRegionPolicyMode mode) {
 	switch (mode) {
 	case ExecutionRegionPolicyMode::AUTO:
 		return "auto";
+	case ExecutionRegionPolicyMode::GENERATED:
+		return "generated";
 	case ExecutionRegionPolicyMode::OFF:
 		return "off";
 	default:
