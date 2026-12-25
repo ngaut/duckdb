@@ -10,7 +10,6 @@
 
 #include "sljit_native_types.hpp"
 
-#include "duckdb/common/operator/comparison_operators.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
 #include "duckdb/common/types/selection_vector.hpp"
 #include "duckdb/common/types/vector.hpp"
@@ -66,33 +65,71 @@ struct SljitGroupKeyRuns {
 	optional_idx keys_separate_in_streams;
 };
 
-template <class T, class EQUAL>
+//! Whether two keys have the same bytes
+template <class T>
+static inline bool SljitGroupKeyBytesEqual(const T &left, const T &right) {
+	return left == right;
+}
+
+template <>
+inline bool SljitGroupKeyBytesEqual(const uhugeint_t &left, const uhugeint_t &right) {
+	return ((left.lower ^ right.lower) | (left.upper ^ right.upper)) == 0;
+}
+
+template <class T>
 static void SljitMarkGroupKeyRunBoundaries(const UnifiedVectorFormat &format, idx_t count, uint8_t *boundaries) {
 	// the key compares by its bytes, read under the unsigned type of their width
 	auto data = reinterpret_cast<const T *>(format.data);
-	if (format.validity.CannotHaveNull()) {
-		if (!format.sel->IsSet()) {
-			for (idx_t row_idx = 1; row_idx < count; row_idx++) {
-				boundaries[row_idx] |= !EQUAL::Operation(data[row_idx], data[row_idx - 1]);
-			}
-			return;
-		}
-		// a filter's survivors: the selected keys, compared without a validity test per row
-		auto sel = format.sel->data();
+	if (format.validity.CannotHaveNull() && !format.sel->IsSet()) {
 		for (idx_t row_idx = 1; row_idx < count; row_idx++) {
-			boundaries[row_idx] |= !EQUAL::Operation(data[sel[row_idx]], data[sel[row_idx - 1]]);
+			boundaries[row_idx] |= !SljitGroupKeyBytesEqual(data[row_idx], data[row_idx - 1]);
 		}
 		return;
 	}
-	auto previous_idx = format.sel->get_index(0);
-	auto previous_valid = format.validity.RowIsValid(previous_idx);
+	if (!format.sel->IsSet()) {
+		auto previous_valid = format.validity.RowIsValid(0);
+		for (idx_t row_idx = 1; row_idx < count; row_idx++) {
+			const auto valid = format.validity.RowIsValid(row_idx);
+			boundaries[row_idx] |=
+			    valid != previous_valid || (valid && !SljitGroupKeyBytesEqual(data[row_idx], data[row_idx - 1]));
+			previous_valid = valid;
+		}
+		return;
+	}
+	// a filter's survivors or a dictionary's rows. Rows that read one entry hold one key, which the selection shows
+	// without a read of the entry: a scan hands an encoded key that repeats in runs over as a dictionary
+	auto sel = format.sel->data();
+	uint8_t entry_changes[STANDARD_VECTOR_SIZE];
+	D_ASSERT(count <= STANDARD_VECTOR_SIZE);
 	for (idx_t row_idx = 1; row_idx < count; row_idx++) {
-		const auto source_idx = format.sel->get_index(row_idx);
-		const auto valid = format.validity.RowIsValid(source_idx);
+		entry_changes[row_idx] = sel[row_idx] != sel[row_idx - 1];
+	}
+	const auto all_valid = format.validity.CannotHaveNull();
+	auto mark = [&](idx_t row_idx) {
+		const auto source_idx = sel[row_idx];
+		const auto previous_idx = sel[row_idx - 1];
+		const auto valid = all_valid || format.validity.RowIsValidUnsafe(source_idx);
+		const auto previous_valid = all_valid || format.validity.RowIsValidUnsafe(previous_idx);
 		boundaries[row_idx] |=
-		    valid != previous_valid || (valid && !EQUAL::Operation(data[source_idx], data[previous_idx]));
-		previous_idx = source_idx;
-		previous_valid = valid;
+		    valid != previous_valid || (valid && !SljitGroupKeyBytesEqual(data[source_idx], data[previous_idx]));
+	};
+	// rows whose entries change compare their keys; eight rows without a change pass at once
+	static constexpr idx_t STRIDE = sizeof(uint64_t);
+	idx_t row_idx = 1;
+	for (; row_idx + STRIDE <= count; row_idx += STRIDE) {
+		if (Load<uint64_t>(entry_changes + row_idx) == 0) {
+			continue;
+		}
+		for (idx_t changed_idx = row_idx; changed_idx < row_idx + STRIDE; changed_idx++) {
+			if (entry_changes[changed_idx]) {
+				mark(changed_idx);
+			}
+		}
+	}
+	for (; row_idx < count; row_idx++) {
+		if (entry_changes[row_idx]) {
+			mark(row_idx);
+		}
 	}
 }
 
@@ -105,29 +142,29 @@ static bool SljitMarkGroupKeyRunBoundaries(Vector &key, idx_t count, uint8_t *bo
 	case PhysicalType::BOOL:
 	case PhysicalType::INT8:
 	case PhysicalType::UINT8:
-		SljitMarkGroupKeyRunBoundaries<uint8_t, Equals>(format, count, boundaries);
+		SljitMarkGroupKeyRunBoundaries<uint8_t>(format, count, boundaries);
 		return true;
 	case PhysicalType::INT16:
 	case PhysicalType::UINT16:
-		SljitMarkGroupKeyRunBoundaries<uint16_t, Equals>(format, count, boundaries);
+		SljitMarkGroupKeyRunBoundaries<uint16_t>(format, count, boundaries);
 		return true;
 	case PhysicalType::INT32:
 	case PhysicalType::UINT32:
 	case PhysicalType::FLOAT:
-		SljitMarkGroupKeyRunBoundaries<uint32_t, Equals>(format, count, boundaries);
+		SljitMarkGroupKeyRunBoundaries<uint32_t>(format, count, boundaries);
 		return true;
 	case PhysicalType::INT64:
 	case PhysicalType::UINT64:
 	case PhysicalType::DOUBLE:
-		SljitMarkGroupKeyRunBoundaries<uint64_t, Equals>(format, count, boundaries);
+		SljitMarkGroupKeyRunBoundaries<uint64_t>(format, count, boundaries);
 		return true;
 	case PhysicalType::INT128:
 	case PhysicalType::UINT128:
 	case PhysicalType::INTERVAL:
-		SljitMarkGroupKeyRunBoundaries<uhugeint_t, Equals>(format, count, boundaries);
+		SljitMarkGroupKeyRunBoundaries<uhugeint_t>(format, count, boundaries);
 		return true;
 	case PhysicalType::VARCHAR:
-		SljitMarkGroupKeyRunBoundaries<string_t, Equals>(format, count, boundaries);
+		SljitMarkGroupKeyRunBoundaries<string_t>(format, count, boundaries);
 		return true;
 	default:
 		return false;

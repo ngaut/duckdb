@@ -491,6 +491,11 @@ TryPreaggregateInputVectorGroupKeyTupleRuns(ExecutionRegionRuntime &runtime, Slj
 		return reject("publish");
 	}
 	RecordSljitRegionRuntimePath(runtime, op.Kind(), "generated_group_key_tuple_runs", count);
+	for (auto &group_source : group_sources) {
+		if (input.data[group_source.input_vector_index].GetVectorType() == VectorType::DICTIONARY_VECTOR) {
+			RecordSljitRegionRuntimePath(runtime, op.Kind(), "group_key_dictionary_runs", count);
+		}
+	}
 	RecordSljitRegionGeneratedWork(runtime, op.Kind(), count);
 	return true;
 }

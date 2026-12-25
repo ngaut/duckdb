@@ -36,6 +36,13 @@ GROUPED_SORTED_RUNS_SETUP_SQL = (
     "FROM range(6000000) tbl(i);"
 )
 
+# Keys that repeat in runs and that storage encodes: a scan hands their rows over as a dictionary
+GROUPED_ENCODED_RUNS_SETUP_SQL = (
+    "CREATE OR REPLACE TABLE __jit_generic_encoded_runs AS "
+    "SELECT (i // 64)::HUGEINT * 100000000000000000007 AS wide_key, 'key_' || (i // 64) AS string_key, "
+    "(i % 100)::INTEGER AS value FROM range(4000000) tbl(i);"
+)
+
 GROUPED_WIDE_SORTED_RUN_LANE_COUNT = 16
 GROUPED_WIDE_SORTED_RUN_INNER_AGGREGATES = ", ".join(
     f"sum(value * {lane_idx + 1}) AS lane_{lane_idx}" for lane_idx in range(GROUPED_WIDE_SORTED_RUN_LANE_COUNT)
@@ -491,6 +498,43 @@ GENERIC_WORKLOADS = (
         # and capacity-abandon work once uniqueness is proven.
         "floor": {1: 7.05, 4: 6.68},
         "ceiling": {1: 874_900_000, 4: 882_300_000},
+        "compiled": {1: True, 4: True},
+    },
+    {
+        "name": "grouped_wide_key_encoded_runs",
+        "setup_sql": GROUPED_ENCODED_RUNS_SETUP_SQL,
+        "sql": (
+            "SELECT count(*) AS groups, sum(group_sum) AS value FROM ("
+            "SELECT wide_key, sum(value) AS group_sum FROM __jit_generic_encoded_runs GROUP BY wide_key"
+            ") grouped"
+        ),
+        "floor": {1: 1.66, 4: 1.40},
+        "ceiling": {1: 157_200_000, 4: 184_100_000},
+        "compiled": {1: True, 4: True},
+    },
+    {
+        "name": "grouped_string_key_encoded_runs",
+        "setup_sql": GROUPED_ENCODED_RUNS_SETUP_SQL,
+        "sql": (
+            "SELECT count(*) AS groups, sum(group_sum) AS value FROM ("
+            "SELECT string_key, sum(value) AS group_sum FROM __jit_generic_encoded_runs GROUP BY string_key"
+            ") grouped"
+        ),
+        "floor": {1: 1.60, 4: 1.49},
+        "ceiling": {1: 169_900_000, 4: 198_800_000},
+        "compiled": {1: True, 4: True},
+    },
+    {
+        "name": "grouped_filtered_string_key_encoded_runs",
+        "setup_sql": GROUPED_ENCODED_RUNS_SETUP_SQL,
+        "sql": (
+            "SELECT count(*) AS groups, sum(group_sum) AS value FROM ("
+            "SELECT string_key, sum(value) AS group_sum FROM __jit_generic_encoded_runs "
+            "WHERE value < 80 GROUP BY string_key"
+            ") grouped"
+        ),
+        "floor": {1: 1.13, 4: 1.03},
+        "ceiling": {1: 268_100_000, 4: 294_600_000},
         "compiled": {1: True, 4: True},
     },
     {

@@ -1,0 +1,155 @@
+# name: test/sql/jit/test_jit_dictionary_key_runs.test
+# description: A grouped update finds the runs of a storage dictionary's keys in the dictionary's selection
+# group: [jit]
+
+# A scan hands a run-length encoded or dictionary encoded key column over as a dictionary: rows that follow each
+# other with one entry of its selection hold one key, so the runs of a batch show in the selection and no key is
+# read to find them. Keys without a dictionary compare by their bytes.
+
+load {TEST_DIR}/jit_dictionary_key_runs.db
+
+statement ok
+LOAD jit_sljit
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_generated_stage_benefit=4096
+
+statement ok
+SET jit_cbo_materialization_elision_benefit=4096
+
+statement ok
+SET jit_cbo_native_operator_stage_benefit=4096
+
+statement ok
+SET jit_cbo_full_pipeline_benefit=4096
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+SET jit_event_log_size=10000
+
+statement ok
+SET jit_trace_runtime=true
+
+# hk, long_run and nk are run-length encoded, sk is dictionary encoded, and their runs end at every place of a batch.
+# long_run holds one key in 100000 rows that follow each other: more than a run-length entry counts, so two entries
+# hold the key. The keys exceed 64 bits: the optimizer leaves them 128 bits wide
+statement ok
+CREATE TABLE t AS
+SELECT (i // 201)::HUGEINT * 100000000000000000007 AS hk,
+       CASE WHEN (i // 283) % 9 = 4 THEN NULL ELSE 'key_' || (i // 283) END AS sk,
+       CASE WHEN i BETWEEN 130000 AND 229999 THEN 7::HUGEINT ELSE (i // 121)::HUGEINT * 100000000000000000007 END AS long_run,
+       CASE WHEN (i // 163) % 7 = 3 THEN NULL ELSE (i // 163)::HUGEINT * 100000000000000000007 END AS nk,
+       i::BIGINT AS id,
+       (i % 100)::INTEGER AS v
+FROM range(400000) t(i)
+
+# keys without a dictionary: hi's keys differ in their upper 64 bits alone, and lo's keys that follow each other in
+# their lower 64 bits alone
+statement ok
+PRAGMA force_compression='uncompressed'
+
+statement ok
+CREATE TABLE flat AS
+SELECT (i // 201)::HUGEINT << 64 AS hi,
+       ((i // 20000)::HUGEINT << 64) + i // 201 AS lo,
+       (i % 100)::INTEGER AS v
+FROM range(400000) t(i)
+
+statement ok
+CHECKPOINT
+
+query I
+SELECT count(*) FROM pragma_storage_info('t')
+WHERE segment_type <> 'VALIDITY'
+  AND ((column_name IN ('hk', 'long_run', 'nk') AND compression <> 'RLE') OR (column_name = 'sk' AND compression NOT LIKE 'DICT%'))
+----
+0
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+query IIII
+SELECT count(*), sum(s * (hk % 997 + 1)::BIGINT), min(c), max(c)
+FROM (SELECT hk, sum(v) AS s, count(*) AS c FROM t GROUP BY hk)
+----
+1991	9872876177	10	201
+
+# a run of NULL keys is a group
+query IIIII
+SELECT count(*), count(sk), sum(s * (coalesce(substr(sk, 5)::BIGINT, -1) % 997 + 2)), min(c), max(c)
+FROM (SELECT sk, sum(v) AS s, count(*) AS c FROM t GROUP BY sk)
+----
+1258	1257	7293766926	121	44431
+
+query IIIII
+SELECT count(*), count(nk), sum(s * (coalesce(nk, -1) % 997 + 2)::BIGINT), min(c), max(c)
+FROM (SELECT nk, sum(v) AS s, count(*) AS c FROM t GROUP BY nk)
+----
+2104	2103	8504494483	163	57211
+
+# a run of the key tuple ends where either key's run ends
+query IIII
+SELECT count(*), sum(s * (hk % 997 + 1)::BIGINT), sum(s * (coalesce(substr(sk, 5)::BIGINT, -1) % 991 + 2)), max(c)
+FROM (SELECT hk, sk, sum(v) AS s, count(*) AS c FROM t GROUP BY hk, sk)
+----
+3397	9872876177	7254964248	201
+
+# the two entries of the long run's key are one group
+query III
+SELECT count(*), sum(s * (long_run % 997 + 1)::BIGINT), max(c)
+FROM (SELECT long_run, sum(v) AS s, count(*) AS c FROM t GROUP BY long_run)
+----
+2482	7427763222	100000
+
+# a filter's survivors keep their runs
+query IIII
+SELECT count(*), sum(s * (hk % 997 + 1)::BIGINT), min(c), max(c)
+FROM (SELECT hk, sum(v) AS s, count(*) AS c FROM t WHERE v < 37 GROUP BY hk)
+----
+1990	1328354941	74	75
+
+query IIII
+SELECT count(*), sum(s * (coalesce(substr(sk, 5)::BIGINT, -1) % 997 + 2)), min(c), max(c)
+FROM (SELECT sk, sum(id) AS s, count(v) AS c FROM t WHERE id % 3 <> 0 GROUP BY sk)
+----
+1258	20985193840733	80	29673
+
+query IIII
+SELECT count(*), sum(s * ((hi >> 64) % 997 + 1)::BIGINT), min(c), max(c)
+FROM (SELECT hi, sum(v) AS s, count(*) AS c FROM flat GROUP BY hi)
+----
+1991	9862204647	10	201
+
+query IIII
+SELECT count(*), sum(s * (lo % 997 + 1)::BIGINT), min(c), max(c)
+FROM (SELECT lo, sum(v) AS s, count(*) AS c FROM flat GROUP BY lo)
+----
+2010	8446199517	1	201
+
+endloop
+
+# with the JIT on, the generated update took the runs, and those of the encoded keys came from dictionaries
+query II
+SELECT count(*) FILTER (jit_runtime_path_counts LIKE '%aggregate_update.generated_group_key_tuple_runs=%') >= 8,
+       count(*) FILTER (jit_runtime_path_counts LIKE '%aggregate_update.group_key_dictionary_runs=%') >= 5
+FROM duckdb_jit_events()
+WHERE phase = 'runtime'
+----
+true	true
+
+endloop
