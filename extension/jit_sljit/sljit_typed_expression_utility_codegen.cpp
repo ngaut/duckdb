@@ -6,6 +6,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "sljit_region_runtime_source.hpp"
 #include "sljit_codegen_internal.hpp"
 #include "sljit_kernel_frame.hpp"
 #include "sljit_typed_expression_plan.hpp"
@@ -416,21 +417,10 @@ CollectSljitTypedExpressionTreeStringMatchOnlySources(const ExecutionExpressionI
 	return result;
 }
 
-//! The selection of a source without one: row i of a vector reads entry i. A selected row loop reads it at a logical
-//! row, which indexes the chunk: logical rows that index past a vector (a dictionary selection the ungrouped runtime
-//! hands over as the logical rows) come only with sources that have no selections, and those batches run the logical
-//! loops (SljitRowShape::LOGICAL_VALID, LOGICAL_NULLABLE), which read the logical row itself
-static const sel_t *SljitIdentitySelection() {
-	static const auto identity = []() {
-		std::array<sel_t, STANDARD_VECTOR_SIZE> result;
-		for (idx_t row_idx = 0; row_idx < result.size(); row_idx++) {
-			result[row_idx] = NumericCast<sel_t>(row_idx);
-		}
-		return result;
-	}();
-	return identity.data();
-}
-
+// The identity stands for the selection of a source without one. A selected row loop reads it at a logical row, which
+// indexes the chunk: logical rows that index past a vector (a dictionary selection the ungrouped runtime hands over as
+// the logical rows) come only with sources that have no selections, and those batches run the logical loops
+// (SljitRowShape::LOGICAL_VALID, LOGICAL_NULLABLE), which read the logical row itself
 void EmitSljitLogicalSelectionHoist(struct sljit_compiler *compiler, const SljitOperand &location) {
 	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
 	               offsetof(SljitNativeVectorInput, execute_sel));

@@ -201,6 +201,7 @@ static void SljitExecuteFusedPerfectHashGroupedPrimitiveAggregatePayloadUpdate(
 	                                                   ? nullptr
 	                                                   : payload_sources.CanonicalizeCommonSelection(group_sources));
 	const auto source_common_sel = !native_execute_sel ? payload_sources.CanonicalizeCommonSourceSelection() : nullptr;
+	group_sources.CompleteSelections();
 	// Payload expressions and group keys can expose different physical vector shapes. In particular, numeric payload
 	// columns can be flat while compressed string group keys retain dictionary selections. Keep those facts
 	// independent: expression lowering only consumes payload facts, group lookup only consumes group facts, and loops

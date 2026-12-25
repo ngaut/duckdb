@@ -24,6 +24,9 @@ const validity_t *SljitNormalizedSourceValidityData(const UnifiedVectorFormat &f
                                                     const SelectionVector *execute_sel, idx_t count);
 bool SljitUnifiedFormatHasIdentitySelection(const UnifiedVectorFormat &format);
 
+//! The selection under which row i of a vector reads entry i
+const sel_t *SljitIdentitySelection();
+
 class SljitSourceVectorScratch {
 public:
 	void Resize(idx_t source_count);
@@ -62,6 +65,9 @@ public:
 	const sel_t *CanonicalizeCommonSelection(SljitSourceVectorScratch &other);
 	const sel_t *CanonicalizeCommonSourceSelection();
 	bool HasCommonSelection() const;
+	//! Where some source has a selection, gives the others the identity: a kernel reads the sources all at the row or
+	//! all through their selections. A source without data (a key the kernel computes) is none it reads
+	void CompleteSelections();
 	bool AllSelectionsPresent() const;
 	bool HasAnySelection() const;
 	//! Sources whose NULLs the shape tests skip: the kernel reads only their validity bits (validity is kept)

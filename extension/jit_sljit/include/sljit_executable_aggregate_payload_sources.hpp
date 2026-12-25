@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "sljit_aggregate_perfect_hash_codegen.hpp"
 #include "sljit_region_executable.hpp"
 
 #include "duckdb/common/exception.hpp"
@@ -89,19 +90,22 @@ static void RemapSljitExpressionTreeToCombinedInputs(
 	}
 }
 
-//! Copies the group expressions of a fused kernel that reads every input through combined_sources: the references of a
-//! typed group expression join combined_sources as the payloads' references do, so a computed key reads its own column
+//! Copies the group expressions of a fused kernel that reads every input through combined_sources, which the payloads'
+//! references joined before: the references of a computed key join it as well, so the key reads its own column. A key
+//! that is its column's value (SljitTryReadPerfectHashGroupColumn) is read from the group sources and joins nothing:
+//! its column's selection and NULLs say nothing about the inputs the kernel reads through combined_sources
 static bool SljitRemapGroupExpressionsToCombinedInputs(
-    const vector<SljitNativeRegionExpressionPlan> &group_expressions, vector<idx_t> &combined_sources,
-    vector<SljitNativeRegionExpressionPlan> &result, vector<bool> *combined_source_not_null = nullptr,
-    const vector<bool> *input_not_null = nullptr, vector<Value> *combined_source_min_values = nullptr,
-    vector<Value> *combined_source_max_values = nullptr, const vector<Value> *input_min_values = nullptr,
-    const vector<Value> *input_max_values = nullptr) {
+    const vector<SljitNativeRegionExpressionPlan> &group_expressions, const vector<ExecutionRegionGroupInput> &groups,
+    vector<idx_t> &combined_sources, vector<SljitNativeRegionExpressionPlan> &result,
+    vector<bool> *combined_source_not_null = nullptr, const vector<bool> *input_not_null = nullptr,
+    vector<Value> *combined_source_min_values = nullptr, vector<Value> *combined_source_max_values = nullptr,
+    const vector<Value> *input_min_values = nullptr, const vector<Value> *input_max_values = nullptr) {
 	result.clear();
 	result.reserve(group_expressions.size());
-	for (auto &group_expression : group_expressions) {
-		auto codegen_group = group_expression.Copy(true, false);
-		if (codegen_group.kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE) {
+	vector<idx_t> computed_groups;
+	for (idx_t group_idx = 0; group_idx < group_expressions.size(); group_idx++) {
+		auto codegen_group = group_expressions[group_idx].Copy(true, false);
+		if (SljitGroupExpressionIsComputed(codegen_group, groups[group_idx])) {
 			if (!codegen_group.expression_tree || codegen_group.expression_tree_source_indices.empty()) {
 				return false;
 			}
@@ -110,8 +114,12 @@ static bool SljitRemapGroupExpressionsToCombinedInputs(
 			                                         combined_source_not_null, input_not_null,
 			                                         combined_source_min_values, combined_source_max_values,
 			                                         input_min_values, input_max_values);
+			computed_groups.push_back(group_idx);
 		}
 		result.push_back(std::move(codegen_group));
+	}
+	for (auto group_idx : computed_groups) {
+		result[group_idx].expression_tree_source_indices = combined_sources;
 	}
 	return true;
 }

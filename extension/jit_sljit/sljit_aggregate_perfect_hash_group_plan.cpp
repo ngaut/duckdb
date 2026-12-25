@@ -141,6 +141,15 @@ bool SljitTryReadPerfectHashGroupColumn(const SljitNativeRegionExpressionPlan &e
 	return TryGetSljitPerfectHashGroupIntegerKind(cast.source_type, kind);
 }
 
+bool SljitGroupExpressionIsComputed(const SljitNativeRegionExpressionPlan &expr,
+                                    const ExecutionRegionGroupInput &group) {
+	idx_t source_index;
+	SljitNativeIntegerKind kind;
+	int64_t column_offset;
+	return expr.kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE &&
+	       !SljitTryReadPerfectHashGroupColumn(expr, group, source_index, kind, column_offset);
+}
+
 bool TryBuildSljitPerfectHashGroupPlans(const vector<ExecutionRegionGroupInput> &groups,
                                         const vector<SljitNativeRegionExpressionPlan> &group_expressions,
                                         const ExecutionRegionAggregateContract &contract,

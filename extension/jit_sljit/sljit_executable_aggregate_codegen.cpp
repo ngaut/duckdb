@@ -80,10 +80,11 @@ static bool TryBuildFusedAggregatePayloads(const SljitNativeAggregateUpdatePlan 
 		}
 		payloads.executable_payloads.push_back(std::move(executable_payload));
 	}
-	if (group_expressions && !SljitRemapGroupExpressionsToCombinedInputs(
-	                             *group_expressions, payloads.combined_sources, payloads.codegen_group_expressions,
-	                             combined_source_not_null, input_not_null, combined_source_min_values,
-	                             combined_source_max_values, input_min_values, input_max_values)) {
+	if (group_expressions &&
+	    !SljitRemapGroupExpressionsToCombinedInputs(*group_expressions, op.sink_info.groups, payloads.combined_sources,
+	                                                payloads.codegen_group_expressions, combined_source_not_null,
+	                                                input_not_null, combined_source_min_values,
+	                                                combined_source_max_values, input_min_values, input_max_values)) {
 		return false;
 	}
 	for (auto &payload : payloads.executable_payloads) {
@@ -91,11 +92,6 @@ static bool TryBuildFusedAggregatePayloads(const SljitNativeAggregateUpdatePlan 
 		payload.input_source_not_null = payloads.combined_source_not_null;
 		payload.plan.expression_tree_source_indices = payloads.combined_sources;
 		payloads.codegen_payloads.push_back(payload.plan.Copy(true, false));
-	}
-	for (auto &group_expression : payloads.codegen_group_expressions) {
-		if (group_expression.kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE) {
-			group_expression.expression_tree_source_indices = payloads.combined_sources;
-		}
 	}
 	return true;
 }

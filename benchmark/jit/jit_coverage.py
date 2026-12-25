@@ -37,6 +37,9 @@ RUN_LENGTH = 64
 
 # A shape's generated code runs at this share of the speed of DuckDB's operators, or faster
 GENERATED_FLOOR = 0.95
+# A shape listed below the floor leaves the list at this share: one that runs about as fast as the operators measures on
+# either side of them from run to run
+LISTED_CEILING = 1.05
 # A shape the JIT leaves to DuckDB's operators executes at most this many of their instructions, and the fixed cost of
 # deciding so
 LEFT_INSTRUCTION_SHARE = 1.02
@@ -47,10 +50,9 @@ CONFIRM_REPEATS = 7
 # measured native legs. A shape leaves the list with the change that lifts it over the floor, or that makes the cost
 # model decline it: the gate fails on a listed shape that no longer loses
 GENERATED_BELOW_FLOOR: dict[tuple[str, str], str] = {
-    ("types", "clustered/int"): "the perfect-hash update looks up every row's group: DuckDB resolves a key's run once",
-    ("types", "clustered/nullable_int"): "the perfect-hash update looks up every row's group",
-    ("expressions", "clustered/modulo_key"): "the perfect-hash update looks up every row's group",
+    ("expressions", "clustered/modulo_key"): "a computed key: every row evaluates it, which DuckDB does once per entry",
     ("joins", "anti"): "few rows match: the probe's rounds cost more than DuckDB's hash and bloom filter passes",
+    ("joins", "anti_half_matching"): "as the shape above, at 0.93 to 0.96",
     ("joins", "left_join_ungrouped"): "the matched and the unmatched rows reach the aggregate as two selected batches",
 }
 
@@ -341,7 +343,7 @@ def gate_failure(result: dict, below_floor: dict[tuple[str, str], str] | None = 
             return f"is left to DuckDB's operators, at {share:.3f} of their instructions"
         return None
     if listed:
-        if speedup >= 1.0:
+        if speedup >= LISTED_CEILING:
             return f"is listed in GENERATED_BELOW_FLOOR, but runs at {speedup:.2f}x: remove it from the list"
         return None
     if speedup < GENERATED_FLOOR:

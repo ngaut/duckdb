@@ -11,8 +11,9 @@ static constexpr uint8_t COMBINED_MASK_LOOP = ROW_LOOP_SHAPES * ROW_LOOP_MODES;
 static constexpr uint8_t SOURCES_CHECKED_LOOP = COMBINED_MASK_LOOP + 1;
 static constexpr uint8_t FIRST_PACKED_LOOP = SOURCES_CHECKED_LOOP + 1;
 static constexpr idx_t PACKED_LOOPS = 5;
-static_assert(SLJIT_LOOP_VERSION_COUNT == FIRST_PACKED_LOOP + 2 * PACKED_LOOPS,
-              "SLJIT loop versions must number every row loop and packed loop");
+static constexpr uint8_t FIRST_RUN_LOOP = FIRST_PACKED_LOOP + 2 * PACKED_LOOPS;
+static_assert(SLJIT_LOOP_VERSION_COUNT == FIRST_RUN_LOOP + 2,
+              "SLJIT loop versions must number every row loop, packed loop and run loop");
 
 static const char *const KERNEL_NAMES[SLJIT_LOOP_KERNEL_COUNT] = {"select",  "ungrouped",        "perfect_hash",
                                                                   "grouped", "dictionary_entry", "vector"};
@@ -38,6 +39,10 @@ uint8_t SljitPackedLoopVersion(SljitPackedLoop loop, bool masks_nulls) {
 	return UnsafeNumericCast<uint8_t>(FIRST_PACKED_LOOP + 2 * static_cast<idx_t>(loop) + (masks_nulls ? 1 : 0));
 }
 
+uint8_t SljitRunCarriedLoopVersion(bool selected_keys) {
+	return UnsafeNumericCast<uint8_t>(FIRST_RUN_LOOP + (selected_keys ? 1 : 0));
+}
+
 static string LoopVersionName(idx_t version) {
 	if (version < COMBINED_MASK_LOOP) {
 		return string(SHAPE_NAMES[version / ROW_LOOP_MODES]) + "." + MODE_NAMES[version % ROW_LOOP_MODES];
@@ -47,6 +52,9 @@ static string LoopVersionName(idx_t version) {
 	}
 	if (version == SOURCES_CHECKED_LOOP) {
 		return "flat_nullable.sources_checked";
+	}
+	if (version >= FIRST_RUN_LOOP) {
+		return version == FIRST_RUN_LOOP ? "runs.flat_keys" : "runs.selected_keys";
 	}
 	const auto packed = version - FIRST_PACKED_LOOP;
 	return string("packed.") + PACKED_NAMES[packed / 2] + (packed % 2 ? ".nullable" : "");

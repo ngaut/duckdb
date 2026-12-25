@@ -106,6 +106,10 @@ bool TryGetSljitPerfectHashGroupIntegerKind(const LogicalType &type, SljitNative
 bool SljitTryReadPerfectHashGroupColumn(const SljitNativeRegionExpressionPlan &expr,
                                         const ExecutionRegionGroupInput &group, idx_t &source_index,
                                         SljitNativeIntegerKind &kind, int64_t &column_offset);
+//! Whether the key is a typed expression the lookup evaluates, not the value of a column it reads
+bool SljitGroupExpressionIsComputed(const SljitNativeRegionExpressionPlan &expr,
+                                    const ExecutionRegionGroupInput &group);
+
 bool TryBuildSljitPerfectHashGroupPlans(const vector<ExecutionRegionGroupInput> &groups,
                                         const vector<SljitNativeRegionExpressionPlan> &group_expressions,
                                         const ExecutionRegionAggregateContract &contract,

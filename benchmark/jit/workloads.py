@@ -533,6 +533,22 @@ GENERIC_WORKLOADS = (
         "compiled": {1: True, 4: True},
     },
     {
+        "name": "grouped_dense_key_encoded_runs",
+        "setup_sql": (
+            "CREATE OR REPLACE TABLE __jit_generic_encoded_dense_runs AS "
+            "SELECT CASE WHEN (i // 64) % 11 = 0 THEN NULL ELSE (i // 64)::INTEGER END AS key, "
+            "(i % 100)::INTEGER AS value FROM range(4000000) tbl(i);"
+        ),
+        "sql": (
+            "SELECT count(*) AS groups, sum(group_sum) AS value FROM ("
+            "SELECT key, sum(value) AS group_sum, count(*) FROM __jit_generic_encoded_dense_runs GROUP BY key"
+            ") grouped"
+        ),
+        "floor": {1: 2.50, 4: 2.37},
+        "ceiling": {1: 137_700_000, 4: 147_300_000},
+        "compiled": {1: True, 4: True},
+    },
+    {
         "name": "grouped_filtered_string_key_encoded_runs",
         "setup_sql": GROUPED_ENCODED_RUNS_SETUP_SQL,
         "sql": (

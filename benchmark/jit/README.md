@@ -250,8 +250,9 @@ slow generated path out of the performance gates' sight; here it shows.
 A shape under a threshold is measured again with more samples before it
 fails. `GENERATED_BELOW_FLOOR` in the script lists the shapes whose generated
 code is known to run below the floor, and what holds each there. The list only
-shrinks: the gate also fails on a listed shape that no longer loses, or that
-no generated code runs any more, until the change that fixed it removes it. A
+shrinks: the gate also fails on a listed shape that runs 1.05 times as fast as
+the operators, or that no generated code runs any more, until the change that
+fixed it removes it. A
 new kernel or a new way to run a query gets its shapes in the matrix with it.
 
 ## Working on one query

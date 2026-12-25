@@ -7,6 +7,7 @@ from jit_coverage import (
     GENERATED_BELOW_FLOOR,
     GENERATED_FLOOR,
     LEFT_INSTRUCTION_SLACK,
+    LISTED_CEILING,
     gate_failure,
     needs_confirmation,
     shapes,
@@ -36,10 +37,10 @@ class GateFailureTest(unittest.TestCase):
 
     def test_a_listed_shape_below_native_passes(self):
         self.assertIsNone(gate_failure(result(speedup=0.5, family="joins", shape="anti"), LISTED))
-        self.assertIsNone(gate_failure(result(speedup=0.99, family="joins", shape="anti"), LISTED))
+        self.assertIsNone(gate_failure(result(speedup=LISTED_CEILING - 0.01, family="joins", shape="anti"), LISTED))
 
     def test_a_listed_shape_that_no_longer_loses_fails(self):
-        self.assertIn("remove it", gate_failure(result(speedup=1.0, family="joins", shape="anti"), LISTED))
+        self.assertIn("remove it", gate_failure(result(speedup=LISTED_CEILING, family="joins", shape="anti"), LISTED))
 
     def test_a_listed_shape_no_generated_code_runs_fails(self):
         left = result(outcome="declined", family="joins", shape="anti", jit_instructions=100_000_000)

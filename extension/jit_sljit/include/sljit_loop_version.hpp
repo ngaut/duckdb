@@ -51,9 +51,9 @@ enum class SljitPackedLoop : uint8_t {
 	VECTOR,
 };
 
-//! The row loops of six batch shapes in three modes, two more loops of a flat batch with NULLs, and five packed loops
-//! with and without NULLs
-static constexpr idx_t SLJIT_LOOP_VERSION_COUNT = 30;
+//! The row loops of six batch shapes in three modes, two more loops of a flat batch with NULLs, five packed loops with
+//! and without NULLs, and the loops that carry a run's states in registers, over flat and over selected keys
+static constexpr idx_t SLJIT_LOOP_VERSION_COUNT = 32;
 
 //! One way a kernel runs a batch's rows: a row loop of a batch shape in a mode, or a packed loop. Generated code
 //! stores its kernel at the version of each loop it enters with at least one row (or lane group) in
@@ -72,6 +72,8 @@ uint8_t SljitCombinedMaskLoopVersion();
 uint8_t SljitSourcesCheckedLoopVersion();
 //! A packed loop; masks_nulls where it ANDs the lanes' validity into its masks
 uint8_t SljitPackedLoopVersion(SljitPackedLoop loop, bool masks_nulls);
+//! A loop that carries each run's states in registers; selected_keys where it reads the keys through their selections
+uint8_t SljitRunCarriedLoopVersion(bool selected_keys);
 
 //! Stores the mark in the kernel's input (S0). Clobbers no register the emitters name
 void EmitSljitLoopMark(struct sljit_compiler *compiler, SljitLoopMark mark);

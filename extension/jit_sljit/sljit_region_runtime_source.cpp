@@ -15,6 +15,8 @@
 #include "duckdb/common/vector/dictionary_vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 
+#include <array>
+
 namespace duckdb {
 
 const sel_t *SljitNormalizedSourceSelectionData(const UnifiedVectorFormat &format) {
@@ -83,6 +85,17 @@ static const validity_t *SljitDirectSourceValidityData(const ValidityMask &valid
 		}
 	}
 	return nullptr;
+}
+
+const sel_t *SljitIdentitySelection() {
+	static const auto identity = []() {
+		std::array<sel_t, STANDARD_VECTOR_SIZE> result;
+		for (idx_t row_idx = 0; row_idx < result.size(); row_idx++) {
+			result[row_idx] = NumericCast<sel_t>(row_idx);
+		}
+		return result;
+	}();
+	return identity.data();
 }
 
 bool SljitUnifiedFormatHasIdentitySelection(const UnifiedVectorFormat &format) {
@@ -384,6 +397,17 @@ const sel_t *SljitSourceVectorScratch::CanonicalizeCommonSourceSelection() {
 
 bool SljitSourceVectorScratch::HasCommonSelection() const {
 	return SljitCommonSelectionOrNull(selections) != nullptr;
+}
+
+void SljitSourceVectorScratch::CompleteSelections() {
+	if (!HasAnySelection()) {
+		return;
+	}
+	for (idx_t source_idx = 0; source_idx < selections.size(); source_idx++) {
+		if (!selections[source_idx] && data[source_idx]) {
+			selections[source_idx] = SljitIdentitySelection();
+		}
+	}
 }
 
 bool SljitSourceVectorScratch::AllSelectionsPresent() const {

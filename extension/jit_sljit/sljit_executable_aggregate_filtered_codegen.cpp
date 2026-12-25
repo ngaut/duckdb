@@ -54,11 +54,12 @@ static bool NormalizeSljitFilteredAggregatePayloadExpression(SljitExecutableRegi
 
 //! SljitCombinedSourceFacts::validity_only_sources of a kernel whose predicate, payloads and typed group expressions
 //! read the combined sources. A COUNT(*) payload reads none; a payload that is no typed tree reads its source's values;
-//! a group expression that is no typed tree reads the group sources, numbered apart
+//! a group expression that is not computed reads the group sources, numbered apart
 static vector<bool> SljitCollectValidityOnlySources(const ExecutionExpressionIR *predicate,
                                                     const vector<SljitNativeRegionExpressionPlan> &payloads,
                                                     const vector<ExecutionRegionAggregateInput> &aggregates,
                                                     const vector<SljitNativeRegionExpressionPlan> &group_expressions,
+                                                    const vector<ExecutionRegionGroupInput> &groups,
                                                     idx_t source_count) {
 	D_ASSERT(payloads.size() == aggregates.size());
 	vector<reference<const ExecutionExpressionIR>> expressions;
@@ -77,10 +78,9 @@ static vector<bool> SljitCollectValidityOnlySources(const ExecutionExpressionIR 
 			value_sources.push_back(payload.source_index);
 		}
 	}
-	for (auto &group_expression : group_expressions) {
-		if (group_expression.kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE &&
-		    group_expression.expression_tree) {
-			expressions.push_back(*group_expression.expression_tree);
+	for (idx_t group_idx = 0; group_idx < group_expressions.size(); group_idx++) {
+		if (SljitGroupExpressionIsComputed(group_expressions[group_idx], groups[group_idx])) {
+			expressions.push_back(*group_expressions[group_idx].expression_tree);
 		}
 	}
 	auto result = CollectSljitTypedExpressionTreeValidityOnlySources(expressions, source_count);
@@ -244,7 +244,7 @@ static bool SljitTryBuildUngroupedUpdateKernel(const SljitExecutableRegionExpres
 			kernel.source_facts.match_only_sources[source_index] = true;
 		}
 		kernel.source_facts.validity_only_sources =
-		    SljitCollectValidityOnlySources(predicate.get(), payloads, aggregates, {}, combined_sources.size());
+		    SljitCollectValidityOnlySources(predicate.get(), payloads, aggregates, {}, {}, combined_sources.size());
 	}
 	SljitNativeAggregateUpdateFunction function = nullptr;
 	string kernel_error;
@@ -334,9 +334,9 @@ bool SljitTryBuildFilteredAggregateUpdate(SljitExecutableRegionOp &filter_op, Sl
 		}
 		vector<SljitNativeRegionExpressionPlan> codegen_group_expressions;
 		if (!SljitRemapGroupExpressionsToCombinedInputs(
-		        aggregate_update.plan.group_expressions, combined_sources, codegen_group_expressions,
-		        &combined_source_not_null, &input_not_null, &combined_source_min_values, &combined_source_max_values,
-		        &input_min_values, &input_max_values)) {
+		        aggregate_update.plan.group_expressions, aggregate_update.plan.sink_info.groups, combined_sources,
+		        codegen_group_expressions, &combined_source_not_null, &input_not_null, &combined_source_min_values,
+		        &combined_source_max_values, &input_min_values, &input_max_values)) {
 			return true;
 		}
 
@@ -353,15 +353,11 @@ bool SljitTryBuildFilteredAggregateUpdate(SljitExecutableRegionOp &filter_op, Sl
 			payload.plan.expression_tree_source_indices = combined_sources;
 			codegen_payloads.push_back(payload.plan.Copy(true, false));
 		}
-		for (auto &group_expression : codegen_group_expressions) {
-			if (group_expression.kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE) {
-				group_expression.expression_tree_source_indices = combined_sources;
-			}
-		}
 
-		filtered_update.source_facts.validity_only_sources = SljitCollectValidityOnlySources(
-		    filtered_update.filter.plan.expression_tree.get(), codegen_payloads,
-		    aggregate_update.plan.sink_info.aggregates, codegen_group_expressions, combined_sources.size());
+		filtered_update.source_facts.validity_only_sources =
+		    SljitCollectValidityOnlySources(filtered_update.filter.plan.expression_tree.get(), codegen_payloads,
+		                                    aggregate_update.plan.sink_info.aggregates, codegen_group_expressions,
+		                                    aggregate_update.plan.sink_info.groups, combined_sources.size());
 
 		SljitNativeAggregateUpdateFunction function = nullptr;
 		SljitPerfectHashGroupWitness group_witness;
