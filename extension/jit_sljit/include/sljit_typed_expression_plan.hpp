@@ -250,6 +250,8 @@ bool SljitTypedExpressionTreeFastPathSupported(const ExecutionExpressionIR &node
 //! aggregate payload CASE WHEN c THEN x END, whose NULL rows leave the aggregate's state alone
 bool SljitTypedExpressionTreeFastNullExitSupported(const ExecutionExpressionIR &node);
 //! Whether evaluating the expression raises no error
+//! The constant TRUE: as a predicate it keeps every row. Any other constant is a predicate like any other
+bool SljitExpressionIRIsTrue(const ExecutionExpressionIR &node);
 bool SljitExpressionIRCannotThrow(const ExecutionExpressionIR &node);
 //! CASE WHEN c THEN v END whose c and v the fast loops evaluate and whose v raises no error: a loop may evaluate v on
 //! every row and keep it where c holds, without a branch

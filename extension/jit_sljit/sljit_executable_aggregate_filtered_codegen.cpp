@@ -138,8 +138,7 @@ static void SljitHoistSharedAggregateGuard(unique_ptr<ExecutionExpressionIR> &pr
 	for (auto &payload : payloads) {
 		payload.expression_tree = std::move(payload.expression_tree->children[1]);
 	}
-	if (predicate->kind == ExecutionExpressionIRKind::CONSTANT && !predicate->constant.IsNull() &&
-	    predicate->constant.GetValue<bool>()) {
+	if (SljitExpressionIRIsTrue(*predicate)) {
 		predicate = std::move(hoisted);
 		return;
 	}

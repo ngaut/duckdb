@@ -95,9 +95,7 @@ bool SljitSourceFilterIsConstantTrue(const ExecutionRegionSourceFilter &filter) 
 	if (!filter.expression || !filter.expression->root) {
 		return false;
 	}
-	auto &root = *filter.expression->root;
-	return root.kind == ExecutionExpressionIRKind::CONSTANT && root.return_type.id() == LogicalTypeId::BOOLEAN &&
-	       !root.constant.IsNull() && BooleanValue::Get(root.constant);
+	return SljitExpressionIRIsTrue(*filter.expression->root);
 }
 
 static idx_t SljitGeneratedSourceFilterTypeCost(const LogicalType &type) {

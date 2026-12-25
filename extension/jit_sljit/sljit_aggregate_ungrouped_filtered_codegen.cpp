@@ -164,7 +164,7 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 	// A row without NULLs updates its aggregates by the predicate's outcome instead of branching on it when every
 	// update is a count or a sum that adds every row it counts, of a value that cannot throw: masking the value costs a
 	// few instructions, a predicate that keeps rows at random mispredicts its branch on every other row
-	// (a constant predicate decides every row alike: its rows take no branch anyway)
+	// (a constant predicate decides every row alike: its branch predicts)
 	bool guard_predicate = codegen_plan.fast_path_supported && predicate.kind != ExecutionExpressionIRKind::CONSTANT &&
 	                       SljitTypedExpressionTreeFastPathSupported(predicate);
 	for (idx_t payload_idx = 0; payload_idx < payloads.size() && guard_predicate; payload_idx++) {
@@ -814,7 +814,7 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 	}
 	SljitRowShapeLoops loops(compiler, overflows, SljitLoopKernel::UNGROUPED_AGGREGATE);
 	// an unfiltered aggregate's predicate is TRUE: its loops test nothing
-	if (predicate.kind != ExecutionExpressionIRKind::CONSTANT) {
+	if (!SljitExpressionIRIsTrue(predicate)) {
 		loops.predicate = &predicate;
 	}
 	loops.hoists = hoists;

@@ -1,0 +1,96 @@
+# name: test/sql/jit/test_jit_aggregate_filter_constant.test
+# description: An aggregate FILTER the optimizer folds to a constant keeps the rows that constant keeps
+# group: [jit]
+
+# A filter that statistics prove never true (or one written as FALSE or NULL) reaches the aggregate as a constant. The
+# ungrouped kernel takes a filter every aggregate shares as its predicate: only the constant TRUE keeps every row.
+
+require jit_sljit
+
+statement ok
+SET threads=1
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_generated_stage_benefit=4096
+
+statement ok
+SET jit_cbo_materialization_elision_benefit=4096
+
+statement ok
+SET jit_cbo_native_operator_stage_benefit=4096
+
+statement ok
+SET jit_cbo_full_pipeline_benefit=4096
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+CREATE TABLE t AS
+SELECT i AS id, (i % 25)::INTEGER AS k, 'm' || (i % 5) AS s, CASE WHEN i % 16 > 0 THEN (i % 25)::INTEGER END AS nk
+FROM range(15000) r(i)
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+# no id is negative and no s is NULL: the optimizer folds these filters to FALSE
+query IIII
+WITH c AS MATERIALIZED (SELECT * FROM t)
+SELECT count(*) FILTER (WHERE id < 0), sum(k) FILTER (WHERE id < 0), count(nk) FILTER (WHERE id < 0),
+       sum(nk) FILTER (WHERE id < 0)
+FROM c
+----
+0	NULL	0	NULL
+
+query I
+WITH c AS MATERIALIZED (SELECT * FROM t) SELECT count(*) FILTER (WHERE s IS NULL) FROM c
+----
+0
+
+query I
+WITH c AS MATERIALIZED (SELECT * FROM t) SELECT sum(k) FILTER (WHERE false) FROM c
+----
+NULL
+
+query I
+WITH c AS MATERIALIZED (SELECT * FROM t) SELECT sum(k) FILTER (WHERE NULL) FROM c
+----
+NULL
+
+query II
+WITH c AS MATERIALIZED (SELECT * FROM t) SELECT sum(nk) FILTER (WHERE NULL), count(nk) FILTER (WHERE NULL) FROM c WHERE k < 10
+----
+NULL	0
+
+# TRUE keeps every row, and a filter that is no constant its own rows
+query II
+WITH c AS MATERIALIZED (SELECT * FROM t) SELECT sum(k) FILTER (WHERE true), sum(k) FILTER (WHERE id >= 0) FROM c
+----
+180000	180000
+
+query I
+WITH c AS MATERIALIZED (SELECT * FROM t) SELECT sum(k) FILTER (WHERE id < 100) FROM c
+----
+1200
+
+# grouping sets beside a DISTINCT aggregate read the rows from a materialized subplan
+query II
+SELECT sum(n), sum(d) FROM (
+    SELECT count(*) FILTER (WHERE s IS NULL) AS n, count(DISTINCT id) AS d FROM t GROUP BY GROUPING SETS ((k), ()))
+----
+0	30000
+
+query I
+SELECT sum(nk) FILTER (WHERE false) FROM t
+----
+NULL
+
+endloop

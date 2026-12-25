@@ -2156,7 +2156,7 @@ void EmitSljitTypedExpressionTreeSimdAggregateLoop(struct sljit_compiler *compil
 		EmitSljitSimdOp2(compiler, ctx.simd_type | SLJIT_SIMD_OP2_SUB, SLJIT_VR(acc), SLJIT_VR(acc), SLJIT_VR(mask_reg),
 		                 0);
 	};
-	const bool filters = predicate.kind != ExecutionExpressionIRKind::CONSTANT;
+	const bool filters = !SljitExpressionIRIsTrue(predicate);
 	EmitSljitSimdPairedLaneLoop(compiler, plan.lanes, ctx.loop_mark, [&](idx_t set) {
 		SljitSimdValue mask {};
 		if (filters || validity_refs || counts_predicate) {

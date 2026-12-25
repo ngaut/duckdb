@@ -1098,6 +1098,11 @@ static bool SljitTypedExpressionTreeFastNullExitResult(const ExecutionExpression
 	       SljitTypedExpressionTreeFastNullExitSupported(node);
 }
 
+bool SljitExpressionIRIsTrue(const ExecutionExpressionIR &node) {
+	return node.kind == ExecutionExpressionIRKind::CONSTANT && node.return_type.id() == LogicalTypeId::BOOLEAN &&
+	       !node.constant.IsNull() && BooleanValue::Get(node.constant);
+}
+
 bool SljitExpressionIRCannotThrow(const ExecutionExpressionIR &node) {
 	if (node.exception_behavior != ExecutionExpressionExceptionKind::NONE &&
 	    node.exception_behavior != ExecutionExpressionExceptionKind::NULL_ON_CAST_ERROR) {

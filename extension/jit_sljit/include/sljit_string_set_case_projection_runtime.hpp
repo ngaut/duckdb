@@ -20,11 +20,6 @@
 
 namespace duckdb {
 
-static bool SljitIsTrueConstant(const ExecutionExpressionIR &node) {
-	return node.kind == ExecutionExpressionIRKind::CONSTANT && node.return_type.id() == LogicalTypeId::BOOLEAN &&
-	       !node.constant.IsNull() && BooleanValue::Get(node.constant);
-}
-
 static bool SljitTryReadStringReferenceCompareConstant(const ExecutionExpressionIR &node, idx_t reference_index,
                                                        ExecutionExpressionBinaryOp expected_op, string &constant) {
 	if (node.kind != ExecutionExpressionIRKind::BINARY || node.binary_op != expected_op || !node.left || !node.right) {
@@ -57,7 +52,7 @@ static bool SljitTryReadStringSetCaseExpression(const SljitExecutableRegionExpre
 	}
 	auto &root = *plan.expression_tree;
 	if (root.kind != ExecutionExpressionIRKind::CASE || root.children.size() != 2 || !root.children[0] ||
-	    !root.children[1] || !root.else_node || !SljitIsTrueConstant(*root.children[1]) ||
+	    !root.children[1] || !root.else_node || !SljitExpressionIRIsTrue(*root.children[1]) ||
 	    root.else_node->kind != ExecutionExpressionIRKind::CONSTANT || !root.else_node->constant.IsNull()) {
 		return false;
 	}

@@ -506,8 +506,7 @@ bool SljitTryBuildDictionaryEntryAggregate(const ExecutionExpressionIR &predicat
 	if (payloads.size() != aggregates.size()) {
 		return true;
 	}
-	const bool every_row = predicate.kind == ExecutionExpressionIRKind::CONSTANT && !predicate.constant.IsNull() &&
-	                       predicate.constant.GetValue<bool>();
+	const bool every_row = SljitExpressionIRIsTrue(predicate);
 	const auto kernel_predicate = every_row ? nullptr : &predicate;
 	if (kernel_predicate && (!BuildSljitTypedExpressionTreePlan(predicate).supported ||
 	                         !CollectSljitTypedExpressionTreeStringMatches({predicate}).empty())) {
