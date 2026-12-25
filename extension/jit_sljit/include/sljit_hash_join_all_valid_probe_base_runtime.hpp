@@ -209,27 +209,15 @@ static idx_t SljitHashJoinListDirectoryMatches(const SljitNativeRegularHashJoinP
 	return matched;
 }
 
-//! Lists the probe rows from the input offset on whose keys match a build row, each with the first build row it
-//! matches, in row order. The rows run in passes, each prefetching what a row further on reads: the rows' hashes, then
-//! the bloom filter's verdicts and the entries the rows' buckets lead to, then the keys of the build rows those point
-//! at. No pass branches on whether a row finds an entry, which varies at random: a row whose entry holds another salt
-//! joins a list, and each round looks the list's rows up one entry further on. A build row whose key differs though its
-//! salt matches sends its probe row along its bucket's sequence alone
+//! Keeps, of the first count rows listed, those whose keys match a build row, each with the first build row it
+//! matches, in their order. The rows run in passes, each prefetching what a row further on reads: the rows' hashes,
+//! then the bloom filter's verdicts and the entries the rows' buckets lead to, then the keys of the build rows those
+//! point at. No pass branches on whether a row finds an entry, which varies at random: a row whose entry holds another
+//! salt joins a list, and each round looks the list's rows up one entry further on. A build row whose key differs
+//! though its salt matches sends its probe row along its bucket's sequence alone
 template <bool SELECTED, bool USE_SALT, bool HAS_BLOOM, class MATCHER>
-static idx_t SljitHashJoinListFirstMatches(const SljitNativeRegularHashJoinProbeInput &input, const MATCHER &matcher,
-                                           sel_t *__restrict rows, data_ptr_t *__restrict pointers) {
-	if (!rows || !pointers || input.count - input.input_offset > STANDARD_VECTOR_SIZE ||
-	    (HAS_BLOOM && !input.bloom_filter_verdict)) {
-		throw InternalException("SLJIT hash join probe input exceeds its probe lists");
-	}
-	if constexpr (MATCHER::SINGLE_INTEGER_KEY) {
-		if (input.lookup == ExecutionHashJoinLookup::ROWS) {
-			return SljitHashJoinListDirectoryMatches<SELECTED, false>(input, matcher, rows, pointers);
-		}
-		if (input.lookup == ExecutionHashJoinLookup::BITMAP) {
-			return SljitHashJoinListDirectoryMatches<SELECTED, true>(input, matcher, rows, pointers);
-		}
-	}
+static idx_t SljitHashJoinKeepFirstMatches(const SljitNativeRegularHashJoinProbeInput &input, const MATCHER &matcher,
+                                           sel_t *__restrict rows, data_ptr_t *__restrict pointers, const idx_t count) {
 	constexpr auto distance = SLJIT_HASH_JOIN_PROBE_PREFETCH_DISTANCE;
 	const auto key_sel = SELECTED ? input.source_sel[0] : nullptr;
 	const uint64_t *__restrict entries = input.entries;
@@ -244,11 +232,8 @@ static idx_t SljitHashJoinListFirstMatches(const SljitNativeRegularHashJoinProbe
 	};
 
 	// a row's hash waits in its pointer slot until its entry replaces it
-	const auto count = input.count - input.input_offset;
 	for (idx_t list_idx = 0; list_idx < count; list_idx++) {
-		const auto row_idx = input.input_offset + list_idx;
-		rows[list_idx] = UnsafeNumericCast<sel_t>(row_idx);
-		pointers[list_idx] = cast_uint64_to_pointer(matcher.SourceHash(source_index(row_idx)));
+		pointers[list_idx] = cast_uint64_to_pointer(matcher.SourceHash(source_index(rows[list_idx])));
 	}
 	// An entry with the row's salt replaces the hash by its build row and an empty one by null; a row whose entry holds
 	// another salt keeps the hash and is listed to try the next one
@@ -324,6 +309,78 @@ static idx_t SljitHashJoinListFirstMatches(const SljitNativeRegularHashJoinProbe
 		matched++;
 	}
 	return matched;
+}
+
+//! The first rows of a selected key that decide whether it repeats in runs
+static constexpr idx_t SLJIT_HASH_JOIN_KEY_RUN_SAMPLE = 64;
+
+//! Whether a key's selection repeats its entries in runs, by its first rows: a scan hands a run-length encoded or a
+//! sorted dictionary column over that way, while the selection of the rows a filter kept never repeats an entry
+static bool SljitHashJoinKeySelectionRepeats(const sel_t *__restrict key_sel, const idx_t count) {
+	const auto sample = MinValue<idx_t>(count, SLJIT_HASH_JOIN_KEY_RUN_SAMPLE);
+	idx_t repeats = 0;
+	for (idx_t row_idx = 1; row_idx < sample; row_idx++) {
+		repeats += key_sel[row_idx] == key_sel[row_idx - 1];
+	}
+	return repeats * 2 >= SLJIT_HASH_JOIN_KEY_RUN_SAMPLE;
+}
+
+//! Lists the probe rows from the input offset on whose keys match a build row, each with the first build row it
+//! matches, in row order. Rows that follow each other with one entry of the key's selection hold one key: such a run
+//! is looked up once, at its first row, and every row of it takes what that found.
+template <bool SELECTED, bool USE_SALT, bool HAS_BLOOM, class MATCHER>
+static idx_t SljitHashJoinListFirstMatches(const SljitNativeRegularHashJoinProbeInput &input, const MATCHER &matcher,
+                                           sel_t *__restrict rows, data_ptr_t *__restrict pointers) {
+	const auto begin = input.input_offset;
+	const auto count = input.count - begin;
+	if (!rows || !pointers || count > STANDARD_VECTOR_SIZE || (HAS_BLOOM && !input.bloom_filter_verdict)) {
+		throw InternalException("SLJIT hash join probe input exceeds its probe lists");
+	}
+	if constexpr (MATCHER::SINGLE_INTEGER_KEY) {
+		if (input.lookup == ExecutionHashJoinLookup::ROWS) {
+			return SljitHashJoinListDirectoryMatches<SELECTED, false>(input, matcher, rows, pointers);
+		}
+		if (input.lookup == ExecutionHashJoinLookup::BITMAP) {
+			return SljitHashJoinListDirectoryMatches<SELECTED, true>(input, matcher, rows, pointers);
+		}
+	}
+	if constexpr (SELECTED) {
+		const sel_t *__restrict key_sel = input.source_sel[0] + begin;
+		if (SljitHashJoinKeySelectionRepeats(key_sel, count)) {
+			// every row lands in the slot of the run it may start, and only a first row moves on to the next slot
+			sel_t run_starts[STANDARD_VECTOR_SIZE + 1];
+			idx_t run_count = 0;
+			for (idx_t row_idx = 0; row_idx < count; row_idx++) {
+				run_starts[run_count] = UnsafeNumericCast<sel_t>(begin + row_idx);
+				run_count += row_idx == 0 || key_sel[row_idx] != key_sel[row_idx - 1];
+			}
+			run_starts[run_count] = UnsafeNumericCast<sel_t>(begin + count);
+			std::copy_n(run_starts, run_count, rows);
+			const auto matched_runs =
+			    SljitHashJoinKeepFirstMatches<SELECTED, USE_SALT, HAS_BLOOM>(input, matcher, rows, pointers, run_count);
+			sel_t matched_starts[STANDARD_VECTOR_SIZE];
+			data_ptr_t matched_pointers[STANDARD_VECTOR_SIZE];
+			std::copy_n(rows, matched_runs, matched_starts);
+			std::copy_n(pointers, matched_runs, matched_pointers);
+			idx_t run_idx = 0;
+			idx_t matched = 0;
+			for (idx_t matched_idx = 0; matched_idx < matched_runs; matched_idx++) {
+				while (run_starts[run_idx] != matched_starts[matched_idx]) {
+					run_idx++;
+				}
+				for (idx_t row_idx = run_starts[run_idx]; row_idx < run_starts[run_idx + 1]; row_idx++) {
+					rows[matched] = UnsafeNumericCast<sel_t>(row_idx);
+					pointers[matched] = matched_pointers[matched_idx];
+					matched++;
+				}
+			}
+			return matched;
+		}
+	}
+	for (idx_t row_idx = 0; row_idx < count; row_idx++) {
+		rows[row_idx] = UnsafeNumericCast<sel_t>(begin + row_idx);
+	}
+	return SljitHashJoinKeepFirstMatches<SELECTED, USE_SALT, HAS_BLOOM>(input, matcher, rows, pointers, count);
 }
 
 } // namespace duckdb

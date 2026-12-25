@@ -513,6 +513,25 @@ GENERIC_WORKLOADS = (
         "compiled": {1: True, 4: True},
     },
     {
+        # the probe key repeats in runs of 64 rows, which the scan hands over as a dictionary: the probe looks each run
+        # up once
+        "name": "join_clustered_probe_keys",
+        "setup_sql": (
+            "CREATE OR REPLACE TABLE __jit_generic_run_fact AS "
+            "SELECT (i // 64) * 1000003 AS join_key, (i // 64)::BIGINT AS group_id, (i % 100)::INTEGER AS value "
+            "FROM range(4000000) tbl(i); "
+            "CREATE OR REPLACE TABLE __jit_generic_run_dim AS "
+            "SELECT i * 1000003 AS join_key, (i % 13)::INTEGER AS category FROM range(62500) tbl(i);"
+        ),
+        "sql": (
+            "SELECT group_id, sum(value) AS value FROM __jit_generic_run_fact "
+            "JOIN __jit_generic_run_dim USING (join_key) WHERE category < 7 GROUP BY group_id"
+        ),
+        "floor": {1: 1.36, 4: 1.33},
+        "ceiling": {1: 259_300_000, 4: 284_500_000},
+        "compiled": {1: True, 4: True},
+    },
+    {
         "name": "join_exact_filter_build",
         "setup_sql": (
             "CREATE OR REPLACE TABLE __jit_generic_exact_fact AS "
