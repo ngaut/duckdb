@@ -103,6 +103,41 @@ SELECT count(*), sum(v) FROM fact WHERE v < 37 AND fk NOT IN (SELECT fk FROM dim
 ----
 66000	1179000
 
+# a row's mark is a column where another condition stands beside the join's: every row takes its mark
+query II
+SELECT count(*), sum(v) FROM fact WHERE fk IN (SELECT fk FROM dim) OR v = 3
+----
+123000	5949000
+
+query II
+SELECT count(*), sum(v) FROM fact WHERE fk IN (SELECT fk FROM dim WHERE cat = 1) OR v < 5
+----
+45000	1650000
+
+query II
+SELECT count(*), sum(v) FROM fact WHERE fk NOT IN (SELECT fk FROM dim) OR v = 3
+----
+180000	8910000
+
+query III
+SELECT count(*) FILTER (WHERE matched), count(*) FILTER (WHERE NOT matched), count(*)
+FROM (SELECT fk IN (SELECT fk FROM dim) AS matched FROM fact WHERE v < 37)
+----
+45000	66000	111000
+
+# the mark of a key with three build rows
+query II
+SELECT count(*), sum(v) FROM fact WHERE fk IN (SELECT fk FROM dup) OR v = 3
+----
+123000	5949000
+
+# a NULL key's mark is NULL
+query III
+SELECT count(*) FILTER (WHERE matched), count(*) FILTER (WHERE NOT matched), count(*) FILTER (WHERE matched IS NULL)
+FROM (SELECT nk IN (SELECT fk FROM dim) AS matched FROM fact)
+----
+109091	163636	27273
+
 endloop
 
 endloop
@@ -118,6 +153,23 @@ SELECT sum(v), count(cat), count(*) FROM fact LEFT JOIN dim USING (fk)
 
 query II
 SELECT count(*) FILTER (jit_runtime_path_counts LIKE '%regular_probe.all_valid.flat.single_key.no_chain=%') > 0,
+       count(*) FILTER (jit_runtime_path_counts LIKE '%regular_probe.generated.%')
+FROM duckdb_jit_events()
+WHERE phase = 'runtime'
+----
+true	0
+
+# a MARK join's marks came from the probe that branches on no row's outcome
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+query II
+SELECT count(*), sum(v) FROM fact WHERE fk IN (SELECT fk FROM dim) OR v = 3
+----
+123000	5949000
+
+query II
+SELECT count(*) FILTER (jit_runtime_path_counts LIKE '%regular_probe.all_valid.mark.flat.single_key.no_chain=%') > 0,
        count(*) FILTER (jit_runtime_path_counts LIKE '%regular_probe.generated.%')
 FROM duckdb_jit_events()
 WHERE phase = 'runtime'

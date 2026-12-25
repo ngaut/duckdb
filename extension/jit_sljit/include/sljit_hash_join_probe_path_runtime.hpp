@@ -109,8 +109,11 @@ static const char *SljitExecuteRegularHashJoinProbePath(
     SljitExecutableHashJoinProbe &hash_join_probe, const SljitNativeHashJoinProbePlan &plan, bool needs_chain_matcher,
     SljitNativeRegularHashJoinProbeInput &native_input,
     SljitHashJoinMarkSelectionMode mark_selection_mode = SljitHashJoinMarkSelectionMode::NONE) {
+	// a probe that decides each row by whether it has a match, and lists no match: the rows it emits, or their marks
+	const bool decides_rows = SljitHashJoinEmitsMarkSelection(mark_selection_mode) ||
+	                          plan.output_mode == ExecutionHashJoinProbeOutputMode::MARK_PROBE;
 	if (input_kind == SljitHashJoinProbeInputKind::FLAT_ALL_VALID) {
-		if (!SljitHashJoinEmitsMarkSelection(mark_selection_mode)) {
+		if (!decides_rows) {
 			return SljitExecuteAllValidRegularHashJoinProbePath<false>(owner, runtime, hash_join_probe, plan,
 			                                                           needs_chain_matcher, native_input);
 		}
@@ -118,7 +121,7 @@ static const char *SljitExecuteRegularHashJoinProbePath(
 		    owner, runtime, hash_join_probe, plan, needs_chain_matcher, native_input, mark_selection_mode);
 	}
 	if (input_kind == SljitHashJoinProbeInputKind::SELECTED_ALL_VALID) {
-		if (!SljitHashJoinEmitsMarkSelection(mark_selection_mode)) {
+		if (!decides_rows) {
 			return SljitExecuteAllValidRegularHashJoinProbePath<true>(owner, runtime, hash_join_probe, plan,
 			                                                          needs_chain_matcher, native_input);
 		}

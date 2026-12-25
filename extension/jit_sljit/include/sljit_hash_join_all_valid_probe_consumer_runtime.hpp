@@ -88,8 +88,13 @@ private:
 	idx_t matched_count = 0;
 };
 
+//! What a mark probe makes of its rows' outcomes: the selection of the rows that matched (MATCHES) or of those that
+//! did not (NON_MATCHES), or every row's mark, 1 or 0, at the row's place in the selection's storage (NONE: the join's
+//! mark is a column)
 template <SljitHashJoinMarkSelectionMode MODE, bool MARK_BUILD_MATCH>
 struct SljitHashJoinMarkSelectionConsumer {
+	static constexpr bool MARKS_ROWS = MODE == SljitHashJoinMarkSelectionMode::NONE;
+
 	SljitHashJoinMarkSelectionConsumer(SljitNativeRegularHashJoinProbeInput &input,
 	                                   const SljitNativeHashJoinProbePlan &plan)
 	    : input(input), match_sel(input.match_sel), selected_count(input.selected_count), build_match_marker(plan) {
@@ -97,21 +102,29 @@ struct SljitHashJoinMarkSelectionConsumer {
 
 	inline void EmitMatch(const idx_t row_idx, const data_ptr_t row_location) {
 		build_match_marker.Mark(row_location);
-		if constexpr (MODE == SljitHashJoinMarkSelectionMode::MATCHES) {
+		if constexpr (MARKS_ROWS) {
+			match_sel[row_idx] = 1;
+		} else if constexpr (MODE == SljitHashJoinMarkSelectionMode::MATCHES) {
 			Emit(row_idx);
 		}
 	}
 
 	inline void EmitNoMatch(const idx_t row_idx) {
-		if constexpr (MODE == SljitHashJoinMarkSelectionMode::NON_MATCHES) {
+		if constexpr (MARKS_ROWS) {
+			match_sel[row_idx] = 0;
+		} else if constexpr (MODE == SljitHashJoinMarkSelectionMode::NON_MATCHES) {
 			Emit(row_idx);
 		}
 	}
 
 	//! Emits a row the probe matched or not, without a branch on which
 	inline void EmitOutcome(const idx_t row_idx, const bool matched) {
-		match_sel[selected_count] = UnsafeNumericCast<sel_t>(row_idx);
-		selected_count += MODE == SljitHashJoinMarkSelectionMode::MATCHES ? matched : !matched;
+		if constexpr (MARKS_ROWS) {
+			match_sel[row_idx] = matched;
+		} else {
+			match_sel[selected_count] = UnsafeNumericCast<sel_t>(row_idx);
+			selected_count += MODE == SljitHashJoinMarkSelectionMode::MATCHES ? matched : !matched;
+		}
 	}
 
 	inline void MarkBuildMatch(const data_ptr_t row_location) {
@@ -119,7 +132,7 @@ struct SljitHashJoinMarkSelectionConsumer {
 	}
 
 	void Finish() {
-		input.selected_count = selected_count;
+		input.selected_count = MARKS_ROWS ? input.count : selected_count;
 		input.input_offset = input.count;
 		input.resume_row_pointer = nullptr;
 		input.finished = true;

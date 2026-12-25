@@ -18,11 +18,12 @@ static bool SljitHashJoinCanUseAllValidMarkSelectionProbe(const SljitNativeHashJ
                                                           const SljitNativeRegularHashJoinProbeInput &input,
                                                           bool selected,
                                                           SljitHashJoinMarkSelectionMode mark_selection_mode) {
-	if (!SljitHashJoinEmitsMarkSelection(mark_selection_mode) ||
-	    (plan.output_mode != ExecutionHashJoinProbeOutputMode::MARK_PROBE &&
-	     plan.output_mode != ExecutionHashJoinProbeOutputMode::UNMATCHED_PROBE_ONLY) ||
-	    plan.residual_predicate || input.source_validity || input.output_capacity < input.count ||
-	    input.resume_row_pointer) {
+	// a MARK join emits its matches, its non-matches or every row's mark; an ANTI join its non-matches
+	const bool marks_rows = plan.output_mode == ExecutionHashJoinProbeOutputMode::MARK_PROBE;
+	const bool emits_non_matches = plan.output_mode == ExecutionHashJoinProbeOutputMode::UNMATCHED_PROBE_ONLY &&
+	                               mark_selection_mode == SljitHashJoinMarkSelectionMode::NON_MATCHES;
+	if ((!marks_rows && !emits_non_matches) || plan.residual_predicate || input.source_validity ||
+	    input.output_capacity < input.count || input.resume_row_pointer) {
 		return false;
 	}
 	return selected ? input.source_sel && input.source_sel[0] : !input.source_sel;
@@ -49,14 +50,18 @@ static void ExecuteAllValidSingleKeyMarkSelectionProbeForInput(const SljitNative
                                                                SljitNativeRegularHashJoinProbeInput &input,
                                                                SljitHashJoinMarkSelectionMode mark_selection_mode) {
 	SljitHashJoinSingleKeyMatcher<KEY_READER> matcher(plan, input);
-	if (mark_selection_mode == SljitHashJoinMarkSelectionMode::MATCHES) {
-		ExecuteAllValidHashJoinEqualityMarkSelectionProbeWithMatcher<SELECTED, CHAIN,
-		                                                             SljitHashJoinMarkSelectionMode::MATCHES>(
+	switch (mark_selection_mode) {
+	case SljitHashJoinMarkSelectionMode::NONE:
+		return ExecuteAllValidHashJoinEqualityMarkSelectionProbeWithMatcher<SELECTED, CHAIN,
+		                                                                    SljitHashJoinMarkSelectionMode::NONE>(
 		    plan, input, matcher);
-	} else {
-		ExecuteAllValidHashJoinEqualityMarkSelectionProbeWithMatcher<SELECTED, CHAIN,
-		                                                             SljitHashJoinMarkSelectionMode::NON_MATCHES>(
+	case SljitHashJoinMarkSelectionMode::MATCHES:
+		return ExecuteAllValidHashJoinEqualityMarkSelectionProbeWithMatcher<SELECTED, CHAIN,
+		                                                                    SljitHashJoinMarkSelectionMode::MATCHES>(
 		    plan, input, matcher);
+	case SljitHashJoinMarkSelectionMode::NON_MATCHES:
+		return ExecuteAllValidHashJoinEqualityMarkSelectionProbeWithMatcher<
+		    SELECTED, CHAIN, SljitHashJoinMarkSelectionMode::NON_MATCHES>(plan, input, matcher);
 	}
 }
 

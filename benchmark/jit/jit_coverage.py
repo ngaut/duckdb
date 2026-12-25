@@ -50,9 +50,8 @@ GENERATED_BELOW_FLOOR: dict[tuple[str, str], str] = {
     ("types", "clustered/int"): "the perfect-hash update looks up every row's group: DuckDB resolves a key's run once",
     ("types", "clustered/nullable_int"): "the perfect-hash update looks up every row's group",
     ("expressions", "clustered/modulo_key"): "the perfect-hash update looks up every row's group",
-    ("joins", "anti"): "few rows match: both no-chain probes cost more than DuckDB's hash and bloom filter passes",
+    ("joins", "anti"): "few rows match: the probe's rounds cost more than DuckDB's hash and bloom filter passes",
     ("joins", "left_join_ungrouped"): "the matched and the unmatched rows reach the aggregate as two selected batches",
-    ("joins", "mark_beside_filter"): "a MARK join whose mark is a column probes a row at a time in generated code",
 }
 
 # group keys: name -> expression over the key ordinal k (clustered or random)

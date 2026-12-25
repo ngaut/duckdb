@@ -185,9 +185,9 @@ static void SljitHashJoinNoChainMarkProbeRows(SljitNativeRegularHashJoinProbeInp
 	}
 }
 
-//! The probe of a table without chains runs its rows one at a time, which pays where the rows' outcomes predict, or in
-//! rounds without a branch on any outcome: the thread times both (SljitNativeRegularHashJoinProbeInput::
-//! mark_probe_choice)
+//! The probe of a table without chains runs in rounds without a branch on any row's outcome, whose cost the outcomes
+//! do not move, or its rows one at a time, which is cheaper where the outcomes predict and far dearer where they do
+//! not: the thread times both (SljitNativeRegularHashJoinProbeInput::mark_probe_choice)
 template <bool SELECTED, bool USE_SALT, bool HAS_BLOOM, class MATCHER, class CONSUMER>
 static void ExecuteAllValidHashJoinNoChainMarkSelectionProbe(SljitNativeRegularHashJoinProbeInput &input,
                                                              MATCHER matcher, CONSUMER &consumer) {
@@ -199,11 +199,11 @@ static void ExecuteAllValidHashJoinNoChainMarkSelectionProbe(SljitNativeRegularH
 	const bool decided = choice.Decided();
 	const auto start = decided ? std::chrono::steady_clock::time_point() : std::chrono::steady_clock::now();
 	if (choice.RunsSecond()) {
-		SljitHashJoinNoChainMarkProbeRounds<SELECTED, USE_SALT, HAS_BLOOM>(input, matcher, consumer, input.input_offset,
-		                                                                   input.count);
-	} else {
 		SljitHashJoinNoChainMarkProbeRows<SELECTED, USE_SALT, HAS_BLOOM>(input, matcher, consumer, input.input_offset,
 		                                                                 input.count);
+	} else {
+		SljitHashJoinNoChainMarkProbeRounds<SELECTED, USE_SALT, HAS_BLOOM>(input, matcher, consumer, input.input_offset,
+		                                                                   input.count);
 	}
 	if (!decided) {
 		const auto nanos =

@@ -44,22 +44,6 @@ static constexpr const char *SLJIT_FAST_FLAT_ALL_VALID_SINGLE_KEY_CHAIN_HASH_JOI
     "regular_probe.all_valid.flat.single_key.chain";
 static constexpr const char *SLJIT_FAST_SELECTED_ALL_VALID_SINGLE_KEY_CHAIN_HASH_JOIN_PROBE_STAGE =
     "regular_probe.all_valid.selected.single_key.chain";
-static constexpr const char *SLJIT_FAST_MARK_MATCH_FLAT_ALL_VALID_SINGLE_KEY_HASH_JOIN_PROBE_STAGE =
-    "regular_probe.all_valid.mark_match.flat.single_key.no_chain";
-static constexpr const char *SLJIT_FAST_MARK_MATCH_SELECTED_ALL_VALID_SINGLE_KEY_HASH_JOIN_PROBE_STAGE =
-    "regular_probe.all_valid.mark_match.selected.single_key.no_chain";
-static constexpr const char *SLJIT_FAST_MARK_MATCH_FLAT_ALL_VALID_SINGLE_KEY_CHAIN_HASH_JOIN_PROBE_STAGE =
-    "regular_probe.all_valid.mark_match.flat.single_key.chain";
-static constexpr const char *SLJIT_FAST_MARK_MATCH_SELECTED_ALL_VALID_SINGLE_KEY_CHAIN_HASH_JOIN_PROBE_STAGE =
-    "regular_probe.all_valid.mark_match.selected.single_key.chain";
-static constexpr const char *SLJIT_FAST_MARK_NONMATCH_FLAT_ALL_VALID_SINGLE_KEY_HASH_JOIN_PROBE_STAGE =
-    "regular_probe.all_valid.mark_nonmatch.flat.single_key.no_chain";
-static constexpr const char *SLJIT_FAST_MARK_NONMATCH_SELECTED_ALL_VALID_SINGLE_KEY_HASH_JOIN_PROBE_STAGE =
-    "regular_probe.all_valid.mark_nonmatch.selected.single_key.no_chain";
-static constexpr const char *SLJIT_FAST_MARK_NONMATCH_FLAT_ALL_VALID_SINGLE_KEY_CHAIN_HASH_JOIN_PROBE_STAGE =
-    "regular_probe.all_valid.mark_nonmatch.flat.single_key.chain";
-static constexpr const char *SLJIT_FAST_MARK_NONMATCH_SELECTED_ALL_VALID_SINGLE_KEY_CHAIN_HASH_JOIN_PROBE_STAGE =
-    "regular_probe.all_valid.mark_nonmatch.selected.single_key.chain";
 
 template <bool SELECTED, bool CHAIN>
 static bool ExecuteAllValidIntegerPairProbeFastPath(const SljitNativeHashJoinProbePlan &plan,
@@ -122,15 +106,19 @@ template <bool SELECTED>
 static const std::array<SljitAllValidHashJoinMarkSelectionProbeFastPath, 2> &
 SljitAllValidHashJoinMarkSelectionProbeFastPaths() {
 	static const std::array<SljitAllValidHashJoinMarkSelectionProbeFastPath, 2> fast_paths {{
-	    {SLJIT_FAST_MARK_MATCH_FLAT_ALL_VALID_SINGLE_KEY_HASH_JOIN_PROBE_STAGE,
-	     SLJIT_FAST_MARK_MATCH_SELECTED_ALL_VALID_SINGLE_KEY_HASH_JOIN_PROBE_STAGE,
-	     SLJIT_FAST_MARK_NONMATCH_FLAT_ALL_VALID_SINGLE_KEY_HASH_JOIN_PROBE_STAGE,
-	     SLJIT_FAST_MARK_NONMATCH_SELECTED_ALL_VALID_SINGLE_KEY_HASH_JOIN_PROBE_STAGE,
+	    {{{"regular_probe.all_valid.mark.flat.single_key.no_chain",
+	       "regular_probe.all_valid.mark.selected.single_key.no_chain"},
+	      {"regular_probe.all_valid.mark_match.flat.single_key.no_chain",
+	       "regular_probe.all_valid.mark_match.selected.single_key.no_chain"},
+	      {"regular_probe.all_valid.mark_nonmatch.flat.single_key.no_chain",
+	       "regular_probe.all_valid.mark_nonmatch.selected.single_key.no_chain"}},
 	     ExecuteAllValidSingleKeyMarkSelectionProbeFastPath<SELECTED, false>},
-	    {SLJIT_FAST_MARK_MATCH_FLAT_ALL_VALID_SINGLE_KEY_CHAIN_HASH_JOIN_PROBE_STAGE,
-	     SLJIT_FAST_MARK_MATCH_SELECTED_ALL_VALID_SINGLE_KEY_CHAIN_HASH_JOIN_PROBE_STAGE,
-	     SLJIT_FAST_MARK_NONMATCH_FLAT_ALL_VALID_SINGLE_KEY_CHAIN_HASH_JOIN_PROBE_STAGE,
-	     SLJIT_FAST_MARK_NONMATCH_SELECTED_ALL_VALID_SINGLE_KEY_CHAIN_HASH_JOIN_PROBE_STAGE,
+	    {{{"regular_probe.all_valid.mark.flat.single_key.chain",
+	       "regular_probe.all_valid.mark.selected.single_key.chain"},
+	      {"regular_probe.all_valid.mark_match.flat.single_key.chain",
+	       "regular_probe.all_valid.mark_match.selected.single_key.chain"},
+	      {"regular_probe.all_valid.mark_nonmatch.flat.single_key.chain",
+	       "regular_probe.all_valid.mark_nonmatch.selected.single_key.chain"}},
 	     ExecuteAllValidSingleKeyMarkSelectionProbeFastPath<SELECTED, true>},
 	}};
 	return fast_paths;
@@ -161,10 +149,7 @@ const char *
 SljitAllValidHashJoinMarkSelectionProbeFastPathStage(const SljitAllValidHashJoinMarkSelectionProbeFastPath &fast_path,
                                                      bool selected,
                                                      SljitHashJoinMarkSelectionMode mark_selection_mode) {
-	if (mark_selection_mode == SljitHashJoinMarkSelectionMode::MATCHES) {
-		return selected ? fast_path.selected_match_stage : fast_path.flat_match_stage;
-	}
-	return selected ? fast_path.selected_nonmatch_stage : fast_path.flat_nonmatch_stage;
+	return fast_path.stages[static_cast<idx_t>(mark_selection_mode)][selected ? 1 : 0];
 }
 
 const char *SljitGeneratedAllValidRegularHashJoinProbeStage(bool selected) {

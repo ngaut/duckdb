@@ -476,8 +476,10 @@ struct SljitHashJoinChainWalk {
 
 //! Which of two ways a thread runs a step whose cost the data decides: after its first batches warm the caches, the
 //! next ones time both ways in turn (first, second, second, first, which cancels a cost that drifts as the thread
-//! warms), and the second way runs the rest only where its median time per row came out clearly lower (by a quarter):
-//! the second way executes more instructions, and timings that come out about even keep the first
+//! warms), and the second way runs the rest only where its median time per row came out clearly lower (by a quarter).
+//! The first way is the one whose cost the data moves least: it runs the batches that are not timed, which a region
+//! that measures its first chunks against DuckDB's operators reads its own cost from, and timings that come out about
+//! even keep it
 struct SljitTimedChoice {
 	static constexpr idx_t WARM_BATCHES = 4;
 	static constexpr idx_t TIMED_BATCHES = 16;
@@ -584,7 +586,7 @@ struct SljitNativeRegularHashJoinProbeInput {
 	idx_t selected_count = 0;
 	idx_t input_offset = 0;
 	data_ptr_t resume_row_pointer = nullptr;
-	//! How a mark probe of a table without chains runs: a row at a time, or in rounds (the second way)
+	//! How a mark probe of a table without chains runs: in rounds, or a row at a time (the second way)
 	SljitTimedChoice *mark_probe_choice = nullptr;
 	//! A probe's lists: probe rows and each one's build row, STANDARD_VECTOR_SIZE entries each (a chain walk keeps its
 	//! place in them)

@@ -30,10 +30,8 @@ struct SljitAllValidHashJoinProbeFastPath {
 };
 
 struct SljitAllValidHashJoinMarkSelectionProbeFastPath {
-	const char *flat_match_stage;
-	const char *selected_match_stage;
-	const char *flat_nonmatch_stage;
-	const char *selected_nonmatch_stage;
+	//! the stage's name by what the probe emits (SljitHashJoinMarkSelectionMode) and whether its keys are selected
+	const char *stages[3][2];
 	SljitAllValidHashJoinMarkSelectionProbeExecutor execute;
 };
 

@@ -606,6 +606,17 @@ GENERIC_WORKLOADS = (
         "compiled": {1: True, 4: True},
     },
     {
+        "name": "join_mark_beside_filter",
+        "setup_sql": OUTER_JOIN_SETUP_SQL,
+        "sql": (
+            "SELECT count(*) AS value FROM __jit_generic_outer_fact "
+            "WHERE fk IN (SELECT fk FROM __jit_generic_outer_dim WHERE cat < 6) OR v = 3"
+        ),
+        "floor": {1: 1.07, 4: 1.06},
+        "ceiling": {1: 299_700_000, 4: 301_100_000},
+        "compiled": {1: True, 4: True},
+    },
+    {
         "name": "join_exact_filter_build",
         "setup_sql": (
             "CREATE OR REPLACE TABLE __jit_generic_exact_fact AS "
