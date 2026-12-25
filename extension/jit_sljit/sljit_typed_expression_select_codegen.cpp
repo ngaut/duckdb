@@ -740,6 +740,7 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeTypedExpressionTreeSelect(
 
 	// string matches read their dictionary's results where the batch brings them
 	vector<SljitTypedExpressionTreeLoopHoist> hoists;
+	AppendSljitTypedExpressionTreeConstantHoists({root}, hoists, local_size);
 	AppendSljitTypedExpressionTreeStringMatchHoists({root}, hoists, local_size);
 	SljitKernelFrame frame(5, GetSljitNativeVectorRegisterLayout().saved_register_count);
 	auto strategy = PlanSljitTreeSelectStrategy(root, fast_path.fast_path_supported, frame, local_size);

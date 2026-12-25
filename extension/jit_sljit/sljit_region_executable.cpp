@@ -450,7 +450,11 @@ bool BuildSljitExecutableRegion(const SljitNativeRegionPlan &region, SljitExecut
 			    SljitBuildExecutableDistinctGroupDomainSize(executable_op.AggregateUpdate());
 		}
 		executable.ops.push_back(std::move(executable_op));
-		if (SljitCanBuildFilteredAggregateUpdate(region.ops, op_idx)) {
+		// a string filter that runs behind a packed prefix stays a filter over compressed storage: it rejects most rows
+		// a lane group at a time, and the scan decodes the other columns only for the rows it keeps (the fused kernel
+		// reads every row)
+		if (SljitCanBuildFilteredAggregateUpdate(region.ops, op_idx) &&
+		    !(region.source_compressed && SljitStringFilterHasPackedPrefix(region.ops[op_idx - 1].Filter()))) {
 			auto &filter_op = executable.ops[op_idx - 1];
 			auto &aggregate_update_op = executable.ops[op_idx];
 			if (!SljitTryBuildFilteredAggregateUpdate(filter_op, aggregate_update_op, error, current_not_null,

@@ -336,14 +336,64 @@ static bool CheckSljitSimdEligibleValue(const ExecutionExpressionIR &node, sljit
 	}
 }
 
+//! A string match packed lanes decide from the string_ts alone, two rows' 64-bit words at a time (ARM64): equality with
+//! short constants, a short prefix, and the orders >= and < with a constant no longer than the prefix, which the
+//! prefix's bytes decide whatever the length
+static bool TryReadSljitSimdStringMatch(const ExecutionExpressionIR &node, SljitStringMatch &match) {
+	if (!GetSljitTargetCapabilities().IsArm64() || !TryReadSljitStringMatch(node, match) || match.list_has_null ||
+	    match.constants.empty() || !match.ReadsStringHeaderOnly()) {
+		return false;
+	}
+	return match.kind != SljitStringMatchKind::COMPARE ||
+	       match.compare_op == SljitNativeIntegerCompareOp::GREATER_THAN_OR_EQUAL ||
+	       match.compare_op == SljitNativeIntegerCompareOp::LESS_THAN;
+}
+
+//! Whether the match's mask is complemented: a negated match, or the >= that the constant > prefix lanes decide
+static bool SljitSimdStringMatchComplements(const SljitStringMatch &match) {
+	const bool greater_equal = match.kind == SljitStringMatchKind::COMPARE &&
+	                           match.compare_op == SljitNativeIntegerCompareOp::GREATER_THAN_OR_EQUAL;
+	return match.negated != greater_equal;
+}
+
+static constexpr int64_t SLJIT_SIMD_SIGN_BIT = NumericLimits<int64_t>::Minimum();
+
+//! The 64-bit words a match's lanes compare with one of its constants. An order compares big-endian prefixes above
+//! bits that do not matter, their sign bit flipped as the lanes compare signed
+static vector<int64_t> SljitSimdStringMatchWords(const SljitStringMatch &match, const string &constant) {
+	if (match.kind != SljitStringMatchKind::COMPARE) {
+		return match.HeaderWords(constant);
+	}
+	uint64_t prefix = 0;
+	for (idx_t byte_idx = 0; byte_idx < string_t::PREFIX_BYTES; byte_idx++) {
+		prefix = (prefix << 8) | (byte_idx < constant.size() ? static_cast<unsigned char>(constant[byte_idx]) : 0);
+	}
+	return {static_cast<int64_t>(prefix << 32) ^ SLJIT_SIMD_SIGN_BIT, SLJIT_SIMD_SIGN_BIT};
+}
+
 // Recursively validate a MASK subtree (comparisons combined by conjunctions).
 // Each comparison anchors its own element width, so a conjunction may mix
 // 32-bit and 64-bit comparisons: 64-bit masks are evaluated per half and
 // narrowed to the 32-bit loop width before combining.
 static bool CheckSljitSimdEligibleMask(const ExecutionExpressionIR &node,
                                        set<std::pair<int64_t, sljit_s32>> &distinct_constants, bool &needs_all_ones,
-                                       idx_t &node_count, bool &has_scale32, bool &has_scale64, bool &has_or) {
+                                       idx_t &node_count, bool &has_scale32, bool &has_scale64, bool &has_or,
+                                       bool string_headers) {
 	node_count++;
+	SljitStringMatch match;
+	if (TryReadSljitSimdStringMatch(node, match)) {
+		if (!string_headers) {
+			return false;
+		}
+		for (auto &constant : match.constants) {
+			for (auto word : SljitSimdStringMatchWords(match, constant)) {
+				distinct_constants.insert({word, 3});
+			}
+		}
+		needs_all_ones = needs_all_ones || SljitSimdStringMatchComplements(match);
+		has_scale64 = true;
+		return true;
+	}
 	switch (node.kind) {
 	case ExecutionExpressionIRKind::BINARY: {
 		if (!node.left || !node.right) {
@@ -410,7 +460,7 @@ static bool CheckSljitSimdEligibleMask(const ExecutionExpressionIR &node,
 		has_or = has_or || node.conjunction_op == ExecutionExpressionConjunctionOp::OR;
 		for (auto &child : node.children) {
 			if (!CheckSljitSimdEligibleMask(*child, distinct_constants, needs_all_ones, node_count, has_scale32,
-			                                has_scale64, has_or)) {
+			                                has_scale64, has_or, string_headers)) {
 				return false;
 			}
 		}
@@ -450,7 +500,8 @@ static sljit_s32 SljitSimdSubtreeScale(const ExecutionExpressionIR &node) {
 //! The column a comparison with a constant reads directly, or INVALID_INDEX
 static idx_t SljitSimdComparedColumn(const ExecutionExpressionIR &node) {
 	if (node.kind != ExecutionExpressionIRKind::BINARY ||
-	    !SljitTypedExpressionTreeComparisonSupported(node.binary_op)) {
+	    !SljitTypedExpressionTreeComparisonSupported(node.binary_op) ||
+	    node.left->return_type.InternalType() == PhysicalType::VARCHAR) {
 		return DConstants::INVALID_INDEX;
 	}
 	const bool left_column = node.left->kind == ExecutionExpressionIRKind::REFERENCE;
@@ -473,6 +524,13 @@ static idx_t SljitSimdComparedColumnRunEnd(const ExecutionExpressionIR &conjunct
 }
 
 static void SljitSimdSimulateRegPressure(const ExecutionExpressionIR &node, idx_t &live, idx_t &peak) {
+	SljitStringMatch match;
+	if (TryReadSljitSimdStringMatch(node, match)) {
+		// the rows' two words, a constant's two masks and the match's own
+		peak = MaxValue<idx_t>(peak, live + 5);
+		live++;
+		return;
+	}
 	switch (node.kind) {
 	case ExecutionExpressionIRKind::REFERENCE:
 		live++;
@@ -541,6 +599,10 @@ static idx_t SljitSimdMaxLiveTemps(const ExecutionExpressionIR &node) {
 
 static idx_t SljitSimdScalarOperationCount(const ExecutionExpressionIR &node) {
 	idx_t result = 0;
+	SljitStringMatch match;
+	if (TryReadSljitSimdStringMatch(node, match)) {
+		return match.constants.size();
+	}
 	switch (node.kind) {
 	case ExecutionExpressionIRKind::BINARY:
 		result = 1;
@@ -563,16 +625,19 @@ static idx_t SljitSimdScalarOperationCount(const ExecutionExpressionIR &node) {
 }
 
 SljitTypedExpressionTreeSimdPlan TryPlanSljitTypedExpressionTreeSimd(const ExecutionExpressionIR &root,
-                                                                     sljit_s32 unanchored_scale) {
+                                                                     sljit_s32 unanchored_scale, bool string_headers) {
 	SljitTypedExpressionTreeSimdPlan plan;
 	if (getenv("DUCKDB_JIT_NO_SIMD")) {
 		return plan; // A/B measurement toggle: fall back to the scalar fast path
 	}
-	// The root must produce a boolean mask (a comparison, a BOOLEAN column, TRUE, or a conjunction of them).
+	// The root must produce a boolean mask (a comparison, a string match, a BOOLEAN column, TRUE, or a conjunction of
+	// them).
+	SljitStringMatch match;
 	if (root.kind != ExecutionExpressionIRKind::CONJUNCTION && root.kind != ExecutionExpressionIRKind::REFERENCE &&
 	    root.kind != ExecutionExpressionIRKind::CONSTANT &&
 	    !(root.kind == ExecutionExpressionIRKind::BINARY &&
-	      SljitTypedExpressionTreeComparisonSupported(root.binary_op))) {
+	      SljitTypedExpressionTreeComparisonSupported(root.binary_op)) &&
+	    !TryReadSljitSimdStringMatch(root, match)) {
 		return plan;
 	}
 	set<std::pair<int64_t, sljit_s32>> distinct_constants;
@@ -582,7 +647,7 @@ SljitTypedExpressionTreeSimdPlan TryPlanSljitTypedExpressionTreeSimd(const Execu
 	bool has_scale64 = false;
 	bool has_or = false;
 	if (!CheckSljitSimdEligibleMask(root, distinct_constants, needs_all_ones, node_count, has_scale32, has_scale64,
-	                                has_or)) {
+	                                has_or, string_headers)) {
 		return plan;
 	}
 	const bool mixed = has_scale32 && has_scale64;
@@ -808,6 +873,24 @@ void EmitSljitSimdUzp1Narrow(struct sljit_compiler *compiler, sljit_s32 dst_vreg
 	auto hi = sljit_get_register_index(SLJIT_SIMD_REG_128, SLJIT_VR(hi_vreg));
 	uint32_t instruction = 0x4e801800u | (UnsafeNumericCast<uint32_t>(hi) << 16) |
 	                       (UnsafeNumericCast<uint32_t>(lo) << 5) | UnsafeNumericCast<uint32_t>(dst);
+	sljit_emit_op_custom(compiler, &instruction, sizeof(instruction));
+}
+
+//! UZP1 (odd false) or UZP2 Vd.2D, Vn.2D, Vm.2D: the first or the second 64-bit lanes of Vn and Vm
+static void EmitSljitSimdUnzipWords(struct sljit_compiler *compiler, sljit_s32 dst_vreg, sljit_s32 lo_vreg,
+                                    sljit_s32 hi_vreg, bool odd) {
+	auto dst = sljit_get_register_index(SLJIT_SIMD_REG_128, SLJIT_VR(dst_vreg));
+	auto lo = sljit_get_register_index(SLJIT_SIMD_REG_128, SLJIT_VR(lo_vreg));
+	auto hi = sljit_get_register_index(SLJIT_SIMD_REG_128, SLJIT_VR(hi_vreg));
+	uint32_t instruction = (odd ? 0x4ec05800u : 0x4ec01800u) | (UnsafeNumericCast<uint32_t>(hi) << 16) |
+	                       (UnsafeNumericCast<uint32_t>(lo) << 5) | UnsafeNumericCast<uint32_t>(dst);
+	sljit_emit_op_custom(compiler, &instruction, sizeof(instruction));
+}
+
+//! REV32 Vd.16B, Vd.16B: reverses the bytes of each 32-bit element
+static void EmitSljitSimdReverseWordBytes(struct sljit_compiler *compiler, sljit_s32 vreg) {
+	auto reg = UnsafeNumericCast<uint32_t>(sljit_get_register_index(SLJIT_SIMD_REG_128, SLJIT_VR(vreg)));
+	uint32_t instruction = 0x6e200800u | (reg << 5) | reg;
 	sljit_emit_op_custom(compiler, &instruction, sizeof(instruction));
 }
 
@@ -1148,6 +1231,79 @@ static SljitSimdValue OwnSljitSimdValue(struct sljit_compiler *compiler, SljitSi
 	return {reg, true};
 }
 
+//! The 64-bit masks of a string match at rows S1 + row_offset and the one after
+static SljitSimdValue EmitSljitSimdStringMatchAt(struct sljit_compiler *compiler, const SljitStringMatch &match,
+                                                 SljitSimdEmitContext &ctx, sljit_sw row_offset) {
+	static constexpr sljit_s32 WORDS = SLJIT_SIMD_REG_128 | SLJIT_SIMD_ELEM_64;
+	const auto row_size = NumericCast<sljit_sw>(sizeof(string_t));
+	auto op2 = [&](sljit_s32 op, sljit_s32 dst, sljit_s32 left, sljit_s32 right) {
+		EmitSljitSimdOp2(compiler, WORDS | op, SLJIT_VR(dst), SLJIT_VR(left), SLJIT_VR(right), 0);
+	};
+	auto hoisted = ctx.source_data_reg.find(match.source_index);
+	auto data_reg = SLJIT_R0;
+	if (hoisted != ctx.source_data_reg.end()) {
+		data_reg = hoisted->second;
+	} else {
+		sljit_emit_op1(compiler, SLJIT_MOV_P, data_reg, 0, SLJIT_MEM1(SLJIT_S5),
+		               NumericCast<sljit_sw>(match.source_index * sizeof(const_data_ptr_t)));
+	}
+	sljit_emit_op2_shift(compiler, SLJIT_ADD | SLJIT_SHL_IMM, SLJIT_R0, 0, data_reg, 0, SLJIT_S1, 0, 4);
+	// each row's length and prefix in first, and for an equality its other inlined bytes in second
+	const auto first = AllocSimdTemp(ctx);
+	const auto second = AllocSimdTemp(ctx);
+	const auto spare = AllocSimdTemp(ctx);
+	const auto mask = AllocSimdTemp(ctx);
+	sljit_emit_simd_mov(compiler, WORDS, SLJIT_VR(spare), SLJIT_MEM1(SLJIT_R0), row_offset * row_size);
+	sljit_emit_simd_mov(compiler, WORDS, SLJIT_VR(second), SLJIT_MEM1(SLJIT_R0), (row_offset + 1) * row_size);
+	EmitSljitSimdUnzipWords(compiler, first, spare, second, false);
+	const bool equals = match.kind == SljitStringMatchKind::EQUALS;
+	if (equals) {
+		EmitSljitSimdUnzipWords(compiler, second, spare, second, true);
+	} else if (match.kind == SljitStringMatchKind::COMPARE) {
+		EmitSljitSimdReverseWordBytes(compiler, first);
+	}
+	for (idx_t constant_idx = 0; constant_idx < match.constants.size(); constant_idx++) {
+		const auto words = SljitSimdStringMatchWords(match, match.constants[constant_idx]);
+		const auto word = ctx.constant_reg.at({words[0], 3});
+		const auto other_word = ctx.constant_reg.at({words[1], 3});
+		const auto matches = constant_idx == 0 ? mask : AllocSimdTemp(ctx);
+		if (equals) {
+			op2(SLJIT_SIMD_OP2_CMPEQ, matches, first, word);
+			op2(SLJIT_SIMD_OP2_CMPEQ, spare, second, other_word);
+			op2(SLJIT_SIMD_OP2_AND, matches, matches, spare);
+		} else if (match.kind == SljitStringMatchKind::STARTS_WITH) {
+			op2(SLJIT_SIMD_OP2_AND, spare, first, other_word);
+			op2(SLJIT_SIMD_OP2_CMPEQ, matches, spare, word);
+		} else {
+			op2(SLJIT_SIMD_OP2_XOR, spare, first, other_word);
+			op2(SLJIT_SIMD_OP2_CMPGT, matches, word, spare);
+		}
+		if (constant_idx > 0) {
+			op2(SLJIT_SIMD_OP2_OR, mask, mask, matches);
+			FreeSimdValue(ctx, {matches, true});
+		}
+	}
+	for (auto reg : {first, second, spare}) {
+		FreeSimdValue(ctx, {reg, true});
+	}
+	return {mask, true};
+}
+
+//! A string match's mask at the loop's width: the masks of a 32-bit loop's two row halves narrowed into one
+static SljitSimdValue EmitSljitSimdStringMatchMask(struct sljit_compiler *compiler, const SljitStringMatch &match,
+                                                   SljitSimdEmitContext &ctx) {
+	auto mask = EmitSljitSimdStringMatchAt(compiler, match, ctx, 0);
+	if (ctx.scale == 2) {
+		auto hi = EmitSljitSimdStringMatchAt(compiler, match, ctx, 2);
+		EmitSljitSimdUzp1Narrow(compiler, mask.reg, mask.reg, hi.reg);
+		FreeSimdValue(ctx, hi);
+	}
+	if (SljitSimdStringMatchComplements(match)) {
+		EmitSljitSimdNot(compiler, ctx, mask.reg);
+	}
+	return mask;
+}
+
 // Emit a comparison as a LOOP-width mask. In mixed mode a 64-bit comparison is
 // evaluated for both row halves and the two 2x64 masks are narrowed into one
 // 4x32 mask; otherwise the comparison width equals the loop width.
@@ -1227,6 +1383,10 @@ static SljitSimdValue EmitSljitSimdBooleanMask(struct sljit_compiler *compiler, 
 
 SljitSimdValue EmitSljitSimdMask(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
                                  SljitSimdEmitContext &ctx) {
+	SljitStringMatch match;
+	if (TryReadSljitSimdStringMatch(node, match)) {
+		return EmitSljitSimdStringMatchMask(compiler, match, ctx);
+	}
 	switch (node.kind) {
 	case ExecutionExpressionIRKind::BINARY:
 		if (SljitTypedExpressionTreeComparisonSupported(node.binary_op)) {
@@ -1380,21 +1540,25 @@ void EmitSljitSimdValidityAnd(struct sljit_compiler *compiler, SljitSimdEmitCont
 	sljit_set_label(group_all_valid, sljit_emit_label(compiler));
 }
 
+//! Broadcasts a constant to every lane of a persistent register, once
+static void EmitSljitSimdBroadcastConstant(struct sljit_compiler *compiler, int64_t value, SljitSimdEmitContext &ctx,
+                                           sljit_s32 scale) {
+	if (ctx.constant_reg.find({value, scale}) != ctx.constant_reg.end()) {
+		return;
+	}
+	auto reg = ctx.next_temp++;
+	ctx.constant_reg[{value, scale}] = reg;
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_IMM, NumericCast<sljit_sw>(value));
+	sljit_emit_simd_replicate(compiler, SljitSimdTypeForScale(scale), SLJIT_VR(reg), SLJIT_R0, 0);
+}
+
 // Broadcast the distinct constants of a VALUE subtree at the given element scale.
 void EmitSljitSimdBroadcastValueConstants(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
                                           SljitSimdEmitContext &ctx, sljit_s32 scale) {
 	switch (node.kind) {
-	case ExecutionExpressionIRKind::CONSTANT: {
-		auto value = SljitTypedExpressionTreeConstantValue(node);
-		if (ctx.constant_reg.find({value, scale}) != ctx.constant_reg.end()) {
-			return;
-		}
-		auto reg = ctx.next_temp++;
-		ctx.constant_reg[{value, scale}] = reg;
-		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_IMM, NumericCast<sljit_sw>(value));
-		sljit_emit_simd_replicate(compiler, SljitSimdTypeForScale(scale), SLJIT_VR(reg), SLJIT_R0, 0);
+	case ExecutionExpressionIRKind::CONSTANT:
+		EmitSljitSimdBroadcastConstant(compiler, SljitTypedExpressionTreeConstantValue(node), ctx, scale);
 		return;
-	}
 	case ExecutionExpressionIRKind::BINARY:
 		if (node.left) {
 			EmitSljitSimdBroadcastValueConstants(compiler, *node.left, ctx, scale);
@@ -1413,6 +1577,15 @@ void EmitSljitSimdBroadcastValueConstants(struct sljit_compiler *compiler, const
 // broadcast at that comparison's anchored width.
 void EmitSljitSimdBroadcastConstants(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
                                      SljitSimdEmitContext &ctx) {
+	SljitStringMatch match;
+	if (TryReadSljitSimdStringMatch(node, match)) {
+		for (auto &constant : match.constants) {
+			for (auto word : SljitSimdStringMatchWords(match, constant)) {
+				EmitSljitSimdBroadcastConstant(compiler, word, ctx, 3);
+			}
+		}
+		return;
+	}
 	switch (node.kind) {
 	case ExecutionExpressionIRKind::BINARY: {
 		D_ASSERT(SljitTypedExpressionTreeComparisonSupported(node.binary_op));
@@ -1434,11 +1607,8 @@ void EmitSljitSimdBroadcastConstants(struct sljit_compiler *compiler, const Exec
 		return;
 	case ExecutionExpressionIRKind::REFERENCE:
 		// a BOOLEAN column's mask subtracts its bytes from zero
-		if (node.physical_type == PhysicalType::BOOL && !ctx.constant_reg.count({0, ctx.scale})) {
-			auto reg = ctx.next_temp++;
-			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_IMM, 0);
-			sljit_emit_simd_replicate(compiler, SljitSimdTypeForScale(ctx.scale), SLJIT_VR(reg), SLJIT_R0, 0);
-			ctx.constant_reg[{0, ctx.scale}] = reg;
+		if (node.physical_type == PhysicalType::BOOL) {
+			EmitSljitSimdBroadcastConstant(compiler, 0, ctx, ctx.scale);
 		}
 		return;
 	case ExecutionExpressionIRKind::CONSTANT:

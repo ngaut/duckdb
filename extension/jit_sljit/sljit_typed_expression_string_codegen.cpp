@@ -24,20 +24,19 @@ static constexpr sljit_sw SLJIT_STRING_LENGTH_OFFSET = 0;
 static constexpr sljit_sw SLJIT_STRING_INLINE_OFFSET = sizeof(uint32_t);
 static constexpr sljit_sw SLJIT_STRING_POINTER_OFFSET = sizeof(uint32_t) + string_t::PREFIX_BYTES;
 
-//! R0 = the row's string_t and R2 = its length; clobbers R1
+//! R0 = the row's string_t; clobbers R1
 static void EmitLoadSljitStringMatchString(struct sljit_compiler *compiler, idx_t source_index,
                                            SljitTypedExpressionTreeFastIndexMode index_mode,
                                            const vector<SljitTypedExpressionTreeLoopHoist> *hoists) {
-	EmitLoadSljitTypedExpressionTreeFastSourceIndex(compiler, source_index, SLJIT_R1, index_mode, hoists);
 	sljit_s32 data_reg;
-	if (TryGetSljitTypedExpressionTreeSourceDataHoist(hoists, source_index, data_reg)) {
-		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, data_reg, 0);
-	} else {
-		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S5),
-		               NumericCast<sljit_sw>(source_index * sizeof(const_data_ptr_t)));
-	}
-	sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_IMM, SLJIT_STRING_T_SHIFT);
-	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_R1, 0);
+	sljit_s32 index_reg;
+	EmitSljitTypedExpressionTreeFastSourceRow(compiler, source_index, index_mode, hoists, data_reg, index_reg);
+	sljit_emit_op2_shift(compiler, SLJIT_ADD | SLJIT_SHL_IMM, SLJIT_R0, 0, data_reg, 0, index_reg, 0,
+	                     SLJIT_STRING_T_SHIFT);
+}
+
+//! R2 = the length of the string in R0
+static void EmitLoadSljitStringMatchLength(struct sljit_compiler *compiler) {
 	sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_R0), SLJIT_STRING_LENGTH_OFFSET);
 }
 
@@ -83,35 +82,28 @@ static void EmitSljitStringLeadingBytesMismatch(struct sljit_compiler *compiler,
 //! alone (SljitStringMatch::ReadsStringHeaderOnly) and without a branch, because which constant a row matches is hard
 //! to predict. A string_t's first word holds its length and prefix, the second an inlined string's other bytes, both
 //! zero-padded: two words decide an equality, the prefix a start without a zero byte. Clobbers R1 to R4
-static void EmitSljitStringHeaderListReg(struct sljit_compiler *compiler, SljitStringMatchKind kind,
-                                         const vector<reference<const string>> &constants) {
+static void EmitSljitStringHeaderListReg(struct sljit_compiler *compiler, const SljitStringMatch &match,
+                                         const vector<reference<const string>> &constants,
+                                         const vector<SljitTypedExpressionTreeLoopHoist> *hoists) {
 	static_assert(sizeof(sljit_sw) == sizeof(uint64_t), "SLJIT string matches compare 64-bit words");
-	static constexpr sljit_sw SECOND_WORD_OFFSET = sizeof(sljit_sw);
-	const bool equals = kind == SljitStringMatchKind::EQUALS;
+	const bool equals = match.kind == SljitStringMatchKind::EQUALS;
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_R0), 0);
 	if (equals) {
-		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_R0), SECOND_WORD_OFFSET);
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_R0), sizeof(sljit_sw));
 	}
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_IMM, 0);
-	for (auto &constant_ref : constants) {
-		auto &constant = constant_ref.get();
+	for (idx_t constant_idx = 0; constant_idx < constants.size(); constant_idx++) {
+		const auto words = match.HeaderWords(constants[constant_idx].get());
+		const auto first = SljitTypedExpressionTreeConstantOperand(hoists, words[0]);
+		const auto second = SljitTypedExpressionTreeConstantOperand(hoists, words[1]);
 		if (equals) {
-			const string_t value(constant.data(), NumericCast<uint32_t>(constant.size()));
-			const auto words = const_data_ptr_cast(&value);
-			sljit_emit_op2(compiler, SLJIT_XOR, SLJIT_R3, 0, SLJIT_R1, 0, SLJIT_IMM, Load<sljit_sw>(words));
-			sljit_emit_op2(compiler, SLJIT_XOR, SLJIT_R4, 0, SLJIT_R2, 0, SLJIT_IMM,
-			               Load<sljit_sw>(words + SECOND_WORD_OFFSET));
+			sljit_emit_op2(compiler, SLJIT_XOR, SLJIT_R3, 0, SLJIT_R1, 0, first.operand, first.operand_w);
+			sljit_emit_op2(compiler, SLJIT_XOR, SLJIT_R4, 0, SLJIT_R2, 0, second.operand, second.operand_w);
 			sljit_emit_op2(compiler, SLJIT_OR | SLJIT_SET_Z, SLJIT_R3, 0, SLJIT_R3, 0, SLJIT_R4, 0);
 		} else {
-			data_t value[sizeof(sljit_sw)] = {};
-			data_t mask[sizeof(sljit_sw)] = {};
-			memcpy(value + SLJIT_STRING_INLINE_OFFSET, constant.data(), constant.size());
-			memset(mask + SLJIT_STRING_INLINE_OFFSET, 0xFF, constant.size());
-			sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R3, 0, SLJIT_R1, 0, SLJIT_IMM, Load<sljit_sw>(mask));
-			sljit_emit_op2(compiler, SLJIT_XOR | SLJIT_SET_Z, SLJIT_R3, 0, SLJIT_R3, 0, SLJIT_IMM,
-			               Load<sljit_sw>(value));
+			sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R3, 0, SLJIT_R1, 0, second.operand, second.operand_w);
+			sljit_emit_op2(compiler, SLJIT_XOR | SLJIT_SET_Z, SLJIT_R3, 0, SLJIT_R3, 0, first.operand, first.operand_w);
 		}
-		sljit_emit_op_flags(compiler, SLJIT_OR, SLJIT_R0, 0, SLJIT_ZERO);
+		sljit_emit_op_flags(compiler, constant_idx == 0 ? SLJIT_MOV : SLJIT_OR, SLJIT_R0, 0, SLJIT_ZERO);
 	}
 }
 
@@ -119,6 +111,7 @@ static void EmitSljitStringHeaderListReg(struct sljit_compiler *compiler, SljitS
 //! A longer constant reads the string's bytes only where its first ones match. A match jumps to hit or runs on, a
 //! string that matches none jumps to miss. Clobbers R0 to R4
 static void EmitSljitStringListBranches(struct sljit_compiler *compiler, const SljitStringMatch &match,
+                                        const vector<SljitTypedExpressionTreeLoopHoist> *hoists,
                                         vector<sljit_jump *> &hit, vector<sljit_jump *> &miss) {
 	vector<reference<const string>> header_constants;
 	for (auto &constant : match.constants) {
@@ -142,7 +135,7 @@ static void EmitSljitStringListBranches(struct sljit_compiler *compiler, const S
 		miss.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
 		return;
 	}
-	EmitSljitStringHeaderListReg(compiler, match.kind, header_constants);
+	EmitSljitStringHeaderListReg(compiler, match, header_constants, hoists);
 	miss.push_back(sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0));
 }
 
@@ -209,12 +202,14 @@ static void EmitSljitStringLikeBranches(struct sljit_compiler *compiler, const S
 	}
 }
 
-//! R0 = whether the string in R0 (length R2) passes an ordering comparison with a constant its string_t alone decides,
+//! R0 = whether the string in R0 passes an ordering comparison with a constant its string_t alone decides,
 //! without a branch. The prefix's first bytes, as many as the constant has, as a big-endian number above the length: a
 //! padding byte is smaller than any of the constant's, so a string that ends within them orders as the shorter one, and
-//! one that starts with the constant equals it only at its length. Clobbers R1
-static void EmitSljitStringHeaderCompareReg(struct sljit_compiler *compiler, const string &constant,
-                                            SljitNativeIntegerCompareOp compare_op) {
+//! one that starts with the constant equals it only at its length. Clobbers R1 and R2
+static void EmitSljitStringHeaderCompareReg(struct sljit_compiler *compiler, const SljitStringMatch &match,
+                                            const vector<SljitTypedExpressionTreeLoopHoist> *hoists) {
+	auto &constant = match.constants[0];
+	EmitLoadSljitStringMatchLength(compiler);
 	sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_R0), SLJIT_STRING_INLINE_OFFSET);
 	sljit_emit_op1(compiler, SLJIT_REV_U32, SLJIT_R1, 0, SLJIT_R1, 0);
 	if (constant.size() < string_t::PREFIX_BYTES) {
@@ -223,13 +218,8 @@ static void EmitSljitStringHeaderCompareReg(struct sljit_compiler *compiler, con
 	}
 	sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_IMM, 32);
 	sljit_emit_op2(compiler, SLJIT_OR, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_R2, 0);
-	uint64_t key = 0;
-	for (auto byte : constant) {
-		key = (key << 8) | static_cast<unsigned char>(byte);
-	}
-	key = (key << 32) | constant.size();
 	sljit_s32 passes;
-	switch (compare_op) {
+	switch (match.compare_op) {
 	case SljitNativeIntegerCompareOp::LESS_THAN:
 		passes = SLJIT_LESS;
 		break;
@@ -245,8 +235,9 @@ static void EmitSljitStringHeaderCompareReg(struct sljit_compiler *compiler, con
 	default:
 		throw InternalException("SLJIT string COMPARE match without an order");
 	}
-	sljit_emit_op2u(compiler, SLJIT_SUB | SljitCompareConditionSetFlags(passes), SLJIT_R1, 0, SLJIT_IMM,
-	                static_cast<sljit_sw>(key));
+	const auto key = SljitTypedExpressionTreeConstantOperand(hoists, match.HeaderWords(constant)[0]);
+	sljit_emit_op2u(compiler, SLJIT_SUB | SljitCompareConditionSetFlags(passes), SLJIT_R1, 0, key.operand,
+	                key.operand_w);
 	sljit_emit_op_flags(compiler, SLJIT_MOV, SLJIT_R0, 0, passes);
 }
 
@@ -345,32 +336,35 @@ static void EmitSljitStringSearchBranches(struct sljit_compiler *compiler, const
 	}
 }
 
-//! R0 = whether the string in R0 (length R2) matches, for a match its string_t alone decides. Clobbers R1 to R4
-static void EmitSljitStringHeaderMatchReg(struct sljit_compiler *compiler, const SljitStringMatch &match) {
+//! R0 = whether the string in R0 matches, for a match its string_t alone decides. Clobbers R1 to R4
+static void EmitSljitStringHeaderMatchReg(struct sljit_compiler *compiler, const SljitStringMatch &match,
+                                          const vector<SljitTypedExpressionTreeLoopHoist> *hoists) {
 	if (match.kind == SljitStringMatchKind::COMPARE) {
-		EmitSljitStringHeaderCompareReg(compiler, match.constants[0], match.compare_op);
+		EmitSljitStringHeaderCompareReg(compiler, match, hoists);
 		return;
 	}
 	const vector<reference<const string>> constants(match.constants.begin(), match.constants.end());
-	EmitSljitStringHeaderListReg(compiler, match.kind, constants);
+	EmitSljitStringHeaderListReg(compiler, match, constants, hoists);
 }
 
-//! Tests the string in R0 (length R2) against the match's constants: a constant before the last that matches jumps
+//! Tests the string in R0 against the match's constants: a constant before the last that matches jumps
 //! to hit, the last one's mismatch jumps to miss, and its match runs on. Clobbers R0 to R4
 static void EmitSljitStringMatchConstantBranches(struct sljit_compiler *compiler, const SljitStringMatch &match,
+                                                 const vector<SljitTypedExpressionTreeLoopHoist> *hoists,
                                                  vector<sljit_jump *> &hit, vector<sljit_jump *> &miss) {
 	D_ASSERT(!match.constants.empty());
 	if (match.ReadsStringHeaderOnly()) {
-		EmitSljitStringHeaderMatchReg(compiler, match);
+		EmitSljitStringHeaderMatchReg(compiler, match, hoists);
 		miss.push_back(sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0));
 		return;
 	}
+	EmitLoadSljitStringMatchLength(compiler);
 	if (!match.TestsConstantList()) {
 		EmitSljitStringSearchBranches(compiler, match, miss);
 		return;
 	}
 	if (match.kind != SljitStringMatchKind::ENDS_WITH) {
-		EmitSljitStringListBranches(compiler, match, hit, miss);
+		EmitSljitStringListBranches(compiler, match, hoists, hit, miss);
 		return;
 	}
 	for (idx_t constant_idx = 0; constant_idx < match.constants.size(); constant_idx++) {
@@ -406,11 +400,12 @@ static bool EmitSljitStringMatchDictionaryResult(struct sljit_compiler *compiler
 		return false;
 	}
 	D_ASSERT(!match.list_has_null);
+	compare_rows =
+	    sljit_emit_cmp(compiler, SLJIT_EQUAL, results->location.operand, results->location.operand_w, SLJIT_IMM, 0);
 	// a dictionary source's row index is its dictionary entry. Loading the index uses R0, so the results pointer is
 	// loaded after it
 	EmitLoadSljitTypedExpressionTreeFastSourceIndex(compiler, match.source_index, SLJIT_R1, index_mode, hoists);
 	const auto entry_results = SljitKernelFrameRegister(compiler, results->location, SLJIT_R0);
-	compare_rows = sljit_emit_cmp(compiler, SLJIT_EQUAL, entry_results, 0, SLJIT_IMM, 0);
 	sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R2, 0, SLJIT_MEM2(entry_results, SLJIT_R1), 0);
 	return true;
 }
@@ -426,7 +421,7 @@ static void EmitSljitStringMatchRow(struct sljit_compiler *compiler, const Sljit
 		return;
 	}
 	EmitLoadSljitStringMatchString(compiler, match.source_index, index_mode, hoists);
-	EmitSljitStringMatchConstantBranches(compiler, match, hit, miss);
+	EmitSljitStringMatchConstantBranches(compiler, match, hoists, hit, miss);
 }
 
 static SljitStringMatch ReadSljitTypedExpressionTreeStringMatch(const ExecutionExpressionIR &node) {
@@ -484,7 +479,7 @@ EmitSljitTypedExpressionTreeStringMatchRowJumps(struct sljit_compiler *compiler,
 }
 
 void EmitSljitTypedExpressionTreeStringMatchReg(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
-                                                const SljitTreeRowAccess &row) {
+                                                const SljitTreeRowAccess &row, bool null_without_branch) {
 	const auto index_mode = row.index_mode;
 	const auto hoists = row.hoists;
 	const auto match = ReadSljitTypedExpressionTreeStringMatch(node);
@@ -498,16 +493,26 @@ void EmitSljitTypedExpressionTreeStringMatchReg(struct sljit_compiler *compiler,
 	}
 	vector<sljit_jump *> hit;
 	vector<sljit_jump *> miss;
+	const bool reads_header = !match.constants.empty() && match.ReadsStringHeaderOnly();
+	// a header compares on whatever bits a NULL row holds
+	const bool masks_null = row.nullable && reads_header && null_without_branch;
 	sljit_jump *null_row = nullptr;
-	if (row.nullable) {
+	if (row.nullable && !masks_null) {
 		// without results, a NULL row holds no string to compare
 		null_row = EmitJumpIfSljitTypedExpressionTreeFastSourceNull(compiler, match.source_index, index_mode, hoists);
 	}
 	sljit_jump *hit_done = nullptr;
-	if (!match.constants.empty() && match.ReadsStringHeaderOnly()) {
+	if (reads_header) {
 		EmitLoadSljitStringMatchString(compiler, match.source_index, index_mode, hoists);
-		EmitSljitStringHeaderMatchReg(compiler, match);
-		sljit_emit_op2(compiler, SLJIT_XOR, SLJIT_R2, 0, SLJIT_R0, 0, SLJIT_IMM, match.negated ? 1 : 0);
+		EmitSljitStringHeaderMatchReg(compiler, match, hoists);
+		if (match.negated) {
+			sljit_emit_op2(compiler, SLJIT_XOR, SLJIT_R2, 0, SLJIT_R0, 0, SLJIT_IMM, 1);
+		} else {
+			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_R0, 0);
+		}
+		if (masks_null) {
+			EmitSljitTypedExpressionTreeAndSourceValidBit(compiler, match.source_index, index_mode, hoists);
+		}
 	} else {
 		EmitSljitStringMatchRow(compiler, match, index_mode, hoists, hit, miss);
 		SetSljitJumpLabels(hit, sljit_emit_label(compiler));

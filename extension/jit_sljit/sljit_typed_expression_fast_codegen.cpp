@@ -28,12 +28,10 @@ EmitSljitTypedExpressionTreeFastValueRegInternal(struct sljit_compiler *compiler
                                                  SljitTypedExpressionTreeFastIndexMode index_mode,
                                                  const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists);
 
-//! The registers a fast loop reads a source's row with: the source's data pointer (its hoisted register, else loaded
-//! into R0) and the row's index (a flat or logical row's loop index register, else the selected row resolved into R1)
-static void EmitSljitTypedExpressionTreeFastSourceRow(struct sljit_compiler *compiler, idx_t source_index,
-                                                      SljitTypedExpressionTreeFastIndexMode index_mode,
-                                                      const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists,
-                                                      sljit_s32 &data_reg, sljit_s32 &index_reg) {
+void EmitSljitTypedExpressionTreeFastSourceRow(struct sljit_compiler *compiler, idx_t source_index,
+                                               SljitTypedExpressionTreeFastIndexMode index_mode,
+                                               const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists,
+                                               sljit_s32 &data_reg, sljit_s32 &index_reg) {
 	index_reg = SLJIT_R1;
 	switch (index_mode) {
 	case SljitTypedExpressionTreeFastIndexMode::FLAT:
@@ -1505,13 +1503,22 @@ void EmitSljitTypedExpressionTreeAcceptReg(struct sljit_compiler *compiler,
 	};
 	// the leaves' sources, each tested once
 	vector<idx_t> sources;
+	vector<idx_t> matched_sources;
 	for (auto &conjunct_ref : conjuncts) {
 		auto &conjunct = conjunct_ref.get();
 		if (!first) {
 			keep();
 		}
-		if (conjunct.kind != ExecutionExpressionIRKind::CONJUNCTION ||
-		    SljitTypedExpressionTreeFastIsStringMatch(conjunct)) {
+		SljitStringMatch match;
+		if (TryReadSljitStringMatchShape(conjunct, match)) {
+			// a NULL row's outcome is 0, which its dictionary's results hold already. The first match of a column
+			// decides it for the conjuncts: the others run on whatever bits the row holds
+			auto match_row = row;
+			match_row.nullable = row.nullable && std::find(matched_sources.begin(), matched_sources.end(),
+			                                               match.source_index) == matched_sources.end();
+			matched_sources.push_back(match.source_index);
+			EmitSljitTypedExpressionTreeStringMatchReg(compiler, conjunct, match_row, true);
+		} else if (conjunct.kind != ExecutionExpressionIRKind::CONJUNCTION) {
 			EmitSljitTypedExpressionTreeFastValueRegInternal(compiler, conjunct, spill_index, overflows, row.index_mode,
 			                                                 row.hoists);
 			CollectSljitTypedExpressionTreeReferences(conjunct, sources);
@@ -1540,9 +1547,7 @@ void EmitSljitTypedExpressionTreeAcceptReg(struct sljit_compiler *compiler,
 		return;
 	}
 	for (auto source_index : sources) {
-		keep();
-		EmitSljitTypedExpressionTreeFastSourceValidBit(compiler, source_index, row.index_mode, row.hoists);
-		fold(SLJIT_AND);
+		EmitSljitTypedExpressionTreeAndSourceValidBit(compiler, source_index, row.index_mode, row.hoists);
 	}
 }
 

@@ -127,6 +127,10 @@ struct SljitStringMatch {
 	}
 	//! Whether a string_t alone decides the constant, without the pointer it may hold
 	bool ReadsStringHeaderOnly(const string &constant) const;
+	//! The 64-bit words the test of such a constant compares a string_t's words with: for EQUALS both words of the
+	//! constant's string_t, for STARTS_WITH the first word's prefix and the mask that keeps it, for COMPARE the
+	//! big-endian prefix above the length
+	vector<int64_t> HeaderWords(const string &constant) const;
 	//! Whether it decides every constant, so the match runs on whatever bits a NULL row left there. Read with the
 	//! constants
 	bool ReadsStringHeaderOnly() const;

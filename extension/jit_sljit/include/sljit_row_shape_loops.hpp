@@ -70,15 +70,19 @@ struct SljitRowShapeLoops {
 
 	//! a row the predicate keeps, read as the access says
 	std::function<void(SljitRowShape, const SljitTreeRowAccess &)> emit_row;
-	//! A row without NULLs that runs whatever the predicate decides, with the predicate's outcome in R2 as 0 or 1, or
+	//! A row that runs whatever the predicate decides, with the predicate's outcome in R2 as 0 or 1 (NULL is 0), or
 	//! none: the row branches on the predicate. A kernel whose row updates cost less than a mispredicted branch sets
-	//! it, with guard_probe_offset; its predicate must take the fast path. The loops of the shapes without NULLs run a
-	//! batch's rows guarded or branching as its sample decides (SLJIT_PREDICATE_SAMPLE_ROWS)
+	//! it, with guard_probe_offset; its predicate must take the fast path. The loops of the shapes without NULLs, and
+	//! with guards_nullable_rows of the others, run a batch's rows guarded or branching as its sample decides
+	//! (SLJIT_PREDICATE_SAMPLE_ROWS)
 	std::function<void(SljitRowShape, const SljitTreeRowAccess &)> emit_guarded_row;
+	//! whether emit_guarded_row takes rows that may be NULL too: the predicate must accept without a branch
+	//! (SljitTypedExpressionTreeAcceptsWithoutBranch)
+	bool guards_nullable_rows = false;
 	//! the four stack words the guarded loops sample a batch's first rows in
 	sljit_sw guard_probe_offset = -1;
 	//! whether a guarded row costs no more than the branch it replaces (it reads no value, only counts the outcome):
-	//! every batch then runs guarded, unsampled
+	//! every batch without NULLs then runs guarded, unsampled
 	bool guards_every_batch = false;
 	//! the sample's rare outcome, 1 in 2^guard_rare_shift (EmitSljitPredicateSampleBranchJumps): a cheaper guarded row
 	//! pays against rarer mispredictions
@@ -120,10 +124,11 @@ private:
 	//! whether the sample also counts the outcomes of the predicate's first conjunct, which decide whether branching
 	//! rows fold the conjunction
 	bool SamplesFirstConjunct(SljitRowShape shape) const;
+	bool CanGuard(const SljitTreeRowAccess &row) const;
 	bool GuardsRow(const SljitTreeRowAccess &row) const;
 	bool SamplesGuard(SljitRowShape shape) const;
 	bool SamplesPrelude(SljitRowShape shape) const;
-	//! the loop of a shape without NULLs with emit_guarded_row: the predicate's outcomes over its first rows, then its
+	//! the loop of a shape whose rows emit_guarded_row takes: the predicate's outcomes over its first rows, then its
 	//! rows guarded or branching on the predicate
 	vector<sljit_jump *> EmitSampledGuardLoop(SljitRowShape shape, const std::function<void()> &row_start_override);
 	vector<sljit_jump *> EmitShapeRowLoop(SljitRowShape shape, const std::function<void()> &row_start_override);
@@ -136,7 +141,7 @@ private:
 	vector<sljit_jump *> EmitLogicalRowLoop(SljitRowShape shape, const std::function<void()> &row_start_override);
 	vector<sljit_jump *> EmitShape(SljitRowShape shape);
 
-	//! whether the rows without NULLs being emitted run guarded, or only count the predicate's outcomes
+	//! whether the rows being emitted that emit_guarded_row takes run guarded, or only count the predicate's outcomes
 	bool guarding = false;
 	//! whether the branching rows being emitted fold the predicate's conjunction
 	//! (EmitSljitTypedExpressionTreeFoldedJumps)

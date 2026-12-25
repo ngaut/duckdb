@@ -213,12 +213,8 @@ bool TryBuildAnyAutomaton(const vector<ByteAutomaton> &automata, ByteAutomaton &
 	return true;
 }
 
-//! The automaton of a string match: equal to, starting with or ending with one of its constants
-bool TryBuildMatchAutomaton(const SljitStringMatch &match, ByteAutomaton &result) {
-	// a NULL in the list makes a miss NULL instead of false, which a NOT around it would not turn true
-	if (match.constants.empty() || match.list_has_null) {
-		return false;
-	}
+//! The automaton of a string match's hits, whether or not the match is negated
+bool TryBuildHitAutomaton(const SljitStringMatch &match, ByteAutomaton &result) {
 	switch (match.kind) {
 	case SljitStringMatchKind::COMPARE:
 		return TryBuildCompareAutomaton(match.pattern->value, match.compare_op, result);
@@ -258,7 +254,12 @@ bool TryBuildMatchAutomaton(const SljitStringMatch &match, ByteAutomaton &result
 			return false;
 		}
 	}
-	if (!TryBuildAnyAutomaton(constants, result)) {
+	return TryBuildAnyAutomaton(constants, result);
+}
+
+bool TryBuildMatchAutomaton(const SljitStringMatch &match, ByteAutomaton &result) {
+	// a NULL in the list makes a miss NULL instead of false, which a NOT around it would not turn true
+	if (match.constants.empty() || match.list_has_null || !TryBuildHitAutomaton(match, result)) {
 		return false;
 	}
 	if (match.negated) {

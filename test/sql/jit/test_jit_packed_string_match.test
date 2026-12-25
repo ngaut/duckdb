@@ -1,0 +1,410 @@
+# name: test/sql/jit/test_jit_packed_string_match.test
+# description: String matches a string_t alone decides run in packed lanes with the comparisons and sums around them
+# group: [jit]
+
+# Equality with short constants, short prefixes and orders against short constants over flat strings, alone, negated, in
+# lists, in ORs and beside 32-bit and 64-bit comparisons. The strings hold zero bytes, bytes above 0x7F, prefixes of
+# each other, and lengths around the inlined limit; a row count that is no multiple of the lanes leaves a scalar tail.
+# Each predicate runs before sums of columns without NULLs, which stay packed, and a sum of a nullable one.
+# Each query stands alone, as the branches of a UNION ALL read their rows through a selection.
+
+require jit_sljit
+
+# a file keeps its columns compressed
+load {TEST_DIR}/jit_packed_string_match.db
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+# a temporary table keeps its columns uncompressed: flat strings without results of their own
+statement ok
+CREATE TEMP TABLE flat_rows AS
+SELECT i AS id, (hash(i) % 50)::INTEGER AS d, (hash(i * 3) % 1000)::BIGINT AS b,
+       CASE hash(i * 5) % 14 WHEN 0 THEN 'AB' WHEN 1 THEN 'AB' || chr(0) WHEN 2 THEN 'AB' || chr(0) || 'x' WHEN 3 THEN ''
+            WHEN 4 THEN 'A' WHEN 5 THEN 'é' WHEN 6 THEN 'ABC' WHEN 7 THEN 'ABCD' WHEN 8 THEN 'ABCDE'
+            WHEN 9 THEN 'ABCDEFGHIJKL' WHEN 10 THEN 'ABCDEFGHIJKLM' WHEN 11 THEN 'ABCDEFGHIJKX' WHEN 12 THEN 'zz'
+            ELSE 'ABCDEFGHIJKLMNOP' END AS s,
+       CASE WHEN hash(i * 7) % 5 > 0 THEN s END AS ns,
+       CASE WHEN hash(i * 11) % 3 > 0 THEN b - 500 END AS v
+FROM range(100003) r(i)
+
+statement ok
+CREATE TABLE stored_rows AS FROM flat_rows
+
+statement ok
+CHECKPOINT
+
+foreach source flat_rows stored_rows
+
+foreach c s ns
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r_{policy} (q INTEGER, n HUGEINT, ids HUGEINT, vs HUGEINT)
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 1, count(*), sum(id)::HUGEINT, sum(b)::HUGEINT FROM {source} WHERE {c} = 'AB'
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 2, count(*), sum(id), sum(b) FROM {source} WHERE {c} <> 'AB'
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 3, count(*), sum(id), sum(b) FROM {source} WHERE {c} = ''
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 4, count(*), sum(id), sum(b) FROM {source} WHERE {c} = 'ABCDEFGHIJKL'
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 5, count(*), sum(id), sum(b) FROM {source} WHERE {c} = 'ABCDEFGHIJKLM'
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 6, count(*), sum(id), sum(b) FROM {source} WHERE {c} = 'AB' || chr(0)
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 7, count(*), sum(id), sum(b) FROM {source} WHERE {c} = 'é'
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 8, count(*), sum(id), sum(b) FROM {source} WHERE starts_with({c}, 'A')
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 9, count(*), sum(id), sum(b) FROM {source} WHERE starts_with({c}, 'ABCD')
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 10, count(*), sum(id), sum(b) FROM {source} WHERE starts_with({c}, 'ABCDE')
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 11, count(*), sum(id), sum(b) FROM {source} WHERE starts_with({c}, '')
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 12, count(*), sum(id), sum(b) FROM {source} WHERE starts_with({c}, 'é')
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 13, count(*), sum(id), sum(b) FROM {source} WHERE {c} >= 'AB'
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 14, count(*), sum(id), sum(b) FROM {source} WHERE {c} < 'AB'
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 15, count(*), sum(id), sum(b) FROM {source} WHERE {c} >= 'é'
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 16, count(*), sum(id), sum(b) FROM {source} WHERE {c} < 'é'
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 17, count(*), sum(id), sum(b) FROM {source} WHERE {c} >= ''
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 18, count(*), sum(id), sum(b) FROM {source} WHERE {c} < 'ABCD'
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 19, count(*), sum(id), sum(b) FROM {source} WHERE {c} > 'AB'
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 20, count(*), sum(id), sum(b) FROM {source} WHERE {c} <= 'ABC'
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 21, count(*), sum(id), sum(b) FROM {source} WHERE {c} >= 'AB' || chr(0)
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 22, count(*), sum(id), sum(b) FROM {source} WHERE {c} >= 'AB' AND {c} < 'AC'
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 23, count(*), sum(id), sum(b) FROM {source} WHERE {c} IN ('AB', 'zz', 'ABCDEFGHIJKX')
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 24, count(*), sum(id), sum(b) FROM {source} WHERE {c} NOT IN ('AB', '', 'ABCDE')
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 25, count(*), sum(id), sum(b) FROM {source} WHERE {c} = 'AB' AND d < 30
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 26, count(*), sum(id), sum(b) FROM {source} WHERE {c} <> 'AB' AND b >= 400
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 27, count(*), sum(id), sum(b) FROM {source} WHERE d + b < 700 AND {c} = 'ABC'
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 28, count(*), sum(id), sum(b) FROM {source} WHERE d + b < 700 AND starts_with({c}, 'AB') AND d > 3
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 29, count(*), sum(id), sum(b) FROM {source} WHERE {c} = 'AB' OR d = 7
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 30, count(*), sum(id), sum(b) FROM {source} WHERE NOT starts_with({c}, 'AB') AND d < 30
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 31, count(*), sum(id), sum(b) FROM {source} WHERE {c} >= 'AB' AND {c} < 'ABD' AND b < 900 AND d <> 4
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 101, count(*), sum(v), sum(id) FROM {source} WHERE {c} = 'AB'
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 102, count(*), sum(v), sum(id) FROM {source} WHERE {c} <> 'AB'
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 103, count(*), sum(v), sum(id) FROM {source} WHERE {c} = ''
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 104, count(*), sum(v), sum(id) FROM {source} WHERE {c} = 'ABCDEFGHIJKL'
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 105, count(*), sum(v), sum(id) FROM {source} WHERE {c} = 'ABCDEFGHIJKLM'
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 106, count(*), sum(v), sum(id) FROM {source} WHERE {c} = 'AB' || chr(0)
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 107, count(*), sum(v), sum(id) FROM {source} WHERE {c} = 'é'
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 108, count(*), sum(v), sum(id) FROM {source} WHERE starts_with({c}, 'A')
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 109, count(*), sum(v), sum(id) FROM {source} WHERE starts_with({c}, 'ABCD')
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 110, count(*), sum(v), sum(id) FROM {source} WHERE starts_with({c}, 'ABCDE')
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 111, count(*), sum(v), sum(id) FROM {source} WHERE starts_with({c}, '')
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 112, count(*), sum(v), sum(id) FROM {source} WHERE starts_with({c}, 'é')
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 113, count(*), sum(v), sum(id) FROM {source} WHERE {c} >= 'AB'
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 114, count(*), sum(v), sum(id) FROM {source} WHERE {c} < 'AB'
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 115, count(*), sum(v), sum(id) FROM {source} WHERE {c} >= 'é'
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 116, count(*), sum(v), sum(id) FROM {source} WHERE {c} < 'é'
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 117, count(*), sum(v), sum(id) FROM {source} WHERE {c} >= ''
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 118, count(*), sum(v), sum(id) FROM {source} WHERE {c} < 'ABCD'
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 119, count(*), sum(v), sum(id) FROM {source} WHERE {c} > 'AB'
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 120, count(*), sum(v), sum(id) FROM {source} WHERE {c} <= 'ABC'
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 121, count(*), sum(v), sum(id) FROM {source} WHERE {c} >= 'AB' || chr(0)
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 122, count(*), sum(v), sum(id) FROM {source} WHERE {c} >= 'AB' AND {c} < 'AC'
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 123, count(*), sum(v), sum(id) FROM {source} WHERE {c} IN ('AB', 'zz', 'ABCDEFGHIJKX')
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 124, count(*), sum(v), sum(id) FROM {source} WHERE {c} NOT IN ('AB', '', 'ABCDE')
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 125, count(*), sum(v), sum(id) FROM {source} WHERE {c} = 'AB' AND d < 30
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 126, count(*), sum(v), sum(id) FROM {source} WHERE {c} <> 'AB' AND b >= 400
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 127, count(*), sum(v), sum(id) FROM {source} WHERE d + b < 700 AND {c} = 'ABC'
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 128, count(*), sum(v), sum(id) FROM {source} WHERE d + b < 700 AND starts_with({c}, 'AB') AND d > 3
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 129, count(*), sum(v), sum(id) FROM {source} WHERE {c} = 'AB' OR d = 7
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 130, count(*), sum(v), sum(id) FROM {source} WHERE NOT starts_with({c}, 'AB') AND d < 30
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 131, count(*), sum(v), sum(id) FROM {source} WHERE {c} >= 'AB' AND {c} < 'ABD' AND b < 900 AND d <> 4
+
+endloop
+
+query IIII
+(FROM r_off EXCEPT ALL FROM r_auto) UNION ALL (FROM r_auto EXCEPT ALL FROM r_off)
+----
+
+query I
+SELECT count(*) FROM r_auto WHERE n > 0
+----
+62
+
+endloop
+
+endloop
+
+# Unique short strings compress without a dictionary: storage decides a match on the compressed bytes of a column that
+# the query reads no further
+statement ok
+CREATE TABLE unique_rows AS
+SELECT i AS id, (hash(i) % 50)::INTEGER AS d, 'k' || (hash(i) % 1000003) AS u FROM range(300003) r(i)
+
+statement ok
+CHECKPOINT
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r_{policy} (q INTEGER, n HUGEINT, ids HUGEINT)
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 1, count(*), sum(id) FROM unique_rows WHERE u <> 'k77'
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 2, count(*), sum(id) FROM unique_rows WHERE u >= 'k5'
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 3, count(*), sum(id) FROM unique_rows WHERE u < 'k5'
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 4, count(*), sum(id) FROM unique_rows WHERE starts_with(u, 'k1')
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 5, count(*), sum(id) FROM unique_rows WHERE NOT starts_with(u, 'k9')
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 6, count(*), sum(id) FROM unique_rows WHERE u NOT IN ('k1', 'k22')
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 7, count(*), sum(id) FROM unique_rows WHERE u >= 'k3' AND u < 'k7'
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 8, count(*), sum(id) FROM unique_rows WHERE u >= 'k3' AND d < 30
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 9, count(*), sum(id) FROM unique_rows WHERE u <> 'k77' AND id >= 1000
+
+endloop
+
+query III
+(FROM r_off EXCEPT ALL FROM r_auto) UNION ALL (FROM r_auto EXCEPT ALL FROM r_off)
+----
+
+# Over uncompressed columns the aggregate updates under the packed predicate; over compressed storage the filter runs
+# first and the scan decodes the other columns for the rows it keeps
+statement ok
+SET threads=1
+
+statement ok
+SET jit_trace_runtime=true
+
+statement ok
+SET jit_event_log_size=1000
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT count(*), sum(id) FROM flat_rows WHERE d + b < 700 AND s NOT IN ('AB', 'ABC')
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%filtered_primitive_update=%'
+----
+true
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT count(*), sum(id) FROM stored_rows WHERE d + b < 700 AND s NOT IN ('AB', 'ABC')
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%selection.partial_simd=%'
+----
+true

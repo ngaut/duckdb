@@ -67,6 +67,11 @@ struct SljitTypedExpressionTreeLoopHoist {
 	//! a source whose selection this holds for the batch: its own, the common one, or the identity
 	idx_t selection_source = DConstants::INVALID_INDEX;
 	SljitOperand location = SljitOperand::Register(0);
+
+	bool IsConstant() const {
+		return source_index == DConstants::INVALID_INDEX && !string_match &&
+		       selection_source == DConstants::INVALID_INDEX;
+	}
 };
 
 bool TryGetSljitTypedExpressionTreeSourceDataHoist(const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists,
@@ -166,17 +171,27 @@ void SetSljitJumpLabels(const vector<sljit_jump *> &jumps, sljit_label *label);
 void EmitLoadSljitTypedExpressionTreeFastSourceIndex(struct sljit_compiler *compiler, idx_t source_index,
                                                      sljit_s32 target, SljitTypedExpressionTreeFastIndexMode index_mode,
                                                      const vector<SljitTypedExpressionTreeLoopHoist> *hoists);
-//! Jumps when the source's row, read as index_mode reads it, is NULL. Clobbers R0-R2.
+//! The registers a fast loop reads a source's row with: the source's data pointer (its hoisted register, else loaded
+//! into R0) and the row's index (a flat or logical row's loop index register, else the selected row resolved into R1)
+void EmitSljitTypedExpressionTreeFastSourceRow(struct sljit_compiler *compiler, idx_t source_index,
+                                               SljitTypedExpressionTreeFastIndexMode index_mode,
+                                               const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists,
+                                               sljit_s32 &data_reg, sljit_s32 &index_reg);
 //! The source's validity bit at the row into R2: 1 where it holds a value, through R0 and R1
 void EmitSljitTypedExpressionTreeFastSourceValidBit(struct sljit_compiler *compiler, idx_t source_index,
                                                     SljitTypedExpressionTreeFastIndexMode index_mode,
                                                     const vector<SljitTypedExpressionTreeLoopHoist> *hoists);
+//! Clears R2 (0 or 1) where the source's row holds no value. Clobbers R0, R1 and R3
+void EmitSljitTypedExpressionTreeAndSourceValidBit(struct sljit_compiler *compiler, idx_t source_index,
+                                                   SljitTypedExpressionTreeFastIndexMode index_mode,
+                                                   const vector<SljitTypedExpressionTreeLoopHoist> *hoists);
 //! Per source, whether the expressions read it only as the operand of IS [NOT] NULL: its rows' validity, never their
 //! values. Such a source's NULLs need not send a row to a loop for rows with NULLs: IS [NOT] NULL reads its validity
 //! bit on every row
 vector<bool>
 CollectSljitTypedExpressionTreeValidityOnlySources(const vector<reference<const ExecutionExpressionIR>> &expressions,
                                                    idx_t source_count);
+//! Jumps when the source's row, read as index_mode reads it, is NULL. Clobbers R0-R2.
 sljit_jump *EmitJumpIfSljitTypedExpressionTreeFastSourceNull(struct sljit_compiler *compiler, idx_t source_index,
                                                              SljitTypedExpressionTreeFastIndexMode index_mode,
                                                              const vector<SljitTypedExpressionTreeLoopHoist> *hoists);
@@ -199,9 +214,11 @@ bool SljitTypedExpressionTreeReadsStringMatchResults(const ExecutionExpressionIR
                                                      const vector<SljitTypedExpressionTreeLoopHoist> *hoists);
 //! R2 = whether a string match is TRUE, 1 or 0, at a row read as `row` says; its list holds no NULL. A dictionary
 //! result the batch computed loads without a jump on it, nor a look at the row's validity: a NULL entry's result is
-//! FALSE. Clobbers R0-R4
+//! FALSE. Without results, a NULL row is FALSE by a jump on its validity, which a caller that branches on the outcome
+//! predicts with it, or with null_without_branch by its validity bit where the string_t alone decides the match.
+//! Clobbers R0-R4
 void EmitSljitTypedExpressionTreeStringMatchReg(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
-                                                const SljitTreeRowAccess &row);
+                                                const SljitTreeRowAccess &row, bool null_without_branch = false);
 //! Whether EmitSljitTypedExpressionTreeAcceptReg computes the predicate: NULL decides its leaves FALSE, and they run on
 //! whatever bits a NULL row holds
 bool SljitTypedExpressionTreeAcceptsWithoutBranch(const ExecutionExpressionIR &predicate);

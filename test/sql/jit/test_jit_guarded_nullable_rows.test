@@ -1,0 +1,119 @@
+# name: test/sql/jit/test_jit_guarded_nullable_rows.test
+# description: A filtered aggregate updates rows that may be NULL by the predicate's outcome and the payload's validity
+# group: [jit]
+
+# Predicates over nullable strings and numbers that keep rows at random, sums and counts of columns with NULLs of their
+# own, sums of two nullable columns, DOUBLE sums whose NULL rows add nothing (not even to a -0.0 sum), sums that see
+# only NULLs among the kept rows, HUGEINT carries, and rows read through a dictionary or a selection all give the native
+# results.
+# Each query stands alone, as the branches of a UNION ALL read their rows through a selection.
+
+require jit_sljit
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+# a temporary table keeps its columns uncompressed: flat strings and flat masks
+statement ok
+CREATE TEMP TABLE flat_rows AS
+SELECT i AS id,
+       CASE hash(i * 5) % 9 WHEN 0 THEN NULL WHEN 1 THEN 'MAIL' WHEN 2 THEN 'SHIP' WHEN 3 THEN 'TRUCK'
+            WHEN 4 THEN 'a string longer than twelve bytes' WHEN 5 THEN 'RAIL' WHEN 6 THEN 'AIR' ELSE 'REG AIR' END AS s,
+       CASE WHEN hash(i * 7) % 4 = 0 THEN NULL ELSE (hash(i * 11) % 1000)::INTEGER END AS n,
+       CASE WHEN hash(i * 13) % 3 = 0 THEN NULL ELSE (hash(i * 17) % 100000)::BIGINT - 50000 END AS v,
+       CASE WHEN hash(i * 19) % 3 = 0 THEN NULL ELSE (hash(i) % 1000) * 4611686018427387 END::BIGINT AS big,
+       CASE WHEN hash(i * 23) % 5 = 0 THEN NULL ELSE ((hash(i * 29) % 4096) / 64.0 - 32.0)::DOUBLE END AS x,
+       CASE WHEN hash(i * 31) % 2 = 0 THEN NULL ELSE -0.0::DOUBLE END AS zero,
+       CASE WHEN hash(i * 5) % 9 <> 3 THEN i END AS never_truck,
+       CASE WHEN hash(i * 37) % 6 = 0 THEN NULL ELSE 'text' || i % 7 END AS t
+FROM range(200000) r(i)
+
+statement ok
+CREATE TABLE stored_rows AS FROM flat_rows
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+foreach source flat_rows stored_rows
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r_{policy} (q VARCHAR, c HUGEINT, a HUGEINT, b HUGEINT, d DOUBLE)
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 'eq', count(*), sum(id)::HUGEINT, sum(v)::HUGEINT, NULL::DOUBLE FROM {source} WHERE s = 'TRUCK'
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 'in', count(*), sum(id), sum(n), sum(x) FROM {source} WHERE s IN ('MAIL', 'SHIP')
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 'prefix', count(v), sum(v), sum(big), sum(x) FROM {source} WHERE s LIKE 'REG%'
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 'counts', count(n), count(v), count(t), count(x) FROM {source} WHERE s = 'AIR'
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 'or', count(*), sum(v), sum(n), 0 FROM {source} WHERE s = 'RAIL' OR n < 300
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 'and', count(*), sum(v), sum(n), 0 FROM {source} WHERE s <> 'RAIL' AND n < 500
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 'two_sources', count(*), 0, 0, sum(x + zero) FROM {source} WHERE s IN ('MAIL', 'AIR')
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 'only_null_values', count(*), sum(never_truck), count(never_truck), 0 FROM {source} WHERE s = 'TRUCK'
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 'number', count(*), sum(v), sum(big), sum(x) FROM {source} WHERE n > 499
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 'no_rows', count(*), sum(v), count(n), sum(x) FROM {source} WHERE s = 'NONE'
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 'sample_kept_all', count(*), sum(v), sum(n), sum(x) FROM {source} WHERE id % 2048 < 256 OR s = 'TRUCK'
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 'negative_zero', count(*), 0, 0, 1 / sum(zero) FROM {source} WHERE s = 'MAIL'
+
+statement ok
+SET jit_policy='off'
+
+endloop
+
+query IIIII
+(FROM r_auto EXCEPT ALL FROM r_off) UNION ALL (FROM r_off EXCEPT ALL FROM r_auto)
+----
+
+query IIIII
+SELECT q, c > 0, a IS NULL, b, d FROM r_auto WHERE q = 'only_null_values'
+----
+only_null_values	true	true	0	0.0
+
+endloop
+
+endloop

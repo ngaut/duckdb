@@ -54,8 +54,11 @@ bool SljitSimd128Op2Supported(sljit_s32 elem_type, sljit_s32 operation);
 // packed SIMD ops profitably on the current architecture (single element width,
 // no overflow-trapping arithmetic, packed ops available for every op).
 //! unanchored_scale: the lane width of a mask that compares no value, such as a BOOLEAN column alone
+//! string_headers: whether the caller's packed loops take string matches that a string_t alone decides. They read the
+//! strings of a flat batch, which brings no dictionary results for them (SljitNativeVectorInput::string_matches)
 SljitTypedExpressionTreeSimdPlan TryPlanSljitTypedExpressionTreeSimd(const ExecutionExpressionIR &root,
-                                                                     sljit_s32 unanchored_scale = 2);
+                                                                     sljit_s32 unanchored_scale = 2,
+                                                                     bool string_headers = false);
 
 // Hybrid loops vectorize only the predicate and retain scalar terminal work. This
 // cost contract rejects predicates whose saved scalar operations cannot amortize

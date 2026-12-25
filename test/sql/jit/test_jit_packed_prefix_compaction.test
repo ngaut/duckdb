@@ -100,7 +100,8 @@ SELECT count(*) FROM r_auto WHERE n > 0
 
 endloop
 
-# the filters over stored dictionaries and over the in-memory copy run behind a packed prefix
+# the filters over stored dictionaries run behind a packed prefix, and so do those over the in-memory copy before a
+# grouped aggregate (an ungrouped one takes them in its own loop)
 statement ok
 SET threads=1
 
@@ -120,10 +121,10 @@ statement ok
 SELECT count(*), sum(id) FROM rnd WHERE b >= 100 AND b < 700 AND b + id > 1000 AND s IN ('MAIL', 'SHIP')
 
 statement ok
-SELECT count(*), sum(id) FROM rnd_flat WHERE d >= 10 AND d < 30 AND s IN ('MAIL', 'SHIP')
+SELECT hs, count(*), sum(id) FROM rnd_flat WHERE d >= 10 AND d < 30 AND s IN ('MAIL', 'SHIP') GROUP BY hs
 
 statement ok
-SELECT count(*), sum(id) FROM rnd_flat WHERE b >= 100 AND b < 700 AND b + id > 1000 AND s IN ('MAIL', 'SHIP')
+SELECT hs, count(*), sum(id) FROM rnd_flat WHERE b >= 100 AND b < 700 AND b + id > 1000 AND s IN ('MAIL', 'SHIP') GROUP BY hs
 
 query I
 SELECT count(*) FROM duckdb_jit_events()

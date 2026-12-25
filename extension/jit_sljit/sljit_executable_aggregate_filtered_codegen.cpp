@@ -286,9 +286,7 @@ bool SljitTryBuildFilteredAggregateUpdate(SljitExecutableRegionOp &filter_op, Sl
 	    aggregate_update.payloads.size() != aggregate_update.plan.sink_info.aggregates.size()) {
 		return true;
 	}
-	// a string filter that runs behind a packed prefix stays a filter: it rejects most rows a lane group at a time,
-	// and the scan reads the other columns only for the rows it keeps (the fused kernel reads every row)
-	if (!filter.plan.expression_tree || SljitStringFilterHasPackedPrefix(filter.plan)) {
+	if (!filter.plan.expression_tree) {
 		return true;
 	}
 	auto &aggregates = aggregate_update.plan.sink_info.aggregates;

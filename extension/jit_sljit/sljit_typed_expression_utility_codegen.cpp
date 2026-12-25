@@ -213,8 +213,7 @@ SljitOperand SljitTypedExpressionTreeConstantOperand(const vector<SljitTypedExpr
                                                      int64_t value) {
 	if (hoists) {
 		for (auto &hoist : *hoists) {
-			if (hoist.source_index == DConstants::INVALID_INDEX && !hoist.string_match &&
-			    hoist.selection_source == DConstants::INVALID_INDEX && hoist.constant == value) {
+			if (hoist.IsConstant() && hoist.constant == value) {
 				return hoist.location;
 			}
 		}
@@ -241,9 +240,12 @@ bool SljitTypedExpressionTreeIsRemainderTest(const ExecutionExpressionIR &node) 
 
 static void AddSljitTypedExpressionTreeConstantHoist(int64_t value, vector<SljitTypedExpressionTreeLoopHoist> &hoists,
                                                      sljit_sw &local_size) {
+	if (value >= 0 && value <= NumericLimits<uint16_t>::Maximum()) {
+		// an immediate costs an instruction, as a load does
+		return;
+	}
 	for (auto &hoist : hoists) {
-		if (hoist.source_index == DConstants::INVALID_INDEX && !hoist.string_match &&
-		    hoist.selection_source == DConstants::INVALID_INDEX && hoist.constant == value) {
+		if (hoist.IsConstant() && hoist.constant == value) {
 			return;
 		}
 	}
@@ -261,6 +263,17 @@ static void CollectSljitTypedExpressionTreeConstantHoists(const ExecutionExpress
 	if (TryReadSljitTypedExpressionTreeFloatCompareConstant(node, float_compare)) {
 		if (float_compare.right_source_index == DConstants::INVALID_INDEX) {
 			AddSljitTypedExpressionTreeConstantHoist(SljitDoubleBits(float_compare.constant), hoists, local_size);
+		}
+		return;
+	}
+	SljitStringMatch match;
+	if (TryReadSljitStringMatch(node, match)) {
+		for (auto &constant : match.constants) {
+			if (match.ReadsStringHeaderOnly(constant)) {
+				for (auto word : match.HeaderWords(constant)) {
+					AddSljitTypedExpressionTreeConstantHoist(word, hoists, local_size);
+				}
+			}
 		}
 		return;
 	}
@@ -304,9 +317,13 @@ sljit_jump *EmitSljitTypedExpressionTreeFloatCompareJump(struct sljit_compiler *
 	auto constant = SljitTypedExpressionTreeConstantOperand(hoists, SljitDoubleBits(compare.constant));
 	if (constant.operand == SLJIT_IMM) {
 		sljit_emit_fset64(compiler, SLJIT_FR1, compare.constant);
-		return sljit_emit_fcmp(compiler, type, SLJIT_FR0, 0, SLJIT_FR1, 0);
+	} else if (constant.operand & SLJIT_MEM) {
+		return sljit_emit_fcmp(compiler, type, SLJIT_FR0, 0, constant.operand, constant.operand_w);
+	} else {
+		// a constant held in a general register
+		sljit_emit_fcopy(compiler, SLJIT_COPY_TO_F64, SLJIT_FR1, constant.operand);
 	}
-	return sljit_emit_fcmp(compiler, type, SLJIT_FR0, 0, constant.operand, constant.operand_w);
+	return sljit_emit_fcmp(compiler, type, SLJIT_FR0, 0, SLJIT_FR1, 0);
 }
 
 void AppendSljitTypedExpressionTreeConstantHoists(const vector<reference<const ExecutionExpressionIR>> &expressions,
@@ -566,6 +583,14 @@ void EmitSljitTypedExpressionTreeFastSourceValidBit(struct sljit_compiler *compi
 	sljit_emit_op2(compiler, SLJIT_MLSHR, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_R1, 0);
 	sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_IMM, 1);
 	sljit_set_label(source_all_valid, sljit_emit_label(compiler));
+}
+
+void EmitSljitTypedExpressionTreeAndSourceValidBit(struct sljit_compiler *compiler, idx_t source_index,
+                                                   SljitTypedExpressionTreeFastIndexMode index_mode,
+                                                   const vector<SljitTypedExpressionTreeLoopHoist> *hoists) {
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R3, 0, SLJIT_R2, 0);
+	EmitSljitTypedExpressionTreeFastSourceValidBit(compiler, source_index, index_mode, hoists);
+	sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_R3, 0);
 }
 
 static void CollectSljitTypedExpressionTreeValidityReads(const ExecutionExpressionIR &node, vector<idx_t> &validity,

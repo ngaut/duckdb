@@ -49,8 +49,12 @@ vector<sljit_jump *> SljitRowShapeLoops::EmitRejectJumps(const SljitTreeRowAcces
 	return EmitPredicateJumps(false, spill_index, row);
 }
 
+bool SljitRowShapeLoops::CanGuard(const SljitTreeRowAccess &row) const {
+	return predicate && emit_guarded_row && (!row.nullable || guards_nullable_rows);
+}
+
 bool SljitRowShapeLoops::GuardsRow(const SljitTreeRowAccess &row) const {
-	return guarding && !row.nullable;
+	return guarding && CanGuard(row);
 }
 
 vector<sljit_jump *> SljitRowShapeLoops::EmitPredicatedRow(SljitRowShape shape, const SljitTreeRowAccess &row) {
@@ -78,9 +82,13 @@ vector<sljit_jump *> SljitRowShapeLoops::EmitPredicatedRow(SljitRowShape shape, 
 	}
 	D_ASSERT(SljitTypedExpressionTreeFastPathSupported(*predicate));
 	idx_t spill_index = 0;
-	vector<sljit_jump *> null_exits;
-	EmitSljitTypedExpressionTreeValueReg(compiler, *predicate, spill_index, overflows, row, null_exits);
-	D_ASSERT(null_exits.empty());
+	if (row.nullable) {
+		EmitSljitTypedExpressionTreeAcceptReg(compiler, {*predicate}, spill_index, overflows, row);
+	} else {
+		vector<sljit_jump *> null_exits;
+		EmitSljitTypedExpressionTreeValueReg(compiler, *predicate, spill_index, overflows, row, null_exits);
+		D_ASSERT(null_exits.empty());
+	}
 	emit_guarded_row(shape, row);
 	return {};
 }
@@ -125,7 +133,7 @@ vector<sljit_jump *> SljitRowShapeLoops::EmitFlatValidLoop(const std::function<v
 //! evaluated with its NULLs
 vector<sljit_jump *> SljitRowShapeLoops::EmitFlatNullAwareLoop(const std::function<void()> &row_start_override) {
 	const auto row = Access(SljitRowShape::FLAT_NULLABLE);
-	if (!predicate) {
+	if (!predicate || sampling || GuardsRow(row)) {
 		return EmitSljitRowLoop(compiler, [&]() { EmitRow(SljitRowShape::FLAT_NULLABLE, row, row_start_override); });
 	}
 	vector<sljit_jump *> exits {sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_S1, 0, SLJIT_S2, 0)};
@@ -254,11 +262,12 @@ vector<sljit_jump *> SljitRowShapeLoops::EmitSampledGuardLoop(SljitRowShape shap
 }
 
 bool SljitRowShapeLoops::SamplesGuard(SljitRowShape shape) const {
-	return predicate && emit_guarded_row && !Access(shape).nullable;
+	return CanGuard(Access(shape));
 }
 
 bool SljitRowShapeLoops::SamplesFirstConjunct(SljitRowShape shape) const {
-	return SamplesGuard(shape) && !SamplesPrelude(shape) && SljitTypedExpressionTreeFoldsConjunction(*predicate);
+	return SamplesGuard(shape) && !Access(shape).nullable && !SamplesPrelude(shape) &&
+	       SljitTypedExpressionTreeFoldsConjunction(*predicate);
 }
 
 bool SljitRowShapeLoops::SamplesPrelude(SljitRowShape shape) const {
@@ -267,7 +276,7 @@ bool SljitRowShapeLoops::SamplesPrelude(SljitRowShape shape) const {
 
 vector<sljit_jump *> SljitRowShapeLoops::EmitShapeLoop(SljitRowShape shape,
                                                        const std::function<void()> &row_start_override) {
-	if (SamplesGuard(shape) && guards_every_batch) {
+	if (SamplesGuard(shape) && guards_every_batch && !Access(shape).nullable) {
 		guarding = true;
 		auto exits = EmitShapeRowLoop(shape, row_start_override);
 		guarding = false;

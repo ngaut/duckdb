@@ -647,12 +647,13 @@ static void SljitJoinSourceFilterWithNextFilter(SljitNativeRegionPlan &region, b
 	    !SljitAggregateTakesFilterInKernel(ops[aggregate_idx].AggregateUpdate(), projections)) {
 		return;
 	}
-	// a string table filter that runs behind a packed prefix stays apart: joined, it would run in the aggregate's
-	// kernel, which reads every row's columns
+	// a string table filter that runs behind a packed prefix stays apart over compressed storage: joined, it would run
+	// in the aggregate's kernel, which reads every row's columns
 	auto &table_filter = ops[0].Filter();
 	auto &next_filter = ops[next_idx].Filter();
 	if (!table_filter.expression_tree || !next_filter.expression_tree ||
-	    !SljitExpressionIRCannotThrow(*next_filter.expression_tree) || SljitStringFilterHasPackedPrefix(table_filter)) {
+	    !SljitExpressionIRCannotThrow(*next_filter.expression_tree) ||
+	    (region.source_compressed && SljitStringFilterHasPackedPrefix(table_filter))) {
 		return;
 	}
 	auto root = make_uniq<ExecutionExpressionIR>();
@@ -792,6 +793,7 @@ ExecutionRegionLoweringPlan BuildSljitRegionPlan(const ExecutionRegionIR &region
 				}
 				vector<bool> source_not_null;
 				if (node.source && node.source->table_scan_contract.present) {
+					native_region.source_compressed = node.source->table_scan_contract.compressed_storage;
 					native_region.source_distinct_counts =
 					    BuildSljitSourceDistinctCountsForContractPlan(*node.source, node_plan.source_contract);
 					native_region.source_distinct_reserve_counts =

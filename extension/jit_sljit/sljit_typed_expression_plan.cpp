@@ -164,6 +164,33 @@ bool SljitStringMatch::ReadsStringHeaderOnly(const string &constant) const {
 	}
 }
 
+vector<int64_t> SljitStringMatch::HeaderWords(const string &constant) const {
+	D_ASSERT(ReadsStringHeaderOnly(constant));
+	switch (kind) {
+	case SljitStringMatchKind::EQUALS: {
+		const string_t value(constant.data(), NumericCast<uint32_t>(constant.size()));
+		const auto words = const_data_ptr_cast(&value);
+		return {Load<int64_t>(words), Load<int64_t>(words + sizeof(int64_t))};
+	}
+	case SljitStringMatchKind::STARTS_WITH: {
+		data_t value[sizeof(int64_t)] = {};
+		data_t mask[sizeof(int64_t)] = {};
+		memcpy(value + sizeof(uint32_t), constant.data(), constant.size());
+		memset(mask + sizeof(uint32_t), 0xFF, constant.size());
+		return {Load<int64_t>(value), Load<int64_t>(mask)};
+	}
+	case SljitStringMatchKind::COMPARE: {
+		uint64_t key = 0;
+		for (auto byte : constant) {
+			key = (key << 8) | static_cast<unsigned char>(byte);
+		}
+		return {static_cast<int64_t>((key << 32) | constant.size())};
+	}
+	default:
+		throw InternalException("SLJIT string match is not decided by a string_t alone");
+	}
+}
+
 bool SljitStringMatch::ReadsStringHeaderOnly() const {
 	for (auto &constant : constants) {
 		if (!ReadsStringHeaderOnly(constant)) {
@@ -358,6 +385,14 @@ static bool TryReadSljitStringMatch(const ExecutionExpressionIR &node, SljitStri
 			match.constant_count += child.constant_count;
 			match.constants.insert(match.constants.end(), child.constants.begin(), child.constants.end());
 		}
+		break;
+	case ExecutionExpressionIRKind::UNARY:
+		// NOT of a match is the match negated: NULL stays NULL
+		if (node.unary_op != ExecutionExpressionUnaryOp::NOT || !node.left ||
+		    !TryReadSljitStringMatch(*node.left, match, copy_constants)) {
+			return false;
+		}
+		match.negated = !match.negated;
 		break;
 	case ExecutionExpressionIRKind::IN_LIST:
 		if (node.children.size() < 2 || node.children.size() > SLJIT_STRING_MATCH_MAX_CONSTANTS + 1 ||
