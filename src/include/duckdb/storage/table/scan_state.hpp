@@ -598,6 +598,10 @@ public:
 	bool CanFilterBeforeFetch(UpdateScanType update_type) const;
 	const vector<StorageIndex> &GetColumnIds();
 	ScanFilterInfo &GetFilterInfo();
+	//! TableScanState::ReadsNatively
+	bool ReadsNatively() const;
+	//! Takes up the parent's current filters inside a row group
+	void ReloadFilters();
 	//! Records the vector whose columns the scan deferred, and the rows it kept of it (every row without a selection)
 	void SetDeferredVector(RowGroup &group, idx_t vector_count, idx_t count, optional_ptr<const SelectionVector> rows);
 	ScanSamplingInfo &GetSamplingInfo();
@@ -641,10 +645,12 @@ public:
 private:
 	//! Registers the remaining assignment's scan I/O, returning the async tasks that execute it
 	vector<unique_ptr<AsyncTask>> RegisterAssignmentIO();
+	//! Hands the column scans the string tests of the parent's current filters
+	void LoadStringTests();
 
 private:
-	//! The projection allows the row predicate to run before fetching the remaining columns.
-	bool filter_before_fetch = false;
+	//! The projection allows a row predicate to run before fetching the remaining columns.
+	bool projection_filters_before_fetch = false;
 	//! The segment node is the traversal cursor, while the shared pointer pins its replaceable payload
 	optional_ptr<SegmentNode<RowGroup>> row_group;
 	shared_ptr<RowGroup> pinned_row_group;
@@ -692,7 +698,7 @@ public:
 	CollectionScanState local_state;
 	//! Options for scanning
 	TableScanOptions options;
-	//! Filter info
+	//! The filters of the scan's own reads
 	ScanFilterInfo filters;
 	//! Sampling info
 	ScanSamplingInfo sampling_info;
@@ -706,7 +712,23 @@ public:
 
 	const vector<StorageIndex> &GetColumnIds();
 
+	//! The filters of the vectors the scan reads now
 	ScanFilterInfo &GetFilterInfo();
+	//! Lets the scan read vectors natively too: through these filters over the same columns, with every column read
+	//! and holding its own values, whatever the scan's own reads leave to their consumer
+	void InitializeNativeReads(TableScanInput input, ClientContext &context);
+	//! Whether an assignment is being scanned
+	bool HasRowGroup() const {
+		return table_state.GetRowGroup() || local_state.GetRowGroup();
+	}
+	bool SupportsNativeReads() const {
+		return native_filters != nullptr;
+	}
+	//! Whether the next vectors are read natively; may change from vector to vector
+	void SetReadsNatively(bool native);
+	bool ReadsNatively() const {
+		return reads_natively;
+	}
 
 	ScanSamplingInfo &GetSamplingInfo();
 	//! Whether the chunk the scan returned last left deferred columns unread
@@ -727,6 +749,9 @@ public:
 private:
 	//! The column identifiers of the scan
 	vector<StorageIndex> column_ids;
+	//! The filters of native reads
+	unique_ptr<ScanFilterInfo> native_filters;
+	bool reads_natively = false;
 };
 
 //! How workers claim assignments from a collection.

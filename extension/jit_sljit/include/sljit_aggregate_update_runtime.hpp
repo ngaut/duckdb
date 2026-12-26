@@ -40,7 +40,7 @@ static void SljitAccumulateDistinctGroupKey(Vector &keys, idx_t count, int64_t m
                                             uint64_t stride, SljitDistinctGroupScratch &scratch) {
 	UnifiedVectorFormat format;
 	keys.ToUnifiedFormat(format);
-	auto data = UnifiedVectorFormat::GetData<T>(format);
+	auto data = UnifiedVectorFormat::GetDataUnsafe<T>(format);
 	for (idx_t row_idx = 0; row_idx < count; row_idx++) {
 		const auto source_idx = format.sel->get_index(row_idx);
 		// a NULL or out-of-range key keeps its row: the sink sees it as it would without the bitmap
@@ -69,7 +69,8 @@ static bool SljitSelectNewDistinctGroups(const SljitExecutableAggregateUpdate &a
 		const auto span = static_cast<uint64_t>(range.max_value) - static_cast<uint64_t>(range.min_value) + 1;
 		switch (keys.GetType().InternalType()) {
 		case PhysicalType::BOOL:
-			SljitAccumulateDistinctGroupKey<bool>(keys, count, range.min_value, span, stride, scratch);
+			// the entry of a NULL can hold a byte that is no bool
+			SljitAccumulateDistinctGroupKey<uint8_t>(keys, count, range.min_value, span, stride, scratch);
 			break;
 		case PhysicalType::INT8:
 			SljitAccumulateDistinctGroupKey<int8_t>(keys, count, range.min_value, span, stride, scratch);

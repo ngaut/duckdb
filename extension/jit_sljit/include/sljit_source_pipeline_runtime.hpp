@@ -62,7 +62,7 @@ public:
 
 	//! Chunk step: runs one source chunk, which the pipeline executor fetched and advanced the sink's batch for,
 	//! through the steps. Rows the steps batch wait for later chunks. Returns true when the pipeline stopped. A chunk
-	//! whose zone maps prove the source's filter for every row takes the steps that skip it
+	//! whose rows all pass the source's filter takes the steps that skip it
 	bool ExecuteChunk(DataChunk &source_chunk, const ExecutionSourceChunkProof &proof) {
 		if (source_chunk.size() == 0) {
 			return false;
@@ -75,7 +75,7 @@ public:
 		scratch.skipped_required_filters = proof.skipped_required_filters | batched_skips;
 		auto deferred_columns = proof.deferred_columns;
 		const auto skips_source_filter = proof.table_filters_hold && recipe.filters_hold_sequence.Count() > 0;
-		if (skips_source_filter && runtime.TraceRuntime()) {
+		if (skips_source_filter && !proof.read_natively && runtime.TraceRuntime()) {
 			runtime.RecordJitRuntimePath("source.storage_scan.zone_maps_hold_filter", source_chunk.size());
 		}
 		sequence = skips_source_filter ? &recipe.filters_hold_sequence : &recipe.primitive_sequence;

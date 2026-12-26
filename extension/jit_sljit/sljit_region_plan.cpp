@@ -500,24 +500,17 @@ private:
 	bool operator_layout = false;
 };
 
-//! A source node lowers to filters and a layout repair only
-static SljitNativeRegionOpPlan CopySljitSourceOpPlan(const SljitNativeRegionOpPlan &op) {
+//! Beside its filters, a source node lowers to a layout repair only
+static SljitNativeRegionOpPlan CopySljitSourceProjectionPlan(const SljitNativeRegionOpPlan &op) {
+	D_ASSERT(op.Kind() == SljitNativeRegionOpKind::PROJECTION);
 	SljitNativeRegionOpPlan result(op.Kind());
 	result.operator_index = op.operator_index;
 	result.input_types = op.input_types;
 	result.output_types = op.output_types;
-	switch (op.Kind()) {
-	case SljitNativeRegionOpKind::FILTER:
-		result.Filter() = op.Filter().Copy();
-		return result;
-	case SljitNativeRegionOpKind::PROJECTION:
-		for (auto &projection : op.Projections()) {
-			result.Projections().push_back(projection.Copy());
-		}
-		return result;
-	default:
-		throw InternalException("SLJIT source node lowered to an operator other than a filter or projection");
+	for (auto &projection : op.Projections()) {
+		result.Projections().push_back(projection.Copy());
 	}
+	return result;
 }
 
 //! The tree's references, back from the plan's source slots to the columns of its input
@@ -810,7 +803,9 @@ ExecutionRegionLoweringPlan BuildSljitRegionPlan(const ExecutionRegionIR &region
 					native_region.source_not_null = source_not_null;
 				}
 				for (auto &op : node_plan.native_ops) {
-					native_region.native_continuation_source_ops.push_back(CopySljitSourceOpPlan(op));
+					if (op.Kind() != SljitNativeRegionOpKind::FILTER) {
+						native_region.native_continuation_source_ops.push_back(CopySljitSourceProjectionPlan(op));
+					}
 				}
 				cursor.AcceptSource(node, node_plan, std::move(source_not_null));
 			} else {

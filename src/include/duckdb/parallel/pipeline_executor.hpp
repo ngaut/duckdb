@@ -99,6 +99,10 @@ private:
 	SourceFetchResult FetchLoopSource(DataChunk &result);
 	//! Pushes a source chunk through the bound chunk step, or else through the operator chain
 	OperatorResultType PushSourceChunk(DataChunk &input, ExecutionBudget &chunk_budget);
+	//! Pushes a chunk another pipeline hands this one, which no source fetch chose how to read
+	OperatorResultType PushExternalChunk(DataChunk &input, ExecutionBudget &chunk_budget);
+	//! Takes the rest of a pushed chunk's output from the operators still in process
+	OperatorResultType ResumeSourceChunk(DataChunk &input, ExecutionBudget &chunk_budget);
 	//! A partitioned sink takes rows under the partition current when they sink: the rows a chunk step holds sink
 	//! before the fetched chunk moves the sink to another partition
 	OperatorResultType FlushCompiledStepBeforeAdvance(DataChunk &source_chunk, const SourceFetchResult &source_result);

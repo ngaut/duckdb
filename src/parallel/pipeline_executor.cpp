@@ -477,8 +477,7 @@ PipelineExecuteResult PipelineExecutor::ExecuteVectorizedPipeline(idx_t max_chun
 			// Operator(s) in the pipeline have returned `HAVE_MORE_OUTPUT` in the last Execute call
 			// the operators have to be called with the same input chunk to produce the rest of the output
 			D_ASSERT(source_chunk.size() > 0);
-			result = ExecutePushInternal(compiled_step_native_input ? *compiled_step_native_input : source_chunk,
-			                             chunk_budget);
+			result = ResumeSourceChunk(source_chunk, chunk_budget);
 		} else if (exhausted_pipeline && (!next_batch_blocked || done_flushing)) {
 			// The pipeline was exhausted, try flushing all operators
 			return FlushAndFinalize(chunk_budget);
@@ -795,6 +794,18 @@ PipelineExecuteResult PipelineExecutor::FlushCompiledStepBeforeExternalAdvance(i
 	return PipelineExecuteResult::NOT_FINISHED;
 }
 
+OperatorResultType PipelineExecutor::PushExternalChunk(DataChunk &input, ExecutionBudget &chunk_budget) {
+	auto read_choice = compiled_step ? compiled_step->SourceReadChoice() : nullptr;
+	// DuckDB's operators take the same chunks as the step
+	execution_source_chunk_proof.read_natively = read_choice && read_choice->BeginRead(false);
+	return PushSourceChunk(input, chunk_budget);
+}
+
+OperatorResultType PipelineExecutor::ResumeSourceChunk(DataChunk &input, ExecutionBudget &chunk_budget) {
+	D_ASSERT(!in_process_operators.empty());
+	return ExecutePushInternal(compiled_step_native_input ? *compiled_step_native_input : input, chunk_budget);
+}
+
 OperatorResultType PipelineExecutor::PushSourceChunk(DataChunk &input, ExecutionBudget &chunk_budget) {
 	auto deferred_columns = execution_source_chunk_proof.deferred_columns;
 	if (!compiled_step) {
@@ -1012,7 +1023,8 @@ PipelineExecuteResult PipelineExecutor::PushInputChunk(DataChunk &input, Executi
 
 	while (true) {
 		context.client.FastInterruptCheck();
-		auto result = PushSourceChunk(input, chunk_budget);
+		auto result = in_process_operators.empty() ? PushExternalChunk(input, chunk_budget)
+		                                           : ResumeSourceChunk(input, chunk_budget);
 		if (result == OperatorResultType::BLOCKED) {
 			remaining_sink_chunk = true;
 			return PipelineExecuteResult::INTERRUPTED;
@@ -1022,6 +1034,10 @@ PipelineExecuteResult PipelineExecutor::PushInputChunk(DataChunk &input, Executi
 			return PipelineExecuteResult::FINISHED;
 		}
 		if (result != OperatorResultType::HAVE_MORE_OUTPUT) {
+			if (auto read_choice = compiled_step ? compiled_step->SourceReadChoice() : nullptr) {
+				// the wait for the next chunk is no part of the read
+				read_choice->EndRead(input.size());
+			}
 			return PipelineExecuteResult::NOT_FINISHED;
 		}
 	}
@@ -1330,13 +1346,24 @@ SourceResultType PipelineExecutor::FetchFromCompiledSourceContract(SupportsSourc
 	}
 
 	stage_start = metrics ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
-	const bool time_source = compiled_step && compiled_step->TimesSourceChunks();
-	const auto source_start = time_source ? ExecutionClockNanos() : 0;
+	if (compiled_step && source_chunk) {
+		source_input.read_choice = compiled_step->SourceReadChoice();
+	}
+	if (source_input.read_choice) {
+		// the chunk fetched before is through the pipeline
+		source_input.read_choice->EndRead(execution_source_chunk_proof.scanned_rows);
+	}
 	auto res = fetch(source_input);
+	if (source_input.read_choice && !source_input.read_chosen && source_chunk->size() > 0) {
+		// a source that reads its chunks one way hands DuckDB's operators the same chunks
+		source_input.scanned_rows = source_chunk->size();
+		source_input.read_natively = source_input.read_choice->BeginRead(false);
+	}
 	execution_source_chunk_proof.table_filters_hold = source_input.table_filters_hold;
 	execution_source_chunk_proof.skipped_required_filters = source_input.skipped_required_filters;
 	execution_source_chunk_proof.deferred_columns = source_input.deferred_columns;
-	execution_source_chunk_proof.source_nanos = time_source ? ExecutionClockNanos() - source_start : 0;
+	execution_source_chunk_proof.read_natively = source_input.read_natively;
+	execution_source_chunk_proof.scanned_rows = source_input.scanned_rows;
 	if (source_input.batch_index_state == SourceBatchIndexState::ADVANCED) {
 		throw InternalException(
 		    "execution region source contract fetch cannot carry a batch-index advance without data");

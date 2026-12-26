@@ -385,7 +385,8 @@ static bool HasScanCast(const ColumnScanState &column) {
 
 bool CollectionScanState::CanFilterBeforeFetch(UpdateScanType update_type) const {
 	// A committed scan must report an outstanding update even if the predicate rejects every row.
-	return filter_before_fetch && update_type != UpdateScanType::DISALLOW_UPDATES;
+	return projection_filters_before_fetch && parent.GetFilterInfo().HasMultiColumnRowFilters() &&
+	       update_type != UpdateScanType::DISALLOW_UPDATES;
 }
 
 void CollectionScanState::Initialize(Context &context_p, const vector<LogicalType> &types) {
@@ -396,12 +397,12 @@ void CollectionScanState::Initialize(Context &context_p, const vector<LogicalTyp
 	for (idx_t i = 0; i < column_ids.size(); i++) {
 		column_scans.emplace_back(*this, context_p);
 	}
-	filter_before_fetch = GetFilterInfo().HasMultiColumnRowFilters();
+	projection_filters_before_fetch = true;
 	for (idx_t i = 0; i < column_ids.size(); i++) {
 		const auto &column = column_ids[i];
 		if (column.IsRowNumberColumn()) {
 			// Dense row numbers are assigned before the multi-column predicate runs.
-			filter_before_fetch = false;
+			projection_filters_before_fetch = false;
 			continue;
 		}
 		if (column.IsRowIdColumn()) {
@@ -409,15 +410,12 @@ void CollectionScanState::Initialize(Context &context_p, const vector<LogicalTyp
 		}
 		auto &type = types[column.GetPrimaryIndex()];
 		column_scans[i].Initialize(*context, type, column, &GetOptions());
-		auto &string_tests = GetFilterInfo().string_tests;
-		if (!string_tests.empty()) {
-			column_scans[i].string_tests = string_tests[i];
-		}
 		// Keep reader casts and ENUM validation ahead of the row predicate.
-		if (filter_before_fetch && (HasScanCast(column_scans[i]) || TypeVisitor::Contains(type, LogicalTypeId::ENUM))) {
-			filter_before_fetch = false;
+		if (HasScanCast(column_scans[i]) || TypeVisitor::Contains(type, LogicalTypeId::ENUM)) {
+			projection_filters_before_fetch = false;
 		}
 	}
+	LoadStringTests();
 }
 
 bool RowGroup::InitializeScanInternal(CollectionScanState &state, SegmentNode<RowGroup> &node, idx_t vector_offset) {
@@ -1128,7 +1126,7 @@ static bool DefersColumn(CollectionScanState &state, idx_t column_idx, ColumnDat
 	if (column_idx >= deferred_columns.size() || !deferred_columns[column_idx]) {
 		return false;
 	}
-	if (state.GetFilterInfo().HasMultiColumnRowFilters()) {
+	if (state.ReadsNatively() || state.GetFilterInfo().HasMultiColumnRowFilters()) {
 		// a multi-column filter can select among the rows the scan has assembled
 		return false;
 	}
@@ -1640,14 +1638,11 @@ private:
 	//! The columns read whole before the filters settled which rows survive get a flat vector for those rows
 	void PrepareCompaction() {
 		if (state.filter_compaction.ColumnCount() == 0) {
-			// The filters are fixed for the lifetime of the scan
+			// Whichever filters test rows, every read of the scan prunes with the same ones
 			vector<bool> compacted_columns(result.ColumnCount(), false);
-			for (auto &filter : filters.GetResidualFilterList()) {
-				compacted_columns[filter.scan_column_index] = true;
-			}
-			for (idx_t i = 0; i < result.ColumnCount(); i++) {
-				compacted_columns[i] =
-				    (compacted_columns[i] || filters.ColumnIsProbed(i)) && CompactsFilteredVector(result.data[i]);
+			for (auto &filter : filters.GetPruningFilterList()) {
+				compacted_columns[filter.scan_column_index] =
+				    CompactsFilteredVector(result.data[filter.scan_column_index]);
 			}
 			state.filter_compaction.Initialize(Allocator::DefaultAllocator(), result.GetTypes(), compacted_columns);
 			state.compacted_columns = std::move(compacted_columns);

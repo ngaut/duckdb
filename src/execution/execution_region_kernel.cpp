@@ -133,6 +133,9 @@ idx_t ExecutionRegionKernel::MinPassthroughRows() const {
 	return ExecutionChunkCoalescer::MIN_PASSTHROUGH_ROWS;
 }
 
+ExecutionSourceReadChoice::~ExecutionSourceReadChoice() {
+}
+
 ExecutionRegionChunkStep::~ExecutionRegionChunkStep() {
 }
 
@@ -140,8 +143,8 @@ optional_ptr<DataChunk> ExecutionRegionChunkStep::ContinuesNatively(DataChunk &i
 	return nullptr;
 }
 
-bool ExecutionRegionChunkStep::TimesSourceChunks() const {
-	return false;
+optional_ptr<ExecutionSourceReadChoice> ExecutionRegionChunkStep::SourceReadChoice() {
+	return nullptr;
 }
 
 int64_t ExecutionClockNanos() {

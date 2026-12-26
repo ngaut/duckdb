@@ -68,6 +68,8 @@ struct TableScanExecutionSourceContractGlobalState {
 	bool can_remove_filter_columns = false;
 	//! The filters and columns every scan state of the contract scans with
 	TableScanInput scan_input;
+	//! The same columns with every table filter, as DuckDB's own scan applies them (TableScanState::ReadsNatively)
+	TableScanInput native_scan_input;
 };
 
 static TableScanExecutionSourceConfig
@@ -161,11 +163,10 @@ static LogicalType GetExecutionSourceContractTableScanColumnType(const PhysicalT
 	return scan.returned_types[column_id];
 }
 
-static void
-InitializeExecutionSourceContractTableScanGlobalState(ClientContext &context, const PhysicalTableScan &op,
-                                                      TableScanExecutionSourceConfig &execution_source_config,
-                                                      TableScanExecutionSourceContractGlobalState &contract_state,
-                                                      optional_ptr<GlobalTableFunctionState> function_global_state) {
+static void InitializeExecutionSourceContractTableScanGlobalState(
+    ClientContext &context, const PhysicalTableScan &op, TableScanExecutionSourceConfig &execution_source_config,
+    TableScanExecutionSourceContractGlobalState &contract_state, optional_ptr<TableFilterSet> table_filters,
+    optional_ptr<GlobalTableFunctionState> function_global_state) {
 	if (!execution_source_config.use_source_contract || !GetExecutionSourceContractCapability(op).uses_storage_scan) {
 		return;
 	}
@@ -204,6 +205,8 @@ InitializeExecutionSourceContractTableScanGlobalState(ClientContext &context, co
 			append_column(scan_column);
 		}
 	}
+	// a scan that leaves out the filter columns has no filter to apply
+	contract_state.native_scan_input = TableScanInput(storage_ids, can_scan_projected_layout ? nullptr : table_filters);
 	auto &scan_input = contract_state.scan_input;
 	scan_input = TableScanInput(std::move(storage_ids), execution_source_config.filters);
 	scan_input.filter_execution_mode = execution_source_config.filter_execution_mode;
@@ -364,6 +367,7 @@ public:
 	//! The storage vector a region source scanned last; it waits here when it does not fit the chunk being filled
 	DataChunk execution_source_contract_vector;
 	bool execution_source_contract_vector_pending = false;
+	bool execution_source_contract_vector_read_natively = false;
 	//! Whether the zone maps of the vector's row group prove each table filter for every row
 	bool execution_source_contract_vector_filters_hold = false;
 	uint64_t execution_source_contract_vector_skipped_filters = 0;
@@ -444,7 +448,8 @@ void PhysicalTableScan::ConfigureExecutionSourceState(ClientContext &context, Gl
 	    BuildTableScanExecutionSourceConfig(*this, state.GetTableFilters(*this), open_request);
 	state.execution_source_config.residual_filters = state.execution_source_residual_filters.get();
 	InitializeExecutionSourceContractTableScanGlobalState(context, *this, state.execution_source_config,
-	                                                      state.execution_source_contract, state.global_state.get());
+	                                                      state.execution_source_contract, state.GetTableFilters(*this),
+	                                                      state.global_state.get());
 }
 
 bool PhysicalTableScan::SupportsExecutionSourceContract(const ExecutionRegionOpenRequest &open_request) const {
@@ -476,6 +481,7 @@ SourceResultType PhysicalTableScan::GetExecutionSourceContractDataInternal(Execu
 	auto &scan_state = l_state.execution_source_contract_scan_state;
 	l_state.execution_source_contract_cursor = true;
 	auto scan_vector = [&](DataChunk &target) {
+		const auto scanned_before = scan_state.RowsScanned();
 		if (contract_state.return_source_contract_input) {
 			ExecutionOperatorStageTimer timer(input.stage_recorder,
 			                                  "source_contract.table_scan.storage_scan_source_input");
@@ -498,6 +504,7 @@ SourceResultType PhysicalTableScan::GetExecutionSourceContractDataInternal(Execu
 			                                  "source_contract.table_scan.storage_scan_projected");
 			contract_state.storage->Scan(*contract_state.transaction, target, scan_state);
 		}
+		input.scanned_rows += scan_state.RowsScanned() - scanned_before;
 	};
 	auto &vector = l_state.execution_source_contract_vector;
 	if (vector.ColumnCount() == 0) {
@@ -505,14 +512,31 @@ SourceResultType PhysicalTableScan::GetExecutionSourceContractDataInternal(Execu
 	}
 
 	// the chunk's rows hold the table filters when every vector it takes holds them
+	input.read_chosen = true;
 	input.table_filters_hold = true;
 	input.skipped_required_filters = 0;
 	auto take_vector = [&]() {
-		input.table_filters_hold = input.table_filters_hold && l_state.execution_source_contract_vector_filters_hold;
+		input.read_natively = l_state.execution_source_contract_vector_read_natively;
+		input.table_filters_hold =
+		    input.table_filters_hold && (input.read_natively || l_state.execution_source_contract_vector_filters_hold);
 		input.skipped_required_filters |= l_state.execution_source_contract_vector_skipped_filters;
 		l_state.execution_source_contract_vector_pending = false;
 	};
 	do {
+		// The step chooses how to read the chunk where the scan stands; one vector scanned before under the other
+		// choice makes a chunk of its own
+		bool read_natively = false;
+		if (l_state.execution_source_contract_vector_pending) {
+			read_natively = input.read_choice &&
+			                input.read_choice->BeginRead(l_state.execution_source_contract_vector_filters_hold);
+		} else if (scan_state.HasRowGroup()) {
+			read_natively =
+			    input.read_choice && input.read_choice->BeginRead(scan_state.GetFilterInfo().AllFiltersAlwaysTrue());
+			if (read_natively && !scan_state.SupportsNativeReads()) {
+				scan_state.InitializeNativeReads(contract_state.native_scan_input, context.client);
+			}
+			scan_state.SetReadsNatively(read_natively);
+		}
 		// A selective filter leaves a few rows of each storage vector: they are copied into one chunk until the next
 		// vector would not fit, so the region runs per full batch rather than per vector. The chunk never spans two
 		// assignments, whose partition data differ, and a vector that keeps most rows or that copying would cost or
@@ -525,6 +549,7 @@ SourceResultType PhysicalTableScan::GetExecutionSourceContractDataInternal(Execu
 					break;
 				}
 				l_state.execution_source_contract_vector_pending = true;
+				l_state.execution_source_contract_vector_read_natively = read_natively;
 				l_state.execution_source_contract_vector_filters_hold =
 				    scan_state.GetFilterInfo().AllFiltersAlwaysTrue();
 				l_state.execution_source_contract_vector_skipped_filters =
@@ -556,11 +581,19 @@ SourceResultType PhysicalTableScan::GetExecutionSourceContractDataInternal(Execu
 				ExecutionChunkCoalescer::Append(chunk, vector);
 			}
 			take_vector();
+			if (input.read_natively != read_natively) {
+				return SourceResultType::HAVE_MORE_OUTPUT;
+			}
 		}
 		if (chunk.size() > 0) {
 			return SourceResultType::HAVE_MORE_OUTPUT;
 		}
 
+		if (input.read_choice) {
+			// the wait for the next claim is no part of reading
+			input.read_choice->EndRead(input.scanned_rows);
+			input.scanned_rows = 0;
+		}
 		optional_idx claimed_rows;
 		{
 			ExecutionOperatorStageTimer timer(input.stage_recorder, "source_contract.table_scan.next_parallel_scan");

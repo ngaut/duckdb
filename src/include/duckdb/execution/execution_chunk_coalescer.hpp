@@ -29,7 +29,7 @@ public:
 	SinkResultType FlushChunks() override;
 	SinkResultType FinishChunks() override;
 	optional_ptr<DataChunk> ContinuesNatively(DataChunk &input, ExecutionSourceChunkProof proof) override;
-	bool TimesSourceChunks() const override;
+	optional_ptr<ExecutionSourceReadChoice> SourceReadChoice() override;
 
 private:
 	SinkResultType FlushBuffered();

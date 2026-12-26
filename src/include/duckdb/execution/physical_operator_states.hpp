@@ -27,6 +27,7 @@ class PipelineBuildState;
 class MetaPipeline;
 class InterruptState;
 class ExecutionDeferredColumns;
+class ExecutionSourceReadChoice;
 
 // LCOV_EXCL_START
 class OperatorState {
@@ -214,8 +215,13 @@ struct OperatorSourceInput {
 	InterruptState &interrupt_state;
 	SourceBatchIndexState batch_index_state = SourceBatchIndexState::UNCHANGED;
 	optional_ptr<ExecutionOperatorStageRecorder> stage_recorder;
-	//! Set by a source contract scan whose zone maps prove each table filter for every row of the chunk it returned
+	//! Asked by a source contract scan how to read each chunk (null: for the region); it sets read_chosen
+	optional_ptr<ExecutionSourceReadChoice> read_choice;
+	bool read_chosen = false;
+	//! What a source contract scan reports of the chunk it returned, as ExecutionSourceChunkProof does
 	bool table_filters_hold = false;
+	bool read_natively = false;
+	idx_t scanned_rows = 0;
 	//! The join filters required of the source (ExecutionRegionOpenRequest::required_source_filters) that some row of
 	//! the chunk was not tested for, a bit for each
 	uint64_t skipped_required_filters = ~uint64_t(0);

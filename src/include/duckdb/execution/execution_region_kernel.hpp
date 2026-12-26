@@ -53,22 +53,40 @@ public:
 	void ReadAll(DataChunk &chunk);
 };
 
+//! Chooses how a source reads each of its chunks: for the region, which filters the rows and reads the columns the
+//! source leaves to it, or natively, as DuckDB's own operators take them. A read lasts until its rows are through the
+//! pipeline, or until the source leaves the part of its data it found no row in
+class DUCKDB_API ExecutionSourceReadChoice {
+public:
+	virtual ~ExecutionSourceReadChoice();
+
+	//! Whether the source reads its next chunk natively. table_filters_hold: the zone maps of the rows it is about to
+	//! read prove each table filter for every row
+	virtual bool BeginRead(bool table_filters_hold) = 0;
+	//! The read is over, having scanned this many rows before any filter. Rows scanned by the read before it and
+	//! returned by this one do not count
+	virtual void EndRead(idx_t scanned_rows) = 0;
+};
+
 //! What the source proves about every row of a chunk it hands a chunk step
 struct ExecutionSourceChunkProof {
-	//! The zone maps of the row groups the rows come from prove each table filter for every row: the filters need no
-	//! row-level check
+	//! Every row passes each table filter: the zone maps of its row group prove it, or a native read tested the row.
+	//! The filters need no row-level check
 	bool table_filters_hold = false;
 	//! The slots of RequiredSourceFilters that some row was not tested for, a bit for each
 	uint64_t skipped_required_filters = ~uint64_t(0);
 	//! The chunk's columns the source has not read yet
 	optional_ptr<ExecutionDeferredColumns> deferred_columns;
-	//! The time the source took to produce the chunk, when the step times its chunks (TimesSourceChunks)
-	int64_t source_nanos = 0;
+	//! Whether the source read the chunk natively (ExecutionSourceReadChoice)
+	bool read_natively = false;
+	//! The rows the source scanned for the chunk, before any filter
+	idx_t scanned_rows = 0;
 
 	//! The proof of chunks merged into one: their deferred columns were read before the merge
 	ExecutionSourceChunkProof Merge(const ExecutionSourceChunkProof &other) const {
 		return {table_filters_hold && other.table_filters_hold,
-		        skipped_required_filters | other.skipped_required_filters, nullptr, source_nanos + other.source_nanos};
+		        skipped_required_filters | other.skipped_required_filters, nullptr,
+		        read_natively && other.read_natively, scanned_rows + other.scanned_rows};
 	}
 };
 
@@ -91,12 +109,13 @@ public:
 	//! The source is exhausted: every row the step still holds reaches the sink
 	virtual SinkResultType FinishChunks() = 0;
 	//! The chunk DuckDB's own operator chain takes in place of a source chunk once the step hands the pipeline to
-	//! it, or null while the step runs the chunks itself. A step whose sink keeps its state apart from its own
+	//! it, or null while the step runs the chunks itself: only a chunk the source read natively is handed over. A
+	//! step whose sink keeps its state apart from its own
 	//! batches may alternate chunk by chunk; it hands over only after flushing every row it held. A flush that
 	//! finishes the pipeline leaves it finished, and the chunk is not handed over
 	virtual optional_ptr<DataChunk> ContinuesNatively(DataChunk &input, ExecutionSourceChunkProof proof);
-	//! Whether the step times its chunks: the executor then times the source fetch of each chunk it hands the step
-	virtual bool TimesSourceChunks() const;
+	//! How the source reads the step's chunks; null while the step takes every chunk itself
+	virtual optional_ptr<ExecutionSourceReadChoice> SourceReadChoice();
 };
 
 class DUCKDB_API ExecutionRegionCodeHandle {

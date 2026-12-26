@@ -343,10 +343,6 @@ static bool BuildSljitNativeContinuation(const SljitNativeRegionPlan &region, Sl
 		                             false)) {
 			return false;
 		}
-		if (op.Kind() == SljitNativeRegionOpKind::FILTER && !executable_op.Filter()->expression.HasSelectionKernel() &&
-		    !SljitCompilePreparedExecutableFilter(executable_op, error)) {
-			return false;
-		}
 		continuation->source_ops.push_back(std::move(executable_op));
 		SljitUpdateExecutableCurrentNotNull(op, current_not_null);
 		SljitUpdateExecutableCurrentRanges(op, current_min_values, current_max_values);

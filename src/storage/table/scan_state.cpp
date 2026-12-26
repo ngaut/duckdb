@@ -119,7 +119,22 @@ ScanFilterInfo::~ScanFilterInfo() {
 }
 
 ScanFilterInfo &TableScanState::GetFilterInfo() {
-	return filters;
+	return reads_natively ? *native_filters : filters;
+}
+
+void TableScanState::InitializeNativeReads(TableScanInput input, ClientContext &context) {
+	native_filters = make_uniq<ScanFilterInfo>();
+	native_filters->Initialize(context, input);
+}
+
+void TableScanState::SetReadsNatively(bool native) {
+	if (reads_natively == native) {
+		return;
+	}
+	D_ASSERT(native_filters);
+	reads_natively = native;
+	table_state.ReloadFilters();
+	local_state.ReloadFilters();
 }
 
 ScanSamplingInfo &TableScanState::GetSamplingInfo() {
@@ -605,6 +620,26 @@ ScanFilterInfo &CollectionScanState::GetFilterInfo() {
 	return parent.GetFilterInfo();
 }
 
+bool CollectionScanState::ReadsNatively() const {
+	return parent.ReadsNatively();
+}
+
+void CollectionScanState::ReloadFilters() {
+	LoadStringTests();
+	if (row_group) {
+		// a filter that now rejects the whole row group (a join filter that arrived) still tests its rows
+		pinned_row_group->CheckZonemap(Context::TryGetClientContext(context), GetFilterInfo(),
+		                               row_group->GetRowStart());
+	}
+}
+
+void CollectionScanState::LoadStringTests() {
+	auto &string_tests = GetFilterInfo().string_tests;
+	for (idx_t i = 0; i < column_scans.size(); i++) {
+		column_scans[i].string_tests = string_tests.empty() ? nullptr : string_tests[i];
+	}
+}
+
 ScanSamplingInfo &CollectionScanState::GetSamplingInfo() {
 	return parent.GetSamplingInfo();
 }
@@ -930,6 +965,9 @@ void CollectionScanState::ReleasePins() {
 
 void TableScanState::ReleasePins() {
 	filters.ReleaseInputs();
+	if (native_filters) {
+		native_filters->ReleaseInputs();
+	}
 	table_state.ReleasePins();
 	local_state.ReleasePins();
 }

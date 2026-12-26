@@ -31,7 +31,7 @@ static SinkResultType SljitChunkStepResult(bool stopped, ExecutionRegionResult r
 //! A primitive recipe bound to one pipeline executor: its step runtimes, and the rows they batch, live as long as the
 //! binding
 template <class KERNEL>
-class SljitPrimitiveRecipeChunkStep final : public ExecutionRegionChunkStep {
+class SljitPrimitiveRecipeChunkStep final : public ExecutionRegionChunkStep, private ExecutionSourceReadChoice {
 	using HashJoinProbeExecutor = SljitRecordedHashJoinProbeCallback<KERNEL>;
 
 public:
@@ -54,15 +54,16 @@ public:
 		SljitCastErrorScope cast_errors(SljitCastErrorBindings(runtime));
 		SljitLoopVersionScope loop_versions(runtime, traces_runtime);
 		return native_continuation.ContinuesNatively(
-		    input, proof.table_filters_hold, proof.source_nanos,
+		    input, proof.read_natively,
 		    [&](const SljitExecutableNativeContinuation &plan) { return executor.HandsOverToNative(input, plan); },
-		    [&]() { return executor.PendingHandover(); },
-		    [&]() { return SljitChunkStepResult(executor.FlushChunks(), result) == SinkResultType::FINISHED; },
-		    proof.deferred_columns);
+		    [&]() { return SljitChunkStepResult(executor.FlushChunks(), result) == SinkResultType::FINISHED; });
 	}
 
-	bool TimesSourceChunks() const override {
-		return native_continuation.TimesSourceChunks();
+	optional_ptr<ExecutionSourceReadChoice> SourceReadChoice() override {
+		if (!native_continuation.MayContinueNatively()) {
+			return nullptr;
+		}
+		return this;
 	}
 
 	SinkResultType ExecuteChunk(DataChunk &input, ExecutionSourceChunkProof proof) override {
@@ -83,6 +84,20 @@ public:
 		auto flushed = SljitChunkStepResult(executor.FlushChunks(), result);
 		kernel.RecordExecutedFilterRows(runtime);
 		return flushed;
+	}
+
+private:
+	bool BeginRead(bool table_filters_hold) override {
+		return native_continuation.BeginRead(table_filters_hold, [&]() {
+			// a handover updates the aggregate with the rows it still holds
+			SljitCastErrorScope cast_errors(SljitCastErrorBindings(runtime));
+			SljitLoopVersionScope loop_versions(runtime, traces_runtime);
+			return executor.PendingHandover();
+		});
+	}
+
+	void EndRead(idx_t scanned_rows) override {
+		native_continuation.EndRead(scanned_rows);
 	}
 
 private:

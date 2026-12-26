@@ -121,8 +121,8 @@ optional_ptr<DataChunk> ExecutionCoalescingChunkStep::ContinuesNatively(DataChun
 	return native_input;
 }
 
-bool ExecutionCoalescingChunkStep::TimesSourceChunks() const {
-	return consumer->TimesSourceChunks();
+optional_ptr<ExecutionSourceReadChoice> ExecutionCoalescingChunkStep::SourceReadChoice() {
+	return consumer->SourceReadChoice();
 }
 
 SinkResultType ExecutionCoalescingChunkStep::FlushBuffered() {

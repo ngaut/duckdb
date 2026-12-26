@@ -7,6 +7,11 @@ require parquet
 # Exact adaptive scan counts below assume 2048-row batches.
 require exact_vector_size 2048
 
+# They also assume one reader that learns each filter's selectivity from every vector: a compiled pipeline that measures
+# DuckDB's operators against its own code reads for both, and each reader learns from the vectors it reads.
+statement ok
+SET jit_measure_native_legs=false;
+
 statement ok
 SET VARIABLE initial_database = current_database();
 
