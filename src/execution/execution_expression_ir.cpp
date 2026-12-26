@@ -1004,11 +1004,13 @@ static bool ExecutionExpressionIsStringCompressionStorageType(const LogicalType 
 }
 
 static bool ExecutionExpressionIsStringPrefixFunction(const BoundFunctionExpression &function) {
-	return function.Function().GetName().GetIdentifierName() == "prefix";
+	auto name = function.Function().GetName().GetIdentifierName();
+	return name == "prefix" || name == "starts_with" || name == "^@";
 }
 
 static bool ExecutionExpressionIsStringSuffixFunction(const BoundFunctionExpression &function) {
-	return function.Function().GetName().GetIdentifierName() == "suffix";
+	auto name = function.Function().GetName().GetIdentifierName();
+	return name == "suffix" || name == "ends_with";
 }
 
 static bool ExecutionExpressionIsStringContainsFunction(const BoundFunctionExpression &function) {

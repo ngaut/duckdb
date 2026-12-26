@@ -139,8 +139,21 @@ struct SljitStringMatch {
 	//! constant's string_t, for STARTS_WITH the first word's prefix and the mask that keeps it, for COMPARE the
 	//! big-endian prefix above the length
 	vector<int64_t> HeaderWords(const string &constant) const;
-	//! The 64-bit words its generated test reads for every row: its constants' header words, and the word of
-	//! each fragment a search looks for (SljitStringSearchWord)
+	//! COMPARE's constant behind its prefix: the bytes a string_t keeps inline there, zero-padded, as a big-endian
+	//! number. A string with the constant's prefix whose own number and then length are less than this one and
+	//! OrderLengthBound is < or <= the constant, which > and >= negate
+	int64_t OrderKey(const string &constant) const;
+	int64_t OrderLengthBound(const string &constant) const;
+	bool OrderNegates() const {
+		return compare_op == SljitNativeIntegerCompareOp::GREATER_THAN ||
+		       compare_op == SljitNativeIntegerCompareOp::GREATER_THAN_OR_EQUAL;
+	}
+	//! Whether generated code computes the match as a value, without the loop of a search
+	bool HasValueWithoutSearch() const {
+		return TestsConstantList() || kind == SljitStringMatchKind::COMPARE;
+	}
+	//! The 64-bit words its generated test reads for every row: its constants' header words or order key, and the word
+	//! of each fragment a search looks for (SljitStringSearchWord)
 	vector<int64_t> RowTestWords() const;
 	//! Whether it decides every constant, so the match runs on whatever bits a NULL row left there. Read with the
 	//! constants

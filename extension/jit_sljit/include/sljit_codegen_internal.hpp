@@ -219,6 +219,14 @@ bool SljitTypedExpressionTreeReadsStringMatchResults(const ExecutionExpressionIR
 //! Clobbers R0-R4
 void EmitSljitTypedExpressionTreeStringMatchReg(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
                                                 const SljitTreeRowAccess &row, bool null_without_branch = false);
+//! Whether the two are a lower and an upper bound of one string source, constants of one prefix no longer than an
+//! inlined string
+bool SljitTypedExpressionTreeIsStringRange(const ExecutionExpressionIR &left, const ExecutionExpressionIR &right);
+//! R2 = whether both comparisons of such a range are TRUE, 1 or 0, at a row that is not NULL. Clobbers R0-R4
+void EmitSljitTypedExpressionTreeStringRangeReg(struct sljit_compiler *compiler, const ExecutionExpressionIR &left,
+                                                const ExecutionExpressionIR &right,
+                                                SljitTypedExpressionTreeFastIndexMode index_mode,
+                                                const vector<SljitTypedExpressionTreeLoopHoist> *hoists);
 //! Whether EmitSljitTypedExpressionTreeAcceptReg computes the predicate: NULL decides its leaves FALSE, and they run on
 //! whatever bits a NULL row holds
 bool SljitTypedExpressionTreeAcceptsWithoutBranch(const ExecutionExpressionIR &predicate);

@@ -1,0 +1,159 @@
+# name: test/sql/jit/test_jit_string_match_values.test
+# description: Orders, equalities, prefixes and suffixes of strings agree with the native engine on every pair of strings that differ in one place
+# group: [jit]
+
+# The strings share prefixes, end at and around the lengths a string_t keeps inline and in its prefix, hold zero bytes
+# that look like the padding of a shorter one or the length of the next string_t, and bytes above 0x7F. Uncompressed columns bring them flat.
+
+require jit_sljit
+
+statement ok
+SET threads=1
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_trace_runtime=true
+
+statement ok
+CREATE TEMP TABLE strings(k INTEGER, s VARCHAR)
+
+statement ok
+INSERT INTO strings VALUES
+(0, ''),
+(1, 'A'),
+(2, 'AB'),
+(3, 'ABCD'),
+(4, 'ABCDE'),
+(5, 'ABCDEFGH'),
+(6, 'ABCDEFGHI'),
+(7, 'ABCDEFGHIJKL'),
+(8, 'ABCDEFGHIJKLM'),
+(9, 'ABCDEFGHIJKLMNOP'),
+(10, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyz'),
+(11, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyA'),
+(12, 'ABCDz'),
+(13, 'ABCDEFGHz'),
+(14, 'ABCDEFGHIJKLz'),
+(15, 'ABCDEFGHIJKé'),
+(16, 'B'),
+(17, 'é'),
+(18, 'ABCD'||chr(0)),
+(19, 'AB'||chr(0)),
+(20, 'AB'||chr(0)||'x'),
+(21, chr(0)),
+(22, 'ABCDEFGHIJKL'||chr(0)),
+(23, 'ABCDEFGHIJK'||chr(0)),
+(24, 'ABCDEFGHIJK'||chr(0)||'q'),
+(25, 'ABCDEFGH'||chr(0)||'zzzzzz'),
+(26, 'ABCDEFGHIJKL'||chr(1))
+
+statement ok
+CREATE TEMP TABLE t AS
+SELECT i, (i % 7)::BIGINT AS v, s, CASE WHEN hash(i * 3) % 4 > 0 THEN s END AS nullable,
+       CASE WHEN length(s) > 12 THEN s ELSE s || 'ABCDEFGHIJKLMNOP' END AS long
+FROM range(20011) r(i) JOIN strings ON k = hash(i) % 27
+
+statement ok
+CREATE TEMP TABLE results(policy VARCHAR, q VARCHAR, c HUGEINT, s HUGEINT)
+
+foreach policy off generated
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+SET jit_event_log_size=0
+
+statement ok
+SET jit_event_log_size=20000
+
+foreach column s nullable long
+
+foreach constant 'A' 'AB' 'ABCD' 'ABCDE' 'ABCDEFGH' 'ABCDEFGHI' 'ABCDEFGHIJKL' 'ABCDEFGHIJKLM' 'ABCDEFGHIJKLMNOP' 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyz' 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyA' 'ABCDz' 'ABCDEFGHz' 'ABCDEFGHIJKLz' 'ABCDEFGHIJKé' 'B' 'é' 'ABCD'||chr(0) 'AB'||chr(0) 'AB'||chr(0)||'x' chr(0) 'ABCDEFGHIJKL'||chr(0) 'ABCDEFGHIJK'||chr(0) 'ABCDEFGHIJK'||chr(0)||'q' 'ABCDEFGH'||chr(0)||'zzzzzz' 'ABCDEFGHIJKL'||chr(1)
+
+foreach op < <= > >= = <>
+
+statement ok
+INSERT INTO results SELECT '{policy}', $$filter {column} {op} {constant}$$, count(*), sum(i) FROM t WHERE {column} {op} {constant}
+
+endloop
+
+foreach op starts_with suffix
+
+statement ok
+INSERT INTO results SELECT '{policy}', $$filter {op} {column} {constant}$$, count(*), sum(i) FROM t WHERE {op}({column}, {constant})
+
+statement ok
+INSERT INTO results SELECT '{policy}', $$list {op} {column} {constant}$$, count(*), sum(i)
+FROM t WHERE {op}({column}, {constant}) OR {op}({column}, 'B') OR {op}({column}, 'ABCDEFGHIJKLM')
+
+endloop
+
+statement ok
+INSERT INTO results SELECT '{policy}', $$value {column} {constant}$$, sum(CASE WHEN {column} < {constant} THEN i ELSE v END),
+       sum(CASE WHEN starts_with({column}, {constant}) THEN v ELSE i END) FROM t
+
+statement ok
+INSERT INTO results SELECT '{policy}', $$range value {column} {constant}$$,
+       sum(CASE WHEN {column} > 'ABCD' AND {column} <= {constant} THEN i ELSE v END),
+       sum(CASE WHEN {column} >= {constant} AND {column} > 'ABCDEFG' THEN v ELSE i END) FROM t
+
+statement ok
+INSERT INTO results SELECT '{policy}', $$list {column} {constant}$$, count(*), sum(i)
+FROM t WHERE {column} NOT IN ({constant}, 'B', 'ABCDEFGHIJKLMNOP')
+
+statement ok
+INSERT INTO results SELECT '{policy}', $$range {column} {constant}$$, count(*), sum(i)
+FROM t WHERE {column} >= 'ABCDE' AND {column} < {constant}
+
+statement ok
+INSERT INTO results SELECT '{policy}', $$outside {column} {constant}$$, count(*), sum(i)
+FROM t WHERE {column} > {constant} AND {column} <= 'ABCDz' AND v < 5
+
+endloop
+
+endloop
+
+endloop
+
+# the generated policy ran compiled code
+query I
+SELECT count(*) > 500 FROM duckdb_jit_events() WHERE status = 'executed'
+----
+true
+
+query I
+SELECT count(*) FROM results
+----
+2340
+
+query II
+SELECT q, count(*) FROM results GROUP BY q HAVING count(DISTINCT c) > 1 OR count(DISTINCT s) > 1 OR count(s) = 1
+----
+
+# every name of a prefix or suffix test compiles
+foreach call prefix(s,'ABCDE') starts_with(s,'ABCDE') s^@'ABCDE' suffix(s,'IJKL') ends_with(s,'IJKL')
+
+statement ok
+SET jit_event_log_size=0
+
+statement ok
+SET jit_event_log_size=100
+
+statement ok
+SELECT sum(CASE WHEN {call} THEN v ELSE i END) FROM t
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events() WHERE status = 'executed'
+----
+true
+
+endloop

@@ -533,15 +533,21 @@ static void EmitSljitSelectPackedPrefixResidualRow(struct sljit_compiler *compil
 	}
 	if (counts_outcome) {
 		vector<sljit_jump *> null_exits;
-		for (idx_t child_idx = 0; child_idx < residual.size(); child_idx++) {
-			idx_t spill_index = 0;
-			EmitSljitTypedExpressionTreeValueReg(compiler, residual[child_idx].get(), spill_index, overflows, access,
-			                                     null_exits);
-			if (child_idx > 0) {
+		for (idx_t child_idx = 0; child_idx < residual.size();) {
+			const bool first = child_idx == 0;
+			auto &child = residual[child_idx++].get();
+			if (child_idx < residual.size() && SljitTypedExpressionTreeIsStringRange(child, residual[child_idx])) {
+				EmitSljitTypedExpressionTreeStringRangeReg(compiler, child, residual[child_idx++], access.index_mode,
+				                                           access.hoists);
+			} else {
+				idx_t spill_index = 0;
+				EmitSljitTypedExpressionTreeValueReg(compiler, child, spill_index, overflows, access, null_exits);
+			}
+			if (!first) {
 				sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_SP),
 				               prefix.residual_value);
 			}
-			if (child_idx + 1 < residual.size()) {
+			if (child_idx < residual.size()) {
 				sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), prefix.residual_value, SLJIT_R2, 0);
 			}
 		}

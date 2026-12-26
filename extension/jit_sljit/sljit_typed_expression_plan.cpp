@@ -191,6 +191,21 @@ vector<int64_t> SljitStringMatch::HeaderWords(const string &constant) const {
 	}
 }
 
+int64_t SljitStringMatch::OrderLengthBound(const string &constant) const {
+	const bool or_equal = compare_op == SljitNativeIntegerCompareOp::LESS_THAN_OR_EQUAL ||
+	                      compare_op == SljitNativeIntegerCompareOp::GREATER_THAN;
+	return NumericCast<int64_t>(constant.size()) + (or_equal ? 1 : 0);
+}
+
+int64_t SljitStringMatch::OrderKey(const string &constant) const {
+	D_ASSERT(kind == SljitStringMatchKind::COMPARE);
+	uint64_t key = 0;
+	for (idx_t byte_idx = string_t::PREFIX_BYTES; byte_idx < string_t::INLINE_LENGTH; byte_idx++) {
+		key = (key << 8) | (byte_idx < constant.size() ? static_cast<unsigned char>(constant[byte_idx]) : 0);
+	}
+	return static_cast<int64_t>(key);
+}
+
 vector<int64_t> SljitStringMatch::RowTestWords() const {
 	vector<int64_t> result;
 	auto add_fragment = [&](idx_t start) {
@@ -210,6 +225,8 @@ vector<int64_t> SljitStringMatch::RowTestWords() const {
 			for (auto word : HeaderWords(constant)) {
 				result.push_back(word);
 			}
+		} else if (kind == SljitStringMatchKind::COMPARE) {
+			result.push_back(OrderKey(constant));
 		}
 	}
 	return result;
