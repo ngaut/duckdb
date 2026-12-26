@@ -10,6 +10,7 @@
 
 #include "sljit_hash_join_directory_runtime.hpp"
 #include "sljit_hash_join_key_reader_runtime.hpp"
+#include "sljit_key_runs.hpp"
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/hash_bloom_filter.hpp"
@@ -87,11 +88,11 @@ static bool SljitHashJoinNullKeyCanMatch(const SljitNativeHashJoinProbeKeyPlan &
 	return key.null_equal && input.rhs_keys_have_validity;
 }
 
-//! Keeps the listed rows that can match: those with a value in every key whose NULLs match nothing
+//! Keeps the listed rows whose equality keys can match: those with a value in every key whose NULLs match nothing
 static idx_t SljitHashJoinDropNullRows(const SljitNativeHashJoinProbePlan &plan,
                                        const SljitNativeRegularHashJoinProbeInput &input, sel_t *__restrict rows,
                                        idx_t count) {
-	for (idx_t key_idx = 0; key_idx < plan.keys.size(); key_idx++) {
+	for (idx_t key_idx = 0; key_idx < plan.equality_key_count; key_idx++) {
 		const SljitHashJoinKeyColumn column(input, key_idx);
 		if (!column.validity || SljitHashJoinNullKeyCanMatch(plan.keys[key_idx], input)) {
 			continue;
@@ -125,8 +126,6 @@ static idx_t SljitHashJoinListRows(const SljitNativeHashJoinProbePlan &plan,
 template <class KEY_READER, bool SELECTED>
 struct SljitHashJoinSingleKeyMatcher {
 	using T = typename KEY_READER::Key;
-	static constexpr bool READS_ONE_SELECTION = SELECTED;
-
 	SljitHashJoinSingleKeyMatcher(const SljitNativeHashJoinProbePlan &plan,
 	                              const SljitNativeRegularHashJoinProbeInput &input)
 	    : key_reader(input), key_sel(SELECTED ? input.source_sel[0] : nullptr),
@@ -163,8 +162,6 @@ struct SljitHashJoinSingleKeyMatcher {
 //! its 32 bits whatever its sign, and compares keys by their bits. No build key is NULL
 template <class T0, class T1, bool SELECTED>
 struct SljitHashJoinIntegerPairMatcher {
-	static constexpr bool READS_ONE_SELECTION = SELECTED;
-
 	SljitHashJoinIntegerPairMatcher(const SljitNativeHashJoinProbePlan &plan,
 	                                const SljitNativeRegularHashJoinProbeInput &input)
 	    : key0_data(reinterpret_cast<const T0 *>(input.source_data[0])),
@@ -204,9 +201,6 @@ struct SljitHashJoinIntegerPairMatcher {
 //! Any keys, each through its own selection, NULL keys on either side included. Works a list of rows off one key column
 //! at a time
 struct SljitHashJoinKeyColumnsMatcher {
-	//! the rows' keys sit behind several selections, so no one selection tells where they repeat
-	static constexpr bool READS_ONE_SELECTION = false;
-
 	SljitHashJoinKeyColumnsMatcher(const SljitNativeHashJoinProbePlan &plan,
 	                               const SljitNativeRegularHashJoinProbeInput &input)
 	    : plan(plan), input(input) {
@@ -492,73 +486,102 @@ static idx_t SljitHashJoinKeepFirstMatches(const SljitNativeRegularHashJoinProbe
 	return matched;
 }
 
-//! The first rows of a selected key that decide whether it repeats in runs
-static constexpr idx_t SLJIT_HASH_JOIN_KEY_RUN_SAMPLE = 64;
-
-//! Whether a key's selection repeats its entries in runs, by its first rows: a scan hands a run-length encoded or a
-//! sorted dictionary column over that way, while the selection of the rows a filter kept never repeats an entry
-static bool SljitHashJoinKeySelectionRepeats(const sel_t *__restrict key_sel, const idx_t count) {
-	const auto sample = MinValue<idx_t>(count, SLJIT_HASH_JOIN_KEY_RUN_SAMPLE);
-	idx_t repeats = 0;
-	for (idx_t row_idx = 1; row_idx < sample; row_idx++) {
-		repeats += key_sel[row_idx] == key_sel[row_idx - 1];
+static PhysicalType SljitHashJoinKeySourceType(const SljitNativeRegularHashJoinProbeInput &input,
+                                               const SljitNativeHashJoinProbeKeyPlan &key, idx_t key_idx) {
+	if (key_idx == 0 && input.source_key0_int64_to_int32) {
+		return PhysicalType::INT64;
 	}
-	return repeats * 2 >= SLJIT_HASH_JOIN_KEY_RUN_SAMPLE;
+	switch (key.key_kind) {
+	case SljitNativeHashJoinKeyKind::INT8:
+	case SljitNativeHashJoinKeyKind::UINT8:
+		return PhysicalType::UINT8;
+	case SljitNativeHashJoinKeyKind::INT16:
+	case SljitNativeHashJoinKeyKind::UINT16:
+		return PhysicalType::UINT16;
+	case SljitNativeHashJoinKeyKind::INT32:
+	case SljitNativeHashJoinKeyKind::UINT32:
+	case SljitNativeHashJoinKeyKind::FLOAT:
+		return PhysicalType::UINT32;
+	case SljitNativeHashJoinKeyKind::INT64:
+	case SljitNativeHashJoinKeyKind::UINT64:
+	case SljitNativeHashJoinKeyKind::DOUBLE:
+		return PhysicalType::UINT64;
+	case SljitNativeHashJoinKeyKind::INT128:
+	case SljitNativeHashJoinKeyKind::UINT128:
+		return PhysicalType::UINT128;
+	case SljitNativeHashJoinKeyKind::STRING:
+		return PhysicalType::VARCHAR;
+	}
+	throw InternalException("SLJIT hash join has an unknown key kind");
 }
 
+//! The runs of rows with equal equality keys from the input offset on. A run's rows match together, so only its first
+//! row is looked up
+struct SljitHashJoinKeyRuns {
+	//! Finds the runs, where the first rows repeat their keys
+	bool Find(const SljitNativeHashJoinProbePlan &plan, const SljitNativeRegularHashJoinProbeInput &input) {
+		vector<SljitKeyRunColumn> columns;
+		for (idx_t key_idx = 0; key_idx < plan.equality_key_count; key_idx++) {
+			columns.emplace_back(SljitHashJoinKeySourceType(input, plan.keys[key_idx], key_idx),
+			                     input.source_data[key_idx], input.source_sel ? input.source_sel[key_idx] : nullptr,
+			                     input.source_validity ? input.source_validity[key_idx] : nullptr);
+		}
+		uint8_t row_starts[STANDARD_VECTOR_SIZE];
+		if (!SljitKeysRepeatInRuns(columns, input.input_offset, input.count) ||
+		    !SljitMarkKeyTupleRunStarts(columns, input.input_offset, input.count, row_starts)) {
+			return false;
+		}
+		count = SljitListKeyRunStarts(row_starts, input.input_offset, input.count, starts);
+		starts[count] = UnsafeNumericCast<sel_t>(input.count);
+		return true;
+	}
+
+	//! Replaces the listed first rows of matching runs, in row order, by all rows of the runs
+	idx_t Expand(sel_t *__restrict rows, data_ptr_t *__restrict pointers, const idx_t matched_runs) const {
+		sel_t matched_starts[STANDARD_VECTOR_SIZE];
+		data_ptr_t matched_pointers[STANDARD_VECTOR_SIZE];
+		std::copy_n(rows, matched_runs, matched_starts);
+		std::copy_n(pointers, matched_runs, matched_pointers);
+		idx_t run_idx = 0;
+		idx_t matched = 0;
+		for (idx_t matched_idx = 0; matched_idx < matched_runs; matched_idx++) {
+			const auto run_start = matched_starts[matched_idx];
+			while (starts[run_idx] != run_start) {
+				run_idx++;
+			}
+			const idx_t run_rows = starts[run_idx + 1] - run_start;
+			const auto row_location = matched_pointers[matched_idx];
+			for (idx_t offset = 0; offset < run_rows; offset++) {
+				rows[matched + offset] = UnsafeNumericCast<sel_t>(run_start + offset);
+				pointers[matched + offset] = row_location;
+			}
+			matched += run_rows;
+		}
+		return matched;
+	}
+
+	idx_t count = 0;
+	sel_t starts[STANDARD_VECTOR_SIZE + 1];
+};
+
 //! Lists the probe rows from the input offset on whose equality keys match a build row, each with the first build row
-//! it matches, in row order. Rows that follow each other with one entry of the keys' selection hold one key: such a
-//! run is looked up once, at its first row, and every row of it takes what that found
+//! it matches, in row order
 template <bool USE_SALT, bool HAS_BLOOM, class MATCHER>
 static idx_t SljitHashJoinListEntryMatches(const SljitNativeHashJoinProbePlan &plan,
                                            const SljitNativeRegularHashJoinProbeInput &input) {
 	const MATCHER matcher(plan, input);
 	const auto key_offset = plan.keys[0].key_layout_offset;
-	const auto begin = input.input_offset;
-	const auto count = input.count - begin;
-	sel_t *__restrict rows = input.probe_rows;
-	data_ptr_t *__restrict pointers = input.probe_pointers;
-	if constexpr (MATCHER::READS_ONE_SELECTION) {
-		const sel_t *__restrict key_sel = input.source_sel[0];
-		if (SljitHashJoinKeySelectionRepeats(key_sel + begin, count)) {
-			// every row lands in the slot of the run it may start, and only a first row moves on to the next slot
-			sel_t run_starts[STANDARD_VECTOR_SIZE + 1];
-			run_starts[0] = UnsafeNumericCast<sel_t>(begin);
-			idx_t run_count = 1;
-			for (idx_t row_idx = begin + 1; row_idx < input.count; row_idx++) {
-				run_starts[run_count] = UnsafeNumericCast<sel_t>(row_idx);
-				run_count += key_sel[row_idx] != key_sel[row_idx - 1];
-			}
-			run_starts[run_count] = UnsafeNumericCast<sel_t>(input.count);
-			// a run's rows are NULL together
-			std::copy_n(run_starts, run_count, rows);
-			run_count = SljitHashJoinDropNullRows(plan, input, rows, run_count);
-			const auto matched_runs = SljitHashJoinKeepFirstMatches<USE_SALT, HAS_BLOOM>(input, matcher, key_offset,
-			                                                                             rows, pointers, run_count);
-			sel_t matched_starts[STANDARD_VECTOR_SIZE];
-			data_ptr_t matched_pointers[STANDARD_VECTOR_SIZE];
-			std::copy_n(rows, matched_runs, matched_starts);
-			std::copy_n(pointers, matched_runs, matched_pointers);
-			idx_t run_idx = 0;
-			idx_t matched = 0;
-			for (idx_t matched_idx = 0; matched_idx < matched_runs; matched_idx++) {
-				const auto run_start = matched_starts[matched_idx];
-				while (run_starts[run_idx] != run_start) {
-					run_idx++;
-				}
-				const idx_t run_rows = run_starts[run_idx + 1] - run_start;
-				const auto row_location = matched_pointers[matched_idx];
-				for (idx_t offset = 0; offset < run_rows; offset++) {
-					rows[matched + offset] = UnsafeNumericCast<sel_t>(run_start + offset);
-					pointers[matched + offset] = row_location;
-				}
-				matched += run_rows;
-			}
-			return matched;
-		}
+	SljitHashJoinKeyRuns runs;
+	if (runs.Find(plan, input)) {
+		std::copy_n(runs.starts, runs.count, input.probe_rows);
+		const auto listed = SljitHashJoinDropNullRows(plan, input, input.probe_rows, runs.count);
+		return runs.Expand(input.probe_rows, input.probe_pointers,
+		                   SljitHashJoinKeepFirstMatches<USE_SALT, HAS_BLOOM>(
+		                       input, matcher, key_offset, input.probe_rows, input.probe_pointers, listed));
 	}
-	const auto listed = SljitHashJoinListRows(plan, input, rows, count);
-	return SljitHashJoinKeepFirstMatches<USE_SALT, HAS_BLOOM>(input, matcher, key_offset, rows, pointers, listed);
+	const auto listed = SljitHashJoinListRows(plan, input, input.probe_rows, input.count - input.input_offset);
+	return SljitHashJoinKeepFirstMatches<USE_SALT, HAS_BLOOM>(input, matcher, key_offset, input.probe_rows,
+	                                                          input.probe_pointers, listed);
 }
 
 template <class MATCHER>
@@ -745,7 +768,8 @@ static idx_t SljitHashJoinListFirstMatches(const SljitNativeHashJoinProbePlan &p
 // Joins that emit matches
 //===--------------------------------------------------------------------===//
 
-//! The conditions of a join beyond its equality keys, tested on count rows and the build row beside each
+//! The conditions of a join beyond its equality keys, tested on count rows and the build row beside each: a NULL on
+//! either side fails its condition
 struct SljitHashJoinConditionDispatch {
 	const SljitNativeHashJoinProbePlan &plan;
 	const SljitNativeRegularHashJoinProbeInput &input;
@@ -782,8 +806,9 @@ struct SljitHashJoinConditionDispatch {
 			const auto row_location = pointers[list_idx];
 			const bool build_valid =
 			    !input.rhs_keys_have_validity || SljitHashJoinBuildKeyIsValid(row_location, key_idx);
-			passes[list_idx] &= build_valid & OP::Operation(data[column.SourceIndex(rows[list_idx])],
-			                                                Load<T>(row_location + key_offset));
+			passes[list_idx] &=
+			    column.RowIsValid(rows[list_idx]) & build_valid &
+			    OP::Operation(data[column.SourceIndex(rows[list_idx])], Load<T>(row_location + key_offset));
 		}
 	}
 };

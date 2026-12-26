@@ -2,9 +2,9 @@
 # description: A probe looks a key that repeats in runs up once for each run
 # group: [jit]
 
-# A scan hands a run-length encoded key column over as a dictionary: rows that follow each other with one entry of its
-# selection hold one key. The probe looks such a run up at its first row, and every row of the run takes the build row
-# that found, or none.
+# Rows that follow each other with equal keys are looked up once, at the first row, and every row of the run takes the
+# build row that found, or none. A run shows in the keys' values, or in the entries of a selection: a scan hands a
+# run-length encoded key column over as a dictionary.
 
 load {TEST_DIR}/jit_probe_key_runs.db
 
@@ -13,16 +13,17 @@ LOAD jit_sljit
 
 statement ok
 CREATE TABLE fact AS
-SELECT (i // 50)::BIGINT * 7 AS fk,
+SELECT (i // 50)::BIGINT * 1000003 AS fk,
        (i // 50)::INTEGER AS fk2,
        'key_' || (i // 70) AS sk,
        i::BIGINT AS id,
-       (i % 100)::INTEGER AS v
+       (i % 100)::INTEGER AS v,
+       CASE WHEN i % 3 = 0 THEN NULL ELSE (i % 10)::INTEGER END AS c
 FROM range(400000) t(i)
 
 statement ok
 CREATE TABLE dim AS
-SELECT k::BIGINT * 7 AS fk, k::INTEGER AS fk2, (k % 10)::INTEGER AS cat, 'key_' || k AS sk
+SELECT k::BIGINT * 1000003 AS fk, k::INTEGER AS fk2, (k % 10)::INTEGER AS cat, 'key_' || k AS sk
 FROM range(8000) t(k) WHERE k % 3 <> 1
 
 statement ok
@@ -100,11 +101,130 @@ SELECT count(*), sum(v), sum(cat) FROM fact JOIN dim USING (fk) WHERE v < 30
 ----
 80010	1160145	320100
 
+# a NULL in a run's first row in a column that only a condition reads leaves the run's other rows their matches
+query III
+SELECT count(*), count(cat), sum(fact.id) FROM fact LEFT JOIN dim ON fact.fk = dim.fk AND fact.c < dim.cat
+----
+400000	80802	79999800000
+
 # the build side's filter leaves runs without a match between runs with one
 query II
 SELECT count(*), sum(id) FROM fact JOIN dim USING (fk) WHERE cat = 3
 ----
 26650	5324650425
+
+endloop
+
+endloop
+
+# short runs of keys that are no dictionary, of rows and of a filter's survivors: runs of NULLs lie between runs of
+# values, k and i change with k's runs, g changes within them, and most keys have one row or two on the build side. The
+# first hundred rows hold the key zero, and h changes in its upper or in its lower half alone from run to run
+statement ok
+CREATE TABLE short_runs AS
+SELECT i::BIGINT AS id, (i % 10)::INTEGER AS v,
+       CASE WHEN n % 4 = 1 THEN NULL ELSE n::BIGINT * 1000003 END AS k,
+       CASE WHEN n % 4 = 1 THEN NULL ELSE n::INTEGER * 1003 END AS i,
+       CASE WHEN n % 4 = 1 THEN NULL ELSE n::BIGINT * 1003 END AS w,
+       CASE WHEN n % 4 = 1 THEN NULL ELSE ((i // 10 + 1) // 2)::HUGEINT * 18446744073709551616 + i // 20 END AS h,
+       CASE WHEN n % 4 = 1 THEN NULL ELSE 'a key of some length ' || n END AS s,
+       CASE WHEN i // 5 % 7 = 2 THEN NULL ELSE i // 5 % 2 * 1000003 END AS g,
+       CASE WHEN i % 3 = 0 THEN NULL ELSE (i % 7)::INTEGER END AS c
+FROM (SELECT i, CASE WHEN i < 100 THEN 0 ELSE (i // 10 * 7) % 3000 END AS n FROM range(60000) t(i))
+
+statement ok
+CREATE TABLE one_match AS
+SELECT id, 5 AS v, k, i, h, s, g FROM short_runs WHERE id % 10 = 0 AND id < 30000 AND (id // 10) % 3 <> 1
+
+statement ok
+CREATE TABLE two_matches AS FROM one_match UNION ALL SELECT id + 1, 3, k, i, h, s, g FROM one_match WHERE id % 40 <> 0
+
+statement ok
+CHECKPOINT
+
+foreach kept 10 7
+
+foreach r one_match two_matches
+
+foreach join INNER LEFT FULL
+
+foreach policy off generated
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE OR REPLACE TABLE result_{policy} AS
+SELECT 'k' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li, sum(r.v) AS rv, sum(r.id) AS ri FROM (FROM short_runs WHERE v < {kept}) l {join} JOIN {r} r ON l.k = r.k
+UNION ALL
+SELECT 'i' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li, sum(r.v) AS rv, sum(r.id) AS ri FROM (FROM short_runs WHERE v < {kept}) l {join} JOIN {r} r ON l.i = r.i
+UNION ALL
+SELECT 'h' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li, sum(r.v) AS rv, sum(r.id) AS ri FROM (FROM short_runs WHERE v < {kept}) l {join} JOIN {r} r ON l.h = r.h
+UNION ALL
+SELECT 's' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li, sum(r.v) AS rv, sum(r.id) AS ri FROM (FROM short_runs WHERE v < {kept}) l {join} JOIN {r} r ON l.s = r.s
+UNION ALL
+SELECT 'cast' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li, sum(r.v) AS rv, sum(r.id) AS ri FROM (FROM short_runs WHERE v < {kept}) l {join} JOIN {r} r ON l.w::INTEGER = r.i
+UNION ALL
+SELECT 'k null' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li, sum(r.v) AS rv, sum(r.id) AS ri FROM (FROM short_runs WHERE v < {kept}) l {join} JOIN {r} r ON l.k IS NOT DISTINCT FROM r.k
+UNION ALL
+SELECT 's null' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li, sum(r.v) AS rv, sum(r.id) AS ri FROM (FROM short_runs WHERE v < {kept}) l {join} JOIN {r} r ON l.s IS NOT DISTINCT FROM r.s
+UNION ALL
+SELECT 'k i' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li, sum(r.v) AS rv, sum(r.id) AS ri FROM (FROM short_runs WHERE v < {kept}) l {join} JOIN {r} r ON l.k = r.k AND l.i = r.i
+UNION ALL
+SELECT 'k g' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li, sum(r.v) AS rv, sum(r.id) AS ri FROM (FROM short_runs WHERE v < {kept}) l {join} JOIN {r} r ON l.k = r.k AND l.g = r.g
+UNION ALL
+SELECT 's g null' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li, sum(r.v) AS rv, sum(r.id) AS ri FROM (FROM short_runs WHERE v < {kept}) l {join} JOIN {r} r ON l.s = r.s AND l.g IS NOT DISTINCT FROM r.g
+UNION ALL
+SELECT 'k nullable <' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li, sum(r.v) AS rv, sum(r.id) AS ri FROM (FROM short_runs WHERE v < {kept}) l {join} JOIN {r} r ON l.k = r.k AND l.c < r.v
+
+endloop
+
+query II
+SELECT (SELECT count(*) FROM result_off WHERE c > 0), (SELECT count(*) FROM (FROM result_off EXCEPT ALL FROM result_generated))
+----
+11	0
+
+endloop
+
+foreach join SEMI ANTI
+
+foreach policy off generated
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE OR REPLACE TABLE result_{policy} AS
+SELECT 'k' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li FROM (FROM short_runs WHERE v < {kept}) l {join} JOIN {r} r ON l.k = r.k
+UNION ALL
+SELECT 'i' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li FROM (FROM short_runs WHERE v < {kept}) l {join} JOIN {r} r ON l.i = r.i
+UNION ALL
+SELECT 'h' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li FROM (FROM short_runs WHERE v < {kept}) l {join} JOIN {r} r ON l.h = r.h
+UNION ALL
+SELECT 's' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li FROM (FROM short_runs WHERE v < {kept}) l {join} JOIN {r} r ON l.s = r.s
+UNION ALL
+SELECT 'cast' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li FROM (FROM short_runs WHERE v < {kept}) l {join} JOIN {r} r ON l.w::INTEGER = r.i
+UNION ALL
+SELECT 'k null' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li FROM (FROM short_runs WHERE v < {kept}) l {join} JOIN {r} r ON l.k IS NOT DISTINCT FROM r.k
+UNION ALL
+SELECT 's null' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li FROM (FROM short_runs WHERE v < {kept}) l {join} JOIN {r} r ON l.s IS NOT DISTINCT FROM r.s
+UNION ALL
+SELECT 'k i' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li FROM (FROM short_runs WHERE v < {kept}) l {join} JOIN {r} r ON l.k = r.k AND l.i = r.i
+UNION ALL
+SELECT 'k g' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li FROM (FROM short_runs WHERE v < {kept}) l {join} JOIN {r} r ON l.k = r.k AND l.g = r.g
+UNION ALL
+SELECT 's g null' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li FROM (FROM short_runs WHERE v < {kept}) l {join} JOIN {r} r ON l.s = r.s AND l.g IS NOT DISTINCT FROM r.g
+UNION ALL
+SELECT 'k nullable <' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li FROM (FROM short_runs WHERE v < {kept}) l {join} JOIN {r} r ON l.k = r.k AND l.c < r.v
+
+endloop
+
+query II
+SELECT (SELECT count(*) FROM result_off WHERE c > 0), (SELECT count(*) FROM (FROM result_off EXCEPT ALL FROM result_generated))
+----
+11	0
+
+endloop
 
 endloop
 

@@ -15,32 +15,6 @@
 
 namespace duckdb {
 
-template <class TARGET_TYPE, class LOAD_KEY>
-static bool SljitTryInputVectorHasProfitablePrimitiveRuns(idx_t count, LOAD_KEY &&load_key, bool &profitable) {
-	profitable = false;
-	if (count < 2) {
-		return true;
-	}
-	TARGET_TYPE previous_key;
-	if (!load_key(0, previous_key)) {
-		return false;
-	}
-	const auto sample_count = MinValue<idx_t>(count, SLJIT_PRIMITIVE_RUN_SAMPLE_SIZE);
-	idx_t transition_count = 0;
-	for (idx_t row_idx = 1; row_idx < sample_count; row_idx++) {
-		TARGET_TYPE key;
-		if (!load_key(row_idx, key)) {
-			return false;
-		}
-		if (!(key == previous_key)) {
-			transition_count++;
-		}
-		previous_key = key;
-	}
-	profitable = SljitPrimitiveRunsProfitable(transition_count, sample_count);
-	return true;
-}
-
 static bool SljitPreaggregatedInputVectorGroupRowsAllValid(SljitPreaggregatedInputVectorGroupKeySource &group_source) {
 	group_source.rows_all_valid =
 	    group_source.rows_all_valid || SljitPreaggregatedFormatRowsAllValid(group_source.format, group_source.count);
@@ -415,48 +389,21 @@ static bool SljitPendingRunShapeSupported(const SljitExecutableRegionOp &op,
 	       SljitGroupKeyTupleRunsSupported(op, group_sources) || SljitGroupKeyRunsResolveOnce(op, group_sources);
 }
 
-struct SljitInputVectorGroupKeyRunSample {
-	DataChunk &input;
-	const ExecutionRowPointerGroupKeySource &source;
-	bool profitable = false;
-
-	template <class TARGET_TYPE>
-	bool Execute() {
-		SljitPreaggregatedInputVectorGroupKeySource group_source;
-		if (!SljitPreparePreaggregatedInputVectorGroupKeySource(input, source, group_source) ||
-		    !SljitPreaggregatedInputVectorGroupRowsAllValid(group_source)) {
-			return true;
-		}
-		auto load_key = [&](idx_t row_idx, TARGET_TYPE &key) {
-			return SljitLoadPreaggregatedInputVectorGroupKey(group_source, row_idx, key);
-		};
-		return SljitTryInputVectorHasProfitablePrimitiveRuns<TARGET_TYPE>(input.size(), load_key, profitable);
-	}
-};
-
-//! Whether the key the generated update reads from the input repeats in runs: a key it cannot read, or a NULL key,
-//! repeats in none it preaggregates
-static bool SljitInputVectorGroupKeyHasProfitableRuns(DataChunk &input,
-                                                      const ExecutionRowPointerGroupKeySource &source) {
-	SljitInputVectorGroupKeyRunSample sample {input, source};
-	return SljitDispatchPreaggregatedInputVectorGroupTargetType(SljitGroupKeyEquivalencePhysicalType(source), sample) &&
-	       sample.profitable;
-}
-
-//! Whether the keys the generated update reads from the input repeat in runs: the bytes of the keys whose runs it
-//! keys by ordinals or resolves once each, or else the single key it preaggregates
+//! Whether the keys the generated update reads from the input repeat in runs it takes
 static bool SljitInputVectorGroupKeysHaveProfitableRuns(const SljitExecutableRegionOp &op, DataChunk &input,
                                                         const vector<ExecutionRowPointerGroupKeySource> &sources) {
-	if (!SljitGroupKeyTupleRunsSupported(op, sources) && !SljitGroupKeyRunsResolveOnce(op, sources)) {
-		return SljitPendingPrimitiveRunsSupported(op, sources) &&
-		       SljitInputVectorGroupKeyHasProfitableRuns(input, sources[0]);
-	}
 	vector<reference<Vector>> keys;
-	for (auto &source : sources) {
-		if (source.input_vector_index >= input.ColumnCount()) {
+	if (!SljitGroupKeyVectors(input, sources, keys)) {
+		return false;
+	}
+	if (!SljitGroupKeyTupleRunsSupported(op, sources) && !SljitGroupKeyRunsResolveOnce(op, sources)) {
+		// the runs of a single key it preaggregates hold no NULL, of the key or of what guards its value
+		SljitPreaggregatedInputVectorGroupKeySource group_source;
+		if (!SljitPendingPrimitiveRunsSupported(op, sources) ||
+		    !SljitPreparePreaggregatedInputVectorGroupKeySource(input, sources[0], group_source) ||
+		    !SljitPreaggregatedInputVectorGroupRowsAllValid(group_source)) {
 			return false;
 		}
-		keys.push_back(input.data[source.input_vector_index]);
 	}
 	return SljitVectorsRepeatInRuns(keys, input.size());
 }

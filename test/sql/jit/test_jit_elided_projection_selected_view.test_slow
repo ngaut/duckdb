@@ -17,15 +17,16 @@ SET jit_trace_runtime=true
 statement ok
 SET jit_event_log_size=100000
 
-# keys within INTEGER range and enough rows for compressed materialization to cast both join keys before the join
+# keys within INTEGER range and enough rows for compressed materialization to cast both join keys before the join. The
+# probe finds the runs of its keys in their BIGINT values: a hundred rows with the key zero, then four rows a key
 statement ok
 CREATE TABLE o AS
-SELECT (i * 4 + 1)::BIGINT AS ok, (i % 50000)::BIGINT AS ck, (i % 5)::VARCHAR AS pri, (i % 7)::INTEGER AS st
+SELECT (i * 4)::BIGINT AS ok, (i % 50000)::BIGINT AS ck, (i % 5)::VARCHAR AS pri, (i % 7)::INTEGER AS st
 FROM range(1500000) t(i)
 
 statement ok
 CREATE TABLE l AS
-SELECT ((i // 4) * 4 + 1)::BIGINT AS lk, (i % 3)::VARCHAR AS flag, (i % 7)::INTEGER AS ln
+SELECT CASE WHEN i < 100 THEN 0 ELSE (i // 4) * 4 END::BIGINT AS lk, (i % 3)::VARCHAR AS flag, (i % 7)::INTEGER AS ln
 FROM range(6000000) t(i)
 
 foreach threads 1 4
@@ -49,6 +50,9 @@ statement ok
 INSERT INTO expected SELECT 'max_per_probe', ln::VARCHAR, max(ck) FROM l JOIN o ON lk = ok GROUP BY ln
 
 statement ok
+INSERT INTO expected SELECT 'sum_per_probe', ln::VARCHAR, sum(ck) FROM l JOIN o ON lk = ok GROUP BY ln
+
+statement ok
 SET jit_policy='auto'
 
 statement ok
@@ -65,12 +69,15 @@ INSERT INTO actual SELECT 'distinct_per_probe', flag, count(DISTINCT pri) FROM l
 statement ok
 INSERT INTO actual SELECT 'max_per_probe', ln::VARCHAR, max(ck) FROM l JOIN o ON lk = ok GROUP BY ln
 
+statement ok
+INSERT INTO actual SELECT 'sum_per_probe', ln::VARCHAR, sum(ck) FROM l JOIN o ON lk = ok GROUP BY ln
+
 query II
 SELECT (SELECT count(*) FROM expected),
        (SELECT count(*) FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)
                               UNION ALL (SELECT * FROM actual EXCEPT ALL SELECT * FROM expected)))
 ----
-11	0
+18	0
 
 # the probe ran compiled behind the elided key-cast projection
 query I

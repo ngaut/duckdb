@@ -246,22 +246,10 @@ SljitTryPreparePendingPrimitiveRunInput(ExecutionRegionRuntime &runtime, SljitEx
 		blocker = "group_output";
 		return false;
 	}
-	if (pending.run_strategy == SljitPendingRunStrategy::UNDECIDED) {
-		auto load_key = [&](idx_t row_idx, TARGET_TYPE &key) {
-			return SljitLoadPreaggregatedInputVectorGroupKey(group_source, row_idx, key);
-		};
-		bool profitable_pending_runs;
-		if (!SljitTryInputVectorHasProfitablePrimitiveRuns<TARGET_TYPE>(input.size(), load_key,
-		                                                                profitable_pending_runs)) {
-			blocker = "sample";
-			return false;
-		}
-		pending.run_strategy =
-		    profitable_pending_runs ? SljitPendingRunStrategy::STREAMING : SljitPendingRunStrategy::BUFFERED;
-		if (!profitable_pending_runs) {
-			blocker = "economics";
-			return false;
-		}
+	// the casts a run replays keep distinct keys apart, so the source's runs are the key's
+	if (!SljitTakesKeyRuns(pending.run_strategy, {input.data[group_sources[0].input_vector_index]}, input.size())) {
+		blocker = "economics";
+		return false;
 	}
 	if (!pending.EnsureFixedScratch(payload_lanes, payload_layout)) {
 		blocker = "scratch";
@@ -424,20 +412,17 @@ TryPreaggregateInputVectorGroupKeyTupleRuns(ExecutionRegionRuntime &runtime, Slj
 			return reject("payload_selection");
 		}
 	}
-	auto &runs = scratch.AggregateGroupKeyRuns(op_idx);
-	if (!SljitComputeGroupKeyRuns(input, group_sources, runs)) {
+	vector<reference<Vector>> keys;
+	if (!SljitGroupKeyVectors(input, group_sources, keys)) {
 		return reject("group_source");
 	}
-	if (pending.run_strategy == SljitPendingRunStrategy::UNDECIDED) {
-		const auto sample_count = MinValue<idx_t>(count, SLJIT_PRIMITIVE_RUN_SAMPLE_SIZE);
-		const auto profitable =
-		    sample_count >= 2 &&
-		    SljitPrimitiveRunsProfitable(
-		        NumericCast<idx_t>(FlatVector::GetData<int64_t>(runs.ordinals)[sample_count - 1]), sample_count);
-		pending.run_strategy = profitable ? SljitPendingRunStrategy::STREAMING : SljitPendingRunStrategy::BUFFERED;
-		if (!profitable) {
-			return reject("economics");
-		}
+	if (!SljitTakesKeyRuns(pending.run_strategy, keys, count)) {
+		return reject("economics");
+	}
+	auto &runs = scratch.AggregateGroupKeyRuns(op_idx);
+	runs.ordinals.SetVectorType(VectorType::FLAT_VECTOR);
+	if (!SljitComputeGroupKeyRuns(keys, count, runs, FlatVector::GetDataMutable<int64_t>(runs.ordinals))) {
+		return reject("group_type");
 	}
 	ExecutionRowPointerGroupKeySource ordinal_source;
 	SljitInitializeInputVectorGroupKeySource(0, LogicalType::BIGINT, LogicalType::BIGINT, ordinal_source);

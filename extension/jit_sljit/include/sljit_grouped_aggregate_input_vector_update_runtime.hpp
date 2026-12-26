@@ -291,6 +291,36 @@ static DataChunk &SljitProduceAggregatePayloadStage(ExecutionRegionRuntime &runt
 	return staged;
 }
 
+//! The input followed by the group keys its sources compute, and the sources that read those as they are
+static bool SljitMaterializeInputVectorGroupKeys(ExecutionRegionRuntime &runtime,
+                                                 SljitAggregatePayloadAdapterScratch &payload_scratch, DataChunk &input,
+                                                 const vector<ExecutionRowPointerGroupKeySource> &group_sources,
+                                                 DataChunk &keyed_input,
+                                                 vector<ExecutionRowPointerGroupKeySource> &keyed_sources) {
+	DataChunk *groups = nullptr;
+	if (!SljitTryBuildInputVectorGroups(runtime, payload_scratch, input, group_sources, groups, false)) {
+		return false;
+	}
+	const auto input_columns = input.ColumnCount();
+	auto types = input.GetTypes();
+	const auto group_types = groups->GetTypes();
+	types.insert(types.end(), group_types.begin(), group_types.end());
+	keyed_input.InitializeEmpty(types);
+	for (idx_t column_idx = 0; column_idx < input_columns; column_idx++) {
+		keyed_input.data[column_idx].Reference(input.data[column_idx]);
+	}
+	keyed_sources.resize(group_sources.size());
+	for (idx_t group_idx = 0; group_idx < group_sources.size(); group_idx++) {
+		const auto column_idx = input_columns + group_idx;
+		keyed_input.data[column_idx].Reference(groups->data[group_idx]);
+		SljitInitializeInputVectorGroupKeySource(column_idx, types[column_idx], types[column_idx],
+		                                         keyed_sources[group_idx]);
+		keyed_sources[group_idx].ready = true;
+	}
+	keyed_input.SetCardinalityUnsafe(input.size());
+	return true;
+}
+
 static bool SljitTryExecuteInputVectorGroupedAggregateUpdate(
     ExecutionRegionRuntime &runtime, SljitRegionExecutionScratch &scratch, idx_t op_idx, SljitExecutableRegionOp &op,
     DataChunk &payload_input, const vector<ExecutionRowPointerGroupKeySource> &group_sources,
@@ -415,15 +445,27 @@ static bool SljitTryExecuteInputVectorGroupedAggregateUpdate(
 	}
 	SljitInvalidateProvenUniqueAppendContract(runtime, op, pending_preaggregated_groups, grouped_state);
 
+	// only the pending runs replay a key's output transform: a lookup takes the key it computes, NULLs included
+	DataChunk keyed_input;
+	vector<ExecutionRowPointerGroupKeySource> keyed_sources;
+	if (has_group_output_transform &&
+	    !SljitMaterializeInputVectorGroupKeys(runtime, payload_scratch, payload_input, group_sources, keyed_input,
+	                                          keyed_sources)) {
+		record_unsupported("group_output_transform");
+		return false;
+	}
+	auto &lookup_input = has_group_output_transform ? keyed_input : payload_input;
+	auto &lookup_sources = has_group_output_transform ? keyed_sources : group_sources;
+
 	bool updated = false;
-	if (!has_group_output_transform && count_one_update_ready) {
+	if (count_one_update_ready) {
 		auto stage_start = SljitRegionStageStart(runtime);
 		ExecutionGroupedAggregateStateTargetBatch targets;
 		updated = ExecuteSljitRegionRecordedOperation(
 		    runtime, op_idx, op.Kind(), "input_vector_group_targets.count_one_lookup", stage_start,
 		    [&](optional_ptr<ExecutionOperatorStageRecorder> recorder) {
 			    return grouped_state.state->TryFindOrCreateInputVectorGroupStateTargets(
-			        payload_input, payload_input.size(), group_sources, sink_info, targets, recorder);
+			        lookup_input, lookup_input.size(), lookup_sources, sink_info, targets, recorder);
 		    });
 		scratch.RecordDirectNewAggregateUpdateResult(op_idx, updated);
 		RecordSljitRegionStageRuntimePath(runtime, op_idx, op.Kind(),
@@ -436,25 +478,25 @@ static bool SljitTryExecuteInputVectorGroupedAggregateUpdate(
 			RecordSljitRegionStageRuntime(runtime, op_idx, op.Kind(), "input_vector_group_targets.count_one_update",
 			                              update_start);
 			RecordSljitRegionMaterializationElision(runtime, op.Kind(), "input_vector_group_targets.count_one_update",
-			                                        payload_input.size());
+			                                        lookup_input.size());
 			return true;
 		}
 		if (descriptor_count_one_payload) {
 			failure_reason = "count_one_update";
 			return false;
 		}
-	} else if (!has_group_output_transform && descriptor_count_one_payload) {
+	} else if (descriptor_count_one_payload) {
 		record_unsupported("count_one_shape");
 		return false;
 	}
 
-	if (!has_group_output_transform && op.AggregateUpdate().fused_payload_update.Function()) {
-		if (!SljitCanExecuteDirectGroupedStateAddressPayloadUpdate(scratch, op_idx, op, payload_input, reduction_lanes,
-		                                                           nullptr, payload_input.size())) {
+	if (op.AggregateUpdate().fused_payload_update.Function()) {
+		if (!SljitCanExecuteDirectGroupedStateAddressPayloadUpdate(scratch, op_idx, op, lookup_input, reduction_lanes,
+		                                                           nullptr, lookup_input.size())) {
 			record_unsupported("state_address_payload_shape");
 		}
 		updated = TryExecuteDirectInputVectorGroupedTargetPayloadUpdate(
-		    runtime, scratch, op_idx, op, payload_input, group_sources, payload_source_indices, payload_source_not_null,
+		    runtime, scratch, op_idx, op, lookup_input, lookup_sources, payload_source_indices, payload_source_not_null,
 		    payload_lanes, reduction_lanes, grouped_state, payload_scratch);
 		if (updated) {
 			return true;

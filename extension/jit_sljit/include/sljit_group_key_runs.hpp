@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "sljit_key_runs.hpp"
 #include "sljit_native_types.hpp"
 
 #include "duckdb/common/types/data_chunk.hpp"
@@ -17,15 +18,6 @@
 #include "duckdb/execution/execution_aggregate_runtime.hpp"
 
 namespace duckdb {
-
-static constexpr idx_t SLJIT_PRIMITIVE_RUN_MIN_COMPRESSION = 3;
-static constexpr idx_t SLJIT_PRIMITIVE_RUN_SAMPLE_SIZE = 64;
-
-//! Transitions measure the distance between run starts without charging the sample's partial leading and trailing
-//! runs as complete groups
-static bool SljitPrimitiveRunsProfitable(idx_t transition_count, idx_t sample_count) {
-	return transition_count == 0 || transition_count * SLJIT_PRIMITIVE_RUN_MIN_COMPRESSION <= sample_count - 1;
-}
 
 //! The key a row of a group key tuple takes in the generated run update: its run ordinal, the number of runs of equal
 //! tuples that started before it
@@ -65,151 +57,44 @@ struct SljitGroupKeyRuns {
 	optional_idx keys_separate_in_streams;
 };
 
-//! Whether two keys have the same bytes
-template <class T>
-static inline bool SljitGroupKeyBytesEqual(const T &left, const T &right) {
-	return left == right;
-}
+//! The vectors of a key tuple as columns whose runs are found; the formats own what the columns point to
+struct SljitKeyRunVectors {
+	SljitKeyRunVectors(const vector<reference<Vector>> &keys, idx_t count) : formats(keys.size()) {
+		columns.reserve(keys.size());
+		for (idx_t key_idx = 0; key_idx < keys.size(); key_idx++) {
+			auto &key = keys[key_idx].get();
+			key.ToUnifiedFormat(count, formats[key_idx]);
+			columns.emplace_back(key.GetType().InternalType(), formats[key_idx]);
+		}
+	}
 
-template <>
-inline bool SljitGroupKeyBytesEqual(const uhugeint_t &left, const uhugeint_t &right) {
-	return ((left.lower ^ right.lower) | (left.upper ^ right.upper)) == 0;
-}
-
-template <class T>
-static void SljitMarkGroupKeyRunBoundaries(const UnifiedVectorFormat &format, idx_t count, uint8_t *boundaries) {
-	// the key compares by its bytes, read under the unsigned type of their width
-	auto data = reinterpret_cast<const T *>(format.data);
-	if (format.validity.CannotHaveNull() && !format.sel->IsSet()) {
-		for (idx_t row_idx = 1; row_idx < count; row_idx++) {
-			boundaries[row_idx] |= !SljitGroupKeyBytesEqual(data[row_idx], data[row_idx - 1]);
-		}
-		return;
-	}
-	if (!format.sel->IsSet()) {
-		auto previous_valid = format.validity.RowIsValid(0);
-		for (idx_t row_idx = 1; row_idx < count; row_idx++) {
-			const auto valid = format.validity.RowIsValid(row_idx);
-			boundaries[row_idx] |=
-			    valid != previous_valid || (valid && !SljitGroupKeyBytesEqual(data[row_idx], data[row_idx - 1]));
-			previous_valid = valid;
-		}
-		return;
-	}
-	// a filter's survivors or a dictionary's rows. Rows that read one entry hold one key, which the selection shows
-	// without a read of the entry: a scan hands an encoded key that repeats in runs over as a dictionary
-	auto sel = format.sel->data();
-	uint8_t entry_changes[STANDARD_VECTOR_SIZE];
-	D_ASSERT(count <= STANDARD_VECTOR_SIZE);
-	for (idx_t row_idx = 1; row_idx < count; row_idx++) {
-		entry_changes[row_idx] = sel[row_idx] != sel[row_idx - 1];
-	}
-	const auto all_valid = format.validity.CannotHaveNull();
-	auto mark = [&](idx_t row_idx) {
-		const auto source_idx = sel[row_idx];
-		const auto previous_idx = sel[row_idx - 1];
-		const auto valid = all_valid || format.validity.RowIsValidUnsafe(source_idx);
-		const auto previous_valid = all_valid || format.validity.RowIsValidUnsafe(previous_idx);
-		boundaries[row_idx] |=
-		    valid != previous_valid || (valid && !SljitGroupKeyBytesEqual(data[source_idx], data[previous_idx]));
-	};
-	// rows whose entries change compare their keys; eight rows without a change pass at once
-	static constexpr idx_t STRIDE = sizeof(uint64_t);
-	idx_t row_idx = 1;
-	for (; row_idx + STRIDE <= count; row_idx += STRIDE) {
-		if (Load<uint64_t>(entry_changes + row_idx) == 0) {
-			continue;
-		}
-		for (idx_t changed_idx = row_idx; changed_idx < row_idx + STRIDE; changed_idx++) {
-			if (entry_changes[changed_idx]) {
-				mark(changed_idx);
-			}
-		}
-	}
-	for (; row_idx < count; row_idx++) {
-		if (entry_changes[row_idx]) {
-			mark(row_idx);
-		}
-	}
-}
-
-//! Marks the rows whose key differs from the previous row's: a NULL differs from a value, two NULLs do not. False for
-//! a key whose values have no byte equality
-static bool SljitMarkGroupKeyRunBoundaries(Vector &key, idx_t count, uint8_t *boundaries) {
-	UnifiedVectorFormat format;
-	key.ToUnifiedFormat(count, format);
-	switch (key.GetType().InternalType()) {
-	case PhysicalType::BOOL:
-	case PhysicalType::INT8:
-	case PhysicalType::UINT8:
-		SljitMarkGroupKeyRunBoundaries<uint8_t>(format, count, boundaries);
-		return true;
-	case PhysicalType::INT16:
-	case PhysicalType::UINT16:
-		SljitMarkGroupKeyRunBoundaries<uint16_t>(format, count, boundaries);
-		return true;
-	case PhysicalType::INT32:
-	case PhysicalType::UINT32:
-	case PhysicalType::FLOAT:
-		SljitMarkGroupKeyRunBoundaries<uint32_t>(format, count, boundaries);
-		return true;
-	case PhysicalType::INT64:
-	case PhysicalType::UINT64:
-	case PhysicalType::DOUBLE:
-		SljitMarkGroupKeyRunBoundaries<uint64_t>(format, count, boundaries);
-		return true;
-	case PhysicalType::INT128:
-	case PhysicalType::UINT128:
-	case PhysicalType::INTERVAL:
-		SljitMarkGroupKeyRunBoundaries<uhugeint_t>(format, count, boundaries);
-		return true;
-	case PhysicalType::VARCHAR:
-		SljitMarkGroupKeyRunBoundaries<string_t>(format, count, boundaries);
-		return true;
-	default:
-		return false;
-	}
-}
-
-//! Marks the first count rows' run boundaries over the key tuple of the vectors
-static bool SljitMarkGroupKeyTupleRunBoundaries(const vector<reference<Vector>> &keys, idx_t count,
-                                                uint8_t *boundaries) {
-	memset(boundaries, 0, count);
-	for (auto &key : keys) {
-		if (!SljitMarkGroupKeyRunBoundaries(key.get(), count, boundaries)) {
-			return false;
-		}
-	}
-	return true;
-}
+	vector<UnifiedVectorFormat> formats;
+	vector<SljitKeyRunColumn> columns;
+};
 
 //! The runs of the key tuple of the vectors, count rows each: the rows' runs go to row_runs as T (ordinals or
 //! row_runs' selection)
 template <class T>
 static bool SljitComputeGroupKeyRuns(const vector<reference<Vector>> &keys, idx_t count, SljitGroupKeyRuns &runs,
                                      T *row_runs) {
-	if (count == 0 || keys.empty() || !SljitMarkGroupKeyTupleRunBoundaries(keys, count, runs.boundaries)) {
+	if (count == 0 || keys.empty() ||
+	    !SljitMarkKeyTupleRunStarts(SljitKeyRunVectors(keys, count).columns, 0, count, runs.boundaries)) {
 		return false;
 	}
 	auto starts = runs.starts.data();
-	T run = 0;
-	starts[0] = 0;
-	row_runs[0] = 0;
-	for (idx_t row_idx = 1; row_idx < count; row_idx++) {
-		if (runs.boundaries[row_idx]) {
-			run++;
-			starts[run] = UnsafeNumericCast<sel_t>(row_idx);
+	runs.count = SljitListKeyRunStarts(runs.boundaries, 0, count, starts);
+	for (idx_t run_idx = 0; run_idx < runs.count; run_idx++) {
+		const idx_t run_end = run_idx + 1 < runs.count ? starts[run_idx + 1] : count;
+		for (idx_t row_idx = starts[run_idx]; row_idx < run_end; row_idx++) {
+			row_runs[row_idx] = UnsafeNumericCast<T>(run_idx);
 		}
-		row_runs[row_idx] = run;
 	}
-	runs.count = UnsafeNumericCast<idx_t>(run) + 1;
 	return true;
 }
 
-//! The runs of the key tuple the sources read from the input
-static bool SljitComputeGroupKeyRuns(DataChunk &input, const vector<ExecutionRowPointerGroupKeySource> &sources,
-                                     SljitGroupKeyRuns &runs) {
-	vector<reference<Vector>> keys;
+//! The vectors the sources read their keys from; false where a key is no vector of the input
+static bool SljitGroupKeyVectors(DataChunk &input, const vector<ExecutionRowPointerGroupKeySource> &sources,
+                                 vector<reference<Vector>> &keys) {
 	for (auto &source : sources) {
 		if (!source.ready || source.source_kind != ExecutionRowPointerGroupKeySourceKind::INPUT_VECTOR ||
 		    source.input_vector_index >= input.ColumnCount()) {
@@ -217,27 +102,21 @@ static bool SljitComputeGroupKeyRuns(DataChunk &input, const vector<ExecutionRow
 		}
 		keys.push_back(input.data[source.input_vector_index]);
 	}
-	runs.ordinals.SetVectorType(VectorType::FLAT_VECTOR);
-	return SljitComputeGroupKeyRuns(keys, input.size(), runs, FlatVector::GetDataMutable<int64_t>(runs.ordinals));
+	return true;
 }
 
-//! Whether the first rows of the vectors repeat in runs as a tuple; vectors without byte equality show none
+//! Whether the first rows of the vectors repeat in runs as a tuple
 static bool SljitVectorsRepeatInRuns(const vector<reference<Vector>> &vectors, idx_t count) {
-	const auto sample_count = MinValue<idx_t>(count, SLJIT_PRIMITIVE_RUN_SAMPLE_SIZE);
-	if (sample_count < 2 || vectors.empty()) {
-		return false;
+	return SljitKeysRepeatInRuns(SljitKeyRunVectors(vectors, count).columns, 0, count);
+}
+
+//! Whether an update takes the runs of its keys. An undecided strategy is decided by the batch
+static bool SljitTakesKeyRuns(SljitPendingRunStrategy &strategy, const vector<reference<Vector>> &keys, idx_t count) {
+	if (strategy == SljitPendingRunStrategy::UNDECIDED) {
+		strategy = SljitVectorsRepeatInRuns(keys, count) ? SljitPendingRunStrategy::STREAMING
+		                                                 : SljitPendingRunStrategy::BUFFERED;
 	}
-	uint8_t boundaries[SLJIT_PRIMITIVE_RUN_SAMPLE_SIZE] = {};
-	for (auto &vector : vectors) {
-		if (!SljitMarkGroupKeyRunBoundaries(vector.get(), sample_count, boundaries)) {
-			return false;
-		}
-	}
-	idx_t transition_count = 0;
-	for (idx_t row_idx = 1; row_idx < sample_count; row_idx++) {
-		transition_count += boundaries[row_idx];
-	}
-	return SljitPrimitiveRunsProfitable(transition_count, sample_count);
+	return strategy == SljitPendingRunStrategy::STREAMING;
 }
 
 //! Whether interleaved row streams pay over the vectors' keys: the first rows repeat in runs, and the rows that start
@@ -246,19 +125,23 @@ static bool SljitVectorsRepeatInRuns(const vector<reference<Vector>> &vectors, i
 static bool SljitKeysSeparateInStreams(const vector<reference<Vector>> &vectors, idx_t count) {
 	static constexpr idx_t STREAMS = 4;
 	const auto share = count / STREAMS;
-	if (share < SLJIT_PRIMITIVE_RUN_SAMPLE_SIZE || !SljitVectorsRepeatInRuns(vectors, count)) {
+	if (share < SLJIT_KEY_RUN_SAMPLE_ROWS || !SljitVectorsRepeatInRuns(vectors, count)) {
 		return false;
 	}
 	SelectionVector stream_starts(STREAMS);
 	for (idx_t stream = 0; stream < STREAMS; stream++) {
 		stream_starts.set_index(stream, stream * share);
 	}
-	uint8_t boundaries[STREAMS] = {};
+	vector<Vector> starts;
+	vector<reference<Vector>> stream_keys;
+	starts.reserve(vectors.size());
 	for (auto &vector : vectors) {
-		Vector starts(vector.get(), stream_starts, STREAMS);
-		if (!SljitMarkGroupKeyRunBoundaries(starts, STREAMS, boundaries)) {
-			return false;
-		}
+		starts.emplace_back(vector.get(), stream_starts, STREAMS);
+		stream_keys.push_back(starts.back());
+	}
+	uint8_t boundaries[STREAMS];
+	if (!SljitMarkKeyTupleRunStarts(SljitKeyRunVectors(stream_keys, STREAMS).columns, 0, STREAMS, boundaries)) {
+		return false;
 	}
 	for (idx_t stream = 1; stream < STREAMS; stream++) {
 		if (!boundaries[stream]) {
@@ -269,15 +152,11 @@ static bool SljitKeysSeparateInStreams(const vector<reference<Vector>> &vectors,
 }
 
 //! The runs of a batch's keys, where the update takes them: each row's run in row_runs, and the rows that start the
-//! runs sliced from the input as start_rows. An undecided strategy is decided by the batch
+//! runs sliced from the input as start_rows
 static bool SljitPrepareGroupKeyRunStarts(DataChunk &input, const vector<reference<Vector>> &keys,
                                           SljitPendingRunStrategy &strategy, SljitGroupKeyRuns &runs) {
 	const auto count = input.size();
-	if (strategy == SljitPendingRunStrategy::UNDECIDED) {
-		strategy = SljitVectorsRepeatInRuns(keys, count) ? SljitPendingRunStrategy::STREAMING
-		                                                 : SljitPendingRunStrategy::BUFFERED;
-	}
-	if (strategy != SljitPendingRunStrategy::STREAMING ||
+	if (!SljitTakesKeyRuns(strategy, keys, count) ||
 	    !SljitComputeGroupKeyRuns(keys, count, runs, runs.row_runs.data())) {
 		return false;
 	}

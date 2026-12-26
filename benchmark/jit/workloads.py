@@ -196,8 +196,8 @@ GENERIC_WORKLOADS = (
             "SELECT count(*), sum(v) FROM __jit_generic_double_condition_probe f "
             "JOIN __jit_generic_double_condition_build b ON f.id = b.id AND f.d < b.d"
         ),
-        "floor": {1: 1.58, 4: 1.57},
-        "ceiling": {1: 237_600_000, 4: 240_800_000},
+        "floor": {1: 1.63, 4: 1.58},
+        "ceiling": {1: 231_300_000, 4: 235_400_000},
         "compiled": {1: True, 4: True},
     },
     {
@@ -523,8 +523,8 @@ GENERIC_WORKLOADS = (
             "SELECT wide_key, sum(value) AS group_sum FROM __jit_generic_encoded_runs GROUP BY wide_key"
             ") grouped"
         ),
-        "floor": {1: 1.66, 4: 1.40},
-        "ceiling": {1: 157_200_000, 4: 184_100_000},
+        "floor": {1: 1.72, 4: 1.52},
+        "ceiling": {1: 156_400_000, 4: 184_100_000},
         "compiled": {1: True, 4: True},
     },
     {
@@ -606,8 +606,27 @@ GENERIC_WORKLOADS = (
             "SELECT group_id, sum(value) AS value FROM __jit_generic_run_fact "
             "JOIN __jit_generic_run_dim USING (join_key) WHERE category < 7 GROUP BY group_id"
         ),
-        "floor": {1: 1.42, 4: 1.36},
-        "ceiling": {1: 257_500_000, 4: 281_900_000},
+        "floor": {1: 1.45, 4: 1.45},
+        "ceiling": {1: 235_800_000, 4: 251_700_000},
+        "compiled": {1: True, 4: True},
+    },
+    {
+        # the probe key's rows follow each other in runs of four, as an order's lines do, in a column that is no
+        # dictionary: the probe finds the runs in the keys' values and looks each up once
+        "name": "join_short_run_probe_keys",
+        "setup_sql": (
+            "CREATE OR REPLACE TABLE __jit_generic_short_run_fact AS "
+            "SELECT ((i // 4) * 7919 % 1000000) * 1000003 AS join_key, (i % 100)::INTEGER AS value "
+            "FROM range(4000000) tbl(i); "
+            "CREATE OR REPLACE TABLE __jit_generic_short_run_dim AS "
+            "SELECT i * 1000003 AS join_key, (i % 13)::INTEGER AS category FROM range(1000000) tbl(i);"
+        ),
+        "sql": (
+            "SELECT category, count(*) AS value FROM __jit_generic_short_run_fact "
+            "JOIN __jit_generic_short_run_dim USING (join_key) GROUP BY category"
+        ),
+        "floor": {1: 1.45, 4: 1.34},
+        "ceiling": {1: 542_400_000, 4: 561_300_000},
         "compiled": {1: True, 4: True},
     },
     {
