@@ -1767,6 +1767,8 @@ TEST_CASE("V2: an error inside an expanded group is sticky and rolls back", "[ca
 TEST_CASE("V2: interrupt during an expanded group cancels and rolls back", "[capi_v2][query_result]") {
 	EnvFixture fx;
 
+	// Only the steps below run the query: other threads could finish it before the interrupt.
+	ExecSQL(fx.conn, "SET threads=1");
 	ExecSQL(fx.conn, "CREATE TABLE t (i INTEGER)");
 	ExecSQL(fx.conn, "INSERT INTO t SELECT * FROM range(2000000)");
 
