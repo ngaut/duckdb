@@ -218,12 +218,9 @@ void EmitSljitPerfectHashGroupLookup(const SljitPerfectHashFusedUpdateEmitContex
 	for (idx_t group_idx = 0; group_idx < group_plans.size(); group_idx++) {
 		auto &group = group_plans[group_idx];
 		// A nonempty one-byte string compresses to `prefix + 1`. Combine that
-		// unit bias with the later perfect-hash minimum adjustment, but retain
-		// the general lowering when string prefixes are disabled.
+		// unit bias with the later perfect-hash minimum adjustment.
 		const bool fuse_nonempty_string_compress_bias =
-		    group.expression_kind == SljitNativeRegionExpressionKind::STRING_COMPRESS && group.minimum != 0 &&
-		    string_t::PREFIX_LENGTH > 0;
-		sljit_jump *group_is_null = nullptr;
+		    group.expression_kind == SljitNativeRegionExpressionKind::STRING_COMPRESS && group.minimum != 0;
 		vector<sljit_jump *> group_null_exits;
 		bool group_index_saved = false;
 		const auto &key = context.group_key_registers[group_idx];
@@ -262,14 +259,15 @@ void EmitSljitPerfectHashGroupLookup(const SljitPerfectHashFusedUpdateEmitContex
 		} else {
 			EmitLoadFusedAggregateGroupSourceIndex(compiler, group_idx, SLJIT_R1, group_index_mode,
 			                                       options.group_sel_array_base_reg, selection_reg);
-			if (options.check_group_validity) {
-				group_is_null = EmitFusedAggregateJumpIfGroupValidityNull(compiler, group_idx, SLJIT_R1);
-			}
 			EmitLoadFusedAggregateGroupData(compiler, group_idx, group, SLJIT_R1, SLJIT_R2, key.data,
 			                                use_precomputed_string_offset, fuse_nonempty_string_compress_bias);
 		}
 		if (!options.use_dictionary_group_contributions) {
 			EmitSljitPerfectHashNormalizeGroupContribution(compiler, group, fuse_nonempty_string_compress_bias);
+		}
+		if (options.check_group_validity &&
+		    group.expression_kind != SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE) {
+			EmitSljitPerfectHashMaskNullGroup(compiler, group_idx, SLJIT_R1, SLJIT_R2);
 		}
 		if (group_index_initialized) {
 			sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_S4, 0, SLJIT_S4, 0, SLJIT_R2, 0);
@@ -277,17 +275,11 @@ void EmitSljitPerfectHashGroupLookup(const SljitPerfectHashFusedUpdateEmitContex
 			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S4, 0, SLJIT_R2, 0);
 			group_index_initialized = true;
 		}
-		if (group_is_null || !group_null_exits.empty()) {
+		if (!group_null_exits.empty()) {
 			auto group_done = sljit_emit_jump(compiler, SLJIT_JUMP);
-			if (!group_null_exits.empty()) {
-				SetSljitJumpLabels(group_null_exits, sljit_emit_label(compiler));
-				if (group_index_saved) {
-					sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S4, 0, SLJIT_MEM1(SLJIT_SP), context.group_index_offset);
-				}
-			}
-			auto group_null_label = sljit_emit_label(compiler);
-			if (group_is_null) {
-				sljit_set_label(group_is_null, group_null_label);
+			SetSljitJumpLabels(group_null_exits, sljit_emit_label(compiler));
+			if (group_index_saved) {
+				sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S4, 0, SLJIT_MEM1(SLJIT_SP), context.group_index_offset);
 			}
 			sljit_set_label(group_done, sljit_emit_label(compiler));
 		}

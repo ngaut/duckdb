@@ -50,7 +50,7 @@ vector<sljit_jump *> SljitRowShapeLoops::EmitRejectJumps(const SljitTreeRowAcces
 }
 
 bool SljitRowShapeLoops::CanGuard(const SljitTreeRowAccess &row) const {
-	return predicate && emit_guarded_row && (!row.nullable || guards_nullable_rows);
+	return row.nullable ? guards_nullable_rows : guards_valid_rows;
 }
 
 bool SljitRowShapeLoops::GuardsRow(const SljitTreeRowAccess &row) const {
@@ -73,6 +73,15 @@ vector<sljit_jump *> SljitRowShapeLoops::EmitPredicatedRow(SljitRowShape shape, 
 		auto rejected = EmitRejectJumps(row);
 		sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_MEM1(SLJIT_SP), guard_probe_offset, SLJIT_MEM1(SLJIT_SP),
 		               guard_probe_offset, SLJIT_IMM, 1);
+		if (SamplesNulls(shape)) {
+			for (auto source_index : guarded_null_sources) {
+				rejected.push_back(EmitJumpIfSljitTypedExpressionTreeFastSourceNull(compiler, source_index,
+				                                                                    row.index_mode, row.hoists));
+			}
+			const auto without_null_offset = guard_probe_offset + NumericCast<sljit_sw>(3 * sizeof(sljit_sw));
+			sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_MEM1(SLJIT_SP), without_null_offset, SLJIT_MEM1(SLJIT_SP),
+			               without_null_offset, SLJIT_IMM, 1);
+		}
 		return rejected;
 	}
 	if (!GuardsRow(row)) {
@@ -80,9 +89,10 @@ vector<sljit_jump *> SljitRowShapeLoops::EmitPredicatedRow(SljitRowShape shape, 
 		emit_row(shape, row);
 		return rejected;
 	}
-	D_ASSERT(SljitTypedExpressionTreeFastPathSupported(*predicate));
 	idx_t spill_index = 0;
-	if (row.nullable) {
+	if (!predicate) {
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM, 1);
+	} else if (row.nullable) {
 		EmitSljitTypedExpressionTreeAcceptReg(compiler, {*predicate}, spill_index, overflows, row);
 	} else {
 		vector<sljit_jump *> null_exits;
@@ -244,10 +254,11 @@ vector<sljit_jump *> SljitRowShapeLoops::EmitSampledGuardLoop(SljitRowShape shap
 	const auto kept_offset = guard_probe_offset;
 	const auto count_offset = guard_probe_offset + NumericCast<sljit_sw>(sizeof(sljit_sw));
 	const auto start_offset = guard_probe_offset + NumericCast<sljit_sw>(2 * sizeof(sljit_sw));
-	const auto first_kept_offset = guard_probe_offset + NumericCast<sljit_sw>(3 * sizeof(sljit_sw));
+	// the rows the first conjunct keeps, or in a batch with NULLs the kept rows no payload skips for a NULL
+	const auto second_offset = guard_probe_offset + NumericCast<sljit_sw>(3 * sizeof(sljit_sw));
 	// the sample's rows end the loop: the count is min(count, S1 + SLJIT_PREDICATE_SAMPLE_ROWS) until it is done
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), kept_offset, SLJIT_IMM, 0);
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), first_kept_offset, SLJIT_IMM, 0);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), second_offset, SLJIT_IMM, 0);
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), count_offset, SLJIT_S2, 0);
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), start_offset, SLJIT_S1, 0);
 	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, SLJIT_S1, 0, SLJIT_IMM, SLJIT_PREDICATE_SAMPLE_ROWS);
@@ -264,6 +275,14 @@ vector<sljit_jump *> SljitRowShapeLoops::EmitSampledGuardLoop(SljitRowShape shap
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S2, 0, SLJIT_MEM1(SLJIT_SP), count_offset);
 	auto branching =
 	    EmitSljitPredicateSampleBranchJumps(compiler, SLJIT_MEM1(SLJIT_SP), kept_offset, SLJIT_R0, guard_rare_shift);
+	if (SamplesNulls(shape)) {
+		// the predicate varies, or the NULLs do among the rows
+		auto predicate_varies = sljit_emit_jump(compiler, SLJIT_JUMP);
+		SetSljitJumpLabels(branching, sljit_emit_label(compiler));
+		branching = EmitSljitPredicateSampleBranchJumps(compiler, SLJIT_MEM1(SLJIT_SP), second_offset, SLJIT_R0,
+		                                                guard_rare_shift);
+		sljit_set_label(predicate_varies, sljit_emit_label(compiler));
+	}
 	guarding = true;
 	auto exits = EmitShapeRowLoop(shape, row_start_override);
 	SetSljitJumpLabels(branching, sljit_emit_label(compiler));
@@ -271,7 +290,7 @@ vector<sljit_jump *> SljitRowShapeLoops::EmitSampledGuardLoop(SljitRowShape shap
 	if (SamplesFirstConjunct(shape)) {
 		// a first conjunct true at random would mispredict its short-circuit branch: the rows fold the conjunction
 		auto short_circuit =
-		    EmitSljitPredicateSampleBranchJumps(compiler, SLJIT_MEM1(SLJIT_SP), first_kept_offset, SLJIT_R0);
+		    EmitSljitPredicateSampleBranchJumps(compiler, SLJIT_MEM1(SLJIT_SP), second_offset, SLJIT_R0);
 		folding = true;
 		auto folded_exits = EmitShapeRowLoop(shape, row_start_override);
 		folding = false;
@@ -288,6 +307,10 @@ vector<sljit_jump *> SljitRowShapeLoops::EmitSampledGuardLoop(SljitRowShape shap
 
 bool SljitRowShapeLoops::SamplesGuard(SljitRowShape shape) const {
 	return CanGuard(Access(shape));
+}
+
+bool SljitRowShapeLoops::SamplesNulls(SljitRowShape shape) const {
+	return SamplesGuard(shape) && Access(shape).nullable && !guarded_null_sources.empty();
 }
 
 bool SljitRowShapeLoops::SamplesFirstConjunct(SljitRowShape shape) const {

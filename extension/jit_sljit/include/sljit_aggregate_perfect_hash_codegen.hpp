@@ -144,8 +144,10 @@ void EmitLoadFusedAggregateGroupSourceIndex(
     struct sljit_compiler *compiler, idx_t group_idx, sljit_s32 target_reg,
     SljitFusedAggregateGroupIndexMode mode = SljitFusedAggregateGroupIndexMode::SELECTED_NULLABLE,
     sljit_s32 group_sel_array_base_reg = 0, sljit_s32 selection_reg = 0);
-struct sljit_jump *EmitFusedAggregateJumpIfGroupValidityNull(struct sljit_compiler *compiler, idx_t group_idx,
-                                                             sljit_s32 index_reg);
+//! Makes value_reg, the key's part of the group index read at index_reg, 0 where the key is NULL: its NULL group's
+//! part. Takes no branch on the row's validity, as NULLs in no order would mispredict it. Clobbers R0 and R3
+void EmitSljitPerfectHashMaskNullGroup(struct sljit_compiler *compiler, idx_t group_idx, sljit_s32 index_reg,
+                                       sljit_s32 value_reg);
 //! Loads the key's value at index_reg into target_reg, from the data pointer in data_reg (0: read from the input)
 void EmitLoadFusedAggregateGroupData(struct sljit_compiler *compiler, idx_t group_idx,
                                      const SljitPerfectHashGroupPlan &group, sljit_s32 index_reg, sljit_s32 target_reg,

@@ -160,18 +160,20 @@ void EmitLoadFusedAggregateGroupSourceIndex(struct sljit_compiler *compiler, idx
 	sljit_set_label(have_group_index, sljit_emit_label(compiler));
 }
 
-struct sljit_jump *EmitFusedAggregateJumpIfGroupValidityNull(struct sljit_compiler *compiler, idx_t group_idx,
-                                                             sljit_s32 index_reg) {
+void EmitSljitPerfectHashMaskNullGroup(struct sljit_compiler *compiler, idx_t group_idx, sljit_s32 index_reg,
+                                       sljit_s32 value_reg) {
 	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
 	               offsetof(SljitNativeVectorInput, group_validity_array));
-	auto source_all_valid_array = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
+	auto no_array = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
 	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0), SljitPointerArrayOffset(group_idx));
-	auto source_all_valid = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
-	auto source_is_null = EmitJumpIfSljitValidityBitClear(compiler, SLJIT_R0, index_reg, SLJIT_R2);
-	auto all_valid = sljit_emit_label(compiler);
-	sljit_set_label(source_all_valid_array, all_valid);
-	sljit_set_label(source_all_valid, all_valid);
-	return source_is_null;
+	auto no_mask = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
+	sljit_emit_op2(compiler, SLJIT_LSHR, SLJIT_R3, 0, index_reg, 0, SLJIT_IMM, 6);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R3, 0, SLJIT_MEM2(SLJIT_R0, SLJIT_R3), 3);
+	sljit_emit_op2(compiler, SLJIT_MLSHR, SLJIT_R3, 0, SLJIT_R3, 0, index_reg, 0);
+	sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R3, 0, SLJIT_R3, 0, SLJIT_IMM, 1);
+	sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R3, 0, SLJIT_IMM, 0, SLJIT_R3, 0);
+	sljit_emit_op2(compiler, SLJIT_AND, value_reg, 0, value_reg, 0, SLJIT_R3, 0);
+	SetSljitJumpLabels({no_array, no_mask}, sljit_emit_label(compiler));
 }
 
 //! The register holding the key's data pointer: data_reg, else R0 loaded from the input
@@ -201,7 +203,6 @@ static void EmitLoadFusedAggregateGroupMiniStringCompressData(struct sljit_compi
                                                               bool fuse_nonempty_string_compress_bias) {
 	static constexpr sljit_sw STRING_LENGTH_OFFSET = 0;
 	static constexpr sljit_sw STRING_INLINE_PREFIX_OFFSET = sizeof(uint32_t);
-	static constexpr sljit_sw STRING_POINTER_OFFSET = sizeof(uint32_t) + string_t::PREFIX_BYTES;
 
 	const auto data = EmitSljitFusedAggregateGroupDataPointer(compiler, group_idx, data_reg);
 	if (!use_precomputed_string_offset) {
@@ -209,43 +210,20 @@ static void EmitLoadFusedAggregateGroupMiniStringCompressData(struct sljit_compi
 	}
 	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, data, 0, SLJIT_R4, 0);
 
-	if (string_t::PREFIX_LENGTH > 0) {
-		if (!may_be_empty) {
-			// UTINYINT string compression only appears for one-byte strings here; nonzero minima rule out empty keys.
-			sljit_emit_op1(compiler, SLJIT_MOV_U8, target_reg, 0, SLJIT_MEM1(SLJIT_R0), STRING_INLINE_PREFIX_OFFSET);
-			if (!fuse_nonempty_string_compress_bias) {
-				sljit_emit_op2(compiler, SLJIT_ADD, target_reg, 0, target_reg, 0, SLJIT_IMM, 1);
-			}
-			return;
-		}
-		sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_R3, 0, SLJIT_MEM1(SLJIT_R0), STRING_LENGTH_OFFSET);
+	if (!may_be_empty) {
+		// UTINYINT string compression only appears for one-byte strings here; nonzero minima rule out empty keys.
 		sljit_emit_op1(compiler, SLJIT_MOV_U8, target_reg, 0, SLJIT_MEM1(SLJIT_R0), STRING_INLINE_PREFIX_OFFSET);
-		sljit_emit_op2(compiler, SLJIT_ADD, target_reg, 0, SLJIT_R3, 0, target_reg, 0);
-		auto not_empty = sljit_emit_cmp(compiler, SLJIT_NOT_EQUAL, SLJIT_R3, 0, SLJIT_IMM, 0);
-		sljit_emit_op1(compiler, SLJIT_MOV, target_reg, 0, SLJIT_IMM, 0);
-		sljit_set_label(not_empty, sljit_emit_label(compiler));
+		if (!fuse_nonempty_string_compress_bias) {
+			sljit_emit_op2(compiler, SLJIT_ADD, target_reg, 0, target_reg, 0, SLJIT_IMM, 1);
+		}
 		return;
 	}
-
 	sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_R3, 0, SLJIT_MEM1(SLJIT_R0), STRING_LENGTH_OFFSET);
-	auto empty_string = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R3, 0, SLJIT_IMM, 0);
-	auto non_inlined =
-	    sljit_emit_cmp(compiler, SLJIT_GREATER, SLJIT_R3, 0, SLJIT_IMM, NumericCast<sljit_sw>(string_t::INLINE_LENGTH));
-
 	sljit_emit_op1(compiler, SLJIT_MOV_U8, target_reg, 0, SLJIT_MEM1(SLJIT_R0), STRING_INLINE_PREFIX_OFFSET);
-	auto have_first_byte = sljit_emit_jump(compiler, SLJIT_JUMP);
-
-	sljit_set_label(non_inlined, sljit_emit_label(compiler));
-	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R4, 0, SLJIT_MEM1(SLJIT_R0), STRING_POINTER_OFFSET);
-	sljit_emit_op1(compiler, SLJIT_MOV_U8, target_reg, 0, SLJIT_MEM1(SLJIT_R4), 0);
-	sljit_set_label(have_first_byte, sljit_emit_label(compiler));
 	sljit_emit_op2(compiler, SLJIT_ADD, target_reg, 0, SLJIT_R3, 0, target_reg, 0);
-	auto have_result = sljit_emit_jump(compiler, SLJIT_JUMP);
-
-	sljit_set_label(empty_string, sljit_emit_label(compiler));
+	auto not_empty = sljit_emit_cmp(compiler, SLJIT_NOT_EQUAL, SLJIT_R3, 0, SLJIT_IMM, 0);
 	sljit_emit_op1(compiler, SLJIT_MOV, target_reg, 0, SLJIT_IMM, 0);
-
-	sljit_set_label(have_result, sljit_emit_label(compiler));
+	sljit_set_label(not_empty, sljit_emit_label(compiler));
 }
 
 void EmitLoadFusedAggregateGroupData(struct sljit_compiler *compiler, idx_t group_idx,

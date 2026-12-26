@@ -2780,6 +2780,13 @@ void JoinHashTable::GatherRHSMisses(idx_t count, DataChunk &result, idx_t rhs_co
 	          dictionary_state);
 }
 
+void JoinHashTable::GatherRHSMatches(Vector &row_ptrs, const SelectionVector &match_sel, idx_t match_count, idx_t count,
+                                     DataChunk &result, idx_t rhs_col_offset,
+                                     DictionaryOwnershipCache &dictionary_state) const {
+	GatherRHS(row_ptrs, JoinBuildSelection(*FlatVector::IncrementalSelectionVector(), match_count, match_sel, count),
+	          result, rhs_col_offset, dictionary_state);
+}
+
 void JoinHashTable::GatherRHS(Vector &row_ptrs, const SelectionVector &ptr_sel, const idx_t count, DataChunk &result,
                               idx_t rhs_col_offset, DictionaryOwnershipCache &dictionary_state) const {
 	GatherRHS(row_ptrs, JoinBuildSelection(ptr_sel, count), result, rhs_col_offset, dictionary_state);
@@ -4246,8 +4253,10 @@ void JoinHashTable::EmitDictVectors(const data_ptr_t *row_ptrs, const JoinBuildS
 	D_ASSERT(output_columns.size() == materialized_dictionary->columns.size());
 	SelectionVector build_sel_vec(selection.count);
 	if (selection.match_count < selection.count) {
+		// the dictionary's last entry is the NULL of the rows without a match
+		const auto null_index = Count();
 		for (idx_t i = 0; i < selection.count; i++) {
-			build_sel_vec.set_index(i, Count());
+			build_sel_vec.set_index(i, null_index);
 		}
 	}
 	for (idx_t i = 0; i < selection.match_count; i++) {

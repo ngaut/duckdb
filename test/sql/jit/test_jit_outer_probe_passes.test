@@ -2,8 +2,9 @@
 # description: LEFT and ANTI joins probe their rows in passes that branch on no row's outcome
 # group: [jit]
 
-# A LEFT join lists its rows' matches as an inner join does, in passes over the rows, and its executor emits the rows
-# without a match after them. An ANTI join whose build side has a bloom filter tests it for every row first, and only
+# A LEFT join lists its rows' matches as an inner join does, in passes over the rows. Over unique build keys its output is
+# the probe rows in place, with NULLs beside those without a match; over repeated keys the executor emits the rows
+# without a match after the others. An ANTI join whose build side has a bloom filter tests it for every row first, and only
 # the rows it passes read the table. The probe keys come in no order, so whether a row finds a match predicts nothing,
 # and they are sparse, so the build side is a hash table with a bloom filter.
 

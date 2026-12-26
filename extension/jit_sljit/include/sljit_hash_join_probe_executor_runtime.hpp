@@ -301,6 +301,20 @@ static void SljitExecuteRegularHashJoinProbe(
 		    compact_match_selection, compact_row_pointers, &residual_scratch, &residual_recorder);
 		RecordSljitRegionStageRuntime(runtime, op_idx, op.Kind(), "residual_predicate", residual_stage_start);
 	}
+	if (left_probe_output && !SljitHashJoinProbeLayoutChainsLongerThanOne(table_layout_kind)) {
+		// a probe row matches one build row at most: the join's output is the input beside the build rows
+		auto materialize_stage_start = SljitRegionStageStart(runtime);
+		SljitRegionStageRecorder recorder(runtime, op_idx, op.Kind(), "materialize_left_output");
+		D_ASSERT(state.finished && !plan.mark_build_match_after_residual &&
+		         !SljitHashJoinProbeProducesSelectedView(output_contract));
+		FlatVector::SetSize(row_pointers, count_t(selected_count));
+		ExecutionMaterializeHashJoinProbeLeft(probe, input, row_pointers, match_selection, selected_count, output,
+		                                      &recorder);
+		state.left_unmatched_emitted = true;
+		RecordSljitRegionStageRuntimePath(runtime, op_idx, op.Kind(), "materialize_left_output",
+		                                  materialize_stage_start);
+		return;
+	}
 	if (left_probe_output && selected_count != 0) {
 		auto mark_stage_start = SljitRegionStageStart(runtime);
 		SljitMarkLeftHashJoinProbeMatches(state, match_selection, selected_count);

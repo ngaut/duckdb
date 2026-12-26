@@ -1,0 +1,204 @@
+# name: test/sql/jit/test_jit_guarded_null_updates.test
+# description: An aggregate without a filter updates rows whose NULLs come in no order by their validity
+# group: [jit]
+
+# NULLs in no order mispredict a branch on them, with or without a filter: a batch whose first rows show such NULLs adds
+# each value masked by its sources' validity. NULLs of every density, sums of two nullable columns, counts, DOUBLE sums
+# whose NULL rows add nothing, sums that see only NULLs, HUGEINT carries, and LEFT joins whose
+# rows without a match read a dictionary's NULL give the native results. So do group keys with such NULLs: a NULL key adds
+# nothing to its group's index, whatever its row holds.
+
+load {TEST_DIR}/jit_guarded_null_updates.db
+
+statement ok
+LOAD jit_sljit
+
+statement ok
+SET jit_measure_native_legs=false
+
+# a NULL's row holds the bits of a value: a sum that reads them without masking them is wrong
+statement ok
+CREATE TABLE stored_rows AS
+SELECT i AS id, (i % 100)::INTEGER AS v,
+       CASE WHEN hash(i * 3) % 2 = 0 THEN NULL ELSE (hash(i * 5) % 1000)::INTEGER END AS half,
+       CASE WHEN hash(i * 7) % 10 <> 0 THEN NULL ELSE (hash(i * 11) % 1000)::INTEGER END AS few,
+       CASE WHEN hash(i * 13) % 8 = 0 THEN NULL ELSE (hash(i * 17) % 100000)::BIGINT - 50000 END AS most,
+       CASE WHEN hash(i * 19) % 3 = 0 THEN NULL ELSE (hash(i) % 1000) * 4611686018427387 END::BIGINT AS big,
+       CASE WHEN hash(i * 23) % 3 = 0 THEN NULL ELSE ((hash(i * 29) % 4096) / 64.0 - 32.0)::DOUBLE END AS x,
+       CASE WHEN hash(i * 31) % 2 = 0 THEN NULL ELSE -0.0::DOUBLE END AS zero,
+       CASE WHEN i BETWEEN 60000 AND 130000 AND hash(i * 37) % 2 = 0 THEN 7 END AS late,
+       NULL::INTEGER AS none,
+       CASE WHEN hash(i * 43) % 2 = 0 THEN NULL ELSE chr(65 + (hash(i * 47) % 5)::INTEGER) END AS letter,
+       CASE WHEN hash(i * 53) % 3 = 0 THEN NULL ELSE (hash(i * 59) % 12)::TINYINT + 100 END AS small_key,
+       (hash(i * 41) % 20000)::BIGINT * 1000003 AS fk
+FROM range(200000) t(i)
+
+statement ok
+CREATE TABLE dim AS
+SELECT k::BIGINT * 1000003 AS fk, CASE WHEN k % 7 <> 0 THEN (k % 10)::INTEGER END AS cat, (k % 90)::BIGINT * 4611686018427387 AS wide,
+       'name ' || k % 50 AS name
+FROM range(20000) t(k) WHERE hash(k) % 2 = 0
+
+statement ok
+CREATE TABLE dup AS SELECT fk, cat + n AS cat, wide, name FROM dim, range(2) r(n)
+
+# a build side small enough to be emitted as a dictionary, whose last entry is the NULL of the rows without a match
+statement ok
+CREATE TEMP TABLE small AS SELECT fk, coalesce(cat, 3) AS cat, wide, name FROM dim WHERE fk < 1000 * 1000003
+
+statement ok
+CREATE TEMP TABLE small_dup AS SELECT fk, cat + n AS cat, wide, name FROM small, range(2) r(n)
+
+statement ok
+CREATE TEMP TABLE flat_rows AS FROM stored_rows
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+foreach source flat_rows stored_rows
+
+foreach policy off generated
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r_{policy} (q VARCHAR, a HUGEINT, b HUGEINT, c HUGEINT, d DOUBLE)
+
+statement ok
+INSERT INTO r_{policy} SELECT 'half', sum(half + v), NULL, NULL, NULL FROM {source}
+
+statement ok
+INSERT INTO r_{policy} SELECT 'columns', sum(half), sum(few), count(most), NULL FROM {source}
+
+statement ok
+INSERT INTO r_{policy} SELECT 'two sources', sum(half + most), count(half + few), sum(v), NULL FROM {source}
+
+statement ok
+INSERT INTO r_{policy} SELECT 'rows', count(*), sum(most - half), count(few), NULL FROM {source}
+
+statement ok
+INSERT INTO r_{policy} SELECT 'big', sum(big), sum(big + v), count(big), NULL FROM {source}
+
+statement ok
+INSERT INTO r_{policy} SELECT 'double', count(x), sum(half * 2), NULL, sum(x) FROM {source}
+
+statement ok
+INSERT INTO r_{policy} SELECT 'zero', signbit(sum(zero))::INTEGER, count(zero), NULL, sum(zero) FROM {source}
+
+statement ok
+INSERT INTO r_{policy} SELECT 'none', sum(none + v), sum(half + none), count(none), NULL FROM {source}
+
+statement ok
+INSERT INTO r_{policy} SELECT 'late', sum(late + v), count(late), sum(id), NULL FROM {source}
+
+statement ok
+INSERT INTO r_{policy} SELECT 'filtered', sum(half), sum(few + v), count(most), NULL FROM {source} WHERE (v * 7) % 100 < 97
+
+statement ok
+INSERT INTO r_{policy} SELECT 'filtered few', sum(half), sum(few + v), count(most), NULL FROM {source} WHERE (v * 7) % 100 = 13
+
+foreach key half letter small_key letter,small_key small_key,letter,v%3 half//100 none
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 'group ' || concat_ws('/', {key}), hash({key}), sum(v), count(*), NULL FROM {source} GROUP BY {key}
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 'filtered group', hash({key}), sum(half + v), count(most), NULL FROM {source} WHERE (v * 7) % 100 < 57 GROUP BY {key}
+
+endloop
+
+foreach build dim dup small small_dup
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 'left {build}', sum(v), count(cat), sum(cat), NULL FROM {source} LEFT JOIN {build} USING (fk)
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 'left wide {build}', sum(wide), sum(v + cat), count(*), NULL FROM {source} LEFT JOIN {build} USING (fk)
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 'left string {build}', count(name), sum(length(name)), count(*), NULL FROM {source} LEFT JOIN {build} USING (fk)
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 'left condition {build}', count(cat), sum(half + cat), sum(id), NULL
+FROM {source} s LEFT JOIN {build} b ON s.fk = b.fk AND s.half < b.cat * 100
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 'left no match {build}', count(cat), sum(cat), sum(id), NULL
+FROM {source} s LEFT JOIN {build} b ON s.fk + 1 = b.fk
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 'left groups {build}', cat, sum(v), count(name), NULL FROM {source} LEFT JOIN {build} USING (fk) GROUP BY cat
+
+endloop
+
+# only a row with a match has a build row
+query I
+SELECT count(wide) = (SELECT count(*) FROM {source} WHERE fk IN (SELECT fk FROM small))
+FROM {source} LEFT JOIN small USING (fk)
+----
+true
+
+query I
+SELECT count(wide) = 2 * (SELECT count(*) FROM {source} WHERE fk IN (SELECT fk FROM small))
+FROM {source} LEFT JOIN small_dup USING (fk)
+----
+true
+
+endloop
+
+query I
+SELECT count(*) FROM (FROM r_generated EXCEPT ALL FROM r_off)
+----
+0
+
+# a NULL key's rows are one group of its own
+query I
+SELECT max(n) = (SELECT count(*) FROM stored_rows WHERE letter IS NULL)
+FROM (SELECT letter, count(*) AS n FROM stored_rows GROUP BY letter) WHERE letter IS NULL
+----
+true
+
+query I
+SELECT count(*) FROM (FROM r_off EXCEPT ALL FROM r_generated)
+----
+0
+
+query II
+SELECT a IS NULL AND b IS NULL, c FROM r_generated WHERE q = 'none'
+----
+true	0
+
+endloop
+
+endloop
+
+# the rows of a LEFT join over unique keys come in the probe's order, each beside its own match
+statement ok
+SET threads=1
+
+foreach policy off generated
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE OR REPLACE TEMP TABLE rows_{policy} AS
+SELECT row_number() OVER () AS position, * FROM (SELECT id, cat, name, wide FROM stored_rows LEFT JOIN dim USING (fk))
+
+endloop
+
+query I
+SELECT count(*) FROM (SELECT id, cat, name, wide FROM rows_generated EXCEPT ALL SELECT id, cat, name, wide FROM rows_off)
+----
+0

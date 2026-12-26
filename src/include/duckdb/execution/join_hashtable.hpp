@@ -427,6 +427,9 @@ public:
 	//! Emit count unmatched probe rows' NULL payload: a column emitted as a global dictionary keeps its dictionary.
 	void GatherRHSMisses(idx_t count, DataChunk &result, idx_t rhs_col_offset,
 	                     DictionaryOwnershipCache &dictionary_state) const;
+	//! Gathers match_count build rows to the rows match_sel names, and NULLs to the others of the count rows
+	void GatherRHSMatches(Vector &row_ptrs, const SelectionVector &match_sel, idx_t match_count, idx_t count,
+	                      DataChunk &result, idx_t rhs_col_offset, DictionaryOwnershipCache &dictionary_state) const;
 	//! Emit one RHS output column for matched rows row_ptrs[ptr_sel[0..count)].
 	void GatherRHSColumn(Vector &row_ptrs, const SelectionVector &ptr_sel, const idx_t count, idx_t rhs_output_idx,
 	                     Vector &result, DictionaryOwnershipCache &dictionary_state) const;

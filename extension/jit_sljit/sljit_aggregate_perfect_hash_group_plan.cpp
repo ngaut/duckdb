@@ -100,7 +100,9 @@ static bool SljitPerfectHashGroupExpressionSupported(const SljitNativeRegionExpr
 	case SljitNativeRegionExpressionKind::REFERENCE:
 		return true;
 	case SljitNativeRegionExpressionKind::STRING_COMPRESS:
-		return group.type.InternalType() == PhysicalType::UINT8 && expr.string_compress_target_size == sizeof(uint8_t);
+		// the rows read a string's first byte inlined, a NULL string's too
+		return string_t::PREFIX_LENGTH > 0 && group.type.InternalType() == PhysicalType::UINT8 &&
+		       expr.string_compress_target_size == sizeof(uint8_t);
 	case SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE: {
 		if (!expr.expression_tree) {
 			return false;
@@ -221,9 +223,6 @@ bool TryBuildSljitPerfectHashGroupPlans(const vector<ExecutionRegionGroupInput> 
 }
 
 bool SljitCanPrecomputePerfectHashStringGroupOffset(const vector<SljitPerfectHashGroupPlan> &groups) {
-	if (string_t::PREFIX_LENGTH == 0) {
-		return false;
-	}
 	idx_t string_group_count = 0;
 	for (auto &group : groups) {
 		if (group.expression_kind == SljitNativeRegionExpressionKind::STRING_COMPRESS) {

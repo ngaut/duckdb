@@ -2793,6 +2793,28 @@ void ExecutionMaterializeHashJoinProbeLeftUnmatched(const ExecutionHashJoinProbe
 	result.SetChildCardinality(count);
 }
 
+void ExecutionMaterializeHashJoinProbeLeft(const ExecutionHashJoinProbeBinding &binding, DataChunk &input,
+                                           Vector &row_pointers, const SelectionVector &match_sel, idx_t match_count,
+                                           DataChunk &result, optional_ptr<ExecutionOperatorStageRecorder> recorder) {
+	if (!binding.ready || !binding.hash_table ||
+	    binding.output_mode != ExecutionHashJoinProbeOutputMode::LEFT_PROBE_AND_BUILD) {
+		throw InternalException("execution native LEFT hash join materialization requires a bound LEFT join table");
+	}
+	const auto rhs_offset = binding.lhs_output_column_indices.size();
+	if (rhs_offset + binding.rhs_output_column_count != result.ColumnCount()) {
+		throw InternalException("execution native LEFT hash join output column count mismatch");
+	}
+	for (idx_t col_idx = 0; col_idx < rhs_offset; col_idx++) {
+		result.data[col_idx].Reference(input.data[binding.lhs_output_column_indices[col_idx]]);
+	}
+	{
+		ExecutionOperatorStageTimer timer(recorder, "gather_build_payload");
+		binding.hash_table->GatherRHSMatches(row_pointers, match_sel, match_count, input.size(), result, rhs_offset,
+		                                     *binding.rhs_dictionary_owners);
+	}
+	result.SetChildCardinality(input.size());
+}
+
 OperatorResultType PhysicalHashJoin::ExecuteInternal(ExecutionContext &context, DataChunk &input, DataChunk &chunk,
                                                      GlobalOperatorState &gstate, OperatorState &state_p) const {
 	auto &state = state_p.Cast<HashJoinOperatorState>();

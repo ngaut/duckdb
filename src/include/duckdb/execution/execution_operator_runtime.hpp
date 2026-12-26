@@ -406,6 +406,12 @@ DUCKDB_API void
 ExecutionMaterializeHashJoinProbeLeftUnmatched(const ExecutionHashJoinProbeBinding &binding, DataChunk &input,
                                                const SelectionVector &unmatched_sel, idx_t count, DataChunk &result,
                                                optional_ptr<ExecutionOperatorStageRecorder> recorder = nullptr);
+//! The output of a LEFT join whose probe rows each match one build row at most: every probe row in its place, with the
+//! build row of the match_count rows match_sel names, and NULLs beside the others
+DUCKDB_API void ExecutionMaterializeHashJoinProbeLeft(const ExecutionHashJoinProbeBinding &binding, DataChunk &input,
+                                                      Vector &row_pointers, const SelectionVector &match_sel,
+                                                      idx_t match_count, DataChunk &result,
+                                                      optional_ptr<ExecutionOperatorStageRecorder> recorder);
 
 DUCKDB_API void
 ExecutionMaterializeHashJoinResidualSources(const ExecutionHashJoinProbeBinding &binding, DataChunk &input,
