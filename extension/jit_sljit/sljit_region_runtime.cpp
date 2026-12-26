@@ -83,6 +83,26 @@ private:
 	SljitExpressionAdapterScratch expression_scratch;
 };
 
+class SljitColumnStringTest : public ColumnStringTest {
+public:
+	SljitColumnStringTest(const SljitStringPatternAutomaton &pattern_p, atomic<idx_t> &segments_p)
+	    : pattern(pattern_p), segments(segments_p) {
+	}
+
+	unique_ptr<CompressedStringMatcher> CreateFSSTMatcher(const uint8_t *symbol_lengths,
+	                                                      const uint64_t *symbols) const override {
+		auto matcher = CreateSljitFSSTStringMatcher(pattern, symbol_lengths, symbols);
+		if (matcher) {
+			segments.fetch_add(1, std::memory_order_relaxed);
+		}
+		return matcher;
+	}
+
+private:
+	const SljitStringPatternAutomaton &pattern;
+	atomic<idx_t> &segments;
+};
+
 SljitNativeRegionArtifact::SljitNativeRegionArtifact(
     string backend_name_p, vector<SljitExecutableRegionOp> ops_p, vector<SljitExecutableScanFilter> scan_filters_p,
     ExecutionRegionScanFilterMode scan_filter_mode_p, SljitFullPipelineRecipePlan recipe_plan_p,
@@ -96,6 +116,9 @@ SljitNativeRegionKernel::SljitNativeRegionKernel(shared_ptr<const SljitNativeReg
                                                  SljitRegionInstanceBindings bindings_p)
     : artifact(std::move(artifact_p)), bindings(std::move(bindings_p)),
       shared_predicate_classifications(artifact->ops.size()) {
+	for (auto &test : artifact->string_tests) {
+		string_tests.push_back(make_uniq<SljitColumnStringTest>(*test.pattern, compressed_string_test_segments));
+	}
 }
 
 SljitNativeRegionKernel::~SljitNativeRegionKernel() = default;
@@ -126,7 +149,16 @@ idx_t SljitNativeRegionKernel::CodeSize() const {
 }
 
 bool SljitNativeRegionKernel::HasTableFilterKernels() const {
-	return !artifact->scan_filters.empty();
+	return !artifact->scan_filters.empty() || !artifact->string_tests.empty();
+}
+
+optional_ptr<const ColumnStringTest> SljitNativeRegionKernel::GetColumnStringTest(idx_t scan_column) const {
+	for (idx_t test_idx = 0; test_idx < string_tests.size(); test_idx++) {
+		if (artifact->string_tests[test_idx].scan_column == scan_column) {
+			return *string_tests[test_idx];
+		}
+	}
+	return nullptr;
 }
 
 bool SljitNativeRegionKernel::HasTableFilterKernel(idx_t filter_index) const {
@@ -162,9 +194,11 @@ SljitNativeRegionKernel::ExactSourceFilterIdentity(idx_t binding) const {
 shared_ptr<const ExecutionRegionArtifact> CreateSljitNativeRegionArtifact(string backend_name,
                                                                           SljitExecutableRegion &&region,
                                                                           SljitFullPipelineRecipePlan recipe_plan) {
-	return make_shared_ptr<SljitNativeRegionArtifact>(std::move(backend_name), std::move(region.ops),
-	                                                  std::move(region.scan_filters), region.scan_filter_mode,
-	                                                  std::move(recipe_plan), std::move(region.native_continuation));
+	auto artifact = make_shared_ptr<SljitNativeRegionArtifact>(
+	    std::move(backend_name), std::move(region.ops), std::move(region.scan_filters), region.scan_filter_mode,
+	    std::move(recipe_plan), std::move(region.native_continuation));
+	artifact->string_tests = std::move(region.string_tests);
+	return std::move(artifact);
 }
 
 unique_ptr<ExecutionRegionKernel>

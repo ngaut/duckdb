@@ -10,6 +10,7 @@ namespace duckdb {
 
 class DictionaryEntry;
 class CompressedStringMatcher;
+class ColumnStringTest;
 struct ExpressionFilterState;
 
 namespace dict_fsst {
@@ -69,6 +70,11 @@ public:
 	void SelectDictionaryMatches(array_ptr<const bool> matches, idx_t start, idx_t scan_count, SelectionVector &sel,
 	                             idx_t &sel_count);
 
+	//! Returns strings the column's one test decides as it decides the rows' own, without decompressing these; false
+	//! when the test needs the strings decompressed
+	bool TryScanTested(const ColumnStringTest &test, Vector &result, idx_t result_offset, idx_t start, idx_t scan_count,
+	                   bool allow_dictionary);
+
 private:
 	//! The rows of the whole range whose dictionary entry matches
 	idx_t SelectAllDictionaryMatches(array_ptr<const bool> matches, idx_t start, idx_t scan_count,
@@ -122,6 +128,9 @@ public:
 	//! Matches the segment's compressed strings for the filter of the scan, when its kernel provides a matcher
 	unique_ptr<CompressedStringMatcher> compressed_matcher;
 	bool compressed_matcher_requested = false;
+	//! TryScanTested's values: NULL, a string that fails the test and one that passes it, each once a row needs it
+	buffer_ptr<DictionaryEntry> tested_values;
+	bool has_tested_value[3] = {true, false, false};
 };
 
 } // namespace dict_fsst

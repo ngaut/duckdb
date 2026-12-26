@@ -81,6 +81,17 @@ public:
 	virtual void Match(const_data_ptr_t codes, const uint32_t *lengths, idx_t count, bool *matches) const = 0;
 };
 
+//! The one test a scan's consumer reads a string column for, which the scan may then answer itself: in place of a row's
+//! string it returns any string of the column the test decides the same way (a NULL stays NULL)
+class DUCKDB_API ColumnStringTest {
+public:
+	virtual ~ColumnStringTest();
+
+	//! As TableFilterKernelState::CreateFSSTMatcher
+	virtual unique_ptr<CompressedStringMatcher> CreateFSSTMatcher(const uint8_t *symbol_lengths,
+	                                                              const uint64_t *symbols) const = 0;
+};
+
 //! Backend-neutral executable selection state for one immutable table filter.
 //! The storage scan owns invocation and selection semantics; an accelerator
 //! backend only supplies the predicate implementation.
@@ -106,6 +117,9 @@ public:
 	virtual bool HasTableFilterKernels() const;
 	virtual bool HasTableFilterKernel(idx_t filter_index) const;
 	virtual unique_ptr<TableFilterKernelState> CreateTableFilterKernelState(idx_t filter_index) const;
+	//! The test the scan column is read for, or nullptr when its strings are read otherwise. Lives as long as the
+	//! provider
+	virtual optional_ptr<const ColumnStringTest> GetColumnStringTest(idx_t scan_column) const;
 };
 
 enum class SelectivityOptionalFilterType : uint8_t;

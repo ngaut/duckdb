@@ -32,6 +32,7 @@ struct SljitSourceContractPlan {
 	vector<LogicalType> source_output_types;
 	//! The input columns no source filter reads: the generated filter keeps rows before anything reads them
 	vector<idx_t> deferrable_columns;
+	vector<SljitNativeStringTestPlan> string_tests;
 
 	bool UsesSourceContractInputLayout() const {
 		return !source_contract_input_types.empty();

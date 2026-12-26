@@ -137,6 +137,10 @@ void DictFSSTCompressionStorage::StringScanPartial(ColumnSegment &segment, Colum
 	auto &scan_state = state.scan_state->Cast<CompressedStringScanState>();
 
 	auto start = state.GetPositionInSegment();
+	if (state.string_test && state.string_scan_type == StringScanType::STANDARD &&
+	    scan_state.TryScanTested(*state.string_test, result, result_offset, start, scan_count, ALLOW_DICT_VECTORS)) {
+		return;
+	}
 	if (!ALLOW_DICT_VECTORS || !scan_state.AllowDictionaryScan(scan_count)) {
 		scan_state.ScanToFlatVector(result, result_offset, start, scan_count, state.string_scan_type);
 	} else {

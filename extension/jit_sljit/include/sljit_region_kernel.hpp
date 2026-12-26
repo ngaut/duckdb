@@ -30,6 +30,7 @@ struct SljitNativeRegionArtifact : public ExecutionRegionArtifact {
 	//! operation graph itself is immutable after artifact construction.
 	mutable vector<SljitExecutableRegionOp> ops;
 	vector<SljitExecutableScanFilter> scan_filters;
+	vector<SljitExecutableStringTest> string_tests;
 	ExecutionRegionScanFilterMode scan_filter_mode;
 	SljitFullPipelineRecipePlan full_pipeline_recipe_plan;
 	//! Present for a region that may hand its pipeline to DuckDB's operators
@@ -58,6 +59,7 @@ public:
 	idx_t CodeSize() const override;
 	bool HasTableFilterKernels() const override;
 	bool HasTableFilterKernel(idx_t filter_index) const override;
+	optional_ptr<const ColumnStringTest> GetColumnStringTest(idx_t scan_column) const override;
 	unique_ptr<TableFilterKernelState> CreateTableFilterKernelState(idx_t filter_index) const override;
 	bool HasExecutableBody() const override;
 	unique_ptr<ExecutionRegionLocalState> CreateLocalState(Allocator &allocator) const override;
@@ -88,6 +90,10 @@ private:
 	mutable atomic<idx_t> executed_filter_rows {0};
 	//! The compressed segments whose strings a scan filter matched without decompressing them
 	mutable atomic<idx_t> compressed_string_match_segments {0};
+	//! The segments whose compressed strings a column's one test ran on
+	mutable atomic<idx_t> compressed_string_test_segments {0};
+	//! The artifact's string tests, by their position there
+	vector<unique_ptr<ColumnStringTest>> string_tests;
 };
 
 } // namespace duckdb

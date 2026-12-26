@@ -309,6 +309,7 @@ static void InitializeFilterList(ClientContext &context, TableFilterSet &filters
 void ScanFilterInfo::Initialize(optional_ptr<ClientContext> context, TableScanInput &input) {
 	const auto &column_ids = input.column_ids;
 	ReleaseInputs();
+	string_tests = input.string_tests;
 	row_context = nullptr;
 	prepared_filters = std::move(input.prepared_filters);
 	adaptive_filter.reset();

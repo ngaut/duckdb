@@ -419,6 +419,13 @@ bool BuildSljitExecutableRegion(const SljitNativeRegionPlan &region, SljitExecut
 		}
 		executable.scan_filters.push_back(std::move(executable_filter));
 	}
+	for (auto &string_test : region.string_tests) {
+		SljitExecutableStringTest executable_test;
+		executable_test.scan_column = string_test.scan_column;
+		if (TryBuildSljitStringPatternAutomaton(string_test.formula, executable_test.pattern)) {
+			executable.string_tests.push_back(std::move(executable_test));
+		}
+	}
 	executable.ops.reserve(region.ops.size());
 	auto current_not_null = region.source_not_null;
 	auto current_distinct_counts = region.source_distinct_counts;

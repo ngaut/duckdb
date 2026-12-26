@@ -146,6 +146,8 @@ struct ColumnScanState {
 	UpdateScanType update_scan_type = UpdateScanType::STANDARD;
 	//! Whether scans and selects copy strings into the result instead of pointing into the scanned blocks
 	StringScanType string_scan_type = StringScanType::STANDARD;
+	//! The one test the scanned strings are read for, if they are read for one
+	optional_ptr<const ColumnStringTest> string_test;
 
 public:
 	void PushDownCast(const LogicalType &original_type, const LogicalType &cast_type);
@@ -278,6 +280,8 @@ public:
 	//! Compiled kernels for the single-column filters, and the kernel of each filter
 	optional_ptr<const TableFilterKernelProvider> kernel_provider;
 	optional_ptr<const vector<idx_t>> kernel_filter_indices;
+	//! The tests some scan columns' strings are read for (TableFilterKernelProvider::GetColumnStringTest)
+	optional_ptr<const TableFilterKernelProvider> string_tests;
 	//! The join filters the scan's consumer relies on, at most 64 slots of which some may be empty: the scan tells for
 	//! each vector which of them it did not apply (ScanFilterInfo::SkippedRequiredFilters)
 	vector<shared_ptr<ExecutionRuntimeFilterIdentity>> required_filters;
@@ -297,6 +301,9 @@ private:
 class ScanFilterInfo {
 public:
 	~ScanFilterInfo();
+
+	//! TableScanInput::string_tests
+	optional_ptr<const TableFilterKernelProvider> string_tests;
 
 	//! The single-column filters used for pruning
 	const vector<ScanFilter> &GetPruningFilterList() const {

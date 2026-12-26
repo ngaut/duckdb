@@ -189,6 +189,10 @@ void SljitNativeRegionKernel::RecordExecutedFilterRows(ExecutionRegionRuntime &r
 	if (compressed_segments > 0) {
 		runtime.RecordJitRuntimePath("source.storage_scan.compressed_string_match_segments", compressed_segments);
 	}
+	auto tested_segments = compressed_string_test_segments.exchange(0, std::memory_order_relaxed);
+	if (tested_segments > 0) {
+		runtime.RecordJitRuntimePath("source.storage_scan.compressed_string_test_segments", tested_segments);
+	}
 }
 
 bool SljitNativeRegionKernel::TryExecuteFullPipeline(ExecutionRegionRuntime &runtime, ExecutionRegionResult &result) {

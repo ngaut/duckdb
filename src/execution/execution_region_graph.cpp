@@ -660,6 +660,7 @@ static void NarrowExecutionRegionSourceReadColumns(Pipeline &pipeline, Execution
 			if (std::find(contract.read_columns.begin(), contract.read_columns.end(), column) ==
 			    contract.read_columns.end()) {
 				contract.read_columns.push_back(column);
+				contract.row_filter_columns.push_back(column);
 			}
 		}
 	}

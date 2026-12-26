@@ -134,6 +134,12 @@ struct SljitNativeScanFilterPlan {
 	bool matches_compressed_rows = false;
 };
 
+//! The one test the region reads a source string column for (ColumnStringTest)
+struct SljitNativeStringTestPlan {
+	idx_t scan_column = DConstants::INVALID_INDEX;
+	SljitStringMatchFormula formula;
+};
+
 struct SljitNativeHashJoinProbePlan {
 	idx_t operator_index = DConstants::INVALID_INDEX;
 	vector<SljitNativeHashJoinProbeKeyPlan> keys;
@@ -336,6 +342,7 @@ struct SljitNativeRegionPlan {
 	vector<SljitCastErrorIdentity> cast_errors;
 	vector<SljitNativeRegionOpPlan> ops;
 	vector<SljitNativeScanFilterPlan> scan_filters;
+	vector<SljitNativeStringTestPlan> string_tests;
 	SljitNativeAggregateStateSourcePlan aggregate_state_source;
 	ExecutionRegionScanFilterMode scan_filter_mode = ExecutionRegionScanFilterMode::NONE;
 	//! The first op filters with the source's generated filters and the filters after them: a chunk whose zone maps

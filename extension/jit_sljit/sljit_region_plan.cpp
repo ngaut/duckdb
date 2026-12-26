@@ -822,6 +822,7 @@ ExecutionRegionLoweringPlan BuildSljitRegionPlan(const ExecutionRegionIR &region
 				for (auto &scan_filter : node_plan.scan_filters) {
 					native_region.scan_filters.push_back(std::move(scan_filter));
 				}
+				native_region.string_tests = node_plan.source_contract.string_tests;
 				vector<bool> source_not_null;
 				if (node.source && node.source->table_scan_contract.present) {
 					native_region.source_compressed = node.source->table_scan_contract.compressed_storage;

@@ -409,6 +409,9 @@ void CollectionScanState::Initialize(Context &context_p, const vector<LogicalTyp
 		}
 		auto &type = types[column.GetPrimaryIndex()];
 		column_scans[i].Initialize(*context, type, column, &GetOptions());
+		if (GetFilterInfo().string_tests) {
+			column_scans[i].string_test = GetFilterInfo().string_tests->GetColumnStringTest(i);
+		}
 		// Keep reader casts and ENUM validation ahead of the row predicate.
 		if (filter_before_fetch && (HasScanCast(column_scans[i]) || TypeVisitor::Contains(type, LogicalTypeId::ENUM))) {
 			filter_before_fetch = false;

@@ -1,0 +1,171 @@
+# name: test/sql/jit/test_jit_string_test_scan.test
+# description: A string column that a filter of several columns reads for one test alone comes out of the scan as strings the test decides the same way, without decompressing its own: unique strings, dictionaries of compressed strings with NULLs and empty strings, NOT and IS NULL over the test, updated, deleted and transaction-local rows agree with the native engine; a column read by a second test or by the query keeps its own strings
+# group: [jit]
+
+require jit_sljit
+
+load {TEST_DIR}/jit_string_test_scan.db
+
+statement ok
+CREATE TABLE t AS
+SELECT i, (i % 97)::INTEGER AS v,
+       md5(i::VARCHAR) || ' needle ' || md5((i * 7)::VARCHAR)[1:(1 + i % 31)::INTEGER] AS uniq,
+       CASE WHEN i % 11 = 0 THEN NULL WHEN i % 13 = 0 THEN ''
+            ELSE 'reference number ' || (i * 3 % 60000)::VARCHAR || ' of the shared text' END AS dict
+FROM range(300000) t(i)
+
+statement ok
+CHECKPOINT
+
+restart
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+CREATE TEMP TABLE results(state VARCHAR, policy VARCHAR, threads INTEGER, q VARCHAR, c BIGINT, s HUGEINT)
+
+foreach state stored changed
+
+onlyif state=changed
+statement ok
+BEGIN
+
+onlyif state=changed
+statement ok
+UPDATE t SET uniq = 'ab updated', dict = NULL WHERE i % 1000 = 1
+
+onlyif state=changed
+statement ok
+DELETE FROM t WHERE i % 13 = 2
+
+onlyif state=changed
+statement ok
+INSERT INTO t SELECT i, 5, 'local ab ' || i, 'number 77' FROM range(5000) t(i)
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+foreach column uniq dict
+
+foreach test ~~'%ab%' ~~'%00000%' ~~'%77%' ~~'%no_such_text%' ~~'%nosuchtext%' >'c' ='' <>''
+
+statement ok
+INSERT INTO results SELECT '{state}', '{policy}', {threads}, $$or {column} {test}$$, count(*), sum(i)
+FROM t WHERE {column} {test} OR v = 3
+
+statement ok
+INSERT INTO results SELECT '{state}', '{policy}', {threads}, $$not {column} {test}$$, count(*), sum(i)
+FROM t WHERE NOT ({column} {test} AND v > 3)
+
+statement ok
+INSERT INTO results SELECT '{state}', '{policy}', {threads}, $$null {column} {test}$$, count(*), sum(i)
+FROM t WHERE ({column} {test}) IS NULL OR v = 3
+
+endloop
+
+# a miss of a list with a NULL is NULL, which NOT keeps apart from a miss that is FALSE
+statement ok
+INSERT INTO results SELECT '{state}', '{policy}', {threads}, '{column} list', count(*), sum(i)
+FROM t WHERE ({column} IN ('', 'reference number 9 of the shared text', NULL)) IS NULL OR v = 3
+
+# the column's own strings are read as well
+statement ok
+INSERT INTO results SELECT '{state}', '{policy}', {threads}, '{column} twice', count(*), sum(i)
+FROM t WHERE ({column} LIKE '%ab%' OR v = 3) AND ({column} LIKE '%9%' OR v < 50)
+
+statement ok
+INSERT INTO results SELECT '{state}', '{policy}', {threads}, '{column} read', count(*), sum(CASE WHEN {column} LIKE '%9%' THEN i ELSE 0 END)
+FROM t WHERE {column} LIKE '%7a%' OR v = 3
+
+endloop
+
+endloop
+
+endloop
+
+endloop
+
+query I
+SELECT count(*) FROM results
+----
+432
+
+query IIII
+SELECT state, q, count(DISTINCT c), count(DISTINCT s) FROM results GROUP BY ALL
+HAVING count(DISTINCT (c, s)) <> 1 OR count(*) <> 4
+----
+
+statement ok
+ROLLBACK
+
+statement ok
+SET threads=1
+
+statement ok
+SET jit_policy='auto'
+
+statement ok
+SET jit_trace_runtime=true
+
+statement ok
+SET jit_event_log_size=1000
+
+
+statement ok
+SET jit_event_log_size=0
+
+statement ok
+SET jit_event_log_size=1000
+
+statement ok
+CREATE OR REPLACE TEMP TABLE traced AS SELECT count(*), sum(i) FROM t WHERE uniq LIKE '%ab%' OR v = 3
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE status = 'executed' AND jit_runtime_path_counts LIKE '%compressed_string_test_segments%'
+----
+true
+
+statement ok
+SET jit_event_log_size=0
+
+statement ok
+SET jit_event_log_size=1000
+
+statement ok
+CREATE OR REPLACE TEMP TABLE traced AS SELECT count(*), sum(i) FROM t WHERE NOT (dict LIKE '%77%' AND v > 3)
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE status = 'executed' AND jit_runtime_path_counts LIKE '%compressed_string_test_segments%'
+----
+true
+
+statement ok
+SET jit_event_log_size=0
+
+statement ok
+SET jit_event_log_size=1000
+
+statement ok
+CREATE OR REPLACE TEMP TABLE traced AS SELECT count(*), sum(i) FROM t WHERE (uniq LIKE '%ab%' OR v = 3) AND (uniq LIKE '%9%' OR v < 50)
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE status = 'executed' AND jit_runtime_path_counts LIKE '%compressed_string_test_segments%'
+----
+false

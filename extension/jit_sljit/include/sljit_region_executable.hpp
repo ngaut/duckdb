@@ -183,6 +183,12 @@ struct SljitExecutableScanFilter {
 	}
 };
 
+//! The one test the region reads a source string column for, as an automaton that runs on compressed strings
+struct SljitExecutableStringTest {
+	idx_t scan_column = DConstants::INVALID_INDEX;
+	unique_ptr<SljitStringPatternAutomaton> pattern;
+};
+
 static inline bool SljitInputSourceKnownNotNull(const vector<bool> &input_source_not_null, idx_t source_idx) {
 	return source_idx < input_source_not_null.size() && input_source_not_null[source_idx];
 }
@@ -725,6 +731,7 @@ struct SljitExecutableRegion {
 	//! Present for a region that may hand its pipeline to DuckDB's operators
 	unique_ptr<SljitExecutableNativeContinuation> native_continuation;
 	vector<SljitExecutableScanFilter> scan_filters;
+	vector<SljitExecutableStringTest> string_tests;
 	SljitNativeAggregateStateSourcePlan aggregate_state_source;
 	ExecutionRegionScanFilterMode scan_filter_mode = ExecutionRegionScanFilterMode::NONE;
 	bool source_filter_reads_beyond_table_filters = false;

@@ -36,6 +36,7 @@ struct TableScanExecutionSourceConfig {
 	TableFilterExecutionMode filter_execution_mode = TableFilterExecutionMode::FILTER_AND_PRUNE;
 	optional_ptr<const TableFilterKernelProvider> filter_kernel_provider;
 	vector<idx_t> filter_kernel_indices;
+	optional_ptr<const TableFilterKernelProvider> string_tests;
 	bool return_source_contract_input = false;
 	//! The source contract input columns the scan leaves to the region in the vectors it reads whole
 	vector<idx_t> deferred_columns;
@@ -92,6 +93,9 @@ BuildTableScanExecutionSourceConfig(const PhysicalTableScan &op, optional_ptr<Ta
 		result.filter_execution_mode = TableFilterExecutionMode::PRUNE_ONLY;
 	} else if (open_request.UsesColumnFiltersOnly()) {
 		result.filter_execution_mode = TableFilterExecutionMode::COLUMN_FILTERS_AND_PRUNE;
+	}
+	if (result.return_source_contract_input) {
+		result.string_tests = open_request.table_filter_kernel_provider;
 	}
 	if (open_request.FiltersAfterScan() && result.return_source_contract_input) {
 		result.deferred_columns = open_request.deferrable_source_columns;
@@ -200,6 +204,7 @@ InitializeExecutionSourceContractTableScanGlobalState(ClientContext &context, co
 	scan_input.filter_execution_mode = execution_source_config.filter_execution_mode;
 	scan_input.residual_filters = execution_source_config.residual_filters;
 	scan_input.required_filters = execution_source_config.required_filters;
+	scan_input.string_tests = execution_source_config.string_tests;
 	if (execution_source_config.filter_kernel_provider) {
 		scan_input.kernel_provider = execution_source_config.filter_kernel_provider;
 		scan_input.kernel_filter_indices = execution_source_config.filter_kernel_indices;

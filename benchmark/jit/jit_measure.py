@@ -63,7 +63,7 @@ def main() -> int:
     parser.add_argument("--threads", type=int, default=1)
     parser.add_argument("--repeats", type=int, default=7)
     args = parser.parse_args()
-    for duckdb in filter(None, (args.base, args.duckdb)):
+    for duckdb in filter(None, (args.duckdb, args.base)):
         if args.base:
             print(duckdb)
         off = None

@@ -604,6 +604,11 @@ static void AppendSljitRegionArtifactSemanticKey(SljitArtifactKeyWriter &key, co
 		key.Field("input_not_null", filter.input_not_null);
 		key.Nested("expression", [&]() { AppendSljitExpressionArtifactKey(key, filter.filter); });
 	}
+	// the region's expressions, part of the key, hold the tests themselves
+	key.Field("string_test_count", region.string_tests.size());
+	for (auto &test : region.string_tests) {
+		key.Field("string_test_column", test.scan_column);
+	}
 	key.Field("state_source", region.aggregate_state_source.function_name);
 	key.Nested("state_scan", [&]() { AppendContractKey(key, region.aggregate_state_source.state_scan_contract); });
 	key.Field("op_count", region.ops.size());
