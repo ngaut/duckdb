@@ -81,14 +81,15 @@ SET jit_dump_ir=true
 statement ok
 SET jit_event_log_size=10000
 
-# The limits hold every small build side and spill the join that builds on big's rows
+# The limits hold every small build side and spill the join that builds on big's rows. Each thread pins its own blocks,
+# so four threads need a higher limit than one.
 foreach mode serial_spill serial_pressure parallel_spill
 
 statement ok
 SET threads=CASE WHEN '{mode}'='parallel_spill' THEN 4 ELSE 1 END
 
 statement ok
-SET memory_limit=CASE WHEN '{mode}'='serial_pressure' THEN '48MB' ELSE '64MB' END
+SET memory_limit=CASE '{mode}' WHEN 'serial_pressure' THEN '48MB' WHEN 'serial_spill' THEN '64MB' ELSE '80MB' END
 
 foreach policy off auto
 
