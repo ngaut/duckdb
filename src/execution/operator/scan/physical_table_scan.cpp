@@ -81,6 +81,9 @@ BuildTableScanExecutionSourceConfig(const PhysicalTableScan &op, optional_ptr<Ta
 	result.min_passthrough_rows = open_request.min_passthrough_rows;
 	result.read_columns = open_request.read_source_columns;
 	result.required_filters = open_request.required_source_filters;
+	if (result.use_source_contract) {
+		result.string_tests = open_request.table_filter_kernel_provider;
+	}
 	if (result.use_source_contract && open_request.UsesSourceContractInputLayout()) {
 		result.source_contract_input_types = open_request.source_contract_input_types;
 		result.return_source_contract_input = true;
@@ -93,9 +96,6 @@ BuildTableScanExecutionSourceConfig(const PhysicalTableScan &op, optional_ptr<Ta
 		result.filter_execution_mode = TableFilterExecutionMode::PRUNE_ONLY;
 	} else if (open_request.UsesColumnFiltersOnly()) {
 		result.filter_execution_mode = TableFilterExecutionMode::COLUMN_FILTERS_AND_PRUNE;
-	}
-	if (result.return_source_contract_input) {
-		result.string_tests = open_request.table_filter_kernel_provider;
 	}
 	if (open_request.FiltersAfterScan() && result.return_source_contract_input) {
 		result.deferred_columns = open_request.deferrable_source_columns;
@@ -183,7 +183,12 @@ InitializeExecutionSourceContractTableScanGlobalState(ClientContext &context, co
 	                                       !execution_source_config.projection_ids.empty() &&
 	                                       execution_source_config.projection_ids.size() != op.column_ids.size();
 	vector<StorageIndex> storage_ids;
-	auto append_column = [&](const ColumnIndex &column_index) {
+	vector<optional_ptr<const ColumnStringTests>> string_tests;
+	auto append_column = [&](idx_t scan_column) {
+		auto &column_index = op.column_ids[scan_column];
+		if (execution_source_config.string_tests) {
+			string_tests.push_back(execution_source_config.string_tests->GetColumnStringTests(scan_column));
+		}
 		storage_ids.push_back(bind_data.table.GetStorageIndex(column_index));
 		contract_state.scanned_types.push_back(GetExecutionSourceContractTableScanColumnType(op, column_index));
 	};
@@ -192,11 +197,11 @@ InitializeExecutionSourceContractTableScanGlobalState(ClientContext &context, co
 			if (projection_id >= op.column_ids.size()) {
 				throw InternalException("execution region table scan projection id is outside scan layout");
 			}
-			append_column(op.column_ids[projection_id]);
+			append_column(projection_id);
 		}
 	} else {
-		for (auto &column_index : op.column_ids) {
-			append_column(column_index);
+		for (idx_t scan_column = 0; scan_column < op.column_ids.size(); scan_column++) {
+			append_column(scan_column);
 		}
 	}
 	auto &scan_input = contract_state.scan_input;
@@ -204,7 +209,7 @@ InitializeExecutionSourceContractTableScanGlobalState(ClientContext &context, co
 	scan_input.filter_execution_mode = execution_source_config.filter_execution_mode;
 	scan_input.residual_filters = execution_source_config.residual_filters;
 	scan_input.required_filters = execution_source_config.required_filters;
-	scan_input.string_tests = execution_source_config.string_tests;
+	scan_input.string_tests = std::move(string_tests);
 	if (execution_source_config.filter_kernel_provider) {
 		scan_input.kernel_provider = execution_source_config.filter_kernel_provider;
 		scan_input.kernel_filter_indices = execution_source_config.filter_kernel_indices;

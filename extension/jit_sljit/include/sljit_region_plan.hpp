@@ -134,10 +134,10 @@ struct SljitNativeScanFilterPlan {
 	bool matches_compressed_rows = false;
 };
 
-//! The one test the region reads a source string column for (ColumnStringTest)
+//! The tests that are all the region reads a source string column for (ColumnStringTests)
 struct SljitNativeStringTestPlan {
 	idx_t scan_column = DConstants::INVALID_INDEX;
-	SljitStringMatchFormula formula;
+	vector<SljitStringMatchFormula> formulas;
 };
 
 struct SljitNativeHashJoinProbePlan {

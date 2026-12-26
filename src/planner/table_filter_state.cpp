@@ -36,10 +36,10 @@ unique_ptr<CompressedStringMatcher> TableFilterKernelState::CreateFSSTMatcher(co
 CompressedStringMatcher::~CompressedStringMatcher() {
 }
 
-ColumnStringTest::~ColumnStringTest() {
+ColumnStringTests::~ColumnStringTests() {
 }
 
-optional_ptr<const ColumnStringTest> TableFilterKernelProvider::GetColumnStringTest(idx_t) const {
+optional_ptr<const ColumnStringTests> TableFilterKernelProvider::GetColumnStringTests(idx_t) const {
 	return nullptr;
 }
 

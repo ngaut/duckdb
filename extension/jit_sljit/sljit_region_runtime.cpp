@@ -83,23 +83,28 @@ private:
 	SljitExpressionAdapterScratch expression_scratch;
 };
 
-class SljitColumnStringTest : public ColumnStringTest {
+class SljitColumnStringTests : public ColumnStringTests {
 public:
-	SljitColumnStringTest(const SljitStringPatternAutomaton &pattern_p, atomic<idx_t> &segments_p)
-	    : pattern(pattern_p), segments(segments_p) {
+	SljitColumnStringTests(const vector<unique_ptr<SljitStringPatternAutomaton>> &patterns_p, atomic<idx_t> &segments_p)
+	    : patterns(patterns_p), segments(segments_p) {
 	}
 
-	unique_ptr<CompressedStringMatcher> CreateFSSTMatcher(const uint8_t *symbol_lengths,
-	                                                      const uint64_t *symbols) const override {
-		auto matcher = CreateSljitFSSTStringMatcher(pattern, symbol_lengths, symbols);
-		if (matcher) {
-			segments.fetch_add(1, std::memory_order_relaxed);
+	vector<unique_ptr<CompressedStringMatcher>> CreateFSSTMatchers(const uint8_t *symbol_lengths,
+	                                                               const uint64_t *symbols) const override {
+		vector<unique_ptr<CompressedStringMatcher>> matchers;
+		for (auto &pattern : patterns) {
+			auto matcher = CreateSljitFSSTStringMatcher(*pattern, symbol_lengths, symbols);
+			if (!matcher) {
+				return {};
+			}
+			matchers.push_back(std::move(matcher));
 		}
-		return matcher;
+		segments.fetch_add(1, std::memory_order_relaxed);
+		return matchers;
 	}
 
 private:
-	const SljitStringPatternAutomaton &pattern;
+	const vector<unique_ptr<SljitStringPatternAutomaton>> &patterns;
 	atomic<idx_t> &segments;
 };
 
@@ -117,7 +122,7 @@ SljitNativeRegionKernel::SljitNativeRegionKernel(shared_ptr<const SljitNativeReg
     : artifact(std::move(artifact_p)), bindings(std::move(bindings_p)),
       shared_predicate_classifications(artifact->ops.size()) {
 	for (auto &test : artifact->string_tests) {
-		string_tests.push_back(make_uniq<SljitColumnStringTest>(*test.pattern, compressed_string_test_segments));
+		string_tests.push_back(make_uniq<SljitColumnStringTests>(test.patterns, compressed_string_test_segments));
 	}
 }
 
@@ -152,7 +157,7 @@ bool SljitNativeRegionKernel::HasTableFilterKernels() const {
 	return !artifact->scan_filters.empty() || !artifact->string_tests.empty();
 }
 
-optional_ptr<const ColumnStringTest> SljitNativeRegionKernel::GetColumnStringTest(idx_t scan_column) const {
+optional_ptr<const ColumnStringTests> SljitNativeRegionKernel::GetColumnStringTests(idx_t scan_column) const {
 	for (idx_t test_idx = 0; test_idx < string_tests.size(); test_idx++) {
 		if (artifact->string_tests[test_idx].scan_column == scan_column) {
 			return *string_tests[test_idx];

@@ -440,67 +440,6 @@ static bool TryPlanSljitSourceProjectionRepair(const ExecutionRegionNode &node,
 	return true;
 }
 
-//! Counts for each column the largest formulas of string matches that read it, and the reads outside them
-static void CollectSljitStringTests(const ExecutionExpressionIR &expression, vector<idx_t> &reads,
-                                    vector<SljitStringMatchFormula> &formulas) {
-	SljitStringMatchFormula formula;
-	if (TryReadSljitStringMatchFormula(expression, formula)) {
-		reads[formula.source_index]++;
-		formulas.push_back(std::move(formula));
-		return;
-	}
-	if (expression.kind == ExecutionExpressionIRKind::REFERENCE) {
-		reads[expression.ref_index]++;
-	}
-	for (auto side : {expression.left.get(), expression.right.get(), expression.else_node.get()}) {
-		if (side) {
-			CollectSljitStringTests(*side, reads, formulas);
-		}
-	}
-	for (auto &child : expression.children) {
-		if (child) {
-			CollectSljitStringTests(*child, reads, formulas);
-		}
-	}
-}
-
-//! The string columns that one test in one generated filter alone reads, when an automaton can test their compressed
-//! strings
-static vector<SljitNativeStringTestPlan> PlanSljitSourceStringTests(const ExecutionRegionNode &node) {
-	auto &contract = node.source->table_scan_contract;
-	vector<SljitNativeStringTestPlan> result;
-	if (!contract.compressed_storage) {
-		return result;
-	}
-	vector<idx_t> reads(contract.source_contract_input_types.size(), 0);
-	vector<SljitStringMatchFormula> formulas;
-	for (auto &filter : node.source->filters) {
-		if (SljitSourceFilterIsConstantTrue(filter)) {
-			continue;
-		}
-		unique_ptr<ExecutionExpressionIR> expression;
-		string error;
-		if (!TryBuildSljitGeneratedSourceFilterExpression(filter, contract, expression, filter.scan_columns, nullptr,
-		                                                  error)) {
-			return result;
-		}
-		CollectSljitStringTests(*expression, reads, formulas);
-	}
-	for (auto &formula : formulas) {
-		const auto column = formula.source_index;
-		const auto &filter_columns = contract.row_filter_columns;
-		if (reads[column] == 1 &&
-		    std::find(filter_columns.begin(), filter_columns.end(), column) != filter_columns.end() &&
-		    SljitStringPatternAutomatonSupports(formula)) {
-			SljitNativeStringTestPlan test;
-			test.scan_column = column;
-			test.formula = std::move(formula);
-			result.push_back(std::move(test));
-		}
-	}
-	return result;
-}
-
 bool TryPlanSljitGeneratedSourceFilters(const ExecutionRegionNode &node, ExecutionRegionScanFilterMode scan_filter_mode,
                                         SljitSourceContractPlan &contract_plan,
                                         vector<SljitNativeRegionOpPlan> &native_ops, string &error,
@@ -542,7 +481,6 @@ bool TryPlanSljitGeneratedSourceFilters(const ExecutionRegionNode &node, Executi
 		}
 	}
 	contract_plan.scan_filter_mode = scan_filter_mode;
-	contract_plan.string_tests = PlanSljitSourceStringTests(node);
 	contract_plan.deferrable_columns.clear();
 	for (idx_t column = 0; column < filtered.size(); column++) {
 		if (!filtered[column]) {
@@ -559,8 +497,7 @@ static bool SljitSourceColumnIsUnread(const ExecutionRegionTableScanContract &co
 	return std::find(read.begin(), read.end(), scan_column_index) == read.end();
 }
 
-//! A string column repeats its values within a segment, so storage filters each dictionary entry once
-static bool SljitSourceStringColumnRepeats(const ExecutionRegionTableScanContract &contract, idx_t scan_column_index) {
+bool SljitSourceStringColumnRepeats(const ExecutionRegionTableScanContract &contract, idx_t scan_column_index) {
 	static constexpr idx_t ROWS_PER_VALUE = 16;
 	const auto &distinct_counts = contract.source_contract_input_distinct_counts;
 	const auto segment_rows = MinValue(contract.estimated_source_cardinality, contract.row_group_size);

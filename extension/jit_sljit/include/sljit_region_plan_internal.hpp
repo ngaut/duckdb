@@ -32,7 +32,6 @@ struct SljitSourceContractPlan {
 	vector<LogicalType> source_output_types;
 	//! The input columns no source filter reads: the generated filter keeps rows before anything reads them
 	vector<idx_t> deferrable_columns;
-	vector<SljitNativeStringTestPlan> string_tests;
 
 	bool UsesSourceContractInputLayout() const {
 		return !source_contract_input_types.empty();
@@ -129,6 +128,12 @@ bool TryPlanSljitGeneratedSourceFilters(const ExecutionRegionNode &node, Executi
                                         SljitSourceContractPlan &contract_plan,
                                         vector<SljitNativeRegionOpPlan> &native_ops, string &error,
                                         optional_ptr<ClientContext> context, bool render_diagnostics);
+//! The scanned string columns the pipeline reads for a few tests alone, when automatons can test their compressed
+//! strings
+vector<SljitNativeStringTestPlan> PlanSljitRegionStringTests(const ExecutionRegionIR &region_ir);
+//! Whether a string column repeats its values within a segment, so storage decodes and filters each dictionary entry
+//! once
+bool SljitSourceStringColumnRepeats(const ExecutionRegionTableScanContract &contract, idx_t scan_column_index);
 //! Whether storage runs the filter on the compressed strings of its column: the pipeline never reads the column, the
 //! column does not repeat its values within a compressed segment (at most a row group; storage then filters each
 //! distinct entry once), and a byte automaton expresses the filter

@@ -10,7 +10,6 @@ namespace duckdb {
 
 class DictionaryEntry;
 class CompressedStringMatcher;
-class ColumnStringTest;
 struct ExpressionFilterState;
 
 namespace dict_fsst {
@@ -70,12 +69,36 @@ public:
 	void SelectDictionaryMatches(array_ptr<const bool> matches, idx_t start, idx_t scan_count, SelectionVector &sel,
 	                             idx_t &sel_count);
 
-	//! Returns strings the column's one test decides as it decides the rows' own, without decompressing these; false
-	//! when the test needs the strings decompressed
-	bool TryScanTested(const ColumnStringTest &test, Vector &result, idx_t result_offset, idx_t start, idx_t scan_count,
-	                   bool allow_dictionary);
+	//! Returns strings the column's tests decide as they decide the rows' own, without decompressing these; false when
+	//! a test needs the strings decompressed
+	bool TryScanTested(const ColumnStringTests &tests, Vector &result, idx_t result_offset, idx_t start,
+	                   idx_t scan_count, bool allow_dictionary);
+	//! TryScanTested for the selected rows of a vector: tests all of its strings, or decompresses the few selected ones
+	bool TrySelectTested(const ColumnStringTests &tests, Vector &result, idx_t result_offset, idx_t start,
+	                     idx_t vector_count, const SelectionVector &sel, idx_t sel_count, bool entire_vector);
 
 private:
+	//! Prepares the tests on first use; false when one needs the strings decompressed
+	bool EnsureTestedStrings(const ColumnStringTests &tests);
+	//! What the column's tests make of the strings: a string's value is 0 for NULL, else 1 plus a bit for each test it
+	//! passes
+	struct TestedStrings {
+		static constexpr idx_t MAX_VALUES = 1 + (idx_t(1) << ColumnStringTests::MAX_TESTS);
+
+		vector<unique_ptr<CompressedStringMatcher>> matchers;
+		//! The value of each dictionary entry
+		unsafe_unique_array<sel_t> entry_values;
+		//! Per value, the string returned for it
+		buffer_ptr<DictionaryEntry> strings;
+		bool has_string[MAX_VALUES] = {true};
+
+		idx_t ValueCount() const {
+			return 1 + (idx_t(1) << matchers.size());
+		}
+		//! Sets the values of `count` non-NULL strings stored back to back
+		void Match(const_data_ptr_t codes, const uint32_t *lengths, idx_t count, sel_t *values) const;
+	};
+
 	//! The rows of the whole range whose dictionary entry matches
 	idx_t SelectAllDictionaryMatches(array_ptr<const bool> matches, idx_t start, idx_t scan_count,
 	                                 array_ptr<sel_t> result);
@@ -128,9 +151,7 @@ public:
 	//! Matches the segment's compressed strings for the filter of the scan, when its kernel provides a matcher
 	unique_ptr<CompressedStringMatcher> compressed_matcher;
 	bool compressed_matcher_requested = false;
-	//! TryScanTested's values: NULL, a string that fails the test and one that passes it, each once a row needs it
-	buffer_ptr<DictionaryEntry> tested_values;
-	bool has_tested_value[3] = {true, false, false};
+	unique_ptr<TestedStrings> tested_strings;
 };
 
 } // namespace dict_fsst

@@ -137,8 +137,8 @@ void DictFSSTCompressionStorage::StringScanPartial(ColumnSegment &segment, Colum
 	auto &scan_state = state.scan_state->Cast<CompressedStringScanState>();
 
 	auto start = state.GetPositionInSegment();
-	if (state.string_test && state.string_scan_type == StringScanType::STANDARD &&
-	    scan_state.TryScanTested(*state.string_test, result, result_offset, start, scan_count, ALLOW_DICT_VECTORS)) {
+	if (state.string_tests && state.string_scan_type == StringScanType::STANDARD &&
+	    scan_state.TryScanTested(*state.string_tests, result, result_offset, start, scan_count, ALLOW_DICT_VECTORS)) {
 		return;
 	}
 	if (!ALLOW_DICT_VECTORS || !scan_state.AllowDictionaryScan(scan_count)) {
@@ -167,6 +167,11 @@ void DictFSSTSelect(ColumnSegment &segment, ColumnScanState &state, idx_t vector
 	D_ASSERT(sel_count <= vector_count);
 	D_ASSERT(sel_count == 0 || sel.get_index(sel_count - 1) < vector_count);
 	auto &scan_state = state.scan_state->Cast<CompressedStringScanState>();
+	if (state.string_tests && state.string_scan_type == StringScanType::STANDARD &&
+	    scan_state.TrySelectTested(*state.string_tests, result, result_offset, state.GetPositionInSegment(),
+	                               vector_count, sel, sel_count, scan_type == ScanVectorType::SCAN_ENTIRE_VECTOR)) {
+		return;
+	}
 	if (!scan_state.dictionary && PreferSparseDictionary(segment, scan_state, vector_count, sel_count)) {
 		scan_state.Select(result, result_offset, state.GetPositionInSegment(), sel, sel_count,
 		                  StringScanType::COPY_STRINGS);

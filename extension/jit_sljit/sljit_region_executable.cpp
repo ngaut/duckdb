@@ -420,10 +420,17 @@ bool BuildSljitExecutableRegion(const SljitNativeRegionPlan &region, SljitExecut
 		executable.scan_filters.push_back(std::move(executable_filter));
 	}
 	for (auto &string_test : region.string_tests) {
-		SljitExecutableStringTest executable_test;
-		executable_test.scan_column = string_test.scan_column;
-		if (TryBuildSljitStringPatternAutomaton(string_test.formula, executable_test.pattern)) {
-			executable.string_tests.push_back(std::move(executable_test));
+		SljitExecutableStringTests executable_tests;
+		executable_tests.scan_column = string_test.scan_column;
+		for (auto &formula : string_test.formulas) {
+			unique_ptr<SljitStringPatternAutomaton> pattern;
+			if (!TryBuildSljitStringPatternAutomaton(formula, pattern)) {
+				break;
+			}
+			executable_tests.patterns.push_back(std::move(pattern));
+		}
+		if (executable_tests.patterns.size() == string_test.formulas.size()) {
+			executable.string_tests.push_back(std::move(executable_tests));
 		}
 	}
 	executable.ops.reserve(region.ops.size());

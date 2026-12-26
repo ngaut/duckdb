@@ -614,15 +614,30 @@ static bool SljitFilterStaysSelection(const SljitNativeRegionPlan &region,
 	return region.source_compressed && SljitStringFilterHasPackedPrefix(filter);
 }
 
+//! Whether the payload reads a string column the scan has to decode row by row, which costs more than anything else
+//! the aggregate does for the row: behind a selection the scan decodes it only for the rows the filter keeps
+static bool SljitPayloadDecodesSourceStrings(const SljitNativeRegionExpressionPlan &payload,
+                                             const ExecutionRegionTableScanContract &contract) {
+	const auto &types = contract.source_contract_input_types;
+	return contract.present && contract.compressed_storage &&
+	       std::any_of(payload.expression_tree_source_indices.begin(), payload.expression_tree_source_indices.end(),
+	                   [&](idx_t column) {
+		                   return types[column].InternalType() == PhysicalType::VARCHAR &&
+		                          !SljitSourceStringColumnRepeats(contract, column);
+	                   });
+}
+
 //! Places the filter right before the region's aggregate (SljitFilterPlacement): in the kernel of an aggregate whose
-//! update is generated from payloads that read no 128-bit column, unless the filter stays a selection
-static void PlaceSljitRegionFilters(SljitNativeRegionPlan &region) {
+//! update is generated from payloads that read no 128-bit column and, behind the source's own filter, no strings the
+//! scan has to decode, unless the filter stays a selection
+static void PlaceSljitRegionFilters(SljitNativeRegionPlan &region, const ExecutionRegionIR &region_ir) {
 	auto &ops = region.ops;
 	if (ops.size() < 2 || ops.back().Kind() != SljitNativeRegionOpKind::AGGREGATE_UPDATE ||
 	    ops[ops.size() - 2].Kind() != SljitNativeRegionOpKind::FILTER) {
 		return;
 	}
 	auto &filter_op = ops[ops.size() - 2];
+	const bool is_source_filter = ops.size() == 2 && region_ir.nodes[0].source;
 	auto &aggregate = ops.back().AggregateUpdate();
 	auto &aggregates = aggregate.sink_info.aggregates;
 	if (!filter_op.Filter().expression_tree || !aggregate.generated_update || aggregate.payloads.empty() ||
@@ -630,7 +645,10 @@ static void PlaceSljitRegionFilters(SljitNativeRegionPlan &region) {
 		return;
 	}
 	for (idx_t aggregate_idx = 0; aggregate_idx < aggregates.size(); aggregate_idx++) {
-		if (SljitAggregateReadsHugeintColumn(aggregates[aggregate_idx], aggregate.payloads[aggregate_idx])) {
+		auto &payload = aggregate.payloads[aggregate_idx];
+		if (SljitAggregateReadsHugeintColumn(aggregates[aggregate_idx], payload) ||
+		    (is_source_filter &&
+		     SljitPayloadDecodesSourceStrings(payload, region_ir.nodes[0].source->table_scan_contract))) {
 			return;
 		}
 	}
@@ -822,7 +840,6 @@ ExecutionRegionLoweringPlan BuildSljitRegionPlan(const ExecutionRegionIR &region
 				for (auto &scan_filter : node_plan.scan_filters) {
 					native_region.scan_filters.push_back(std::move(scan_filter));
 				}
-				native_region.string_tests = node_plan.source_contract.string_tests;
 				vector<bool> source_not_null;
 				if (node.source && node.source->table_scan_contract.present) {
 					native_region.source_compressed = node.source->table_scan_contract.compressed_storage;
@@ -880,13 +897,14 @@ ExecutionRegionLoweringPlan BuildSljitRegionPlan(const ExecutionRegionIR &region
 				op.HashJoinProbe().build_outputs_read = SljitJoinBuildOutputsAreRead(native_region, op_idx);
 			}
 		}
+		native_region.string_tests = PlanSljitRegionStringTests(region_ir);
 		SljitJoinSourceFilterWithNextFilter(native_region, render_diagnostics);
 		FuseAdjacentNativeProjections(native_region, render_diagnostics);
 		UseSljitDenseHashAggregateSinks(native_region, candidate.estimated_cardinality);
 		FusePrimitiveAggregateUpdates(native_region, native_region.source_output_types, render_diagnostics);
 		ApplySljitAggregateUpdateInputEstimate(native_region.ops, candidate.estimated_cardinality);
 		ElideSljitNativeRegionStatsProvenChecks(native_region);
-		PlaceSljitRegionFilters(native_region);
+		PlaceSljitRegionFilters(native_region, region_ir);
 		if (candidate.estimated_cardinality < SLJIT_FLAT_NULLABLE_FAST_PATH_MIN_CARDINALITY) {
 			DisableSljitRegionFlatNullableFastPath(native_region);
 		}

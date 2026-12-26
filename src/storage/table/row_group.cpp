@@ -409,8 +409,9 @@ void CollectionScanState::Initialize(Context &context_p, const vector<LogicalTyp
 		}
 		auto &type = types[column.GetPrimaryIndex()];
 		column_scans[i].Initialize(*context, type, column, &GetOptions());
-		if (GetFilterInfo().string_tests) {
-			column_scans[i].string_test = GetFilterInfo().string_tests->GetColumnStringTest(i);
+		auto &string_tests = GetFilterInfo().string_tests;
+		if (!string_tests.empty()) {
+			column_scans[i].string_tests = string_tests[i];
 		}
 		// Keep reader casts and ENUM validation ahead of the row predicate.
 		if (filter_before_fetch && (HasScanCast(column_scans[i]) || TypeVisitor::Contains(type, LogicalTypeId::ENUM))) {
@@ -1313,7 +1314,7 @@ void RowGroup::ReadDeferredColumns(CollectionScanState &state, TransactionData t
 		} else {
 			col_data.Scan(transaction, deferred.vector_index, column_scan, read, deferred.vector_count);
 		}
-		if (read.GetVectorType() == VectorType::DICTIONARY_VECTOR) {
+		if (read.GetVectorType() == VectorType::DICTIONARY_VECTOR && !column_scan.string_tests) {
 			state.deferred_reads[col].reads_dictionary = true;
 		}
 		if (strings) {
@@ -1329,8 +1330,9 @@ void RowGroup::ReadDeferredColumns(CollectionScanState &state, TransactionData t
 			continue;
 		}
 		auto &reads = state.deferred_reads[col];
-		const bool timed = !reads.Decided();
-		const bool reads_selected = reads.ReadsSelected();
+		// a column only tests read chooses between its strings itself
+		const bool timed = !column_scan.string_tests && !reads.Decided();
+		const bool reads_selected = column_scan.string_tests || reads.ReadsSelected();
 		const auto start = timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
 		if (reads_selected) {
 			auto &selected = state.deferred_selection.data[col];

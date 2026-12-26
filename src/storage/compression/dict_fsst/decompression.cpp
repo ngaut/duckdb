@@ -480,79 +480,105 @@ bool CompressedStringScanState::TryFilterCompressed(ExpressionFilterState &filte
 	return true;
 }
 
-bool CompressedStringScanState::TryScanTested(const ColumnStringTest &test, Vector &result, idx_t result_offset,
-                                              idx_t start, idx_t scan_count, bool allow_dictionary) {
-	if (layout.mode == DictFSSTMode::DICTIONARY || scan_count > STANDARD_VECTOR_SIZE) {
+void CompressedStringScanState::TestedStrings::Match(const_data_ptr_t codes, const uint32_t *lengths, idx_t count,
+                                                     sel_t *values) const {
+	auto matches = make_unsafe_uniq_array_uninitialized<bool>(count);
+	std::fill_n(values, count, 1);
+	for (idx_t test = 0; test < matchers.size(); test++) {
+		matchers[test]->Match(codes, lengths, count, matches.get());
+		for (idx_t i = 0; i < count; i++) {
+			values[i] += sel_t(matches[i]) << test;
+		}
+	}
+}
+
+bool CompressedStringScanState::EnsureTestedStrings(const ColumnStringTests &tests) {
+	if (layout.mode == DictFSSTMode::DICTIONARY) {
 		return false;
 	}
-	if (!compressed_matcher_requested) {
-		compressed_matcher_requested = true;
+	if (!tested_strings) {
+		tested_strings = make_uniq<TestedStrings>();
 		auto &symbol_table = *reinterpret_cast<duckdb_fsst_decoder_t *>(decoder);
-		compressed_matcher = test.CreateFSSTMatcher(symbol_table.len, symbol_table.symbol);
+		tested_strings->matchers = tests.CreateFSSTMatchers(symbol_table.len, symbol_table.symbol);
+		D_ASSERT(tested_strings->matchers.size() <= ColumnStringTests::MAX_TESTS);
 	}
-	if (!compressed_matcher) {
+	return !tested_strings->matchers.empty();
+}
+
+bool CompressedStringScanState::TrySelectTested(const ColumnStringTests &tests, Vector &result, idx_t result_offset,
+                                                idx_t start, idx_t vector_count, const SelectionVector &sel,
+                                                idx_t sel_count, bool entire_vector) {
+	//! Compressed strings tested in the time one string takes to decompress and test
+	static constexpr idx_t TESTS_PER_DECOMPRESSION = 6;
+	if (!EnsureTestedStrings(tests)) {
 		return false;
 	}
+	// the segment's vectors share the cost of testing its strings
+	const auto segment_rows = segment.count.load();
+	if (entire_vector && sel_count * TESTS_PER_DECOMPRESSION * segment_rows >= vector_count * layout.dict_count &&
+	    TryScanTested(tests, result, 0, start, vector_count, true)) {
+		result.Slice(sel, sel_count);
+		return true;
+	}
+	Select(result, result_offset, start, sel, sel_count, StringScanType::COPY_STRINGS);
+	return true;
+}
+
+bool CompressedStringScanState::TryScanTested(const ColumnStringTests &tests, Vector &result, idx_t result_offset,
+                                              idx_t start, idx_t scan_count, bool allow_dictionary) {
+	if (scan_count > STANDARD_VECTOR_SIZE || !EnsureTestedStrings(tests)) {
+		return false;
+	}
+	auto &tested = *tested_strings;
 	LoadStringLengths();
-	// a row's value: 0 is NULL, 1 fails the test, 2 passes it
 	SelectionVector values(STANDARD_VECTOR_SIZE);
 	const auto value_data = values.data();
-	bool row_matches[STANDARD_VECTOR_SIZE];
-	idx_t value_rows[3] = {DConstants::INVALID_INDEX, DConstants::INVALID_INDEX, DConstants::INVALID_INDEX};
 	optional_ptr<const SelectionVector> entries;
 	if (layout.mode == DictFSSTMode::FSST_ONLY) {
 		const auto first_entry = start + 1;
 		const auto offset = GetStringOffset(first_entry, true);
 		const auto codes = layout.dictionary.GetBytes(offset, SumStringLengths(first_entry, first_entry + scan_count));
-		compressed_matcher->Match(codes.data(), string_lengths.data() + first_entry, scan_count, row_matches);
-		for (idx_t i = 0; i < scan_count; i++) {
-			value_data[i] = 1 + sel_t(row_matches[i]);
-		}
+		tested.Match(codes.data(), string_lengths.data() + first_entry, scan_count, value_data);
 	} else {
-		if (!compressed_matches) {
-			compressed_matches = make_unsafe_uniq_array<bool>(layout.dict_count);
+		if (!tested.entry_values) {
+			tested.entry_values = make_unsafe_uniq_array_uninitialized<sel_t>(layout.dict_count);
 			const auto codes = layout.dictionary.GetBytes(0, SumStringLengths(0, layout.dict_count));
-			compressed_matcher->Match(codes.data(), string_lengths.data() + 1, layout.dict_count - 1,
-			                          compressed_matches.get() + 1);
-			compressed_matches[0] = false;
+			tested.entry_values[0] = 0;
+			tested.Match(codes.data(), string_lengths.data() + 1, layout.dict_count - 1, tested.entry_values.get() + 1);
 		}
 		entries = GetSelVec(start, scan_count);
 		for (idx_t i = 0; i < scan_count; i++) {
-			const auto entry = entries->get_index(i);
-			value_data[i] = entry == 0 ? 0 : 1 + sel_t(compressed_matches[entry]);
+			value_data[i] = tested.entry_values[entries->get_index(i)];
 		}
 	}
-	bool new_value = !tested_values;
-	for (idx_t value = 1; value < 3; value++) {
-		if (has_tested_value[value]) {
-			continue;
-		}
-		for (idx_t i = 0; i < scan_count; i++) {
-			if (value_data[i] == value) {
-				value_rows[value] = i;
-				new_value = true;
-				break;
-			}
-		}
+	const auto value_count = tested.ValueCount();
+	bool present[TestedStrings::MAX_VALUES] = {};
+	for (idx_t i = 0; i < scan_count; i++) {
+		present[value_data[i]] = true;
+	}
+	bool new_value = !tested.strings;
+	for (idx_t value = 1; value < value_count; value++) {
+		new_value |= present[value] && !tested.has_string[value];
 	}
 	if (new_value) {
 		// a dictionary never changes once a vector references it
-		auto replaced = std::move(tested_values);
-		tested_values = DictionaryVector::CreateReusableDictionary(segment.GetType(), 3);
-		auto &dict_data = tested_values->data;
+		auto replaced = std::move(tested.strings);
+		tested.strings = DictionaryVector::CreateReusableDictionary(segment.GetType(), value_count);
+		auto &dict_data = tested.strings->data;
 		auto strings = FlatVector::GetDataMutable<string_t>(dict_data);
 		auto &validity = FlatVector::ValidityMutable(dict_data);
 		validity.SetInvalid(0);
 		strings[0] = string_t();
-		for (idx_t value = 1; value < 3; value++) {
-			if (has_tested_value[value]) {
+		for (idx_t value = 1; value < value_count; value++) {
+			if (tested.has_string[value]) {
 				strings[value] =
 				    StringVector::AddStringOrBlob(dict_data, FlatVector::GetData<string_t>(replaced->data)[value]);
-			} else if (value_rows[value] != DConstants::INVALID_INDEX) {
-				const auto entry = entries ? entries->get_index(value_rows[value]) : start + 1 + value_rows[value];
+			} else if (present[value]) {
+				const auto row = NumericCast<idx_t>(std::find(value_data, value_data + scan_count, value) - value_data);
+				const auto entry = entries ? entries->get_index(row) : start + 1 + row;
 				strings[value] =
 				    FetchStringFromDict(StringVector::GetStringBuffer(dict_data), GetStringOffset(entry, true), entry);
-				has_tested_value[value] = true;
+				tested.has_string[value] = true;
 			} else {
 				// no row returns it
 				validity.SetInvalid(value);
@@ -561,11 +587,11 @@ bool CompressedStringScanState::TryScanTested(const ColumnStringTest &test, Vect
 		}
 	}
 	if (allow_dictionary && result_offset == 0 && scan_count == STANDARD_VECTOR_SIZE) {
-		result.Dictionary(tested_values, values, scan_count);
+		result.Dictionary(tested.strings, values, scan_count);
 		return true;
 	}
-	StringVector::AddHeapReference(result, tested_values->data);
-	const auto strings = FlatVector::GetData<string_t>(tested_values->data);
+	StringVector::AddHeapReference(result, tested.strings->data);
+	const auto strings = FlatVector::GetData<string_t>(tested.strings->data);
 	auto writer = FlatVector::Writer<string_t>(result, scan_count, result_offset);
 	for (idx_t i = 0; i < scan_count; i++) {
 		if (value_data[i] == 0) {

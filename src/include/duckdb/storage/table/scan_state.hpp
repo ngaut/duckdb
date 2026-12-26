@@ -146,8 +146,8 @@ struct ColumnScanState {
 	UpdateScanType update_scan_type = UpdateScanType::STANDARD;
 	//! Whether scans and selects copy strings into the result instead of pointing into the scanned blocks
 	StringScanType string_scan_type = StringScanType::STANDARD;
-	//! The one test the scanned strings are read for, if they are read for one
-	optional_ptr<const ColumnStringTest> string_test;
+	//! The tests the scanned strings are read for, if they are read for nothing else
+	optional_ptr<const ColumnStringTests> string_tests;
 
 public:
 	void PushDownCast(const LogicalType &original_type, const LogicalType &cast_type);
@@ -280,8 +280,9 @@ public:
 	//! Compiled kernels for the single-column filters, and the kernel of each filter
 	optional_ptr<const TableFilterKernelProvider> kernel_provider;
 	optional_ptr<const vector<idx_t>> kernel_filter_indices;
-	//! The tests some scan columns' strings are read for (TableFilterKernelProvider::GetColumnStringTest)
-	optional_ptr<const TableFilterKernelProvider> string_tests;
+	//! The tests each scanned column's strings are read for, nullptr for a column whose values are read; empty when no
+	//! column has any
+	vector<optional_ptr<const ColumnStringTests>> string_tests;
 	//! The join filters the scan's consumer relies on, at most 64 slots of which some may be empty: the scan tells for
 	//! each vector which of them it did not apply (ScanFilterInfo::SkippedRequiredFilters)
 	vector<shared_ptr<ExecutionRuntimeFilterIdentity>> required_filters;
@@ -303,7 +304,7 @@ public:
 	~ScanFilterInfo();
 
 	//! TableScanInput::string_tests
-	optional_ptr<const TableFilterKernelProvider> string_tests;
+	vector<optional_ptr<const ColumnStringTests>> string_tests;
 
 	//! The single-column filters used for pruning
 	const vector<ScanFilter> &GetPruningFilterList() const {
@@ -568,7 +569,7 @@ public:
 	//! Per column: whether reading only a consumer's selected rows costs less than reading the vector whole. The
 	//! cost depends on the column's encoding, so the first reads time both ways in turn. A column whose whole read
 	//! comes out as a dictionary is no longer deferred: its consumers work per dictionary entry rather than per row,
-	//! which no read of single rows keeps
+	//! which no read of single rows keeps. A column only tests read stays deferred: a test of few rows costs little
 	struct DeferredColumnReads {
 		static constexpr idx_t TIMED_READS = 16;
 

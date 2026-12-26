@@ -119,8 +119,6 @@ struct ExecutionRegionTableScanContract {
 	//! The scan columns whose values the pipeline reads from the scan's output; a filter column outside them is only
 	//! filtered, so storage may match it in compressed form and return no values for it
 	vector<idx_t> read_columns;
-	//! The read columns that only the filters of several columns read
-	vector<idx_t> row_filter_columns;
 	bool filter_pushdown = false;
 	bool dynamic_filters = false;
 	//! The scan prunes row groups by filters of several columns that it never evaluates per row: a source that drops
