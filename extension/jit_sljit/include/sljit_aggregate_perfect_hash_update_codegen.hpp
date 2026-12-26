@@ -146,7 +146,8 @@ struct SljitPerfectHashFusedUpdatePlan {
 	vector<bool> null_guarded;
 	//! A loop with a predicate samples a batch's first SLJIT_PREDICATE_SAMPLE_ROWS rows (a NULL outcome rejects a row):
 	//! where the outcome rarely differs from its value one to eight rows before, in under one row in four (runs, an
-	//! outcome nearly always the same, short periods), the rows branch on it, which predicts; else the rows it keeps
+	//! outcome nearly always the same, short periods), and so does that of the first child of a conjunction that
+	//! folds, whose branch comes first, the rows branch on them, which predicts; else the rows the predicate keeps
 	//! are appended to the stack selection at compact_selection_offset without a branch on it, and the row updates then
 	//! walk that selection, compact_cursor holding the walk's position; a flat loop whose predicate packs four lanes
 	//! (compact_simd_plan) appends whole lane groups first. Five stack words at predicate_sample_offset: the batch's
@@ -198,15 +199,12 @@ vector<sljit_jump *>
 EmitSljitPerfectHashPredicateSkipJumps(const SljitPerfectHashFusedUpdateEmitContext &context, bool fast_path,
                                        bool all_valid, bool no_source_selection,
                                        const vector<SljitTypedExpressionTreeLoopHoist> *predicate_data_hoists);
-//! The predicate's outcome, 0 or 1, into R2, read as the index flags say: a NULL outcome is 0
-void EmitSljitPerfectHashPredicateValue(const SljitPerfectHashFusedUpdateEmitContext &context, bool fast_path,
-                                        bool all_valid, bool no_source_selection,
-                                        const vector<SljitTypedExpressionTreeLoopHoist> *predicate_data_hoists);
-//! SljitPerfectHashFusedUpdatePlan::shared_guard's outcome, 0 or 1, into R2, read as the index flags say: a NULL
-//! outcome is 0
-void EmitSljitPerfectHashGuardValue(const SljitPerfectHashFusedUpdateEmitContext &context, bool fast_path,
-                                    bool all_valid, bool no_source_selection,
-                                    const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists);
+//! The outcome of a condition (the predicate, a child of it, the shared guard), 0 or 1, into R2, read as the index
+//! flags say: a NULL outcome is 0, without a branch on a NULL where SljitTypedExpressionTreeAcceptsWithoutBranch
+void EmitSljitPerfectHashOutcome(const SljitPerfectHashFusedUpdateEmitContext &context,
+                                 const ExecutionExpressionIR &condition, bool fast_path, bool all_valid,
+                                 bool no_source_selection,
+                                 const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists);
 //! The sources of the null-guarded payloads
 vector<idx_t> SljitPerfectHashNullGuardedSources(const SljitPerfectHashFusedUpdateEmitContext &context);
 //! Whether no source is NULL at the row, 0 or 1, into R2, read as the options say. Clobbers R0, R1 and R3, and S4 where

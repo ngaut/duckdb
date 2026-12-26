@@ -665,6 +665,12 @@ GetSljitTypedExpressionTreeFastCaseConditionSelect(const ExecutionExpressionIR &
 		return SljitTypedExpressionTreeIs(condition, SljitTypedValueClass::BOOLEAN) ? Select::CONDITION_VALUE
 		                                                                            : Select::NONE;
 	}
+	SljitStringMatch match;
+	if (SljitTypedExpressionTreeFoldsConjunction(condition) ||
+	    (TryReadSljitStringMatch(condition, match) && match.HasValueWithoutSearch() && !match.list_has_null)) {
+		// computed in R0-R4
+		return leaf_operands ? Select::NONE : Select::CONDITION_VALUE;
+	}
 	SljitTypedExpressionTreeFloatCompare float_compare;
 	SljitTypedExpressionTreeInt128Compare int128_compare;
 	if (condition.kind != ExecutionExpressionIRKind::BINARY || !condition.left || !condition.right ||
@@ -677,7 +683,6 @@ GetSljitTypedExpressionTreeFastCaseConditionSelect(const ExecutionExpressionIR &
 	}
 	if (SljitTypedExpressionTreeFastIsDoubleCompare(condition) ||
 	    TryReadSljitTypedExpressionTreeInt128Compare(condition, int128_compare)) {
-		// computed in R0-R4
 		return leaf_operands ? Select::NONE : Select::CONDITION_VALUE;
 	}
 	if (leaf_operands && (!SljitTypedExpressionTreeFastIsLeaf(*condition.left) ||
@@ -1128,34 +1133,24 @@ EmitSljitTypedExpressionTreeNullableBinaryOperands(struct sljit_compiler *compil
 	return {SLJIT_R4, SLJIT_R2};
 }
 
-//! A CASE of one condition the fast emitters select without a jump on it (SljitTypedExpressionTreeFastCaseSelects), at
-//! a row that may hold NULLs: the condition is TRUE where its sources are valid and its value holds, which it computes
-//! on whatever bits a NULL row holds; a leaf result that is NULL where it is selected makes the CASE NULL. False, with
-//! no code, for any other CASE
-static bool TryEmitSljitTypedExpressionTreeNullableCaseSelectReg(struct sljit_compiler *compiler,
-                                                                 const ExecutionExpressionIR &node, idx_t &spill_index,
-                                                                 vector<SljitArithmeticOverflowSite> &overflows,
-                                                                 const SljitTreeRowAccess &row,
-                                                                 vector<sljit_jump *> &null_exits) {
-	if (node.children.size() != 2 || !SljitTypedExpressionTreeFastCaseSelects(node, row.index_mode)) {
-		return false;
-	}
-	auto &condition = *node.children[0];
-	if (!SljitTypedExpressionTreeNullableIsStrict(condition) || !SljitTypedExpressionTreeEvaluatesAnyBits(condition)) {
-		return false;
-	}
-	// the condition's TRUE (1) or not (0) is kept in a spill slot while its sources' and the leaves' validity load
+bool SljitTypedExpressionTreeNullableCaseSelects(const ExecutionExpressionIR &node,
+                                                 SljitTypedExpressionTreeFastIndexMode index_mode) {
+	return node.kind == ExecutionExpressionIRKind::CASE && node.children.size() == 2 &&
+	       SljitTypedExpressionTreeFastCaseSelects(node, index_mode) &&
+	       SljitTypedExpressionTreeAcceptsWithoutBranch(*node.children[0]);
+}
+
+//! Such a CASE's value into R2: a leaf result that is NULL where it is selected makes the CASE NULL, by one of
+//! null_exits
+static void EmitSljitTypedExpressionTreeNullableCaseSelectReg(struct sljit_compiler *compiler,
+                                                              const ExecutionExpressionIR &node, idx_t &spill_index,
+                                                              vector<SljitArithmeticOverflowSite> &overflows,
+                                                              const SljitTreeRowAccess &row,
+                                                              vector<sljit_jump *> &null_exits) {
+	// the condition's TRUE (1) or not (0) is kept in a spill slot while the leaves' validity loads
 	const auto condition_offset = NumericCast<sljit_sw>(spill_index++ * sizeof(sljit_sw));
-	vector<idx_t> sources;
-	CollectSljitTypedExpressionTreeReferences(condition, sources);
-	EmitSljitTypedExpressionTreeFastValueRegInternal(compiler, condition, spill_index, overflows, row.index_mode,
-	                                                 row.hoists);
-	sljit_emit_op2(compiler, SLJIT_AND, SLJIT_MEM1(SLJIT_SP), condition_offset, SLJIT_R2, 0, SLJIT_IMM, 1);
-	for (auto source_index : sources) {
-		EmitSljitTypedExpressionTreeFastSourceValidBit(compiler, source_index, row.index_mode, row.hoists);
-		sljit_emit_op2(compiler, SLJIT_AND, SLJIT_MEM1(SLJIT_SP), condition_offset, SLJIT_MEM1(SLJIT_SP),
-		               condition_offset, SLJIT_R2, 0);
-	}
+	EmitSljitTypedExpressionTreeAcceptReg(compiler, {*node.children[0]}, spill_index, overflows, row);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), condition_offset, SLJIT_R2, 0);
 	// a leaf's NULL counts where the condition selects it: then where it is 1, else where it is 0
 	for (auto leaf : {node.children[1].get(), node.else_node.get()}) {
 		const auto &leaf_node = leaf->kind == ExecutionExpressionIRKind::CAST ? *leaf->left : *leaf;
@@ -1174,7 +1169,6 @@ static bool TryEmitSljitTypedExpressionTreeNullableCaseSelectReg(struct sljit_co
 	EmitSljitTypedExpressionTreeFastLeafReg(compiler, *node.children[1], SLJIT_R4, row.index_mode, row.hoists);
 	sljit_emit_op2u(compiler, SLJIT_SUB | SLJIT_SET_Z, SLJIT_MEM1(SLJIT_SP), condition_offset, SLJIT_IMM, 0);
 	sljit_emit_select(compiler, SLJIT_NOT_ZERO, SLJIT_R2, SLJIT_R4, 0, SLJIT_R3);
-	return true;
 }
 
 static void EmitSljitTypedExpressionTreeNullableValueRegInternal(struct sljit_compiler *compiler,
@@ -1212,8 +1206,8 @@ static void EmitSljitTypedExpressionTreeNullableValueRegInternal(struct sljit_co
 		return;
 	}
 	case ExecutionExpressionIRKind::CASE: {
-		if (TryEmitSljitTypedExpressionTreeNullableCaseSelectReg(compiler, node, spill_index, overflows, row,
-		                                                         null_exits)) {
+		if (SljitTypedExpressionTreeNullableCaseSelects(node, row.index_mode)) {
+			EmitSljitTypedExpressionTreeNullableCaseSelectReg(compiler, node, spill_index, overflows, row, null_exits);
 			return;
 		}
 		// a condition that is NULL is not true: the row takes the next branch

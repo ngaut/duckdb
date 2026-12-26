@@ -67,36 +67,23 @@ EmitSljitPerfectHashPredicateSkipJumps(const SljitPerfectHashFusedUpdateEmitCont
 	                                         context.overflows, row);
 }
 
-void EmitSljitPerfectHashPredicateValue(const SljitPerfectHashFusedUpdateEmitContext &context, bool fast_path,
-                                        bool all_valid, bool no_source_selection,
-                                        const vector<SljitTypedExpressionTreeLoopHoist> *predicate_data_hoists) {
-	D_ASSERT(context.predicate);
-	vector<sljit_jump *> predicate_null;
-	EmitSljitPerfectHashExpressionTreeValue(context, *context.predicate, fast_path, all_valid, no_source_selection,
-	                                        predicate_data_hoists, predicate_null);
-	if (predicate_null.empty()) {
+void EmitSljitPerfectHashOutcome(const SljitPerfectHashFusedUpdateEmitContext &context,
+                                 const ExecutionExpressionIR &condition, bool fast_path, bool all_valid,
+                                 bool no_source_selection,
+                                 const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists) {
+	const auto row = EmitSljitPerfectHashTreeRowAccess(context, fast_path, all_valid, no_source_selection, data_hoists);
+	idx_t spill_index = 0;
+	if (row.nullable && SljitTypedExpressionTreeAcceptsWithoutBranch(condition)) {
+		EmitSljitTypedExpressionTreeAcceptReg(context.compiler, {condition}, spill_index, context.overflows, row);
 		return;
 	}
-	// a NULL outcome rejects the row
-	auto valued = sljit_emit_jump(context.compiler, SLJIT_JUMP);
-	SetSljitJumpLabels(predicate_null, sljit_emit_label(context.compiler));
-	sljit_emit_op1(context.compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM, 0);
-	sljit_set_label(valued, sljit_emit_label(context.compiler));
-}
-
-void EmitSljitPerfectHashGuardValue(const SljitPerfectHashFusedUpdateEmitContext &context, bool fast_path,
-                                    bool all_valid, bool no_source_selection,
-                                    const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists) {
-	D_ASSERT(context.shared_guard);
-	vector<sljit_jump *> guard_null;
-	EmitSljitPerfectHashExpressionTreeValue(context, *context.shared_guard, fast_path, all_valid, no_source_selection,
-	                                        data_hoists, guard_null);
-	if (guard_null.empty()) {
+	vector<sljit_jump *> null_exits;
+	EmitSljitTypedExpressionTreeValueReg(context.compiler, condition, spill_index, context.overflows, row, null_exits);
+	if (null_exits.empty()) {
 		return;
 	}
-	// a NULL guard keeps no row
 	auto valued = sljit_emit_jump(context.compiler, SLJIT_JUMP);
-	SetSljitJumpLabels(guard_null, sljit_emit_label(context.compiler));
+	SetSljitJumpLabels(null_exits, sljit_emit_label(context.compiler));
 	sljit_emit_op1(context.compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM, 0);
 	sljit_set_label(valued, sljit_emit_label(context.compiler));
 }

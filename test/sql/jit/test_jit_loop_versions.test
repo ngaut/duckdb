@@ -198,6 +198,51 @@ WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.select.flat_null
 ----
 true
 
+# a grouped OR whose first child varies while it holds nearly everywhere: the kept rows compact
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+query III
+SELECT count(*), sum(c), sum(d * c) FROM (SELECT d, sum(b) AS c FROM flat_rows WHERE b < 500 OR d <> 7 GROUP BY d)
+----
+50	48973475	1216907960
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.perfect_hash.flat_valid.guarded=%'
+----
+true
+
+# the same over a column with NULLs
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+query III
+SELECT count(*), sum(c), sum(d * c) FROM (SELECT d, sum(b) AS c FROM flat_rows WHERE nd < 25 OR b < 999 GROUP BY d)
+----
+50	49668436	1220594866
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.perfect_hash.flat_nullable.guarded=%'
+----
+true
+
+# a grouped search, which a NULL row does not run: its NULL outcome keeps no row
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+query III
+SELECT count(*), sum(c), sum(d * c) FROM (SELECT d, sum(b) AS c FROM flat_rows WHERE ns LIKE '%longer%' GROUP BY d)
+----
+50	23871812	587070779
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.perfect_hash.flat_nullable.guarded=%'
+----
+true
+
 # a projection's values in packed lanes
 statement ok
 SELECT * FROM duckdb_jit_clear_events()

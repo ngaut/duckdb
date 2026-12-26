@@ -1,0 +1,80 @@
+# name: test/sql/jit/test_jit_conditional_payloads.test
+# description: Counts and sums with a condition of their own (FILTER, a CASE without ELSE, a CASE between columns) agree with the native engine beside each other and behind a filter: conditions, values and filters over columns with NULLs in no order and without, AND, OR and string conditions, rows a selection or a join picks
+# group: [jit]
+
+require jit_sljit
+
+statement ok
+CREATE TABLE t AS
+SELECT i, (hash(i) % 1000)::INTEGER AS a, (hash(i * 3) % 1000)::BIGINT AS b, (hash(i * 5) % 2000)::INTEGER - 1000 AS c,
+       (hash(i * 7) % 1000)::DOUBLE / 4 AS f, 'item' || (hash(i * 11) % 50) AS s,
+       CASE WHEN hash(i * 13) % 3 > 0 THEN a END AS na, CASE WHEN hash(i * 17) % 4 > 0 THEN c END AS nc,
+       CASE WHEN hash(i * 19) % 5 > 0 THEN f END AS nf, CASE WHEN hash(i * 23) % 3 > 0 THEN s END AS ns
+FROM range(20000) t(i)
+
+statement ok
+CREATE TABLE d AS SELECT k::INTEGER AS k, k % 3 AS m FROM range(1000) t(k)
+
+statement ok
+SET threads=1
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+CREATE TEMP TABLE results(policy VARCHAR, q VARCHAR, x VARCHAR)
+
+foreach policy off generated
+
+statement ok
+SET jit_policy='{policy}'
+
+# a value that overflows at rows the filter rejects raises nothing
+statement ok
+INSERT INTO results SELECT '{policy}', 'rejected overflow', x::VARCHAR FROM (
+SELECT (sum(b * 23000000000000000), count(*)) AS x FROM t WHERE b + b < 800)
+
+foreach condition (a<500) (na<500) (na<500)or(b<>7) (na<500)and(nc>0) (ns<'item3') (ns<>'item7') (s='item7') (nf<100) (a<500)or(ns='item7') (na<0) (na<>nc) (na+nc<500) (coalesce(na,1)<500) (ifnull(na<500,true)) (ifnull(na<500,true))or(nc>0)
+
+foreach filter (true) (b<500) (nc>0) (nc>-900)or(na<900) (b>990) (s<'item3')
+
+statement ok
+INSERT INTO results SELECT '{policy}', $$sums {condition} {filter}$$, x::VARCHAR FROM (
+SELECT (sum(c) FILTER (WHERE {condition}), sum(nc) FILTER (WHERE {condition}), count(*), sum(b)) AS x FROM t WHERE {filter})
+
+statement ok
+INSERT INTO results SELECT '{policy}', $$counts {condition} {filter}$$, x::VARCHAR FROM (
+SELECT (count(*) FILTER (WHERE {condition}), count(nc) FILTER (WHERE {condition}), count(nc), sum(CASE WHEN {condition} THEN b * 2 + c END)) AS x FROM t WHERE {filter})
+
+statement ok
+INSERT INTO results SELECT '{policy}', $$doubles {condition} {filter}$$, x::VARCHAR FROM (
+SELECT (sum(f) FILTER (WHERE {condition}), sum(nf) FILTER (WHERE {condition}), count(nf)) AS x FROM t WHERE {filter})
+
+statement ok
+INSERT INTO results SELECT '{policy}', $$selects {condition} {filter}$$, x::VARCHAR FROM (
+SELECT (sum(CASE WHEN {condition} THEN c ELSE a END), sum(CASE WHEN {condition} THEN nc ELSE a END), sum(CASE WHEN {condition} THEN a ELSE nc END)) AS x FROM t WHERE {filter})
+
+endloop
+
+# constants that every kept row adds
+statement ok
+INSERT INTO results SELECT '{policy}', $$constants {condition}$$, x::VARCHAR FROM (
+SELECT (sum(c) FILTER (WHERE {condition}), sum(7), sum(nc)) AS x FROM t)
+
+# the rows a join picks read their sources through selections
+statement ok
+INSERT INTO results SELECT '{policy}', $$join {condition}$$, x::VARCHAR FROM (
+SELECT (sum(c) FILTER (WHERE {condition}), sum(nc) FILTER (WHERE {condition}), count(ns), sum(m)) AS x FROM t JOIN d ON b = k WHERE m < 2)
+
+endloop
+
+endloop
+
+query I
+SELECT count(*) FROM results
+----
+782
+
+query IIII
+SELECT q, policy, x, NULL FROM results WHERE q IN (SELECT q FROM results GROUP BY q HAVING count(DISTINCT x) > 1) ORDER BY ALL
+----

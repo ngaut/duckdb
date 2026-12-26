@@ -228,6 +228,10 @@ void EmitSljitTypedExpressionTreeStringRangeReg(struct sljit_compiler *compiler,
 //! Whether EmitSljitTypedExpressionTreeAcceptReg computes the predicate: NULL decides its leaves FALSE, and they run on
 //! whatever bits a NULL row holds or, a string match, on a NULL row's string as empty
 bool SljitTypedExpressionTreeAcceptsWithoutBranch(const ExecutionExpressionIR &predicate);
+//! Whether a row that may be NULL evaluates the node, a CASE of one condition between leaf results, without a branch on
+//! the condition or its NULLs
+bool SljitTypedExpressionTreeNullableCaseSelects(const ExecutionExpressionIR &node,
+                                                 SljitTypedExpressionTreeFastIndexMode index_mode);
 //! R2 = whether every conjunct is TRUE at the row, 1 or 0, NULL counting as FALSE, without a branch on a value or its
 //! validity: rows that pass, or are NULL, at random would mispredict one. Clobbers R0-R4
 void EmitSljitTypedExpressionTreeAcceptReg(struct sljit_compiler *compiler,

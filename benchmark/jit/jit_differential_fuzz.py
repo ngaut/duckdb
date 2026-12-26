@@ -349,6 +349,9 @@ class QueryGenerator:
         r, ref = self.rng, column.ref
         if r.random() < 0.08:
             return f"{ref} IS {r.choice(['', 'NOT '])}NULL"
+        if column.kind in ("key", "int", "small") and r.random() < 0.08:
+            # a NULL row passes: its values reach the aggregates
+            return f"coalesce({ref}, 0) {r.choice(['<', '<=', '<>'])} {r.randint(1, 50)}"
         if column.kind in ("key", "int", "small", "wide", "dec") and r.random() < 0.1:
             # DuckDB ranks NaN above infinity and equal to itself; IEEE comparisons leave it unordered
             operator = r.choice(["=", "<>", "<", ">", "<=", ">="])
@@ -594,6 +597,15 @@ class QueryGenerator:
             return f"coalesce({ref}, DATE '1990-01-01')"
         return r.choice([f"coalesce({ref}, 'none')", f"nullif(substr({ref}, 1, 1), 'A')"])
 
+    def double_sum(self, columns: list[Column]) -> str:
+        """A DOUBLE sum of whole numbers, exact in any order: one of fractions rounds by its order"""
+        r = self.rng
+        integers = [c for c in columns if c.kind in ("key", "int", "small")]
+        if not integers:
+            return "count(*)"
+        condition = f" FILTER (WHERE {self.predicate(r.choice(columns))})" if r.random() < 0.3 else ""
+        return f"sum(CAST({r.choice(integers).ref} AS DOUBLE)){condition}"
+
     def aggregate(self, columns: list[Column]) -> str:
         r = self.rng
         numeric = [c for c in columns if c.kind in NUMERIC_KINDS]
@@ -617,7 +629,8 @@ class QueryGenerator:
             return f"count(DISTINCT {self.value(columns)})"
         if r.random() < 0.3:
             return f"sum({r.choice(numeric).ref}) FILTER (WHERE {self.predicate(r.choice(columns))})"
-        # a floating-point sum rounds differently in a different order
+        if r.random() < 0.2:
+            return self.double_sum(columns)
         return f"sum({self.expression(r.choice(numeric), floats=False)})"
 
     def core_select(self, tree: JoinTree, shape: str, where: list[str]) -> tuple[str, int]:
@@ -764,9 +777,11 @@ class QueryGenerator:
         numeric = [c for c in columns if c.kind in NUMERIC_KINDS]
 
         def aggregate() -> str:
-            choice = r.randint(0, 5)
+            choice = r.randint(0, 6)
             if choice == 0:
                 return "count(*)"
+            if choice == 6:
+                return self.double_sum(columns)
             if choice == 1:
                 return f"sum({r.choice(numeric).ref})"
             if choice == 2:
@@ -779,7 +794,8 @@ class QueryGenerator:
 
         aggregates = [aggregate() for _ in range(r.randint(1, 3))]
         groups = [r.choice(columns).ref] if r.random() < 0.25 else []
-        where = self.predicates(tree, 1, 3)
+        # a predicate that is TRUE where it would be NULL: the rows with NULLs reach the aggregates
+        where = [f"coalesce({p}, true)" if r.random() < 0.25 else p for p in self.predicates(tree, 1, 3)]
         group_sql = f" GROUP BY {groups[0]}" if groups else ""
         sql = (
             f"SELECT {', '.join(groups + aggregates)} FROM {tree.from_clause()} "

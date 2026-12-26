@@ -118,15 +118,40 @@ BuildSljitFilteredFusedPrimitiveAggregateCodegenPlan(const ExecutionExpressionIR
 	return true;
 }
 
+//! The value a payload updates its aggregate with, and the condition a CASE WHEN c THEN v END
+//! (SljitTypedExpressionTreeIsFastGuardedValue) updates it on
+struct SljitUngroupedPayloadParts {
+	explicit SljitUngroupedPayloadParts(const ExecutionExpressionIR &tree)
+	    : condition(SljitTypedExpressionTreeIsFastGuardedValue(tree) ? tree.children[0].get() : nullptr),
+	      value(condition ? *tree.children[1] : tree) {
+	}
+
+	optional_ptr<const ExecutionExpressionIR> condition;
+	const ExecutionExpressionIR &value;
+};
+
+//! Whether rows that may be NULL evaluate the payload, a CASE and the casts of its result, without a branch on a NULL
+static bool SljitUngroupedPayloadSelectsNullableCase(const ExecutionExpressionIR &tree) {
+	reference<const ExecutionExpressionIR> value(tree);
+	while (value.get().kind == ExecutionExpressionIRKind::CAST && value.get().left) {
+		value = *value.get().left;
+	}
+	return SljitTypedExpressionTreeNullableCaseSelects(value.get(), SljitTypedExpressionTreeFastIndexMode::FLAT);
+}
+
 //! The loops the kernel runs a predicate and its payloads with, and what each needs: decided here, before any code is
 //! emitted, so that the emitter only reads it
 struct SljitUngroupedLoopChoice {
 	//! a row without NULLs updates its aggregates by the predicate's outcome instead of branching on it
 	bool guard_predicate = false;
-	//! every row of a batch with NULLs runs NULL-aware, each leaf and each sum testing its own sources
+	//! the payloads are NULL where a source is, so a batch with NULLs skips their updates on its sources' validity
 	bool null_checked = false;
+	//! every row of a batch with NULLs runs NULL-aware, each leaf and each sum testing its own sources
+	bool null_aware = false;
 	//! NULL-aware rows are guarded too
 	bool guard_null_rows = false;
+	//! whether a payload has a condition of its own (SljitUngroupedPayloadParts)
+	bool payload_conditions = false;
 	//! the packed loop of a flat batch: masks with packed updates (aggregate), or masks whose kept lanes update row
 	//! by row (hybrid)
 	SljitTypedExpressionTreeSimdPlan simd_plan;
@@ -155,42 +180,46 @@ static SljitUngroupedLoopChoice ChooseSljitUngroupedLoops(
     const vector<sljit_sw> &local_sum_offsets, const vector<sljit_sw> &saw_value_offsets) {
 	SljitUngroupedLoopChoice choice;
 	// A row without NULLs updates its aggregates by the predicate's outcome instead of branching on it when every
-	// update is a count or a sum that adds every row it counts, of a value that cannot throw: masking the value costs a
-	// few instructions, a predicate that keeps rows at random mispredicts its branch on every other row
-	bool updates_by_outcome = codegen_plan.fast_path_supported && SljitTypedExpressionTreeFastPathSupported(predicate);
-	for (idx_t payload_idx = 0; payload_idx < payloads.size() && updates_by_outcome; payload_idx++) {
-		auto kind = codegen_plan.payload_descriptors[payload_idx].primitive_kind;
-		if (kind == AggregatePrimitiveUpdateKind::COUNT_STAR) {
-			continue;
-		}
-		auto &tree = payloads[payload_idx].expression_tree;
-		// a 128-bit sum loads and stores its state, which costs more than the branch
-		updates_by_outcome =
-		    (AggregatePrimitiveFacts(kind).IsAccumulation() && AggregatePrimitiveFacts(kind).ReadsPayload()) &&
-		    !codegen_plan.payload_descriptors[payload_idx].IsDoubleWord() &&
-		    codegen_plan.payloads[payload_idx].fast_path.fast_path_supported && tree &&
-		    SljitExpressionIRCannotThrow(*tree);
-	}
-	// a constant predicate decides every row alike: its branch predicts
-	choice.guard_predicate = updates_by_outcome && predicate.kind != ExecutionExpressionIRKind::CONSTANT;
-	// A predicate that decides NULL as FALSE and sums of null-strict payloads run every row of a batch with NULLs
-	// NULL-aware, each leaf and each sum testing its own sources; others run a flat row without NULLs as in a valid
-	// batch and only a row with one NULL-aware
+	// update is a count or a sum of a value that cannot throw: masking the value costs a few instructions, a predicate
+	// that keeps rows at random mispredicts its branch on every other row. A 128-bit sum loads and stores its state,
+	// which costs more than the branch. A constant predicate decides every row alike: its branch predicts
+	auto updates_by_outcome = [&](idx_t payload_idx, const SljitUngroupedPayloadParts &parts) {
+		auto &descriptor = codegen_plan.payload_descriptors[payload_idx];
+		const AggregatePrimitiveFacts facts(descriptor.primitive_kind);
+		return facts.IsAccumulation() && facts.ReadsPayload() && !descriptor.IsDoubleWord() &&
+		       (parts.condition || codegen_plan.payloads[payload_idx].fast_path.fast_path_supported) &&
+		       SljitExpressionIRCannotThrow(parts.value);
+	};
+	choice.guard_predicate = codegen_plan.fast_path_supported && SljitTypedExpressionTreeFastPathSupported(predicate) &&
+	                         predicate.kind != ExecutionExpressionIRKind::CONSTANT;
+	// A predicate that decides NULL as FALSE and sums of payloads that are null-strict, or select without a branch on a
+	// NULL, run every row of a batch with NULLs NULL-aware, each leaf and each sum testing its own sources; others run
+	// a flat row without NULLs as in a valid batch and only a row with one NULL-aware
 	choice.null_checked = codegen_plan.fast_path_supported && SljitTypedExpressionTreeNullDecidesFalse(predicate);
-	// NULL-aware rows are guarded too when the predicate and the sums run on whatever bits a NULL holds: a sum then
-	// adds its value masked by the predicate's outcome and its sources' validity. NULLs mispredict without a filter too
-	choice.guard_null_rows = updates_by_outcome && SljitTypedExpressionTreeAcceptsWithoutBranch(predicate);
+	choice.null_aware = choice.null_checked;
+	// NULL-aware rows are guarded too when the predicate, the payloads' conditions and their values run on whatever
+	// bits a NULL holds: a sum then adds its value masked by the outcomes and its sources' validity. NULLs mispredict
+	// without a filter too
+	choice.guard_null_rows = choice.null_checked && SljitTypedExpressionTreeAcceptsWithoutBranch(predicate);
 	for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
-		auto kind = codegen_plan.payload_descriptors[payload_idx].primitive_kind;
+		const auto kind = codegen_plan.payload_descriptors[payload_idx].primitive_kind;
 		if (kind == AggregatePrimitiveUpdateKind::COUNT_STAR) {
 			continue;
 		}
 		auto &tree = *payloads[payload_idx].expression_tree;
-		choice.null_checked = choice.null_checked && SljitTypedExpressionTreeIsNullStrict(tree);
-		choice.guard_null_rows = choice.guard_null_rows && (AggregatePrimitiveFacts(kind).IsCount() ||
-		                                                    SljitTypedExpressionTreeEvaluatesAnyBits(tree));
+		const bool null_strict = SljitTypedExpressionTreeIsNullStrict(tree);
+		choice.null_checked = choice.null_checked && null_strict;
+		choice.null_aware = choice.null_aware && (null_strict || SljitUngroupedPayloadSelectsNullableCase(tree));
+		const SljitUngroupedPayloadParts parts(tree);
+		choice.payload_conditions = choice.payload_conditions || parts.condition;
+		choice.guard_predicate = choice.guard_predicate && updates_by_outcome(payload_idx, parts);
+		choice.guard_null_rows =
+		    choice.guard_null_rows && updates_by_outcome(payload_idx, parts) &&
+		    (!parts.condition || SljitTypedExpressionTreeAcceptsWithoutBranch(*parts.condition)) &&
+		    SljitTypedExpressionTreeIsNullStrict(parts.value) &&
+		    (AggregatePrimitiveFacts(kind).IsCount() || SljitTypedExpressionTreeEvaluatesAnyBits(parts.value));
 	}
-	choice.guard_null_rows = choice.guard_null_rows && choice.null_checked;
+	choice.null_aware = choice.null_aware || choice.guard_null_rows;
 	// Packed-lane filters, when the flat all-valid fast path is available and the predicate packs: every aggregate a
 	// count or an integer SUM, updated under the predicate's mask, a guarded one (CASE WHEN c THEN v END) under its
 	// guard's too; the scalar fast loop below handles the < lanes tail. A 4-lane mask (ARM64) takes 32-bit sums widened
@@ -493,15 +522,15 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 		SljitOperand row_count {};
 		//! the mask a guarded sum's value is kept by
 		SljitOperand guard {};
-		//! the predicate's outcome at a guarded row that may be NULL, for each payload to join with its validity; none
-		//! without a predicate
+		//! the predicate's outcome at a guarded row, for each payload to join with its condition and validity; none
+		//! without a predicate, or where no payload has either
 		SljitOperand outcome {};
 		bool fits = false;
 		sljit_s32 scratch_register_count = 0;
 		sljit_s32 saved_register_count = 0;
 		sljit_sw local_size = 0;
 	};
-	auto plan_accumulator_layout = [&](bool sums_skip_null_rows, bool guard_payloads) {
+	auto plan_accumulator_layout = [&](bool sums_skip_null_rows) {
 		AccumulatorLayout layout;
 		layout.payloads.resize(payloads.size());
 		if (!codegen_plan.fast_path_supported) {
@@ -510,10 +539,16 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 		if (choice.double_sum_count > MAX_DOUBLE_ACCUMULATORS) {
 			return layout;
 		}
-		auto may_skip = [&](idx_t payload_idx) {
+		// whether a row without NULLs may leave a payload without a value
+		auto branches = [&](idx_t payload_idx) {
 			return codegen_plan.payload_descriptors[payload_idx].primitive_kind !=
 			           AggregatePrimitiveUpdateKind::COUNT_STAR &&
-			       (sums_skip_null_rows || !codegen_plan.payloads[payload_idx].fast_path.fast_path_supported);
+			       !codegen_plan.payloads[payload_idx].fast_path.fast_path_supported;
+		};
+		auto may_skip = [&](idx_t payload_idx) {
+			return branches(payload_idx) ||
+			       (sums_skip_null_rows && codegen_plan.payload_descriptors[payload_idx].primitive_kind !=
+			                                   AggregatePrimitiveUpdateKind::COUNT_STAR);
 		};
 		auto is_count = [&](idx_t payload_idx) {
 			return codegen_plan.payload_descriptors[payload_idx].primitive_kind == AggregatePrimitiveUpdateKind::COUNT;
@@ -530,11 +565,11 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 		};
 		bool any_row_counted = false;
 		bool any_presence = false;
-		bool guard_rows = guard_payloads;
+		bool guard_rows = true;
 		for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
 			any_presence = any_presence || (may_skip(payload_idx) && !is_count(payload_idx));
 			any_row_counted = any_row_counted || !may_skip(payload_idx);
-			guard_rows = guard_rows && (!may_skip(payload_idx) || guardable(payload_idx));
+			guard_rows = guard_rows && (!branches(payload_idx) || guardable(payload_idx));
 		}
 		SljitKernelFrame frame(5, hoisted_saved_register_count);
 		frame.ReserveLocal(local_size);
@@ -564,13 +599,14 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 					accumulator.upper = frame.AllocateCarried();
 				}
 			}
-			accumulator.guarded = guard_rows && may_skip(payload_idx);
+			accumulator.guarded = guard_rows && branches(payload_idx);
 			guarded_presence = guarded_presence || (accumulator.guarded && accumulator.presence.operand);
 		}
 		if (guarded_presence || (sums_skip_null_rows ? choice.guard_null_rows : choice.guard_predicate)) {
 			layout.guard = frame.AllocateCarried();
 		}
-		if (sums_skip_null_rows && choice.guard_null_rows && !SljitExpressionIRIsTrue(predicate)) {
+		if (sums_skip_null_rows ? choice.guard_null_rows && !SljitExpressionIRIsTrue(predicate)
+		                        : choice.guard_predicate && choice.payload_conditions) {
 			layout.outcome = frame.AllocateCarried();
 		}
 		layout.fits = next_presence_bit < sljit_sw(8 * sizeof(sljit_sw));
@@ -579,8 +615,8 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 		layout.local_size = frame.LocalSize();
 		return layout;
 	};
-	const auto row_accumulators = plan_accumulator_layout(false, true);
-	const auto null_row_accumulators = plan_accumulator_layout(true, false);
+	const auto row_accumulators = plan_accumulator_layout(false);
+	const auto null_row_accumulators = plan_accumulator_layout(true);
 	auto saved_register_count = hoisted_saved_register_count;
 	sljit_s32 accumulator_scratch_register_count = 5;
 	for (auto layout : {&row_accumulators, &null_row_accumulators}) {
@@ -738,30 +774,84 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 		}
 		emit_count(payload_idx);
 	};
-	// a guarded payload's row in registers, without a branch: its count adds the guard, its sum the value the guard
-	// keeps
-	auto emit_guarded_accumulate = [&](idx_t payload_idx, SljitTypedExpressionTreeFastIndexMode index_mode) {
+	// a payload's update in registers without a branch, at a row that updates it where the outcome (none: at every
+	// row), the payload's own condition and the validity of its value's sources all hold: its count adds what they
+	// decide, its sum the value that keeps
+	auto emit_accumulate_by_outcome = [&](idx_t payload_idx, const SljitTreeRowAccess &row,
+	                                      const SljitOperand &outcome) {
 		auto &accumulator = accumulators->payloads[payload_idx];
-		auto &tree = *payloads[payload_idx].expression_tree;
-		idx_t spill_index = 0;
-		EmitSljitTypedExpressionTreeFastGuardReg(compiler, tree, spill_index, overflows, index_mode, hoists);
-		if (codegen_plan.payload_descriptors[payload_idx].primitive_kind == AggregatePrimitiveUpdateKind::COUNT) {
+		if (codegen_plan.payload_descriptors[payload_idx].primitive_kind == AggregatePrimitiveUpdateKind::COUNT &&
+		    !accumulator.own_count) {
+			// the row count is its count
+			return;
+		}
+		auto &guard = accumulators->guard;
+		const SljitUngroupedPayloadParts parts(*payloads[payload_idx].expression_tree);
+		// what the terms so far decide: the last one in R2, those before it in the guard (outcome before any)
+		SljitOperand decided = outcome;
+		bool term_loaded = false;
+		auto begin_term = [&]() {
+			if (term_loaded) {
+				if (decided.operand) {
+					sljit_emit_op2(compiler, SLJIT_AND, guard.operand, guard.operand_w, decided.operand,
+					               decided.operand_w, SLJIT_R2, 0);
+				} else {
+					sljit_emit_op1(compiler, SLJIT_MOV, guard.operand, guard.operand_w, SLJIT_R2, 0);
+				}
+				decided = guard;
+			}
+			term_loaded = true;
+		};
+		if (parts.condition) {
+			begin_term();
+			idx_t spill_index = 0;
+			if (row.nullable) {
+				EmitSljitTypedExpressionTreeAcceptReg(compiler, {*parts.condition}, spill_index, overflows, row);
+			} else {
+				vector<sljit_jump *> null_exits;
+				EmitSljitTypedExpressionTreeValueReg(compiler, *parts.condition, spill_index, overflows, row,
+				                                     null_exits);
+				D_ASSERT(null_exits.empty());
+			}
+		}
+		if (row.nullable) {
+			vector<idx_t> sources;
+			CollectSljitTypedExpressionTreeReferences(parts.value, sources);
+			for (auto source_index : sources) {
+				begin_term();
+				EmitSljitTypedExpressionTreeFastSourceValidBit(compiler, source_index, row.index_mode, row.hoists);
+			}
+		}
+		if (!term_loaded) {
+			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, decided.operand ? decided.operand : SLJIT_IMM,
+			               decided.operand ? decided.operand_w : 1);
+		} else if (decided.operand) {
+			sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R2, 0, SLJIT_R2, 0, decided.operand, decided.operand_w);
+		}
+		if (accumulator.own_count) {
 			auto &count = accumulator.count;
 			sljit_emit_op2(compiler, SLJIT_ADD, count.operand, count.operand_w, count.operand, count.operand_w,
 			               SLJIT_R2, 0);
 			return;
 		}
-		auto &guard = accumulators->guard;
-		auto &presence = accumulator.presence;
-		D_ASSERT(guard.operand && presence.operand);
+		D_ASSERT(guard.operand);
 		sljit_emit_op2(compiler, SLJIT_SUB, guard.operand, guard.operand_w, SLJIT_IMM, 0, SLJIT_R2, 0);
-		if (accumulator.presence_bit != 0) {
-			sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_IMM, accumulator.presence_bit);
+		// a sum that adds every row the predicate keeps reads the row count
+		auto &presence = accumulator.presence;
+		if (presence.operand) {
+			if (accumulator.presence_bit != 0) {
+				sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_IMM, accumulator.presence_bit);
+			}
+			sljit_emit_op2(compiler, SLJIT_OR, presence.operand, presence.operand_w, presence.operand,
+			               presence.operand_w, SLJIT_R2, 0);
 		}
-		sljit_emit_op2(compiler, SLJIT_OR, presence.operand, presence.operand_w, presence.operand, presence.operand_w,
-		               SLJIT_R2, 0);
-		spill_index = 0;
-		EmitSljitTypedExpressionTreeFastGuardedValueReg(compiler, tree, spill_index, overflows, index_mode, hoists);
+		// the value the row's bits hold, NULL or not
+		auto value_row = row;
+		value_row.nullable = false;
+		idx_t spill_index = 0;
+		vector<sljit_jump *> null_exits;
+		EmitSljitTypedExpressionTreeValueReg(compiler, parts.value, spill_index, overflows, value_row, null_exits);
+		D_ASSERT(null_exits.empty());
 		emit_mask_value(payload_idx, guard);
 		emit_add_value(payload_idx);
 	};
@@ -858,30 +948,30 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 	loops.logical_shape = true;
 	loops.logical_selection = logical_selection;
 	loops.flat_null_strategy =
-	    choice.null_checked ? SljitFlatNullStrategy::NULL_AWARE : SljitFlatNullStrategy::COMBINED_MASK;
+	    choice.null_aware ? SljitFlatNullStrategy::NULL_AWARE : SljitFlatNullStrategy::COMBINED_MASK;
 	loops.row_sources = row_source_refs;
 	loops.combined_validity_offset = combined_validity_offset;
 	// whether a flat batch with NULLs samples its first rows to choose between the hybrid loop and guarded rows
 	const bool samples_null_prelude =
 	    choice.simd_is_hybrid && choice.simd_nullable_ok && choice.guard_null_rows && null_row_accumulators.fits;
-	// A loop over rows that may be NULL keeps its sums in the registers of the layout that lets a sum skip a row; a
-	// loop over valid rows (and the flat rows without NULLs of a combined mask) keeps them in the other layout
+	// A loop that updates by rows that may be NULL keeps its sums in the registers of the layout that lets a sum skip a
+	// row, for its rows without NULLs too: a loop has one layout, which its exits store. A loop over valid rows, and
+	// the packed loop that masks the NULLs away, keeps them in the other layout
 	loops.begin_shape = [&](SljitRowShape shape) {
-		const bool null_rows = shape == SljitRowShape::SELECTED_NULLABLE || shape == SljitRowShape::LOGICAL_NULLABLE ||
-		                       (shape == SljitRowShape::FLAT_NULLABLE && choice.null_checked &&
-		                        (!choice.simd_nullable_ok || samples_null_prelude));
+		const bool null_rows =
+		    shape == SljitRowShape::SELECTED_NULLABLE || shape == SljitRowShape::LOGICAL_NULLABLE ||
+		    (shape == SljitRowShape::FLAT_NULLABLE && (!choice.simd_nullable_ok || samples_null_prelude));
 		begin_register_accumulators(null_rows);
 	};
 	loops.end_shape = [&](SljitRowShape, vector<sljit_jump *> exits) {
 		return end_register_accumulators(std::move(exits));
 	};
-	// A kept row's payload updates. A row that may be NULL in a loop whose registers do not let a sum skip a row
-	// updates the stack slots
+	// a payload's condition varies like a predicate: rows that may be NULL update by the payloads' outcomes even where
+	// they branch on the predicate's
+	const bool null_rows_by_outcome = choice.guard_null_rows && choice.payload_conditions && null_row_accumulators.fits;
+	// A kept row's payload updates
 	loops.emit_row = [&](SljitRowShape, const SljitTreeRowAccess &row) {
-		auto loop_accumulators = accumulators;
-		if (row.nullable && accumulators && accumulators.get() != &null_row_accumulators) {
-			accumulators = nullptr;
-		}
+		D_ASSERT(!row.nullable || !accumulators || accumulators.get() == &null_row_accumulators);
 		emit_row_accepted();
 		for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
 			auto kind = codegen_plan.payload_descriptors[payload_idx].primitive_kind;
@@ -889,8 +979,8 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 				emit_count(payload_idx);
 				continue;
 			}
-			if (!row.nullable && accumulators && accumulators->payloads[payload_idx].guarded) {
-				emit_guarded_accumulate(payload_idx, row.index_mode);
+			if (accumulators && (row.nullable ? null_rows_by_outcome : accumulators->payloads[payload_idx].guarded)) {
+				emit_accumulate_by_outcome(payload_idx, row, SljitOperand {});
 				continue;
 			}
 			vector<sljit_jump *> payload_null;
@@ -911,19 +1001,22 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 			emit_accumulate(payload_idx);
 			SetSljitJumpLabels(payload_null, sljit_emit_label(compiler));
 		}
-		accumulators = loop_accumulators;
 	};
 	// a row's updates by the predicate's outcome in R2: the row count adds it, each sum its value masked by it
 	loops.guards_valid_rows = choice.guard_predicate && row_accumulators.fits;
-	loops.guards_nullable_rows = choice.guard_null_rows && null_row_accumulators.fits;
+	// without a predicate, payloads with conditions update by their outcomes in every loop: nothing is left to sample
+	loops.guards_nullable_rows =
+	    choice.guard_null_rows && null_row_accumulators.fits && (loops.predicate || !choice.payload_conditions);
 	if (loops.guards_valid_rows || loops.guards_nullable_rows) {
 		loops.guard_probe_offset = guard_probe_offset;
-		loops.guarded_null_sources = payload_sources;
+		if (!choice.payload_conditions) {
+			loops.guarded_null_sources = payload_sources;
+		}
 		// counting the outcome costs what branching on it does: a kernel that only counts runs every row guarded
 		// (a packed loop runs where the sample chooses branching)
 		// a guarded sum of a column costs a load, a mask and an add: it pays against a branch a sixteenth of the rows
 		// mispredict
-		loops.guards_every_batch = !choice.simd_plan.supported;
+		loops.guards_every_batch = !choice.simd_plan.supported && !choice.payload_conditions;
 		bool reference_payloads = true;
 		for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
 			auto kind = codegen_plan.payload_descriptors[payload_idx].primitive_kind;
@@ -949,61 +1042,27 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 			if (layout.row_count.operand) {
 				add_outcome(layout.row_count, SLJIT_R2, 0);
 			}
-			if (!row.nullable) {
+			// one mask serves payloads that the predicate alone decides
+			const bool shares_mask = !row.nullable && !choice.payload_conditions;
+			if (shares_mask) {
 				sljit_emit_op2(compiler, SLJIT_SUB, guard.operand, guard.operand_w, SLJIT_IMM, 0, SLJIT_R2, 0);
 			} else if (outcome.operand) {
 				sljit_emit_op1(compiler, SLJIT_MOV, outcome.operand, outcome.operand_w, SLJIT_R2, 0);
 			}
-			auto value_row = row;
-			value_row.nullable = false;
 			for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
 				auto kind = codegen_plan.payload_descriptors[payload_idx].primitive_kind;
 				if (kind == AggregatePrimitiveUpdateKind::COUNT_STAR) {
 					continue;
 				}
-				if (row.nullable) {
-					// the row updates the payload when the predicate keeps it and no source of the payload is NULL
-					vector<idx_t> sources;
-					CollectSljitTypedExpressionTreeReferences(*payloads[payload_idx].expression_tree, sources);
-					// without a predicate the first source's validity is the guard
-					bool guard_holds = outcome.operand || sources.empty();
-					if (outcome.operand) {
-						sljit_emit_op1(compiler, SLJIT_MOV, guard.operand, guard.operand_w, outcome.operand,
-						               outcome.operand_w);
-					} else if (sources.empty()) {
-						sljit_emit_op1(compiler, SLJIT_MOV, guard.operand, guard.operand_w, SLJIT_IMM, 1);
-					}
-					for (auto source_index : sources) {
-						EmitSljitTypedExpressionTreeFastSourceValidBit(compiler, source_index, row.index_mode,
-						                                               row.hoists);
-						if (guard_holds) {
-							sljit_emit_op2(compiler, SLJIT_AND, guard.operand, guard.operand_w, guard.operand,
-							               guard.operand_w, SLJIT_R2, 0);
-						} else {
-							sljit_emit_op1(compiler, SLJIT_MOV, guard.operand, guard.operand_w, SLJIT_R2, 0);
-						}
-						guard_holds = true;
-					}
-					auto &accumulator = layout.payloads[payload_idx];
-					if (accumulator.own_count) {
-						add_outcome(accumulator.count, guard.operand, guard.operand_w);
-						continue;
-					}
-					auto &presence = accumulator.presence;
-					sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R2, 0, guard.operand, guard.operand_w, SLJIT_IMM,
-					               accumulator.presence_bit);
-					sljit_emit_op2(compiler, SLJIT_OR, presence.operand, presence.operand_w, presence.operand,
-					               presence.operand_w, SLJIT_R2, 0);
-					sljit_emit_op2(compiler, SLJIT_SUB, guard.operand, guard.operand_w, SLJIT_IMM, 0, guard.operand,
-					               guard.operand_w);
-				} else if (AggregatePrimitiveFacts(kind).IsCount()) {
-					continue;
+				if (!shares_mask) {
+					emit_accumulate_by_outcome(payload_idx, row, outcome);
+				} else if (!AggregatePrimitiveFacts(kind).IsCount()) {
+					vector<sljit_jump *> null_exits;
+					emit_value(payload_idx, row, null_exits);
+					D_ASSERT(null_exits.empty());
+					emit_mask_value(payload_idx, guard);
+					emit_add_value(payload_idx);
 				}
-				vector<sljit_jump *> null_exits;
-				emit_value(payload_idx, value_row, null_exits);
-				D_ASSERT(null_exits.empty());
-				emit_mask_value(payload_idx, guard);
-				emit_add_value(payload_idx);
 			}
 		};
 	}

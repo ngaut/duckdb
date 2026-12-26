@@ -112,6 +112,11 @@ SCATTERED_FILTERS = {
     "scattered_double_or": "rx::DOUBLE < 500 OR f = 3",
     "scattered_double_expression": "f + rx::DOUBLE < 1000",
     "scattered_varchar_or": "s LIKE '%7%' OR v = 3",
+    "scattered_or_keeps_most": "ri < 500 OR v <> 7",
+    "scattered_nulls": "rv < 50",
+    "scattered_nulls_or_keeps_most": "rv < 50 OR ri <> 7",
+    "scattered_nulls_varchar": "rs LIKE 'number 7%'",
+    "scattered_nulls_varchar_order": "rs >= 'number 5'",
 }
 
 
@@ -129,6 +134,7 @@ def table_sql(name: str, key_ordinal: str) -> str:
   (hash(i * 5) % 1000)::INTEGER AS ri,
   (hash(i * 7) % 1000)::HUGEINT AS rh,
   (hash(i * 11) % 1000)::FLOAT AS rx,
+  CASE WHEN hash(i * 13) % 4 = 0 THEN NULL ELSE 'number ' || (hash(i * 17) % 1000) END AS rs,
   k * 1000003 AS fk,
   CASE WHEN k % 10 = 0 THEN NULL ELSE k * 1000003 END AS nfk,
   k::UBIGINT * 1000003 AS ufk
@@ -209,6 +215,7 @@ def shapes(family: str | None) -> list[tuple[str, str, str]]:
         add("ungrouped", f"filter/{filter_name}", f"SELECT sum(v), count(*) FROM random WHERE {predicate}")
     for filter_name, predicate in SCATTERED_FILTERS.items():
         add("ungrouped", f"filter/{filter_name}", f"SELECT sum(v), count(*) FROM random WHERE {predicate}")
+        add("ungrouped", f"filter/{filter_name}/nulls", f"SELECT sum(rv) FROM random WHERE {predicate}")
         add("filters", f"random/{filter_name}/groups", f"SELECT v, sum(d) FROM random WHERE {predicate} GROUP BY v")
         add("filters", f"random/{filter_name}/selection", f"SELECT DISTINCT key_int FROM random WHERE {predicate}")
         case = f"sum(CASE WHEN {predicate} THEN v ELSE 0 END)"
