@@ -25,13 +25,15 @@ struct SljitStringMatchDictionaryCache {
 };
 
 //! Whether a batch matches a string source once per entry of its dictionary: the source is a dictionary vector whose
-//! dictionary is flat and no larger than the batch
+//! dictionary is flat, and no larger than the batch or shared by the batches of a storage segment, which has at least
+//! as many rows as entries
 static bool SljitStringMatchHasDictionary(const Vector &source, idx_t count) {
 	if (source.GetVectorType() != VectorType::DICTIONARY_VECTOR) {
 		return false;
 	}
 	auto dictionary_size = DictionaryVector::DictionarySize(source);
-	return dictionary_size.IsValid() && dictionary_size.GetIndex() <= count &&
+	return dictionary_size.IsValid() &&
+	       (dictionary_size.GetIndex() <= count || !DictionaryVector::DictionaryId(source).empty()) &&
 	       DictionaryVector::Child(source).GetVectorType() == VectorType::FLAT_VECTOR;
 }
 
@@ -72,10 +74,10 @@ struct SljitStringMatchFormulaCache {
 	vector<uint8_t> results;
 };
 
-//! Whether each entry of the dictionary of the formula's source passes it, when the batch brings that source as a small
+//! Whether each entry of the dictionary of the formula's source passes it, when the batch brings that source as a
 //! dictionary whose entries are the data the kernel indexes; nullptr otherwise. Each entry costs an evaluation, as each
-//! row would, so a dictionary is evaluated only when it is at most an eighth the batch's size, or kept from an earlier
-//! batch under its storage id
+//! row would, so a dictionary of this batch alone is evaluated only when it is at most an eighth the batch's size. The
+//! results of a storage dictionary are kept for the segment's next batch
 static const uint8_t *SljitStringMatchFormulaPassTable(const Vector &source, const_data_ptr_t source_data,
                                                        const SljitStringMatchFormula &formula, idx_t count,
                                                        SljitStringMatchFormulaCache &cache) {
@@ -93,7 +95,7 @@ static const uint8_t *SljitStringMatchFormulaPassTable(const Vector &source, con
 	    cache.results.size() == entry_count) {
 		return cache.results.data();
 	}
-	if (entry_count * 8 > count) {
+	if (dictionary_id.empty() && entry_count * 8 > count) {
 		return nullptr;
 	}
 	auto &validity = FlatVector::Validity(dictionary);

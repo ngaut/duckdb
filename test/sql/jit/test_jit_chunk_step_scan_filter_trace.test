@@ -36,6 +36,13 @@ SET jit_event_log_size=10000
 statement ok
 SET jit_trace_runtime=true
 
+# compressed storage keeps the string filters
+statement ok
+ATTACH ':memory:' AS compressed (COMPRESS)
+
+statement ok
+USE compressed
+
 statement ok
 CREATE TABLE part AS
 SELECT i::BIGINT AS p_partkey,
@@ -45,6 +52,9 @@ FROM range(200000) t(i)
 
 statement ok
 CREATE TABLE lineitem AS SELECT (i % 200000)::BIGINT AS l_partkey, (i % 50)::INTEGER AS l_quantity FROM range(1000000) t(i)
+
+statement ok
+CHECKPOINT
 
 statement ok
 SELECT * FROM duckdb_jit_clear_events()

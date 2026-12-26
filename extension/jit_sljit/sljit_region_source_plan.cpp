@@ -89,114 +89,25 @@ static string SljitSourceContractName(const ExecutionRegionNode &node) {
 	return string(SljitSourceKindName(node)) + " source contract";
 }
 
-struct SljitDirectBuildStorageFilterFacts {
-	bool supported = false;
-	bool has_string_match = false;
-	bool is_string_set = false;
-};
-
-static SljitDirectBuildStorageFilterFacts
-SljitDirectBuildStorageFilterExpressionFacts(const ExecutionExpressionIR &expression) {
-	if (expression.kind == ExecutionExpressionIRKind::BINARY) {
-		if (expression.binary_op != ExecutionExpressionBinaryOp::COMPARE_EQUAL || !expression.left ||
-		    !expression.right) {
-			return {};
-		}
-		auto reference = expression.left->kind == ExecutionExpressionIRKind::REFERENCE ? expression.left.get()
-		                                                                               : expression.right.get();
-		auto constant = reference == expression.left.get() ? expression.right.get() : expression.left.get();
-		if (reference->kind != ExecutionExpressionIRKind::REFERENCE ||
-		    constant->kind != ExecutionExpressionIRKind::CONSTANT) {
-			return {};
-		}
-		return {true, false, reference->return_type.id() == LogicalTypeId::VARCHAR};
-	}
-	if (expression.kind == ExecutionExpressionIRKind::IN_LIST) {
-		if (expression.not_in || expression.children.size() < 2 || !expression.children[0] ||
-		    expression.children[0]->kind != ExecutionExpressionIRKind::REFERENCE) {
-			return {};
-		}
-		for (idx_t child_idx = 1; child_idx < expression.children.size(); child_idx++) {
-			if (!expression.children[child_idx] ||
-			    expression.children[child_idx]->kind != ExecutionExpressionIRKind::CONSTANT) {
-				return {};
-			}
-		}
-		return {true, false, expression.children[0]->return_type.id() == LogicalTypeId::VARCHAR};
-	}
-	if (expression.kind == ExecutionExpressionIRKind::INTRINSIC) {
-		if (expression.intrinsic != ExecutionExpressionIntrinsicKind::STRING_PREFIX &&
-		    expression.intrinsic != ExecutionExpressionIntrinsicKind::STRING_SUFFIX) {
-			return {};
-		}
-		if (expression.children.size() != 2 || !expression.children[0] || !expression.children[1] ||
-		    expression.children[0]->kind != ExecutionExpressionIRKind::REFERENCE ||
-		    expression.children[1]->kind != ExecutionExpressionIRKind::CONSTANT) {
-			return {};
-		}
-		return {true, true, false};
-	}
-	if (expression.kind != ExecutionExpressionIRKind::CONJUNCTION ||
-	    expression.conjunction_op != ExecutionExpressionConjunctionOp::AND || expression.children.empty()) {
-		return {};
-	}
-	SljitDirectBuildStorageFilterFacts result {true, false, true};
-	for (auto &child : expression.children) {
-		if (!child) {
-			return {};
-		}
-		auto child_facts = SljitDirectBuildStorageFilterExpressionFacts(*child);
-		if (!child_facts.supported) {
-			return {};
-		}
-		result.has_string_match = result.has_string_match || child_facts.has_string_match;
-		result.is_string_set = result.is_string_set && child_facts.is_string_set;
-	}
-	return result;
-}
-
-static bool SljitSourceHasOnlyDirectBuildStorageFilters(const ExecutionRegionNode &node) {
-	if (!node.source || node.source->filters.empty()) {
+//! Whether the filter only tests its column for equality: with a constant or a list, negated, or several such tests
+static bool SljitExpressionTestsEquality(const ExecutionExpressionIR &expression) {
+	switch (expression.kind) {
+	case ExecutionExpressionIRKind::UNARY:
+		return expression.unary_op == ExecutionExpressionUnaryOp::NOT && expression.left &&
+		       SljitExpressionTestsEquality(*expression.left);
+	case ExecutionExpressionIRKind::BINARY:
+		return expression.binary_op == ExecutionExpressionBinaryOp::COMPARE_EQUAL ||
+		       expression.binary_op == ExecutionExpressionBinaryOp::COMPARE_NOTEQUAL;
+	case ExecutionExpressionIRKind::IN_LIST:
+		return true;
+	case ExecutionExpressionIRKind::CONJUNCTION:
+		return std::all_of(expression.children.begin(), expression.children.end(),
+		                   [](const unique_ptr<ExecutionExpressionIR> &child) {
+			                   return child && SljitExpressionTestsEquality(*child);
+		                   });
+	default:
 		return false;
 	}
-	bool has_string_match = false;
-	bool all_string_sets = true;
-	for (auto &filter : node.source->filters) {
-		if (!filter.expression || !filter.expression->root) {
-			return false;
-		}
-		auto facts = SljitDirectBuildStorageFilterExpressionFacts(*filter.expression->root);
-		if (!facts.supported) {
-			return false;
-		}
-		has_string_match = has_string_match || facts.has_string_match;
-		all_string_sets = all_string_sets && facts.is_string_set;
-	}
-	return has_string_match || all_string_sets;
-}
-
-//! Whether the expression searches a string with a contains or LIKE
-static bool SljitExpressionHasStringSearch(const ExecutionExpressionIR &expression) {
-	if (expression.kind == ExecutionExpressionIRKind::INTRINSIC &&
-	    (expression.intrinsic == ExecutionExpressionIntrinsicKind::STRING_CONTAINS ||
-	     expression.intrinsic == ExecutionExpressionIntrinsicKind::STRING_LIKE)) {
-		return true;
-	}
-	if (expression.left && SljitExpressionHasStringSearch(*expression.left)) {
-		return true;
-	}
-	if (expression.right && SljitExpressionHasStringSearch(*expression.right)) {
-		return true;
-	}
-	if (expression.else_node && SljitExpressionHasStringSearch(*expression.else_node)) {
-		return true;
-	}
-	for (auto &child : expression.children) {
-		if (child && SljitExpressionHasStringSearch(*child)) {
-			return true;
-		}
-	}
-	return false;
 }
 
 //! Whether the filter compares a 128-bit column
@@ -366,15 +277,12 @@ static double SljitStaticFilterKeepFraction(const ExecutionRegionNode &node,
 }
 
 //! Source-local cost heuristic, not a dictionary-encoding capability or a whole-pipeline admission rule. Compressed
-//! storage evaluates a filter on a low-cardinality string column once per dictionary entry and scans the other
-//! filtered columns only for the rows it keeps. A generated filter reads that column row by row through the
-//! dictionary selection, which only pays when a packed SIMD prefix discards rows first. The prefix still loses to a
-//! string filter that keeps at most a third of the rows, by the column's statistics, when every other filter reads
-//! several columns: storage then spares all of them for the rows the string filter drops. So storage keeps the filters
-//! when one of them searches a compressed string column, or matches the compressed strings of a column the pipeline
-//! does not read, or searches a low-cardinality one, or when one reads such a column, the storage compresses, the
-//! filters keep at least half the rows (a generated filter only sees the dynamic filters' survivors), and the
-//! generated filter has no prefix that pays.
+//! storage tests a string column's dictionary entries or compressed strings and scans the other filtered columns only
+//! for the rows it keeps, so it keeps the filters when one of them reads a string column alone. A generated filter
+//! pays in one case: a packed SIMD prefix discards rows before it reads a column that repeats its values, to test
+//! them for equality. The prefix still loses to a string filter that keeps at most a third of the rows, by the
+//! column's statistics, when every other filter reads several columns: storage then spares all of them for the rows
+//! the string filter drops.
 static bool SljitPreferStorageFilters(const ExecutionRegionNode &node, const ExecutionRegionTableScanContract &contract,
                                       const vector<SljitNativeRegionOpPlan> &generated_filter_ops,
                                       ExecutionRegionSinkKind sink_kind) {
@@ -397,13 +305,9 @@ static bool SljitPreferStorageFilters(const ExecutionRegionNode &node, const Exe
 	static constexpr double SELECTIVE_STRING_KEEP_FRACTION = 1.0 / 3;
 	const bool selective_string_filter =
 	    string_keep_fraction <= SELECTIVE_STRING_KEEP_FRACTION && other_filters_read_several_columns;
-	const bool row_by_row_string_filter =
-	    contract.compressed_storage &&
-	    node.source->estimated_source_cardinality * 2 >= contract.estimated_source_cardinality &&
-	    // the generated filter is the first generated op; a projection repair may follow it
-	    (selective_string_filter || generated_filter_ops.empty() ||
-	     !SljitStringFilterHasPackedPrefix(generated_filter_ops[0].Filter()));
-	const auto distinct_count_limit = contract.estimated_source_cardinality / STANDARD_VECTOR_SIZE;
+	// the generated filter is the first generated op; a projection repair may follow it
+	const bool packed_prefix_pays = !selective_string_filter && !generated_filter_ops.empty() &&
+	                                SljitStringFilterHasPackedPrefix(generated_filter_ops[0].Filter());
 	// Storage tests a column for NULL from its validity, a word of rows at a time and without the column's values.
 	// When the filters test nothing else, generated code could only test each row's bit, of columns it then has to
 	// read. That pays in one place: a perfect-hash aggregate's update, which runs the test inside its loop over the
@@ -431,32 +335,10 @@ static bool SljitPreferStorageFilters(const ExecutionRegionNode &node, const Exe
 		}
 		compares_int128 = compares_int128 || (has_root && SljitExpressionComparesInt128(*filter.expression->root));
 		// a filter of several columns is not one storage matches in compressed form
-		if (filter.scan_columns.size() != 1) {
-			continue;
-		}
-		const auto scan_column = filter.scan_columns[0];
-		const bool string_column =
-		    scan_column < contract.source_contract_input_types.size() &&
-		    scan_column < contract.source_contract_input_distinct_counts.size() &&
-		    contract.source_contract_input_types[scan_column].InternalType() == PhysicalType::VARCHAR &&
-		    contract.source_contract_input_distinct_counts[scan_column] > 0;
-		if (!string_column) {
-			continue;
-		}
-		const auto distinct_count = contract.source_contract_input_distinct_counts[scan_column];
-		// compressed storage searches each dictionary entry once, while a generated filter decompresses every row
-		// first; on a column the pipeline does not read, storage runs any filter a byte automaton expresses on the
-		// compressed strings themselves
-		if (contract.compressed_storage && filter.expression && filter.expression->root &&
-		    (SljitExpressionHasStringSearch(*filter.expression->root) ||
-		     SljitSourceFilterMatchesCompressedStrings(contract, filter))) {
-			return true;
-		}
-		if (distinct_count > distinct_count_limit) {
-			continue;
-		}
-		if (row_by_row_string_filter || (filter.expression && filter.expression->root &&
-		                                 SljitExpressionHasStringSearch(*filter.expression->root))) {
+		if (contract.compressed_storage && filter.scan_columns.size() == 1 &&
+		    SljitSourceFilterReadsString(filter, contract) &&
+		    (!packed_prefix_pays || !SljitSourceStringColumnRepeats(contract, filter.scan_columns[0]) || !has_root ||
+		     !SljitExpressionTestsEquality(*filter.expression->root))) {
 			return true;
 		}
 	}
@@ -544,14 +426,6 @@ static SljitRegionNodePlan PlanSljitSourceContractNode(const ExecutionRegionNode
 	const bool generated_filters_ready =
 	    TryPlanSljitGeneratedSourceFilters(node, ExecutionRegionScanFilterMode::NONE, generated_filter_contract,
 	                                       generated_filter_ops, generated_filter_error, context, render_diagnostics);
-	if (sink_kind == ExecutionRegionSinkKind::HASH_JOIN_BUILD && table_scan_contract.filter_pushdown &&
-	    SljitSourceHasOnlyDirectBuildStorageFilters(node)) {
-		string reason = "vectorized " + string(SljitSourceKindName(node)) +
-		                " filters before direct hash build;source-strategy=duckdb-scan-filtered-source-contract";
-		AppendSljitSourceFilterFacts(reason, node, table_scan_contract, false);
-		reason += ";source_contract_filter_pushdown=true";
-		return SljitStorageFilteredSourceNode(std::move(reason), node, context, render_diagnostics);
-	}
 	if (table_scan_contract.dynamic_filters && table_scan_contract.filter_pushdown) {
 		if (generated_filters_ready) {
 			const bool storage_sensitive =

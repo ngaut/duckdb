@@ -11,7 +11,8 @@ CREATE TABLE t AS
 SELECT i, (i % 97)::INTEGER AS v,
        md5(i::VARCHAR) || ' needle ' || md5((i * 7)::VARCHAR)[1:(1 + i % 31)::INTEGER] AS uniq,
        CASE WHEN i % 11 = 0 THEN NULL WHEN i % 13 = 0 THEN ''
-            ELSE 'reference number ' || (i * 3 % 60000)::VARCHAR || ' of the shared text' END AS dict
+            ELSE 'reference number ' || (i * 3 % 60000)::VARCHAR || ' of the shared text' END AS dict,
+       CASE WHEN i % 11 <> 0 THEN 'brand ' || (i * 7 % 5000)::VARCHAR || repeat('b', (i * 7 % 5000 % 9)::INTEGER) END AS repeated
 FROM range(150000) t(i)
 
 statement ok
@@ -39,7 +40,7 @@ BEGIN
 
 onlyif state=changed
 statement ok
-UPDATE t SET uniq = 'ab updated', dict = NULL WHERE i % 1000 = 1
+UPDATE t SET uniq = 'ab updated', dict = NULL, repeated = 'ab 77' WHERE i % 1000 = 1
 
 onlyif state=changed
 statement ok
@@ -47,7 +48,7 @@ DELETE FROM t WHERE i % 13 = 2
 
 onlyif state=changed
 statement ok
-INSERT INTO t SELECT i, 5, 'local ab ' || i, 'number 77' FROM range(5000) t(i)
+INSERT INTO t SELECT i, 5, 'local ab ' || i, 'number 77', 'local 77' FROM range(5000) t(i)
 
 foreach threads 1 4
 
@@ -59,7 +60,9 @@ foreach policy off auto
 statement ok
 SET jit_policy='{policy}'
 
-foreach column uniq dict
+# the repeated column's dictionary holds more strings than a batch has rows, in another order in each segment: it comes
+# out of the scan as it is, and its strings are tested once per segment
+foreach column uniq dict repeated
 
 foreach test ~~'%ab%' ~~'%00000%' ~~'%77%' ~~'%no_such_text%' ~~'%nosuchtext%' >'c' ='' <>''
 
@@ -120,6 +123,10 @@ INSERT INTO results SELECT '{state}', '{policy}', {threads}, $$two filters {colu
 FROM t WHERE ({column} LIKE '%ab%' OR v = 3) AND ({column} LIKE '%9%' OR v < 50)
 
 statement ok
+INSERT INTO results SELECT '{state}', '{policy}', {threads}, $$packed {column}$$, count(*), sum(i)
+FROM t WHERE v >= 10 AND v < 80 AND {column} <> 'brand 77bbbbb'
+
+statement ok
 INSERT INTO results SELECT '{state}', '{policy}', {threads}, $$four {column}$$, count(*), sum(CASE WHEN {column} LIKE '%7%' THEN 1 WHEN {column} LIKE '%9%' THEN 10 WHEN {column} LIKE '%e%' THEN 100 WHEN {column} LIKE '%00%' THEN 1000 END)
 FROM t
 
@@ -155,7 +162,7 @@ endloop
 query I
 SELECT count(*) FROM results
 ----
-1536
+2328
 
 query IIII
 SELECT state, q, count(DISTINCT c), count(DISTINCT s) FROM results GROUP BY ALL

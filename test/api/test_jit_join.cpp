@@ -107,12 +107,15 @@ TEST_CASE("JIT composes DuckDB string-set scans with direct hash build", "[api][
 	auto &manager = ExecutionRegionManager::Get(*con.context);
 
 	ConfigureSljitForCoverage(con, true, true, 10000);
+	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS compressed (COMPRESS)"));
+	REQUIRE_NO_FAIL(con.Query("USE compressed"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_string_build_l AS "
 	                          "SELECT i::BIGINT AS k FROM range(10000) tbl(i)"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_string_build_r AS "
 	                          "SELECT i::BIGINT AS k, CASE WHEN i % 4 = 0 THEN 'EUROPE' ELSE 'OTHER' END AS region "
 	                          "FROM range(10000) tbl(i)"));
 
+	REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
 	ClearJitTrace(manager, true);
 	auto result = con.Query("SELECT count(*) FROM jit_string_build_l l "
 	                        "JOIN (SELECT k FROM jit_string_build_r WHERE region IN ('EUROPE', 'ASIA')) r USING (k)");
@@ -149,6 +152,8 @@ TEST_CASE("JIT composes mixed storage filters with direct hash build", "[api][ji
 	auto &manager = ExecutionRegionManager::Get(*con.context);
 
 	ConfigureSljitForCoverage(con, true, true, 10000);
+	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS compressed (COMPRESS)"));
+	REQUIRE_NO_FAIL(con.Query("USE compressed"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_mixed_build_l AS "
 	                          "SELECT i::BIGINT AS k FROM range(10000) tbl(i)"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_mixed_build_r AS "
@@ -156,6 +161,7 @@ TEST_CASE("JIT composes mixed storage filters with direct hash build", "[api][ji
 	                          "CASE WHEN i % 4 = 0 THEN 'LARGE BRASS' ELSE 'OTHER' END AS kind "
 	                          "FROM range(10000) tbl(i)"));
 
+	REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
 	ClearJitTrace(manager, true);
 	auto result = con.Query("SELECT count(*) FROM jit_mixed_build_l l "
 	                        "JOIN (SELECT k FROM jit_mixed_build_r "

@@ -21,51 +21,6 @@ namespace duckdb {
 
 //! The rows below which a region skips the flat nullable fast path, calibrated as four vectors of DuckDB's default size
 static constexpr idx_t SLJIT_FLAT_NULLABLE_FAST_PATH_MIN_CARDINALITY = DEFAULT_STANDARD_VECTOR_SIZE * 4;
-//! Whether a tree tests a column of few distinct values with LIKE, and that column's distinct count
-static bool SljitTreeHasLowCardinalityStringLike(const ExecutionExpressionIR &node, const vector<idx_t> &source_columns,
-                                                 const vector<idx_t> &input_distinct_counts, idx_t &distinct_count) {
-	SljitStringMatch match;
-	if (TryReadSljitStringMatchShape(node, match)) {
-		if (match.kind != SljitStringMatchKind::LIKE || match.source_index >= source_columns.size() ||
-		    source_columns[match.source_index] >= input_distinct_counts.size()) {
-			return false;
-		}
-		distinct_count = input_distinct_counts[source_columns[match.source_index]];
-		return distinct_count > 0 && distinct_count <= EXECUTION_REGION_LOW_CARDINALITY_STRING_SEARCH_LIMIT;
-	}
-	for (auto child : {node.left.get(), node.right.get(), node.else_node.get()}) {
-		if (child &&
-		    SljitTreeHasLowCardinalityStringLike(*child, source_columns, input_distinct_counts, distinct_count)) {
-			return true;
-		}
-	}
-	for (auto &child : node.children) {
-		if (child &&
-		    SljitTreeHasLowCardinalityStringLike(*child, source_columns, input_distinct_counts, distinct_count)) {
-			return true;
-		}
-	}
-	return false;
-}
-
-static void AddSljitLowCardinalityStringPredicatePreferences(const SljitNativeRegionPlan &region,
-                                                             ExecutionRegionLoweringPlan &lowering_plan) {
-	auto current_distinct_counts = region.source_distinct_counts;
-	auto current_min_values = region.source_min_values;
-	auto current_max_values = region.source_max_values;
-	for (auto &op : region.ops) {
-		idx_t distinct_count;
-		if (op.Kind() == SljitNativeRegionOpKind::FILTER && op.Filter().expression_tree &&
-		    SljitTreeHasLowCardinalityStringLike(*op.Filter().expression_tree,
-		                                         op.Filter().expression_tree_source_indices, current_distinct_counts,
-		                                         distinct_count)) {
-			lowering_plan.AddBackendLowCardinalityStringPredicatePreference(distinct_count);
-		}
-		SljitUpdateExecutableCurrentDistinctCounts(op, current_distinct_counts, current_min_values, current_max_values);
-		SljitUpdateExecutableCurrentRanges(op, current_min_values, current_max_values);
-	}
-}
-
 static bool IsIdentityProjection(const SljitNativeRegionOpPlan &op, const vector<LogicalType> &input_types) {
 	if (op.Kind() != SljitNativeRegionOpKind::PROJECTION || op.Projections().size() != input_types.size() ||
 	    op.output_types.size() != input_types.size()) {
@@ -909,7 +864,6 @@ ExecutionRegionLoweringPlan BuildSljitRegionPlan(const ExecutionRegionIR &region
 			DisableSljitRegionFlatNullableFastPath(native_region);
 		}
 		AddSljitNativeRegionCapabilityFacts(lowering_plan, native_region);
-		AddSljitLowCardinalityStringPredicatePreferences(native_region, lowering_plan);
 		string codegen_blocker;
 		if (SljitNativeRegionHasExecutableBodyGap(native_region, codegen_blocker)) {
 			auto fusion_blocker =

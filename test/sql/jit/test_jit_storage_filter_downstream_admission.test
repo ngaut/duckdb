@@ -61,15 +61,9 @@ endloop
 reset label source_admission
 
 query I
-SELECT count(*) > 0 FROM duckdb_jit_events() WHERE phase = 'compile'
+SELECT count(*) > 0 FROM duckdb_jit_events() WHERE phase = 'compile' AND status = 'compiled'
 ----
 true
-
-query I
-SELECT count(*) FROM duckdb_jit_events()
-WHERE reason LIKE '%rejected_vectorized_execution_preferred%'
-----
-0
 
 endloop
 

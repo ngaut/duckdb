@@ -2172,7 +2172,9 @@ TEST_CASE("JIT selected scan-filtered grouped aggregate uses direct grouped prim
 	REQUIRE_NO_FAIL(con.Query("SET jit_cbo_native_operator_stage_benefit=1048576"));
 	REQUIRE_NO_FAIL(con.Query("SET perfect_ht_threshold=0"));
 	// Group runs are what lets the generated update own the lookup; without them the pipeline runs natively. A
-	// search on the low-cardinality region column stays a storage scan filter
+	// filter on the compressed region column stays a storage scan filter
+	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS compressed (COMPRESS)"));
+	REQUIRE_NO_FAIL(con.Query("USE compressed"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_scan_filtered_grouped_aggregate AS "
 	                          "SELECT i::BIGINT AS id, "
 	                          "       CAST((i // 64) % 1024 AS INTEGER) AS group_id, "
@@ -2180,6 +2182,7 @@ TEST_CASE("JIT selected scan-filtered grouped aggregate uses direct grouped prim
 	                          "       CAST(((i * 3) % 200) AS DOUBLE) + 0.5 AS y, "
 	                          "       CASE WHEN i % 7 = 0 THEN 'OTHER' ELSE 'EUROPE' END AS region "
 	                          "FROM range(100000) tbl(i)"));
+	REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
 
 	const string query = "SELECT group_id, "
 	                     "       sum((x * 1.5) + (y / 4.0)) AS payload_sum "

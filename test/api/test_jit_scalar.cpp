@@ -359,21 +359,21 @@ TEST_CASE("JIT compiles downstream work after scan-owned low-cardinality string 
 
 	ConfigureSljitForCoverage(con, true, false, 10000);
 	ConfigureJitDecisionTrace(con);
+	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS compressed (COMPRESS)"));
+	REQUIRE_NO_FAIL(con.Query("USE compressed"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_low_cardinality_like AS "
 	                          "SELECT i, CASE WHEN i % 100 = 0 "
 	                          "THEN 'ordinary package with special shipping requests included' "
 	                          "ELSE 'ordinary shipping package comment with several common words' END AS s "
 	                          "FROM range(10000) tbl(i)"));
 
+	REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
 	ClearJitTrace(manager, true);
 	auto result = con.Query("SELECT sum(i * 31) FROM jit_low_cardinality_like "
 	                        "WHERE s NOT LIKE '%special%requests%'");
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(result->Collection().GetValue(0, 0).ToString() == "1534500000");
 
-	for (auto &event : manager.GetEvents()) {
-		REQUIRE(event.runner_cost.selection_reason != "rejected_vectorized_execution_preferred");
-	}
 	RequireJitEvent(
 	    manager,
 	    [](const ExecutionRegionEvent &event) {
@@ -394,12 +394,15 @@ TEST_CASE("JIT scan precheck leaves downstream admission to the selected lowerin
 	ConfigureSljit(con, "auto", false, false, 10000);
 	ConfigureJitDecisionTrace(con);
 	REQUIRE_NO_FAIL(con.Query("SET threads=4"));
+	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS compressed (COMPRESS)"));
+	REQUIRE_NO_FAIL(con.Query("USE compressed"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_low_cardinality_like_precheck AS "
 	                          "SELECT i, CASE WHEN i % 100 = 0 "
 	                          "THEN 'ordinary package with special shipping requests included' "
 	                          "ELSE 'ordinary shipping package comment with several common words' END AS s "
 	                          "FROM range(4000000) tbl(i)"));
 
+	REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
 	REQUIRE_NO_FAIL(con.Query("SET jit_policy='off'"));
 	auto reference = con.Query("SELECT sum(i * 31) FROM jit_low_cardinality_like_precheck "
 	                           "WHERE s NOT LIKE '%special%requests%'");
@@ -411,9 +414,6 @@ TEST_CASE("JIT scan precheck leaves downstream admission to the selected lowerin
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(result->Collection().GetValue(0, 0).ToString() == reference->Collection().GetValue(0, 0).ToString());
 
-	for (auto &event : manager.GetEvents()) {
-		REQUIRE(event.runner_cost.selection_reason != "rejected_vectorized_execution_preferred");
-	}
 	RequireJitEvent(
 	    manager,
 	    [](const ExecutionRegionEvent &event) {
@@ -870,7 +870,7 @@ TEST_CASE("JIT preserves ordered sink partitions for sparse generated source fil
 	REQUIRE(order->Collection().GetValue(0, 0).GetValue<int64_t>() == 0);
 }
 
-TEST_CASE("JIT auto planner cost skips source-only string filters", "[api][jit]") {
+TEST_CASE("JIT auto planner cost admits source-only string searches", "[api][jit]") {
 	DuckDB db;
 	Connection con(db);
 	auto &manager = ExecutionRegionManager::Get(*con.context);
@@ -890,26 +890,15 @@ TEST_CASE("JIT auto planner cost skips source-only string filters", "[api][jit]"
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 900000);
 
-	bool found_source_string_filter_decision = false;
-	for (auto &event : manager.GetEvents()) {
-		if (!IsSljitRegionEvent(event) || EventPhase(event) != "decision" ||
-		    !StringUtil::Contains(event.ir, ".string_like(")) {
-			continue;
-		}
-		found_source_string_filter_decision = true;
-		REQUIRE_FALSE(IsCompiledSljitRegionEvent(event));
-		REQUIRE(EventExecutionMode(event) == "unsupported");
-	}
-	REQUIRE(found_source_string_filter_decision);
+	// an uncompressed table's search runs in generated code, also when it is the region's only generated work
 	RequireJitEvent(
 	    manager,
 	    [](const ExecutionRegionEvent &event) {
-		    return event.backend_name == "sljit" && EventPhase(event) == "decision" &&
-		           StringUtil::Contains(event.ir, ".string_like(");
+		    return IsCompiledSljitRegionEvent(event) && StringUtil::Contains(event.ir, ".string_like(");
 	    },
 	    [](const ExecutionRegionEvent &event) {
-		    REQUIRE(EventStatus(event) != "compiled");
-		    REQUIRE(EventExecutionMode(event) == "unsupported");
+		    RequireGeneratedMachineCodeRegion(event);
+		    REQUIRE(StringUtil::Contains(event.reason, "generated_source_filter="));
 	    });
 }
 

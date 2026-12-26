@@ -30,7 +30,6 @@ static constexpr const char *EXECUTION_REGION_BLOCKER_NO_EXECUTABLE_REGION_WORK 
 static constexpr const char *EXECUTION_REGION_BLOCKER_UNSUPPORTED_REGION_EXECUTION = "unsupported_region_execution";
 static constexpr const char *EXECUTION_REGION_BLOCKER_REGION_CONTAINS_NO_NATIVE_NODES =
     "region_contains_no_native_nodes";
-static constexpr idx_t EXECUTION_REGION_LOW_CARDINALITY_STRING_SEARCH_LIMIT = 64;
 
 enum class ExecutionRegionOperatorKind : uint8_t {
 	GENERIC,

@@ -165,6 +165,12 @@ vector<SljitNativeStringTestPlan> PlanSljitRegionStringTests(const ExecutionRegi
 	}
 	auto columns = contract.source_contract_output_projection_map;
 	SljitStringTestReads reads(scan_types.size());
+	for (idx_t column = 0; column < scan_types.size(); column++) {
+		// the scan returns such a column as a storage dictionary, which generated code tests once per entry
+		if (SljitSourceStringColumnRepeats(contract, column)) {
+			reads.ReadValues(column);
+		}
+	}
 	for (auto &filter : source.filters) {
 		if (SljitSourceFilterIsConstantTrue(filter)) {
 			continue;
