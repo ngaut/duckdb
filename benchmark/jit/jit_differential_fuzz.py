@@ -682,6 +682,9 @@ class QueryGenerator:
             )
         if choice == 2:
             other_column, other_inner_key = r.choice(keys), r.choice(inner_keys)
+            if negate:
+                # NOT IN over several columns compares every pair of rows: a subquery of whole tables runs for minutes
+                inner_where.append(f"{inner_key.ref} % 101 = 3")
             return (
                 f"({column.ref}, {other_column.ref}) {negate}IN (SELECT {inner_key.ref}, {other_inner_key.ref} "
                 f"FROM {inner.from_clause()} WHERE {' AND '.join(inner_where)})"

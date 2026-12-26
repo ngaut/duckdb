@@ -42,6 +42,9 @@ struct SljitPerfectHashFusedUpdateEmitContext {
 	//! SljitPerfectHashFusedUpdatePlan::shared_guard and guard_sample_offset
 	const ExecutionExpressionIR *shared_guard;
 	sljit_sw guard_sample_offset;
+	//! SljitPerfectHashFusedUpdatePlan::null_sample_offset and null_guarded
+	sljit_sw null_sample_offset;
+	const vector<bool> &null_guarded;
 	//! SljitPerfectHashFusedUpdatePlan::predicate_sample_offset, compact_selection_offset, compact_cursor and
 	//! compact_simd_plan
 	sljit_sw predicate_sample_offset;
@@ -90,6 +93,9 @@ struct SljitPerfectHashPayloadUpdateOptions {
 	bool states_marked_on_first_touch = false;
 	//! The guarded payloads branch on their guard instead (SljitPerfectHashFusedUpdatePlan::guard_sample_offset)
 	bool branch_guards = false;
+	//! Rows that may be NULL update the null_guarded payloads by their sources' validity instead of branching on it
+	//! (SljitPerfectHashFusedUpdatePlan::null_sample_offset)
+	bool guard_nulls = false;
 	const vector<SljitTypedExpressionTreeLoopHoist> *payload_data_hoists = nullptr;
 };
 
@@ -125,14 +131,21 @@ struct SljitPerfectHashFusedUpdatePlan {
 	sljit_sw guard_offset = -1;
 	//! Without a predicate, the guard every guarded payload shares (an aggregate FILTER, CASE WHEN g THEN v END) when
 	//! one of them is a MIN or MAX: a loop whose rows run guarded samples a batch's first SLJIT_PREDICATE_SAMPLE_ROWS
-	//! rows' g, and branches on the guard where a branch predicts (it rarely differs from its value one to four rows
+	//! rows' g, and branches on the guard where a branch predicts (it rarely differs from its value one to eight rows
 	//! before, in under one row in eight); the rows still reach their groups, which a FILTER keeps. Three stack words
 	//! at guard_sample_offset: the batch's count and first row, then the sample's outcomes as bits. -1 (and nullptr)
 	//! when the guarded rows run guarded throughout
 	const ExecutionExpressionIR *shared_guard = nullptr;
 	sljit_sw guard_sample_offset = -1;
+	//! Every payload that may skip a row for a NULL in its sources is a COUNT, a 64-bit sum, or a MIN or MAX of an
+	//! INTEGER or BIGINT, of a value that evaluates on whatever bits a NULL holds: null_guarded names them. A loop over
+	//! rows that may be NULL samples where a batch's first rows have a NULL in each of their sources, and where a
+	//! branch on one would mispredict it updates them as guarded payloads, their sources' validity the guard. Four
+	//! stack words: those of guard_sample_offset, then the guard's mask. -1 (and empty) when the rows branch
+	sljit_sw null_sample_offset = -1;
+	vector<bool> null_guarded;
 	//! A loop with a predicate samples a batch's first SLJIT_PREDICATE_SAMPLE_ROWS rows (a NULL outcome rejects a row):
-	//! where the outcome rarely differs from its value one to four rows before, in under one row in four (runs, an
+	//! where the outcome rarely differs from its value one to eight rows before, in under one row in four (runs, an
 	//! outcome nearly always the same, short periods), the rows branch on it, which predicts; else the rows it keeps
 	//! are appended to the stack selection at compact_selection_offset without a branch on it, and the row updates then
 	//! walk that selection, compact_cursor holding the walk's position; a flat loop whose predicate packs four lanes
@@ -194,6 +207,13 @@ void EmitSljitPerfectHashPredicateValue(const SljitPerfectHashFusedUpdateEmitCon
 void EmitSljitPerfectHashGuardValue(const SljitPerfectHashFusedUpdateEmitContext &context, bool fast_path,
                                     bool all_valid, bool no_source_selection,
                                     const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists);
+//! The sources of the null-guarded payloads
+vector<idx_t> SljitPerfectHashNullGuardedSources(const SljitPerfectHashFusedUpdateEmitContext &context);
+//! Whether no source is NULL at the row, 0 or 1, into R2, read as the options say. Clobbers R0, R1 and R3, and S4 where
+//! the sources have selections
+void EmitSljitPerfectHashSourcesValid(const SljitPerfectHashFusedUpdateEmitContext &context,
+                                      const SljitPerfectHashPayloadUpdateOptions &options,
+                                      const vector<idx_t> &sources);
 void EmitSljitPerfectHashPredicateSkipLabel(struct sljit_compiler *compiler,
                                             const vector<sljit_jump *> &predicate_skip_jumps);
 void EmitLoadSljitCommonSelectedSourceIndex(struct sljit_compiler *compiler);

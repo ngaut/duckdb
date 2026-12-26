@@ -77,6 +77,8 @@ AGGREGATES = {
     "sum_double": "sum(f)",
     "count_nullable": "count(nv)",
     "sum_nullable": "sum(nv)",
+    "count_scattered_nulls": "count(rv)",
+    "sum_scattered_nulls": "sum(rv)",
     "min_int": "min(v)",
     "max_decimal": "max(d)",
     "avg_int": "avg(v)",
@@ -111,6 +113,7 @@ def table_sql(name: str, key_ordinal: str) -> str:
   (i % 1000)::DECIMAL(15, 2) AS d,
   (i % 1000)::DOUBLE AS f,
   CASE WHEN i % 7 = 0 THEN NULL ELSE (i % 100)::INTEGER END AS nv,
+  CASE WHEN hash(i * 3) % 2 = 0 THEN NULL ELSE (i % 100)::INTEGER END AS rv,
   k * 1000003 AS fk,
   CASE WHEN k % 10 = 0 THEN NULL ELSE k * 1000003 END AS nfk,
   k::UBIGINT * 1000003 AS ufk

@@ -630,6 +630,22 @@ GENERIC_WORKLOADS = (
         "compiled": {1: True, 4: True},
     },
     {
+        # grouped updates of values whose NULLs come in no order
+        "name": "scattered_null_groups",
+        "setup_sql": (
+            "CREATE OR REPLACE TABLE __jit_generic_scattered_null_groups AS "
+            "SELECT CASE WHEN hash(i) % 2 = 0 THEN NULL ELSE (i % 100)::INTEGER END AS half, "
+            "(hash(i * 11) % 100)::INTEGER AS bucket FROM range(10000000) tbl(i);"
+        ),
+        "sql": (
+            "SELECT bucket, sum(half) AS half_sum, count(half) AS halves "
+            "FROM __jit_generic_scattered_null_groups GROUP BY bucket"
+        ),
+        "floor": {1: 3.42, 4: 3.44},
+        "ceiling": {1: 494_600_000, 4: 497_200_000},
+        "compiled": {1: True, 4: True},
+    },
+    {
         # the NULLs come in no order: a branch on each would mispredict
         "name": "scattered_null_sums",
         "setup_sql": (
@@ -642,7 +658,7 @@ GENERIC_WORKLOADS = (
             "SELECT sum(half + value) AS half_sum, sum(third) AS third_sum, count(half) AS halves "
             "FROM __jit_generic_scattered_nulls"
         ),
-        "floor": {1: 3.25, 4: 3.24},
+        "floor": {1: 4.21, 4: 4.10},
         "ceiling": {1: 677_400_000, 4: 679_000_000},
         "compiled": {1: True, 4: True},
     },
@@ -654,8 +670,8 @@ GENERIC_WORKLOADS = (
             "SELECT sum(cat) AS value, count(cat) AS matches FROM __jit_generic_outer_fact "
             "LEFT JOIN (FROM __jit_generic_outer_dim WHERE cat < 5) USING (fk)"
         ),
-        "floor": {1: 1.39, 4: 1.30},
-        "ceiling": {1: 406_400_000, 4: 408_800_000},
+        "floor": {1: 1.41, 4: 1.36},
+        "ceiling": {1: 406_300_000, 4: 408_800_000},
         "compiled": {1: True, 4: True},
     },
     {
@@ -665,7 +681,7 @@ GENERIC_WORKLOADS = (
             "SELECT cat, sum(v) AS value FROM __jit_generic_outer_fact "
             "LEFT JOIN (SELECT fk, cat FROM __jit_generic_outer_dim WHERE cat < 6) USING (fk) GROUP BY cat"
         ),
-        "floor": {1: 1.91, 4: 1.75},
+        "floor": {1: 1.96, 4: 1.80},
         "ceiling": {1: 528_700_000, 4: 532_500_000},
         "compiled": {1: True, 4: True},
     },
@@ -676,7 +692,7 @@ GENERIC_WORKLOADS = (
             "SELECT cat, sum(v) AS value FROM __jit_generic_outer_fact "
             "LEFT JOIN __jit_generic_outer_dim USING (fk) GROUP BY cat"
         ),
-        "floor": {1: 1.14, 4: 1.14},
+        "floor": {1: 1.14, 4: 1.15},
         "ceiling": {1: 498_700_000, 4: 502_500_000},
         "compiled": {1: True, 4: True},
     },

@@ -291,6 +291,8 @@ static unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativePerfectHashGroupedF
 	    update_plan.guard_offset,
 	    update_plan.shared_guard,
 	    update_plan.guard_sample_offset,
+	    update_plan.null_sample_offset,
+	    update_plan.null_guarded,
 	    update_plan.predicate_sample_offset,
 	    update_plan.compact_selection_offset,
 	    update_plan.compact_cursor,

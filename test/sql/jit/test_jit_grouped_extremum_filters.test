@@ -4,7 +4,7 @@
 
 # A MIN, MAX or AVG reads an integer typed tree's value as it reads a column's; a FILTER lowers to CASE WHEN g THEN v
 # END. Without a predicate, the guard every guarded payload shares is sampled per batch: where it rarely differs from
-# its value one to four rows before (runs, rare or nearly constant outcomes, short periods) the payloads branch on it,
+# its value one to eight rows before (runs, rare or nearly constant outcomes, short periods) the payloads branch on it,
 # else a MIN or MAX keeps its value or the row's by the guard without a branch, as a sum or count adds by it. Every
 # form must give DuckDB's results, with NULL values and NULL guards, guards that differ across aggregates, and groups
 # no row of whose FILTER passes.

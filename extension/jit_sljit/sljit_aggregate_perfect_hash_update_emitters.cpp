@@ -101,6 +101,42 @@ void EmitSljitPerfectHashGuardValue(const SljitPerfectHashFusedUpdateEmitContext
 	sljit_set_label(valued, sljit_emit_label(context.compiler));
 }
 
+static vector<idx_t> SljitPerfectHashPayloadSources(const SljitNativeRegionExpressionPlan &payload) {
+	vector<idx_t> sources;
+	if (payload.kind == SljitNativeRegionExpressionKind::REFERENCE) {
+		sources.push_back(payload.source_index);
+	} else {
+		D_ASSERT(SljitTypedExpressionTreeIsNullOnNullSource(*payload.expression_tree));
+		CollectSljitTypedExpressionTreeReferences(*payload.expression_tree, sources);
+	}
+	return sources;
+}
+
+void EmitSljitPerfectHashSourcesValid(const SljitPerfectHashFusedUpdateEmitContext &context,
+                                      const SljitPerfectHashPayloadUpdateOptions &options,
+                                      const vector<idx_t> &sources) {
+	D_ASSERT(!sources.empty());
+	const auto row = EmitSljitPerfectHashTreeRowAccess(context, options.fast_path, options.all_valid,
+	                                                   options.no_source_selection, options.payload_data_hoists);
+	EmitSljitTypedExpressionTreeFastSourceValidBit(context.compiler, sources[0], row.index_mode, row.hoists);
+	for (idx_t idx = 1; idx < sources.size(); idx++) {
+		EmitSljitTypedExpressionTreeAndSourceValidBit(context.compiler, sources[idx], row.index_mode, row.hoists);
+	}
+}
+
+vector<idx_t> SljitPerfectHashNullGuardedSources(const SljitPerfectHashFusedUpdateEmitContext &context) {
+	vector<idx_t> sources;
+	for (idx_t payload_idx = 0; payload_idx < context.payloads.size(); payload_idx++) {
+		if (!context.null_guarded[payload_idx]) {
+			continue;
+		}
+		for (auto source_index : SljitPerfectHashPayloadSources(context.payloads[payload_idx])) {
+			AddSljitTypedKnownValidSource(sources, source_index);
+		}
+	}
+	return sources;
+}
+
 void EmitSljitPerfectHashPredicateSkipLabel(struct sljit_compiler *compiler,
                                             const vector<sljit_jump *> &predicate_skip_jumps) {
 	if (predicate_skip_jumps.empty()) {
@@ -375,25 +411,22 @@ void EmitSljitPerfectHashPayloadUpdates(const SljitPerfectHashFusedUpdateEmitCon
 			sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_S4, 0, SLJIT_MEM1(SLJIT_SP), context.state_pointer_offset);
 		}
 	};
-	// COUNT adds c; a sum ORs c into its set flag and adds v & -c; an extremum keeps v or its value by c
-	auto emit_guarded_update = [&](idx_t payload_idx) {
+	// The guard c, 0 or 1, is in R2, and for a payload that reads a value -c in the stack slot at mask_offset. COUNT
+	// adds c; a sum ORs c into its set flag and adds v & -c; an extremum keeps v or its value by c
+	auto emit_guarded_update = [&](idx_t payload_idx, sljit_sw mask_offset, const std::function<void()> &emit_value) {
 		auto &descriptor = descriptors[payload_idx];
-		auto &tree = *payloads[payload_idx].expression_tree;
 		const auto state_offset = contract.grouped_state_offsets[descriptor.aggregate_index];
 		const bool is_sum = descriptor.primitive_kind == AggregatePrimitiveUpdateKind::SUM_INT64;
-		emit_guard_operand(tree, false);
 		if (AggregatePrimitiveFacts(descriptor.primitive_kind).IsExtremum()) {
 			D_ASSERT(!use_reduction && !options.states_marked_on_first_touch);
-			sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_MEM1(SLJIT_SP), context.guard_offset, SLJIT_IMM, 0, SLJIT_R2, 0);
-			emit_guard_operand(tree, true);
+			emit_value();
 			emit_load_state_pointer();
 			EmitSljitGroupedAggregateGuardedExtremumImmediate(compiler, descriptor, context.state_pointer_reg,
-			                                                  state_offset, SLJIT_R2, context.guard_offset);
+			                                                  state_offset, SLJIT_R2, mask_offset);
 			return;
 		}
 		D_ASSERT(is_sum || descriptor.primitive_kind == AggregatePrimitiveUpdateKind::COUNT);
 		if (is_sum) {
-			sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_MEM1(SLJIT_SP), context.guard_offset, SLJIT_IMM, 0, SLJIT_R2, 0);
 			emit_load_state_pointer();
 			if (use_reduction) {
 				auto &lane = dense_reduction_plan.lanes[payload_idx];
@@ -412,8 +445,8 @@ void EmitSljitPerfectHashPayloadUpdates(const SljitPerfectHashFusedUpdateEmitCon
 				sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_MEM1(context.state_pointer_reg), is_set_offset, SLJIT_R3,
 				               0);
 			}
-			emit_guard_operand(tree, true);
-			sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_SP), context.guard_offset);
+			emit_value();
+			sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_SP), mask_offset);
 		}
 		emit_load_state_pointer();
 		if (use_reduction) {
@@ -427,6 +460,44 @@ void EmitSljitPerfectHashPayloadUpdates(const SljitPerfectHashFusedUpdateEmitCon
 			    compiler, context.state_pointer_reg, state_offset, descriptor.state_value_offset, SLJIT_R2);
 		}
 	};
+	auto emit_case_guarded_update = [&](idx_t payload_idx) {
+		auto &tree = *payloads[payload_idx].expression_tree;
+		emit_guard_operand(tree, false);
+		if (descriptors[payload_idx].ReadsValue()) {
+			sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_MEM1(SLJIT_SP), context.guard_offset, SLJIT_IMM, 0, SLJIT_R2, 0);
+		}
+		emit_guarded_update(payload_idx, context.guard_offset, [&]() { emit_guard_operand(tree, true); });
+	};
+	// Rows that may be NULL: consecutive payloads that read the same sources share one mask of their validity
+	const auto null_mask_offset = context.null_sample_offset + NumericCast<sljit_sw>(3 * sizeof(sljit_sw));
+	vector<idx_t> null_mask_sources;
+	auto emit_null_guarded_update = [&](idx_t payload_idx) {
+		auto &payload = payloads[payload_idx];
+		auto sources = SljitPerfectHashPayloadSources(payload);
+		if (sources == null_mask_sources) {
+			sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R2, 0, SLJIT_IMM, 0, SLJIT_MEM1(SLJIT_SP), null_mask_offset);
+		} else {
+			EmitSljitPerfectHashSourcesValid(context, options, sources);
+			sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_MEM1(SLJIT_SP), null_mask_offset, SLJIT_IMM, 0, SLJIT_R2, 0);
+			null_mask_sources = std::move(sources);
+		}
+		emit_guarded_update(payload_idx, null_mask_offset, [&]() {
+			if (payload.kind == SljitNativeRegionExpressionKind::REFERENCE) {
+				EmitLoadFusedAggregateReferenceValue(compiler, descriptors[payload_idx], payload,
+				                                     !options.fast_path && !options.no_source_selection, false,
+				                                     SLJIT_S3, options.payload_data_hoists);
+				return;
+			}
+			auto row = EmitSljitPerfectHashTreeRowAccess(context, options.fast_path, options.all_valid,
+			                                             options.no_source_selection, options.payload_data_hoists);
+			row.nullable = false;
+			idx_t spill_index = 0;
+			vector<sljit_jump *> null_exits;
+			EmitSljitTypedExpressionTreeValueReg(compiler, *payload.expression_tree, spill_index, context.overflows,
+			                                     row, null_exits);
+			D_ASSERT(null_exits.empty());
+		});
+	};
 	// Rows with NULLs: consecutive payloads that read the same sources skip their updates on one test of them
 	vector<idx_t> null_checked_sources;
 	vector<sljit_jump *> source_null_jumps;
@@ -438,15 +509,15 @@ void EmitSljitPerfectHashPayloadUpdates(const SljitPerfectHashFusedUpdateEmitCon
 	for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
 		auto &descriptor = descriptors[payload_idx];
 		const auto state_offset = contract.grouped_state_offsets[descriptor.aggregate_index];
+		if (options.guard_nulls && context.null_guarded[payload_idx]) {
+			end_null_checked_run();
+			emit_null_guarded_update(payload_idx);
+			continue;
+		}
 		if (options.null_rows) {
 			vector<idx_t> sources;
 			if (descriptor.has_payload) {
-				if (payloads[payload_idx].kind == SljitNativeRegionExpressionKind::REFERENCE) {
-					sources.push_back(payloads[payload_idx].source_index);
-				} else {
-					D_ASSERT(SljitTypedExpressionTreeIsNullOnNullSource(*payloads[payload_idx].expression_tree));
-					CollectSljitTypedExpressionTreeReferences(*payloads[payload_idx].expression_tree, sources);
-				}
+				sources = SljitPerfectHashPayloadSources(payloads[payload_idx]);
 			}
 			if (sources != null_checked_sources || sources.empty()) {
 				end_null_checked_run();
@@ -460,7 +531,7 @@ void EmitSljitPerfectHashPayloadUpdates(const SljitPerfectHashFusedUpdateEmitCon
 		}
 		if (guard_rows && descriptor.primitive_kind != AggregatePrimitiveUpdateKind::COUNT_STAR &&
 		    !codegen_plan.payloads[payload_idx].fast_path.fast_path_supported) {
-			emit_guarded_update(payload_idx);
+			emit_case_guarded_update(payload_idx);
 			continue;
 		}
 		// the payload's value in value_reg (COUNT drops it), or a jump to skip this aggregate's update on a NULL row

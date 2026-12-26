@@ -6,6 +6,8 @@
 #include "sljit_aggregate_perfect_hash_local_codegen.hpp"
 #include "sljit_codegen_internal.hpp"
 #include "sljit_codegen_util.hpp"
+#include "sljit_loop_version.hpp"
+#include "sljit_row_shape_loops.hpp"
 
 #include "sljitLir.h"
 
@@ -41,6 +43,8 @@ struct SljitPerfectHashUpdateLoopOptions {
 	//! the packed loop the rows run first where they branch on the predicate, leaving S1 at the first row it did not
 	//! take
 	std::function<void()> branching_prelude;
+	//! whether the batch's sample already decided payload_update.guard_nulls
+	bool nulls_sampled = false;
 };
 
 static void EmitSljitPerfectHashFastGroupDictionaryRuntimeArrayBase(struct sljit_compiler *compiler) {
@@ -66,7 +70,7 @@ static void EmitSljitPerfectHashRowUpdate(const SljitPerfectHashFusedUpdateEmitC
 //! A sample's outcomes as the bits of one stack word, newest lowest: a branch on the outcome predicts where it rarely
 //! differs from its value lag rows before for some lag from 1 to SLJIT_OUTCOME_SAMPLE_LAGS (runs, an outcome nearly
 //! always the same, or one repeating with a short period). The sample holds at most 32 rows
-static constexpr sljit_sw SLJIT_OUTCOME_SAMPLE_LAGS = 4;
+static constexpr sljit_sw SLJIT_OUTCOME_SAMPLE_LAGS = 8;
 static_assert(SLJIT_PREDICATE_SAMPLE_ROWS <= 32, "the outcome sample's bit counts cover 32 bits");
 
 static void EmitSljitOutcomeSampleInit(struct sljit_compiler *compiler, sljit_sw offset) {
@@ -98,11 +102,13 @@ static void EmitSljitBitCount32(struct sljit_compiler *compiler) {
 }
 
 //! The jump taken where a branch on the sampled outcome predicts: for some lag, the outcomes that differ from the one
-//! lag rows before are under one in 2^rare_shift of the sampled rows in R0 (pairs past the oldest outcome count as
-//! equal); clobbers R1 to R4
+//! lag rows before are under one in 2^rare_shift of those with one in the sample, whose rows R0 holds; clobbers R1 to
+//! R4
 static sljit_jump *EmitSljitOutcomeSamplePredictsJump(struct sljit_compiler *compiler, sljit_sw offset,
                                                       sljit_sw rare_shift) {
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R4, 0, SLJIT_IMM, SLJIT_PREDICATE_SAMPLE_ROWS);
+	// a lag's count is scaled from the pairs a whole sample holds at that lag to the sample's rows
+	static constexpr sljit_sw SCALE = 64;
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R4, 0, SLJIT_IMM, SCALE * SLJIT_PREDICATE_SAMPLE_ROWS);
 	for (sljit_sw lag = 1; lag <= SLJIT_OUTCOME_SAMPLE_LAGS; lag++) {
 		// the outcomes that differ from the one lag rows older: the oldest lag rows have none in the sample
 		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_SP), offset);
@@ -114,10 +120,45 @@ static sljit_jump *EmitSljitOutcomeSamplePredictsJump(struct sljit_compiler *com
 		sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R3, 0, SLJIT_R3, 0, SLJIT_IMM, 1);
 		sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_R3, 0);
 		EmitSljitBitCount32(compiler);
+		sljit_emit_op2(compiler, SLJIT_MUL, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_IMM,
+		               SCALE * SLJIT_PREDICATE_SAMPLE_ROWS / (SLJIT_PREDICATE_SAMPLE_ROWS - lag));
 		sljit_emit_select(compiler, SLJIT_LESS | SLJIT_COMPARE_SELECT, SLJIT_R4, SLJIT_R1, 0, SLJIT_R4);
 	}
 	sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R4, 0, SLJIT_R4, 0, SLJIT_IMM, rare_shift);
+	sljit_emit_op2(compiler, SLJIT_MUL, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_IMM, SCALE);
 	return sljit_emit_cmp(compiler, SLJIT_LESS, SLJIT_R4, 0, SLJIT_R0, 0);
+}
+
+//! Samples the outcome in R2, 0 or 1, that emit_outcome computes at each of the first SLJIT_PREDICATE_SAMPLE_ROWS rows
+//! from S1, and leaves S1 and the count in S2 as they were. Returns the jump taken where a branch on it predicts.
+//! batch_offset holds the batch's count and first row in two stack words, outcomes_offset the outcomes as bits
+template <class EMIT_OUTCOME>
+static sljit_jump *EmitSljitOutcomeSample(struct sljit_compiler *compiler, sljit_sw batch_offset,
+                                          sljit_sw outcomes_offset, sljit_sw rare_shift, EMIT_OUTCOME emit_outcome) {
+	const auto count_offset = batch_offset;
+	const auto start_offset = batch_offset + NumericCast<sljit_sw>(sizeof(sljit_sw));
+	EmitSljitOutcomeSampleInit(compiler, outcomes_offset);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), count_offset, SLJIT_S2, 0);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), start_offset, SLJIT_S1, 0);
+	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, SLJIT_S1, 0, SLJIT_IMM, SLJIT_PREDICATE_SAMPLE_ROWS);
+	auto whole_batch = sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_R0, 0, SLJIT_S2, 0);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S2, 0, SLJIT_R0, 0);
+	sljit_set_label(whole_batch, sljit_emit_label(compiler));
+	vector<sljit_jump *> sample_done;
+	auto sample_loop = EmitSljitRowLoopHead(compiler, sample_done);
+	emit_outcome();
+	EmitSljitOutcomeSampleRow(compiler, outcomes_offset);
+	sljit_set_label(EmitSljitRowLoopLatchExit(compiler, sample_loop, sample_done), sljit_emit_label(compiler));
+	sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R0, 0, SLJIT_S1, 0, SLJIT_MEM1(SLJIT_SP), start_offset);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_MEM1(SLJIT_SP), start_offset);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S2, 0, SLJIT_MEM1(SLJIT_SP), count_offset);
+	return EmitSljitOutcomeSamplePredictsJump(compiler, outcomes_offset, rare_shift);
+}
+
+//! SljitPerfectHashFusedUpdatePlan::null_sample_offset: a loop over rows that may be NULL
+static bool SljitPerfectHashLoopSamplesNulls(const SljitPerfectHashFusedUpdateEmitContext &context,
+                                             const SljitPerfectHashUpdateLoopOptions &options) {
+	return context.null_sample_offset >= 0 && !options.nulls_sampled && !options.payload_update.all_valid;
 }
 
 //! SljitPerfectHashFusedUpdatePlan::guard_sample_offset: a loop whose rows run guarded, without a predicate
@@ -132,11 +173,46 @@ static bool SljitPerfectHashLoopCompactsRows(const SljitPerfectHashFusedUpdateEm
 	return context.predicate_sample_offset >= 0 && context.predicate;
 }
 
+//! The shape of the batches whose payloads a loop reads as the options say
+static SljitRowShape SljitPerfectHashLoopShape(const SljitPerfectHashPayloadUpdateOptions &options) {
+	const bool valid = options.all_valid;
+	if (options.fast_path) {
+		return valid ? SljitRowShape::FLAT_VALID : SljitRowShape::FLAT_NULLABLE;
+	}
+	if (options.no_source_selection) {
+		return valid ? SljitRowShape::LOGICAL_VALID : SljitRowShape::LOGICAL_NULLABLE;
+	}
+	return valid ? SljitRowShape::SELECTED_VALID : SljitRowShape::SELECTED_NULLABLE;
+}
+
 static sljit_jump *EmitSljitPerfectHashUpdateLoop(const SljitPerfectHashFusedUpdateEmitContext &context,
                                                   const SljitPerfectHashUpdateLoopOptions &options) {
 	auto compiler = context.compiler;
 	if (options.reset_index) {
 		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_IMM, 0);
+	}
+	if (SljitPerfectHashLoopSamplesNulls(context, options)) {
+		const auto outcomes_offset = context.null_sample_offset + NumericCast<sljit_sw>(2 * sizeof(sljit_sw));
+		// each source has a branch of its own: the rows branch where every one of them predicts. A guarded update costs
+		// about a mispredicted branch every fourth row
+		vector<sljit_jump *> varies;
+		for (auto source_index : SljitPerfectHashNullGuardedSources(context)) {
+			auto predicts = EmitSljitOutcomeSample(compiler, context.null_sample_offset, outcomes_offset, 2, [&]() {
+				EmitLoadFusedAggregateExecuteIndex(compiler, options.direct_logical_index);
+				EmitSljitPerfectHashSourcesValid(context, options.payload_update, {source_index});
+			});
+			varies.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
+			sljit_set_label(predicts, sljit_emit_label(compiler));
+		}
+		auto rows = options;
+		rows.reset_index = false;
+		rows.nulls_sampled = true;
+		vector<sljit_jump *> done {EmitSljitPerfectHashUpdateLoop(context, rows)};
+		SetSljitJumpLabels(varies, sljit_emit_label(compiler));
+		rows.payload_update.guard_nulls = true;
+		done.push_back(EmitSljitPerfectHashUpdateLoop(context, rows));
+		SetSljitJumpLabels(done, sljit_emit_label(compiler));
+		return sljit_emit_jump(compiler, SLJIT_JUMP);
 	}
 	auto group_lookup = options.group_lookup;
 	// a payload of rows with NULLs reads its values once it tested its sources; a computed key tests its own
@@ -160,7 +236,14 @@ static sljit_jump *EmitSljitPerfectHashUpdateLoop(const SljitPerfectHashFusedUpd
 		EmitSljitPerfectHashPredicateValue(context, options.predicate_fast_path, options.all_valid,
 		                                   options.no_source_selection, options.predicate_data_hoists);
 	};
+	const bool samples_guard = SljitPerfectHashLoopSamplesGuard(context, options);
+	auto emit_loop_mark = [&](const SljitPerfectHashPayloadUpdateOptions &payload_update, bool guarded) {
+		const auto mode = guarded ? SljitRowLoopMode::GUARDED : SljitRowLoopMode::BRANCHING;
+		const auto shape = static_cast<idx_t>(SljitPerfectHashLoopShape(payload_update));
+		EmitSljitLoopMark(compiler, {SljitLoopKernel::PERFECT_HASH_AGGREGATE, SljitRowLoopVersion(shape, mode)});
+	};
 	auto emit_rows = [&](const SljitPerfectHashPayloadUpdateOptions &payload_update) {
+		emit_loop_mark(payload_update, payload_update.guard_nulls || (samples_guard && !payload_update.branch_guards));
 		if (options.branching_prelude) {
 			options.branching_prelude();
 		}
@@ -185,33 +268,17 @@ static sljit_jump *EmitSljitPerfectHashUpdateLoop(const SljitPerfectHashFusedUpd
 	auto emit_branching_rows = [&]() {
 		return emit_rows(options.payload_update);
 	};
-	if (SljitPerfectHashLoopSamplesGuard(context, options)) {
+	if (samples_guard) {
 		// the batch's first rows count how often the shared guard changes from one row to the next: rarely, and the
 		// guarded payloads branch on it
-		const auto word = NumericCast<sljit_sw>(sizeof(sljit_sw));
-		const auto count_offset = context.guard_sample_offset;
-		const auto start_offset = count_offset + word;
-		const auto outcomes_offset = count_offset + 2 * word;
 		auto &payload_update = options.payload_update;
-		EmitSljitOutcomeSampleInit(compiler, outcomes_offset);
-		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), count_offset, SLJIT_S2, 0);
-		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), start_offset, SLJIT_S1, 0);
-		sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, SLJIT_S1, 0, SLJIT_IMM, SLJIT_PREDICATE_SAMPLE_ROWS);
-		auto whole_batch = sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_R0, 0, SLJIT_S2, 0);
-		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S2, 0, SLJIT_R0, 0);
-		sljit_set_label(whole_batch, sljit_emit_label(compiler));
-		vector<sljit_jump *> sample_done;
-		auto sample_loop = EmitSljitRowLoopHead(compiler, sample_done);
-		emit_row_start();
-		EmitSljitPerfectHashGuardValue(context, payload_update.fast_path, payload_update.all_valid,
-		                               payload_update.no_source_selection, payload_update.payload_data_hoists);
-		EmitSljitOutcomeSampleRow(compiler, outcomes_offset);
-		sljit_set_label(EmitSljitRowLoopLatchExit(compiler, sample_loop, sample_done), sljit_emit_label(compiler));
-		sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R0, 0, SLJIT_S1, 0, SLJIT_MEM1(SLJIT_SP), start_offset);
-		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_MEM1(SLJIT_SP), start_offset);
-		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S2, 0, SLJIT_MEM1(SLJIT_SP), count_offset);
+		const auto outcomes_offset = context.guard_sample_offset + NumericCast<sljit_sw>(2 * sizeof(sljit_sw));
 		// a guarded extremum costs about a mispredicted branch every eighth row
-		auto branching = EmitSljitOutcomeSamplePredictsJump(compiler, outcomes_offset, 3);
+		auto branching = EmitSljitOutcomeSample(compiler, context.guard_sample_offset, outcomes_offset, 3, [&]() {
+			emit_row_start();
+			EmitSljitPerfectHashGuardValue(context, payload_update.fast_path, payload_update.all_valid,
+			                               payload_update.no_source_selection, payload_update.payload_data_hoists);
+		});
 		vector<sljit_jump *> done {emit_rows(payload_update)};
 		sljit_set_label(branching, sljit_emit_label(compiler));
 		auto branching_update = payload_update;
@@ -229,29 +296,14 @@ static sljit_jump *EmitSljitPerfectHashUpdateLoop(const SljitPerfectHashFusedUpd
 	const bool packed_compaction = context.compact_simd_plan.supported && options.direct_logical_index &&
 	                               options.predicate_fast_path && options.all_valid;
 	const auto word = NumericCast<sljit_sw>(sizeof(sljit_sw));
-	const auto count_offset = context.predicate_sample_offset;
-	const auto start_offset = count_offset + word;
-	const auto end_offset = count_offset + 2 * word;
-	const auto tables_offset = count_offset + 3 * word;
-	const auto outcomes_offset = count_offset + 4 * word;
+	const auto end_offset = context.predicate_sample_offset + 2 * word;
+	const auto tables_offset = context.predicate_sample_offset + 3 * word;
+	const auto outcomes_offset = context.predicate_sample_offset + 4 * word;
 	const auto cursor = context.compact_cursor;
-	EmitSljitOutcomeSampleInit(compiler, outcomes_offset);
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), count_offset, SLJIT_S2, 0);
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), start_offset, SLJIT_S1, 0);
-	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, SLJIT_S1, 0, SLJIT_IMM, SLJIT_PREDICATE_SAMPLE_ROWS);
-	auto whole_batch = sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_R0, 0, SLJIT_S2, 0);
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S2, 0, SLJIT_R0, 0);
-	sljit_set_label(whole_batch, sljit_emit_label(compiler));
-	vector<sljit_jump *> sample_done;
-	auto sample_loop = EmitSljitRowLoopHead(compiler, sample_done);
-	emit_row_start();
-	emit_predicate_value();
-	EmitSljitOutcomeSampleRow(compiler, outcomes_offset);
-	sljit_set_label(EmitSljitRowLoopLatchExit(compiler, sample_loop, sample_done), sljit_emit_label(compiler));
-	sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R0, 0, SLJIT_S1, 0, SLJIT_MEM1(SLJIT_SP), start_offset);
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_MEM1(SLJIT_SP), start_offset);
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S2, 0, SLJIT_MEM1(SLJIT_SP), count_offset);
-	auto branching = EmitSljitOutcomeSamplePredictsJump(compiler, outcomes_offset, 2);
+	auto branching = EmitSljitOutcomeSample(compiler, context.predicate_sample_offset, outcomes_offset, 2, [&]() {
+		emit_row_start();
+		emit_predicate_value();
+	});
 
 	// else the rows it keeps are appended to the selection, their loop positions with no branch on the outcome: whole
 	// lane groups packed, then four rows an iteration (the selection's end slot holds the last position a whole
@@ -295,6 +347,7 @@ static sljit_jump *EmitSljitPerfectHashUpdateLoop(const SljitPerfectHashFusedUpd
 	sljit_get_local_base(compiler, cursor, 0, context.compact_selection_offset);
 	vector<sljit_jump *> done;
 	done.push_back(sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, cursor, 0, SLJIT_MEM1(SLJIT_SP), end_offset));
+	emit_loop_mark(options.payload_update, true);
 	auto walk_loop = EmitSljitLoopHeadLabel(compiler);
 	sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_S1, 0, SLJIT_MEM1(cursor), 0);
 	emit_row_start();

@@ -72,6 +72,35 @@ static const ExecutionExpressionIR *SljitPerfectHashSharedGuard(const vector<Slj
 	return guard && guards_extremum && SljitTypedExpressionTreeFastPathSupported(*guard) ? guard : nullptr;
 }
 
+//! SljitPerfectHashFusedUpdatePlan::null_guarded: empty when a payload that may skip a row for a NULL cannot be guarded
+static vector<bool> SljitPerfectHashNullGuardedPayloads(const vector<SljitNativeRegionExpressionPlan> &payloads,
+                                                        const vector<bool> &payloads_not_null,
+                                                        const SljitFusedAggregateCodegenPlan &codegen_plan) {
+	vector<bool> result(payloads.size(), false);
+	for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
+		if (payloads_not_null[payload_idx]) {
+			continue;
+		}
+		auto &descriptor = codegen_plan.payload_descriptors[payload_idx];
+		const auto facts = AggregatePrimitiveFacts(descriptor.primitive_kind);
+		const bool extremum = facts.IsExtremum() && (descriptor.input_type == PhysicalType::INT32 ||
+		                                             descriptor.input_type == PhysicalType::INT64);
+		if (!facts.IsCount() && descriptor.primitive_kind != AggregatePrimitiveUpdateKind::SUM_INT64 && !extremum) {
+			return {};
+		}
+		auto &payload = payloads[payload_idx];
+		if (payload.kind != SljitNativeRegionExpressionKind::REFERENCE &&
+		    (payload.kind != SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE || !payload.expression_tree ||
+		     !codegen_plan.payloads[payload_idx].fast_path.fast_path_supported ||
+		     !SljitTypedExpressionTreeIsNullOnNullSource(*payload.expression_tree) ||
+		     !SljitTypedExpressionTreeEvaluatesAnyBits(*payload.expression_tree))) {
+			return {};
+		}
+		result[payload_idx] = true;
+	}
+	return result;
+}
+
 //! SljitPerfectHashFusedUpdatePlan::predicate_sample_offset: the rows compute the predicate's outcome as a value
 static bool SljitPerfectHashCompactsRows(const ExecutionExpressionIR *predicate,
                                          const SljitPerfectHashFusedUpdatePlan &plan) {
@@ -354,6 +383,11 @@ bool TryBuildSljitPerfectHashFusedUpdatePlan(
 	}
 	result.null_checked_loop = SljitPerfectHashNullCheckedLoopSupported(predicate, payloads, result);
 	auto payloads_not_null = BuildSljitAggregatePayloadNotNull(payloads, aggregates, source_not_null);
+	result.null_guarded = SljitPerfectHashNullGuardedPayloads(payloads, payloads_not_null, result.codegen_plan);
+	if (std::find(result.null_guarded.begin(), result.null_guarded.end(), true) != result.null_guarded.end()) {
+		result.null_sample_offset = result.local_size;
+		result.local_size += NumericCast<sljit_sw>(4 * sizeof(sljit_sw));
+	}
 	auto batch_lower_never_overflows =
 	    BuildSljitDensePerfectHashLowerNeverOverflows(payloads, aggregates, source_min_values, source_max_values);
 	TryBuildSljitDensePerfectHashAggregateReductionPlan(result.codegen_plan.payload_descriptors, contract,

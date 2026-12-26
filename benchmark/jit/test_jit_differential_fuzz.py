@@ -80,6 +80,14 @@ class QueryGeneratorTest(unittest.TestCase):
                 counted = own_select.startswith("SELECT * FROM c ") and "count(*) FROM (" + own_select in sql
                 self.assertTrue("ORDER BY" in own_select or counted, sql)
 
+    def test_not_in_over_two_columns_reads_a_small_subquery(self) -> None:
+        generator = QueryGenerator(5)
+        predicates = [generator.subquery_predicate(generator.join_tree()) for _ in range(500)]
+        wide = [sql for sql in predicates if re.match(r"\(\S+, \S+\) NOT IN", sql)]
+        self.assertTrue(wide)
+        for sql in wide:
+            self.assertIn(" % 101 = 3", sql)
+
     def test_predicates_appear_as_values(self) -> None:
         marker = "(TRUE AND FALSE)"
         generator = QueryGenerator(7)

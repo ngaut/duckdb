@@ -6,7 +6,8 @@
 # each value masked by its sources' validity. NULLs of every density, sums of two nullable columns, counts, DOUBLE sums
 # whose NULL rows add nothing, sums that see only NULLs, HUGEINT carries, and LEFT joins whose
 # rows without a match read a dictionary's NULL give the native results. So do group keys with such NULLs: a NULL key adds
-# nothing to its group's index, whatever its row holds.
+# nothing to its group's index, whatever its row holds. A group whose values are all NULL keeps its sums, minimum and
+# maximum NULL.
 
 load {TEST_DIR}/jit_guarded_null_updates.db
 
@@ -48,6 +49,10 @@ CREATE TEMP TABLE small AS SELECT fk, coalesce(cat, 3) AS cat, wide, name FROM d
 
 statement ok
 CREATE TEMP TABLE small_dup AS SELECT fk, cat + n AS cat, wide, name FROM small, range(2) r(n)
+
+# half of the rows match its keys in no order: its columns are a dictionary's entries whose NULLs come in no order
+statement ok
+CREATE TEMP TABLE tiny AS SELECT k::INTEGER AS v, (hash(k * 3) % 1000)::INTEGER AS cat FROM range(100) t(k) WHERE hash(k) % 2 = 0
 
 statement ok
 CREATE TEMP TABLE flat_rows AS FROM stored_rows
@@ -109,6 +114,65 @@ SELECT 'group ' || concat_ws('/', {key}), hash({key}), sum(v), count(*), NULL FR
 statement ok
 INSERT INTO r_{policy}
 SELECT 'filtered group', hash({key}), sum(half + v), count(most), NULL FROM {source} WHERE (v * 7) % 100 < 57 GROUP BY {key}
+
+endloop
+
+# grouped updates of values with such NULLs: v is a key without NULLs, letter one with them
+foreach key v letter id%3,v
+
+foreach filter true (v*7)%100<57 fk<7000021000000
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 'values', hash({key}), sum(half), count(half), sum(few) FROM {source} WHERE {filter} GROUP BY {key}
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 'trees', hash({key}), sum(half + v), sum(half * 3 - few), count(half + few) FROM {source} WHERE {filter} GROUP BY {key}
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 'extrema', hash({key}), min(half), max(few), max(half + v) FROM {source} WHERE {filter} GROUP BY {key}
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 'bigint extrema', hash({key}), min(most), max(big), min(late) FROM {source} WHERE {filter} GROUP BY {key}
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 'mixed', hash({key}), sum(v), count(*), sum(half) FROM {source} WHERE {filter} GROUP BY {key}
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 'wide sums', hash({key}), sum(big), sum(most), count(big) FROM {source} WHERE {filter} GROUP BY {key}
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 'unset', hash({key}), sum(none), count(none), sum(late) FROM {source} WHERE {filter} GROUP BY {key}
+
+endloop
+
+# a join's rows read their sources through selections
+statement ok
+INSERT INTO r_{policy}
+SELECT 'joined values', hash({key}), sum(half), count(few), max(most)
+FROM {source} WHERE fk IN (SELECT fk FROM dim) GROUP BY {key}
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 'left values', hash({key}), sum(cat), count(cat), min(half)
+FROM {source} LEFT JOIN dim USING (fk) GROUP BY {key}
+
+# the small build side's columns are a dictionary's entries, read through its selection
+statement ok
+INSERT INTO r_{policy}
+SELECT 'left dictionary values', hash({key}), sum(cat), count(cat), max(cat)
+FROM {source} LEFT JOIN tiny USING (v) GROUP BY {key}
+
+statement ok
+INSERT INTO r_{policy}
+SELECT 'left dictionary trees', hash({key}), min(cat), sum(half + cat), sum(half)
+FROM {source} LEFT JOIN tiny USING (v) GROUP BY {key}
 
 endloop
 
@@ -175,6 +239,11 @@ SELECT count(*) FROM (FROM r_off EXCEPT ALL FROM r_generated)
 0
 
 query II
+SELECT bool_and(b IS NULL), max(c) FROM r_generated WHERE q = 'unset'
+----
+true	0
+
+query II
 SELECT a IS NULL AND b IS NULL, c FROM r_generated WHERE q = 'none'
 ----
 true	0
@@ -182,6 +251,66 @@ true	0
 endloop
 
 endloop
+
+# the rows above took the loops they mean to test
+statement ok
+SET threads=1
+
+statement ok
+SET jit_policy='generated'
+
+statement ok
+SET jit_trace_runtime=true
+
+statement ok
+SET jit_event_log_size=1000
+
+foreach shape flat_nullable selected_nullable
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT id % 3 AS k, sum(half), max(few) FROM flat_rows GROUP BY k
+
+statement ok
+SELECT id % 3 AS k, sum(cat), max(cat) FROM flat_rows LEFT JOIN tiny USING (v) GROUP BY k
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.perfect_hash.{shape}.guarded=%'
+----
+true
+
+endloop
+
+# a column that is all NULL hides no other column's NULLs from the sample
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT v, sum(late), sum(half) FROM flat_rows WHERE id < 60000 GROUP BY v
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.perfect_hash.flat_nullable.guarded=%'
+----
+true
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT sum(late + v), sum(half + v) FROM flat_rows WHERE id < 60000
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.ungrouped.flat_nullable.guarded=%'
+----
+true
+
+statement ok
+SET jit_trace_runtime=false
 
 # the rows of a LEFT join over unique keys come in the probe's order, each beside its own match
 statement ok

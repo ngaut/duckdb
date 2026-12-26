@@ -450,9 +450,16 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 	}
 	auto logical_selection = SljitOperand::Stack(local_size);
 	local_size += NumericCast<sljit_sw>(sizeof(sljit_sw));
+	// the sources whose NULLs skip an update, each with a word of the guarded loops' sample
+	vector<idx_t> payload_sources;
+	for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
+		if (codegen_plan.payload_descriptors[payload_idx].has_payload) {
+			CollectSljitTypedExpressionTreeReferences(*payloads[payload_idx].expression_tree, payload_sources);
+		}
+	}
 	const auto guard_probe_offset = local_size;
 	if (choice.guard_predicate || choice.guard_null_rows) {
-		local_size += NumericCast<sljit_sw>(4 * sizeof(sljit_sw));
+		local_size += NumericCast<sljit_sw>((4 + payload_sources.size()) * sizeof(sljit_sw));
 	}
 	const auto hoists = data_hoists.empty() ? nullptr : &data_hoists;
 	// The loops that call no helper keep each payload's running sum in a frame register past the five every emitter
@@ -908,6 +915,7 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 	loops.guards_nullable_rows = choice.guard_null_rows && null_row_accumulators.fits;
 	if (loops.guards_valid_rows || loops.guards_nullable_rows) {
 		loops.guard_probe_offset = guard_probe_offset;
+		loops.guarded_null_sources = payload_sources;
 		// counting the outcome costs what branching on it does: a kernel that only counts runs every row guarded
 		// (a packed loop runs where the sample chooses branching)
 		// a guarded sum of a column costs a load, a mask and an add: it pays against a branch a sixteenth of the rows
@@ -916,10 +924,6 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 		bool reference_payloads = true;
 		for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
 			auto kind = codegen_plan.payload_descriptors[payload_idx].primitive_kind;
-			if (kind != AggregatePrimitiveUpdateKind::COUNT_STAR) {
-				CollectSljitTypedExpressionTreeReferences(*payloads[payload_idx].expression_tree,
-				                                          loops.guarded_null_sources);
-			}
 			if (AggregatePrimitiveFacts(kind).IsCount()) {
 				continue;
 			}
