@@ -26,14 +26,14 @@ SET jit_trace_runtime=true
 statement ok
 SET jit_event_log_size=1000
 
-# a temporary table keeps its columns flat; pd keeps its rows in runs, the hashed columns at random
+# a temporary table keeps its columns flat; pd keeps its rows in runs, p12 repeats every 12, the hashed columns are random
 statement ok
 CREATE TEMP TABLE flat_rows AS
 SELECT i AS id, (hash(i) % 50)::INTEGER AS d, (hash(i * 3) % 1000)::BIGINT AS b, (i % 50)::INTEGER AS pd,
        CASE hash(i * 5) % 5 WHEN 0 THEN 'AB' WHEN 1 THEN 'ABC' ELSE 'a string longer than twelve bytes' END AS s,
        CASE WHEN hash(i * 7) % 5 > 0 THEN s END AS ns,
        CASE WHEN hash(i * 11) % 3 > 0 THEN b END AS v,
-       CASE WHEN hash(i * 13) % 4 > 0 THEN d END AS nd
+       CASE WHEN hash(i * 13) % 4 > 0 THEN d END AS nd, (i % 12 // 4)::INTEGER AS p12
 FROM range(100003) r(i)
 
 # comparisons and a string match in packed lanes, sums under their masks
@@ -197,6 +197,51 @@ SELECT count(*) > 0 FROM duckdb_jit_events()
 WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.select.flat_nullable.guarded=%'
 ----
 true
+
+# packed lane groups compact the few rows a filter keeps at random
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+query III
+SELECT count(*), sum(c), sum(pd * c) FROM (SELECT pd, sum(d) AS c FROM flat_rows WHERE d < 2 GROUP BY pd)
+----
+50	1934	47106
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.perfect_hash.packed.compact=%'
+----
+true
+
+# an outcome that repeats every 12 rows predicts: the rows branch on it
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+query III
+SELECT count(*), sum(c), sum(d * c) FROM (SELECT d, sum(pd) AS c FROM flat_rows WHERE p12 = 1 GROUP BY d)
+----
+50	816573	20135197
+
+query I
+SELECT bool_or(jit_runtime_path_counts LIKE '%loop.perfect_hash.packed.compact=%') FROM duckdb_jit_events() WHERE phase = 'runtime'
+----
+false
+
+# an AND whose first child varies while it holds nearly nowhere: a packed loop branches on the outcome alone
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+query III
+SELECT count(*), sum(c), sum(pd * c) FROM (SELECT pd, sum(d) AS c FROM flat_rows WHERE d >= 25 AND d + pd > 97 GROUP BY pd)
+----
+1	1862	91238
+
+query II
+SELECT bool_or(jit_runtime_path_counts LIKE '%loop.perfect_hash.packed.hybrid=%'),
+       bool_or(jit_runtime_path_counts LIKE '%loop.perfect_hash.packed.compact=%')
+FROM duckdb_jit_events() WHERE phase = 'runtime'
+----
+true	false
 
 # a grouped OR whose first child varies while it holds nearly everywhere: the kept rows compact
 statement ok

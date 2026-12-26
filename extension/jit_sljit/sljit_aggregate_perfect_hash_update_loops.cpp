@@ -67,10 +67,21 @@ static void EmitSljitPerfectHashRowUpdate(const SljitPerfectHashFusedUpdateEmitC
 	EmitSljitPerfectHashPayloadUpdates(context, updates);
 }
 
-//! A sample's outcomes as the bits of one stack word, newest lowest: a branch on the outcome predicts where it rarely
-//! differs from its value lag rows before for some lag from 1 to SLJIT_OUTCOME_SAMPLE_LAGS (runs, an outcome nearly
-//! always the same, or one repeating with a short period). The sample holds at most 32 rows
-static constexpr sljit_sw SLJIT_OUTCOME_SAMPLE_LAGS = 8;
+//! A sample's outcomes are the bits of one stack word, newest lowest: a branch on the outcome predicts where it rarely
+//! differs from its value lag rows before for some lag from 1 to lags (runs, an outcome nearly always the same, or one
+//! repeating with a short period): under one outcome in 2^rare_shift does. The sample holds at most 32 rows, fewer
+//! pairs of them the longer the lag: a rule that takes some differences takes more random outcomes with every lag
+struct SljitOutcomeRule {
+	sljit_sw rare_shift;
+	sljit_sw lags;
+};
+//! A row without the branches costs about a mispredicted branch every fourth row, one with a guarded extremum every
+//! eighth
+static constexpr SljitOutcomeRule SLJIT_ROW_OUTCOME_RULE {2, 8};
+static constexpr SljitOutcomeRule SLJIT_EXTREMUM_OUTCOME_RULE {3, 8};
+//! Lane groups that compact packed cost less than a mispredicted branch in 32 rows: they branch only on an outcome that
+//! repeats throughout the sample, with a period that a branch predictor learns
+static constexpr SljitOutcomeRule SLJIT_PACKED_OUTCOME_RULE {5, 12};
 static_assert(SLJIT_PREDICATE_SAMPLE_ROWS <= 32, "the outcome sample's bit counts cover 32 bits");
 
 static void EmitSljitOutcomeSampleInit(struct sljit_compiler *compiler, sljit_sw offset) {
@@ -101,15 +112,14 @@ static void EmitSljitBitCount32(struct sljit_compiler *compiler) {
 	sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_IMM, 0xff);
 }
 
-//! The jump taken where a branch on the sampled outcome predicts: for some lag, the outcomes that differ from the one
-//! lag rows before are under one in 2^rare_shift of those with one in the sample, whose rows R0 holds; clobbers R1 to
-//! R4
+//! The jump taken where a branch on the sampled outcome predicts by the rule: R0 holds the sample's rows, each of which
+//! counts at a lag if the sample has the row lag before it; clobbers R1 to R4
 static sljit_jump *EmitSljitOutcomeSamplePredictsJump(struct sljit_compiler *compiler, sljit_sw offset,
-                                                      sljit_sw rare_shift) {
+                                                      const SljitOutcomeRule &rule) {
 	// a lag's count is scaled from the pairs a whole sample holds at that lag to the sample's rows
 	static constexpr sljit_sw SCALE = 64;
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R4, 0, SLJIT_IMM, SCALE * SLJIT_PREDICATE_SAMPLE_ROWS);
-	for (sljit_sw lag = 1; lag <= SLJIT_OUTCOME_SAMPLE_LAGS; lag++) {
+	for (sljit_sw lag = 1; lag <= rule.lags; lag++) {
 		// the outcomes that differ from the one lag rows older: the oldest lag rows have none in the sample
 		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_SP), offset);
 		sljit_emit_op2(compiler, SLJIT_LSHR, SLJIT_R3, 0, SLJIT_R1, 0, SLJIT_IMM, lag);
@@ -124,7 +134,7 @@ static sljit_jump *EmitSljitOutcomeSamplePredictsJump(struct sljit_compiler *com
 		               SCALE * SLJIT_PREDICATE_SAMPLE_ROWS / (SLJIT_PREDICATE_SAMPLE_ROWS - lag));
 		sljit_emit_select(compiler, SLJIT_LESS | SLJIT_COMPARE_SELECT, SLJIT_R4, SLJIT_R1, 0, SLJIT_R4);
 	}
-	sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R4, 0, SLJIT_R4, 0, SLJIT_IMM, rare_shift);
+	sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R4, 0, SLJIT_R4, 0, SLJIT_IMM, rule.rare_shift);
 	sljit_emit_op2(compiler, SLJIT_MUL, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_IMM, SCALE);
 	return sljit_emit_cmp(compiler, SLJIT_LESS, SLJIT_R4, 0, SLJIT_R0, 0);
 }
@@ -134,7 +144,8 @@ static sljit_jump *EmitSljitOutcomeSamplePredictsJump(struct sljit_compiler *com
 //! batch_offset holds the batch's count and first row in two stack words, outcomes_offset the outcomes as bits
 template <class EMIT_OUTCOME>
 static sljit_jump *EmitSljitOutcomeSample(struct sljit_compiler *compiler, sljit_sw batch_offset,
-                                          sljit_sw outcomes_offset, sljit_sw rare_shift, EMIT_OUTCOME emit_outcome) {
+                                          sljit_sw outcomes_offset, const SljitOutcomeRule &rule,
+                                          EMIT_OUTCOME emit_outcome) {
 	const auto count_offset = batch_offset;
 	const auto start_offset = batch_offset + NumericCast<sljit_sw>(sizeof(sljit_sw));
 	EmitSljitOutcomeSampleInit(compiler, outcomes_offset);
@@ -152,20 +163,20 @@ static sljit_jump *EmitSljitOutcomeSample(struct sljit_compiler *compiler, sljit
 	sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R0, 0, SLJIT_S1, 0, SLJIT_MEM1(SLJIT_SP), start_offset);
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_MEM1(SLJIT_SP), start_offset);
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S2, 0, SLJIT_MEM1(SLJIT_SP), count_offset);
-	return EmitSljitOutcomeSamplePredictsJump(compiler, outcomes_offset, rare_shift);
+	return EmitSljitOutcomeSamplePredictsJump(compiler, outcomes_offset, rule);
 }
 
 //! Samples each outcome that emit_outcome computes for one of the sampled: rows that branch on all of them predict only
-//! where every one does. Returns the jumps of the ones that do not, and runs on where all do. A row without the
-//! branches costs about a mispredicted branch every fourth row
+//! where every one does (EmitSljitOutcomeSamplePredictsJump). Returns the jumps of the ones that do not, and runs on
+//! where all do
 template <class SAMPLED, class EMIT_OUTCOME>
 static vector<sljit_jump *> EmitSljitOutcomeSamples(struct sljit_compiler *compiler, sljit_sw batch_offset,
-                                                    sljit_sw outcomes_offset, const vector<SAMPLED> &sampled,
-                                                    EMIT_OUTCOME emit_outcome) {
+                                                    sljit_sw outcomes_offset, const SljitOutcomeRule &rule,
+                                                    const vector<SAMPLED> &sampled, EMIT_OUTCOME emit_outcome) {
 	vector<sljit_jump *> varies;
 	for (auto &entry : sampled) {
 		auto predicts =
-		    EmitSljitOutcomeSample(compiler, batch_offset, outcomes_offset, 2, [&]() { emit_outcome(entry); });
+		    EmitSljitOutcomeSample(compiler, batch_offset, outcomes_offset, rule, [&]() { emit_outcome(entry); });
 		varies.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
 		sljit_set_label(predicts, sljit_emit_label(compiler));
 	}
@@ -212,8 +223,8 @@ static sljit_jump *EmitSljitPerfectHashUpdateLoop(const SljitPerfectHashFusedUpd
 		const auto outcomes_offset = context.null_sample_offset + NumericCast<sljit_sw>(2 * sizeof(sljit_sw));
 		// each source has a branch of its own
 		auto varies = EmitSljitOutcomeSamples(
-		    compiler, context.null_sample_offset, outcomes_offset, SljitPerfectHashNullGuardedSources(context),
-		    [&](idx_t source_index) {
+		    compiler, context.null_sample_offset, outcomes_offset, SLJIT_ROW_OUTCOME_RULE,
+		    SljitPerfectHashNullGuardedSources(context), [&](idx_t source_index) {
 			    EmitLoadFusedAggregateExecuteIndex(compiler, options.direct_logical_index);
 			    EmitSljitPerfectHashSourcesValid(context, options.payload_update, {source_index});
 		    });
@@ -286,13 +297,13 @@ static sljit_jump *EmitSljitPerfectHashUpdateLoop(const SljitPerfectHashFusedUpd
 		// guarded payloads branch on it
 		auto &payload_update = options.payload_update;
 		const auto outcomes_offset = context.guard_sample_offset + NumericCast<sljit_sw>(2 * sizeof(sljit_sw));
-		// a guarded extremum costs about a mispredicted branch every eighth row
-		auto branching = EmitSljitOutcomeSample(compiler, context.guard_sample_offset, outcomes_offset, 3, [&]() {
-			emit_row_start();
-			EmitSljitPerfectHashOutcome(context, *context.shared_guard, payload_update.fast_path,
-			                            payload_update.all_valid, payload_update.no_source_selection,
-			                            payload_update.payload_data_hoists);
-		});
+		auto branching = EmitSljitOutcomeSample(
+		    compiler, context.guard_sample_offset, outcomes_offset, SLJIT_EXTREMUM_OUTCOME_RULE, [&]() {
+			    emit_row_start();
+			    EmitSljitPerfectHashOutcome(context, *context.shared_guard, payload_update.fast_path,
+			                                payload_update.all_valid, payload_update.no_source_selection,
+			                                payload_update.payload_data_hoists);
+		    });
 		vector<sljit_jump *> done {emit_rows(payload_update)};
 		sljit_set_label(branching, sljit_emit_label(compiler));
 		auto branching_update = payload_update;
@@ -315,10 +326,13 @@ static sljit_jump *EmitSljitPerfectHashUpdateLoop(const SljitPerfectHashFusedUpd
 	const auto outcomes_offset = context.predicate_sample_offset + 4 * word;
 	const auto cursor = context.compact_cursor;
 	vector<reference<const ExecutionExpressionIR>> sampled {*context.predicate};
-	if (SljitTypedExpressionTreeFoldsConjunction(*context.predicate)) {
+	// a loop that evaluates the predicate packed branches on its outcome alone, one that goes row by row on the first
+	// conjunct's too
+	if (!options.branching_prelude && SljitTypedExpressionTreeFoldsConjunction(*context.predicate)) {
 		sampled.push_back(*context.predicate->children[0]);
 	}
-	auto varies = EmitSljitOutcomeSamples(compiler, context.predicate_sample_offset, outcomes_offset, sampled,
+	const auto &rule = packed_compaction ? SLJIT_PACKED_OUTCOME_RULE : SLJIT_ROW_OUTCOME_RULE;
+	auto varies = EmitSljitOutcomeSamples(compiler, context.predicate_sample_offset, outcomes_offset, rule, sampled,
 	                                      [&](const ExecutionExpressionIR &condition) {
 		                                      emit_row_start();
 		                                      emit_outcome(condition);

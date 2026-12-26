@@ -145,9 +145,9 @@ struct SljitPerfectHashFusedUpdatePlan {
 	sljit_sw null_sample_offset = -1;
 	vector<bool> null_guarded;
 	//! A loop with a predicate samples a batch's first SLJIT_PREDICATE_SAMPLE_ROWS rows (a NULL outcome rejects a row):
-	//! where the outcome rarely differs from its value one to eight rows before, in under one row in four (runs, an
-	//! outcome nearly always the same, short periods), and so does that of the first child of a conjunction that
-	//! folds, whose branch comes first, the rows branch on them, which predicts; else the rows the predicate keeps
+	//! where the outcome rarely differs from its value a few rows before (runs, an outcome nearly always the
+	//! same, short periods), and so does that of the first child of a conjunction that folds, whose branch comes first
+	//! in a loop that goes row by row, the rows branch on them, which predicts; else the rows the predicate keeps
 	//! are appended to the stack selection at compact_selection_offset without a branch on it, and the row updates then
 	//! walk that selection, compact_cursor holding the walk's position; a flat loop whose predicate packs four lanes
 	//! (compact_simd_plan) appends whole lane groups first. Five stack words at predicate_sample_offset: the batch's
