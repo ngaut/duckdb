@@ -1176,7 +1176,7 @@ TEST_CASE("JIT composes dynamic scan filters with generated static filters", "[a
 	ConfigureSljitForCoverage(con, true, true, 10000);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_mixed_filter_keys AS "
-	                          "SELECT i::INTEGER AS join_key FROM range(2500, 7500) tbl(i)"));
+	                          "SELECT i::INTEGER AS join_key FROM range(500, 9500) tbl(i)"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_mixed_filter_fact AS "
 	                          "SELECT (i % 10000)::INTEGER AS join_key, i::BIGINT AS payload, "
 	                          "       (i % 50000)::INTEGER AS group_key, "

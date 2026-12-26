@@ -216,6 +216,10 @@ def shapes(family: str | None) -> list[tuple[str, str, str]]:
         "nullable_key_left": f"SELECT cat, sum(v) FROM random LEFT JOIN {half} d ON nfk = d.fk GROUP BY cat",
         "nullable_key_anti": f"SELECT count(*) FROM random WHERE NOT EXISTS (FROM {half} d WHERE d.fk = nfk)",
         "nullable_key_not_in": f"SELECT count(*) FROM random WHERE nfk NOT IN (SELECT fk FROM {half} d)",
+        "semi_beside_filter": f"SELECT sum(v) FROM random WHERE nfk IN (SELECT fk FROM {half} d) AND v < 10",
+        "semi_beside_wide_filter": f"SELECT sum(v) FROM random WHERE nfk IN (SELECT fk FROM {half} d) AND v < 90",
+        "right_semi_beside_filter": "SELECT count(*), sum(cat) FROM dim "
+        "WHERE EXISTS (FROM random WHERE nfk = dim.fk AND v < 50)",
         "right_semi": "SELECT count(*), sum(cat) FROM dim WHERE EXISTS (FROM random WHERE nfk = dim.fk)",
         "right_anti": "SELECT count(*), sum(cat) FROM dim WHERE NOT EXISTS (FROM random WHERE nfk = dim.fk)",
         "two_key_anti": f"SELECT count(*) FROM random WHERE NOT EXISTS (FROM {half} d WHERE d.fk = nfk AND cat % 7 = "

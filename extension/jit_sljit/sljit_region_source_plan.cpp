@@ -435,41 +435,45 @@ static bool SljitPreferStorageFilters(const ExecutionRegionNode &node, const Exe
 	return tests_validity && !tests_values && sink_kind != ExecutionRegionSinkKind::PERFECT_HASH_AGGREGATE_UPDATE;
 }
 
-//! Whether a scan whose finalized runtime join filters keep at most half of its rows (the source estimate then stays
-//! below the table's rows) keeps its static filters in storage. Behind the join filters, a generated static filter sees
-//! rows whose payload, the columns the pipeline reads that no filter reads, the scan already decoded; storage decodes
-//! the payload only for the rows every filter keeps, runs the region's compiled filter kernels, and orders the filters
-//! by what each costs and keeps. Static filters that keep at most one row in 64, by their columns' statistics, run
-//! first and spare the join filters' columns too (a generated filter keeping two rows in a hundred or more beats them
-//! there). Join filters that keep more turn themselves off.
-static bool SljitStoragePrecedesPayloadReads(const ExecutionRegionNode &node,
-                                             const ExecutionRegionTableScanContract &contract) {
+//! The share of the scan's rows its static filters keep, estimated from their columns' statistics
+static double SljitStaticFilterKeepFraction(const ExecutionRegionNode &node,
+                                            const ExecutionRegionTableScanContract &contract) {
+	double result = 1;
+	for (auto &filter : node.source->filters) {
+		if (filter.expression && filter.expression->root) {
+			result *= SljitComparisonKeepFraction(*filter.expression->root, filter.scan_columns, contract);
+		}
+	}
+	return result;
+}
+
+//! Whether a scan with runtime join filters keeps its static filters in storage, which orders all of them by what each
+//! costs and keeps, and decodes a later filter's column only for the rows the earlier ones keep. A generated static
+//! filter runs behind the join filters instead, so these test every row, each at the cost of a cache miss where a
+//! bloom filter outgrows the caches. That costs more than generated code saves unless the static filters keep nearly
+//! every row.
+//! Static filters that do keep nearly every row still stay in storage when the finalized join filters keep at most
+//! half of the rows (the source estimate then stays below the table's rows; join filters that keep more turn
+//! themselves off) and the pipeline reads payload, columns that no filter reads: behind the join filters a generated
+//! filter sees rows whose payload the scan already decoded, while storage decodes it only for the rows every filter
+//! keeps.
+static bool SljitStorageOrdersJoinFilters(const ExecutionRegionNode &node,
+                                          const ExecutionRegionTableScanContract &contract) {
+	static constexpr double UNSELECTIVE_KEEP_FRACTION = 0.8;
+	if (SljitStaticFilterKeepFraction(node, contract) <= UNSELECTIVE_KEEP_FRACTION) {
+		return true;
+	}
 	if (!contract.finalized_dynamic_filter_cardinality_estimate ||
 	    node.source->estimated_source_cardinality >= contract.estimated_source_cardinality) {
 		return false;
 	}
-	vector<idx_t> static_filter_columns;
-	double static_keep_fraction = 1;
-	for (auto &filter : node.source->filters) {
-		static_filter_columns.insert(static_filter_columns.end(), filter.scan_columns.begin(),
-		                             filter.scan_columns.end());
-		if (filter.expression && filter.expression->root) {
-			static_keep_fraction *=
-			    SljitComparisonKeepFraction(*filter.expression->root, filter.scan_columns, contract);
-		}
-	}
-	auto reads_column_outside = [&](const vector<idx_t> &filter_columns) {
-		return std::any_of(contract.read_columns.begin(), contract.read_columns.end(), [&](idx_t column) {
-			return std::find(filter_columns.begin(), filter_columns.end(), column) == filter_columns.end();
-		});
-	};
-	static constexpr double SELECTIVE_STATIC_KEEP_FRACTION = 1.0 / 64;
-	if (static_keep_fraction <= SELECTIVE_STATIC_KEEP_FRACTION && reads_column_outside(static_filter_columns)) {
-		return true;
-	}
 	vector<idx_t> filter_columns = contract.dynamic_filter_columns;
-	filter_columns.insert(filter_columns.end(), static_filter_columns.begin(), static_filter_columns.end());
-	return reads_column_outside(filter_columns);
+	for (auto &filter : node.source->filters) {
+		filter_columns.insert(filter_columns.end(), filter.scan_columns.begin(), filter.scan_columns.end());
+	}
+	return std::any_of(contract.read_columns.begin(), contract.read_columns.end(), [&](idx_t column) {
+		return std::find(filter_columns.begin(), filter_columns.end(), column) == filter_columns.end();
+	});
 }
 
 static SljitRegionNodePlan SljitSourceBoundaryRequiresContract(const ExecutionRegionNode &node,
@@ -531,12 +535,12 @@ static SljitRegionNodePlan PlanSljitSourceContractNode(const ExecutionRegionNode
 		if (generated_filters_ready) {
 			const bool storage_sensitive =
 			    SljitPreferStorageFilters(node, table_scan_contract, generated_filter_ops, sink_kind);
-			if (storage_sensitive || SljitStoragePrecedesPayloadReads(node, table_scan_contract)) {
+			if (storage_sensitive || SljitStorageOrdersJoinFilters(node, table_scan_contract)) {
 				string reason = "vectorized static and dynamic " + string(SljitSourceKindName(node)) +
 				                " filters;source-strategy=duckdb-scan-filtered-source-contract";
 				AppendSljitSourceFilterFacts(reason, node, table_scan_contract, false);
 				reason += storage_sensitive ? ";source_strategy_reason=storage-sensitive-filter"
-				                            : ";source_strategy_reason=storage-filters-before-payload-reads";
+				                            : ";source_strategy_reason=storage-orders-join-filters";
 				reason += ";source_contract_filter_pushdown=true";
 				reason += ";source_contract_dynamic_filters=true";
 				return SljitStorageFilteredSourceNode(std::move(reason), node, context, render_diagnostics);
