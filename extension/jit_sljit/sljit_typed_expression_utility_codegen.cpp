@@ -267,14 +267,20 @@ static void CollectSljitTypedExpressionTreeConstantHoists(const ExecutionExpress
 		}
 		return;
 	}
+	SljitTypedExpressionTreeInt128Compare int128_compare;
+	if (TryReadSljitTypedExpressionTreeInt128Compare(node, int128_compare)) {
+		if (int128_compare.right_source_index == DConstants::INVALID_INDEX) {
+			if (!int128_compare.lower_words_decide) {
+				AddSljitTypedExpressionTreeConstantHoist(int128_compare.ConstantUpper(), hoists, local_size);
+			}
+			AddSljitTypedExpressionTreeConstantHoist(int128_compare.ConstantLower(), hoists, local_size);
+		}
+		return;
+	}
 	SljitStringMatch match;
 	if (TryReadSljitStringMatch(node, match)) {
-		for (auto &constant : match.constants) {
-			if (match.ReadsStringHeaderOnly(constant)) {
-				for (auto word : match.HeaderWords(constant)) {
-					AddSljitTypedExpressionTreeConstantHoist(word, hoists, local_size);
-				}
-			}
+		for (auto word : match.RowTestWords()) {
+			AddSljitTypedExpressionTreeConstantHoist(word, hoists, local_size);
 		}
 		return;
 	}
@@ -310,21 +316,22 @@ void EmitLoadSljitTypedExpressionTreeFloatValue(struct sljit_compiler *compiler,
 	sljit_emit_fop1(compiler, SLJIT_MOV_F64, SLJIT_FR0, 0, SLJIT_MEM2(data_reg, index_reg), 3);
 }
 
-sljit_jump *EmitSljitTypedExpressionTreeFloatCompareJump(struct sljit_compiler *compiler,
-                                                         const SljitTypedExpressionTreeFloatCompare &compare, bool when,
-                                                         const vector<SljitTypedExpressionTreeLoopHoist> *hoists) {
-	// a comparison's negation pairs with it in the lowest bit of the jump type
-	const auto type = NativeDoubleCompareAgainstNumberJumpType(compare.op) ^ (when ? 0 : 1);
+sljit_s32 EmitSljitTypedExpressionTreeFloatCompareFlags(struct sljit_compiler *compiler,
+                                                        const SljitTypedExpressionTreeFloatCompare &compare,
+                                                        const vector<SljitTypedExpressionTreeLoopHoist> *hoists) {
+	const auto condition = NativeDoubleCompareAgainstNumberJumpType(compare.op);
 	auto constant = SljitTypedExpressionTreeConstantOperand(hoists, SljitDoubleBits(compare.constant));
 	if (constant.operand == SLJIT_IMM) {
 		sljit_emit_fset64(compiler, SLJIT_FR1, compare.constant);
-	} else if (constant.operand & SLJIT_MEM) {
-		return sljit_emit_fcmp(compiler, type, SLJIT_FR0, 0, constant.operand, constant.operand_w);
-	} else {
+		constant = SljitOperand::Register(SLJIT_FR1);
+	} else if (!(constant.operand & SLJIT_MEM)) {
 		// a constant held in a general register
 		sljit_emit_fcopy(compiler, SLJIT_COPY_TO_F64, SLJIT_FR1, constant.operand);
+		constant = SljitOperand::Register(SLJIT_FR1);
 	}
-	return sljit_emit_fcmp(compiler, type, SLJIT_FR0, 0, SLJIT_FR1, 0);
+	sljit_emit_fop1(compiler, SLJIT_CMP_F64 | SljitCompareConditionSetFlags(condition), SLJIT_FR0, 0, constant.operand,
+	                constant.operand_w);
+	return condition;
 }
 
 void AppendSljitTypedExpressionTreeConstantHoists(const vector<reference<const ExecutionExpressionIR>> &expressions,

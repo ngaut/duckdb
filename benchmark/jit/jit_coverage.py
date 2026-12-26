@@ -102,6 +102,18 @@ FILTERS = {
     "and_or": "(v < 50 AND d > 10) OR f = 3",
 }
 
+# filters whose rows pass in no order: a branch on one mispredicts, which the periodic columns above hide
+SCATTERED_FILTERS = {
+    "scattered_int": "ri < 500",
+    "scattered_int_or": "ri < 500 OR v = 3",
+    "scattered_hugeint": "rh < 500",
+    "scattered_hugeint_and": "rh < 500 AND v > 10",
+    "scattered_float_or": "rx < 500 OR v = 3",
+    "scattered_double_or": "rx::DOUBLE < 500 OR f = 3",
+    "scattered_double_expression": "f + rx::DOUBLE < 1000",
+    "scattered_varchar_or": "s LIKE '%7%' OR v = 3",
+}
+
 
 def table_sql(name: str, key_ordinal: str) -> str:
     keys = ",\n  ".join(f"{expression} AS key_{key}" for key, expression in KEYS.items())
@@ -114,6 +126,9 @@ def table_sql(name: str, key_ordinal: str) -> str:
   (i % 1000)::DOUBLE AS f,
   CASE WHEN i % 7 = 0 THEN NULL ELSE (i % 100)::INTEGER END AS nv,
   CASE WHEN hash(i * 3) % 2 = 0 THEN NULL ELSE (i % 100)::INTEGER END AS rv,
+  (hash(i * 5) % 1000)::INTEGER AS ri,
+  (hash(i * 7) % 1000)::HUGEINT AS rh,
+  (hash(i * 11) % 1000)::FLOAT AS rx,
   k * 1000003 AS fk,
   CASE WHEN k % 10 = 0 THEN NULL ELSE k * 1000003 END AS nfk,
   k::UBIGINT * 1000003 AS ufk
@@ -192,6 +207,12 @@ def shapes(family: str | None) -> list[tuple[str, str, str]]:
         add("ungrouped", aggregate, f"SELECT {expression} FROM random")
     for filter_name, predicate in FILTERS.items():
         add("ungrouped", f"filter/{filter_name}", f"SELECT sum(v), count(*) FROM random WHERE {predicate}")
+    for filter_name, predicate in SCATTERED_FILTERS.items():
+        add("ungrouped", f"filter/{filter_name}", f"SELECT sum(v), count(*) FROM random WHERE {predicate}")
+        add("filters", f"random/{filter_name}/groups", f"SELECT v, sum(d) FROM random WHERE {predicate} GROUP BY v")
+        add("filters", f"random/{filter_name}/selection", f"SELECT DISTINCT key_int FROM random WHERE {predicate}")
+        case = f"sum(CASE WHEN {predicate} THEN v ELSE 0 END)"
+        add("expressions", f"random/{filter_name}/case", f"SELECT {case} FROM random")
     half = "(FROM dim WHERE cat < 6)"
     joins = {
         "group_by_build_column": "SELECT name, sum(v) FROM random JOIN dim USING (fk) GROUP BY name",

@@ -191,6 +191,30 @@ vector<int64_t> SljitStringMatch::HeaderWords(const string &constant) const {
 	}
 }
 
+vector<int64_t> SljitStringMatch::RowTestWords() const {
+	vector<int64_t> result;
+	auto add_fragment = [&](idx_t start) {
+		result.push_back(SljitStringSearchWord(pattern->value[start]));
+	};
+	if (kind == SljitStringMatchKind::CONTAINS && pattern && !pattern->value.empty()) {
+		add_fragment(0);
+	} else if (kind == SljitStringMatchKind::LIKE && pattern) {
+		auto &fragments = pattern->like_fragments;
+		const idx_t end = fragments.size() - (pattern->like_anchor_end && !fragments.empty());
+		for (idx_t idx = pattern->like_anchor_start; idx < end; idx++) {
+			add_fragment(fragments[idx].start);
+		}
+	}
+	for (auto &constant : constants) {
+		if (ReadsStringHeaderOnly(constant)) {
+			for (auto word : HeaderWords(constant)) {
+				result.push_back(word);
+			}
+		}
+	}
+	return result;
+}
+
 bool SljitStringMatch::ReadsStringHeaderOnly() const {
 	for (auto &constant : constants) {
 		if (!ReadsStringHeaderOnly(constant)) {
@@ -600,34 +624,50 @@ bool TryReadSljitTypedExpressionTreeInt128Compare(const ExecutionExpressionIR &n
 	    !SljitTypedExpressionTreeComparisonSupported(node.binary_op) || !node.left || !node.right) {
 		return false;
 	}
-	auto is_column = [](const ExecutionExpressionIR &operand) {
-		return operand.kind == ExecutionExpressionIRKind::REFERENCE && operand.physical_type == PhysicalType::INT128;
-	};
 	auto &left = *node.left;
 	auto &right = *node.right;
-	if (left.return_type != right.return_type || left.physical_type != PhysicalType::INT128 ||
-	    right.physical_type != PhysicalType::INT128) {
+	if (left.return_type != right.return_type || left.physical_type != right.physical_type) {
 		return false;
 	}
+	compare.lower_words_decide = left.physical_type == PhysicalType::INT64;
+	if (!compare.lower_words_decide && left.physical_type != PhysicalType::INT128) {
+		return false;
+	}
+	//! the 128-bit column the operand reads, or nullptr
+	auto read_column = [&](const ExecutionExpressionIR &operand) -> const ExecutionExpressionIR * {
+		auto column = &operand;
+		if (compare.lower_words_decide) {
+			if (operand.kind != ExecutionExpressionIRKind::CAST || !operand.value_preserving_cast) {
+				return nullptr;
+			}
+			column = operand.left.get();
+		}
+		const bool reads =
+		    column->kind == ExecutionExpressionIRKind::REFERENCE && column->physical_type == PhysicalType::INT128;
+		return reads ? column : nullptr;
+	};
 	const auto op = SljitTypedExpressionTreeCompareOp(node.binary_op);
-	if (is_column(left) && is_column(right)) {
-		compare.source_index = left.ref_index;
-		compare.right_source_index = right.ref_index;
+	const auto left_column = read_column(left);
+	const auto right_column = read_column(right);
+	if (left_column && right_column) {
+		compare.source_index = left_column->ref_index;
+		compare.right_source_index = right_column->ref_index;
 		compare.op = op;
 		return true;
 	}
-	auto try_read = [&](const ExecutionExpressionIR &column, const ExecutionExpressionIR &constant,
+	auto try_read = [&](const ExecutionExpressionIR *column, const ExecutionExpressionIR &constant,
 	                    bool constant_on_left) {
-		if (!is_column(column) || constant.kind != ExecutionExpressionIRKind::CONSTANT || constant.constant.IsNull()) {
+		if (!column || constant.kind != ExecutionExpressionIRKind::CONSTANT || constant.constant.IsNull()) {
 			return false;
 		}
-		compare.source_index = column.ref_index;
+		compare.source_index = column->ref_index;
 		compare.right_source_index = DConstants::INVALID_INDEX;
-		compare.constant = constant.constant.GetValueUnsafe<hugeint_t>();
+		compare.constant = compare.lower_words_decide ? hugeint_t(constant.constant.GetValueUnsafe<int64_t>())
+		                                              : constant.constant.GetValueUnsafe<hugeint_t>();
 		compare.op = constant_on_left ? FlipNativeIntegerCompareOp(op) : op;
 		return true;
 	};
-	return try_read(left, right, false) || try_read(right, left, true);
+	return try_read(left_column, right, false) || try_read(right_column, left, true);
 }
 
 static bool SljitTypedExpressionTreeDateYearSupported(const ExecutionExpressionIR &node) {

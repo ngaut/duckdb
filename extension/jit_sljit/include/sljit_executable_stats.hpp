@@ -38,7 +38,8 @@ bool SljitExecutableExpressionPlanRange(const SljitNativeRegionExpressionPlan &e
                                         const vector<Value> &input_min_values, const vector<Value> &input_max_values,
                                         SljitExecutableInt128Range &result);
 //! A checked sum, difference or product of the plan's tree whose result the inputs' statistics bound inside the range
-//! its check guards cannot fail: it runs unchecked
+//! its check guards cannot fail: it runs unchecked. A comparison of 128-bit integers that all fit 64 bits compares
+//! their lower words
 void SljitElideStatsProvenChecks(SljitNativeRegionExpressionPlan &expr, const vector<Value> &input_min_values,
                                  const vector<Value> &input_max_values);
 

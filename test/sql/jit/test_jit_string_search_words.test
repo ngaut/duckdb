@@ -1,0 +1,47 @@
+# name: test/sql/jit/test_jit_string_search_words.test
+# description: A generated string search reads eight bytes at a time and finds a match at every place of a string
+# group: [jit]
+
+# Strings of 0 to 40 bytes hold a pattern at each place where it fits, cut off by their end, or nowhere. The last word
+# of a string longer than twelve bytes overlaps the one before, and an inlined string is read with its zero padding: a
+# match there is none for a pattern that starts with a zero byte. Fillers differ from the pattern's first byte in the
+# high bit alone ('!' and the last byte of 'á') or in the lowest one, or repeat it. A LIKE of several fragments resumes behind the one it found, in the same word.
+
+require jit_sljit
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+CREATE TABLE stored AS
+SELECT row_number() OVER () AS id, left(repeat(filler, place) || pattern || repeat(filler, 40), length::INTEGER) AS s
+FROM range(41) l(length), range(41) p(place),
+     (VALUES ('a'), ('`'), ('b'), ('á'), (chr(0))) f(filler), (VALUES ('abc'), ('aab'), (chr(0) || 'a'), ('')) t(pattern)
+WHERE place <= length
+
+statement ok
+CREATE TEMP TABLE flat AS FROM stored
+
+foreach source flat stored
+
+foreach search contains(s,'a') contains(s,'!') contains(s,'abc') contains(s,'aab') contains(s,'á') contains(s,chr(0)) contains(s,chr(0)||'a') contains(s,'bbbbbbbbbbb') s~~'%a%b%' s~~'%aa%a%' s~~'b%a%b' s~~'%bb%c%b%' s~~'%abc%bbb' s~~'a%a%a' s~~'%``%a%``%'
+
+foreach policy off generated
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r_{policy} AS
+SELECT 'filter' AS q, count(*) AS n, sum(id) AS ids, sum(id * id) AS squares FROM {source} WHERE {search} OR id = 3
+UNION ALL SELECT 'case', count(CASE WHEN {search} THEN id END), sum(CASE WHEN {search} THEN id ELSE 0 END), sum(CASE WHEN {search} THEN 1 ELSE id END) FROM {source}
+
+endloop
+
+query IIII
+(FROM r_off EXCEPT ALL FROM r_generated) UNION ALL (FROM r_generated EXCEPT ALL FROM r_off)
+----
+
+endloop
+
+endloop

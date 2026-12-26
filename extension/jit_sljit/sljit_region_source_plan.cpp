@@ -199,6 +199,17 @@ static bool SljitExpressionHasStringSearch(const ExecutionExpressionIR &expressi
 	return false;
 }
 
+//! Whether the filter compares a 128-bit column
+static bool SljitExpressionComparesInt128(const ExecutionExpressionIR &expression) {
+	SljitTypedExpressionTreeInt128Compare compare;
+	if (TryReadSljitTypedExpressionTreeInt128Compare(expression, compare)) {
+		return true;
+	}
+	return std::any_of(
+	    expression.children.begin(), expression.children.end(),
+	    [](const unique_ptr<ExecutionExpressionIR> &child) { return child && SljitExpressionComparesInt128(*child); });
+}
+
 //! Whether the filter only tests columns for NULL: IS NULL or IS NOT NULL of a column, or a conjunction of such tests.
 //! With null_rows it must keep the NULL rows, which are usually a column's fewer rows: IS NULL alone.
 static bool SljitExpressionTestsValidity(const ExecutionExpressionIR &expression, bool null_rows) {
@@ -342,6 +353,18 @@ static bool SljitSourceFilterReadsString(const ExecutionRegionSourceFilter &filt
 	});
 }
 
+//! The share of the scan's rows its static filters keep, estimated from their columns' statistics
+static double SljitStaticFilterKeepFraction(const ExecutionRegionNode &node,
+                                            const ExecutionRegionTableScanContract &contract) {
+	double result = 1;
+	for (auto &filter : node.source->filters) {
+		if (filter.expression && filter.expression->root) {
+			result *= SljitComparisonKeepFraction(*filter.expression->root, filter.scan_columns, contract);
+		}
+	}
+	return result;
+}
+
 //! Source-local cost heuristic, not a dictionary-encoding capability or a whole-pipeline admission rule. Compressed
 //! storage evaluates a filter on a low-cardinality string column once per dictionary entry and scans the other
 //! filtered columns only for the rows it keeps. A generated filter reads that column row by row through the
@@ -385,6 +408,10 @@ static bool SljitPreferStorageFilters(const ExecutionRegionNode &node, const Exe
 	// When the filters test nothing else, generated code could only test each row's bit, of columns it then has to
 	// read. That pays in one place: a perfect-hash aggregate's update, which runs the test inside its loop over the
 	// scan's flat rows, where storage would hand it the kept rows through a selection.
+	// A comparison of 128-bit values also pays there alone: no packed loop takes one, so a row costs as much generated
+	// as in storage, which decodes the other columns only for the rows it keeps. Where those are few, storage tests
+	// them under every sink.
+	bool compares_int128 = false;
 	bool tests_validity = false;
 	bool tests_values = false;
 	for (auto &filter : node.source->filters) {
@@ -402,6 +429,7 @@ static bool SljitPreferStorageFilters(const ExecutionRegionNode &node, const Exe
 		} else {
 			tests_values = true;
 		}
+		compares_int128 = compares_int128 || (has_root && SljitExpressionComparesInt128(*filter.expression->root));
 		// a filter of several columns is not one storage matches in compressed form
 		if (filter.scan_columns.size() != 1) {
 			continue;
@@ -432,19 +460,12 @@ static bool SljitPreferStorageFilters(const ExecutionRegionNode &node, const Exe
 			return true;
 		}
 	}
-	return tests_validity && !tests_values && sink_kind != ExecutionRegionSinkKind::PERFECT_HASH_AGGREGATE_UPDATE;
-}
-
-//! The share of the scan's rows its static filters keep, estimated from their columns' statistics
-static double SljitStaticFilterKeepFraction(const ExecutionRegionNode &node,
-                                            const ExecutionRegionTableScanContract &contract) {
-	double result = 1;
-	for (auto &filter : node.source->filters) {
-		if (filter.expression && filter.expression->root) {
-			result *= SljitComparisonKeepFraction(*filter.expression->root, filter.scan_columns, contract);
-		}
+	static constexpr double SELECTIVE_INT128_KEEP_FRACTION = 1.0 / 3;
+	if (compares_int128 && SljitStaticFilterKeepFraction(node, contract) <= SELECTIVE_INT128_KEEP_FRACTION) {
+		return true;
 	}
-	return result;
+	return sink_kind != ExecutionRegionSinkKind::PERFECT_HASH_AGGREGATE_UPDATE &&
+	       (compares_int128 || (tests_validity && !tests_values));
 }
 
 //! Whether a scan with runtime join filters keeps its static filters in storage, which orders all of them by what each

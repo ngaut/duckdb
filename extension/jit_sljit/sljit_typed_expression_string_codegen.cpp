@@ -139,34 +139,66 @@ static void EmitSljitStringListBranches(struct sljit_compiler *compiler, const S
 	miss.push_back(sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0));
 }
 
-//! With R4 at the first byte not yet searched and R2 past the string's last byte: R4 past the first occurrence of the
-//! fragment from R4 on, or a jump to miss. Clobbers R0, R1 and R3
+//! With R4 at the first byte not yet searched, R2 past the string's last byte and R0 at the last eight of its readable
+//! bytes: R4 past the first occurrence of the fragment from R4 on, or a jump to miss. Eight bytes at a time are tested
+//! for the fragment's first one. Clobbers R1 and R3
 static void EmitSljitStringFindFragment(struct sljit_compiler *compiler, const string &fragment,
+                                        const vector<SljitTypedExpressionTreeLoopHoist> *hoists,
                                         vector<sljit_jump *> &miss) {
 	D_ASSERT(!fragment.empty());
+	static constexpr sljit_sw WORD_BYTES = sizeof(sljit_sw);
 	const auto length = NumericCast<sljit_sw>(fragment.size());
-	// R0: the last byte an occurrence may start at
-	sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R0, 0, SLJIT_R2, 0, SLJIT_IMM, length);
-	miss.push_back(sljit_emit_cmp(compiler, SLJIT_GREATER, SLJIT_R4, 0, SLJIT_R0, 0));
-	auto loop = sljit_emit_label(compiler);
-	vector<sljit_jump *> next;
-	sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_R4), 0);
-	next.push_back(
-	    sljit_emit_cmp(compiler, SLJIT_NOT_EQUAL, SLJIT_R1, 0, SLJIT_IMM, static_cast<unsigned char>(fragment[0])));
-	EmitSljitStringBytesMismatch(compiler, fragment, 1, fragment.size(), SLJIT_R4, 1, next);
-	auto found = sljit_emit_jump(compiler, SLJIT_JUMP);
-	SetSljitJumpLabels(next, sljit_emit_label(compiler));
-	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R4, 0, SLJIT_R4, 0, SLJIT_IMM, 1);
-	sljit_set_label(sljit_emit_cmp(compiler, SLJIT_LESS_EQUAL, SLJIT_R4, 0, SLJIT_R0, 0), loop);
-	miss.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
-	sljit_set_label(found, sljit_emit_label(compiler));
-	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R4, 0, SLJIT_R4, 0, SLJIT_IMM, length);
+	auto search = sljit_emit_label(compiler);
+	auto last_word = sljit_emit_cmp(compiler, SLJIT_GREATER, SLJIT_R4, 0, SLJIT_R0, 0);
+	auto next_word = sljit_emit_label(compiler);
+	sljit_emit_mem(compiler, SLJIT_MOV | SLJIT_MEM_UNALIGNED, SLJIT_R1, SLJIT_MEM1(SLJIT_R4), 0);
+	// R1 holds the eight bytes from R4 on. A lane that holds the first byte is all ones after the XOR with the byte's
+	// complement: the only one whose lower bits carry into its high bit while that is set itself
+	auto test_word = sljit_emit_label(compiler);
+	const auto complement = SljitTypedExpressionTreeConstantOperand(hoists, SljitStringSearchWord(fragment[0]));
+	sljit_emit_op2(compiler, SLJIT_XOR, SLJIT_R1, 0, SLJIT_R1, 0, complement.operand, complement.operand_w);
+	sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R3, 0, SLJIT_R1, 0, SLJIT_IMM, SljitByteLanes(0x7f));
+	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R3, 0, SLJIT_R3, 0, SLJIT_IMM, SljitByteLanes(0x01));
+	sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_R3, 0);
+	sljit_emit_op2(compiler, SLJIT_AND | SLJIT_SET_Z, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_IMM, SljitByteLanes(0x80));
+	auto candidate = sljit_emit_jump(compiler, SLJIT_NOT_ZERO);
+	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R4, 0, SLJIT_R4, 0, SLJIT_IMM, WORD_BYTES);
+	sljit_set_label(sljit_emit_cmp(compiler, SLJIT_LESS_EQUAL, SLJIT_R4, 0, SLJIT_R0, 0), next_word);
+
+	// fewer than eight bytes are left: they are the last readable word's upper lanes, and zeros follow them
+	sljit_set_label(last_word, sljit_emit_label(compiler));
+	sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R3, 0, SLJIT_R4, 0, SLJIT_R0, 0);
+	miss.push_back(sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_R3, 0, SLJIT_IMM, WORD_BYTES));
+	sljit_emit_mem(compiler, SLJIT_MOV | SLJIT_MEM_UNALIGNED, SLJIT_R1, SLJIT_MEM1(SLJIT_R0), 0);
+	sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R3, 0, SLJIT_R3, 0, SLJIT_IMM, 3);
+	sljit_emit_op2(compiler, SLJIT_LSHR, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_R3, 0);
+	sljit_set_label(sljit_emit_jump(compiler, SLJIT_JUMP), test_word);
+
+	// R4: the first lane that holds it, R1: the end of an occurrence there
+	sljit_set_label(candidate, sljit_emit_label(compiler));
+	sljit_emit_op1(compiler, SLJIT_CTZ, SLJIT_R1, 0, SLJIT_R1, 0);
+	sljit_emit_op2(compiler, SLJIT_LSHR, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_IMM, 3);
+	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R4, 0, SLJIT_R4, 0, SLJIT_R1, 0);
+	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R1, 0, SLJIT_R4, 0, SLJIT_IMM, length);
+	miss.push_back(sljit_emit_cmp(compiler, SLJIT_GREATER, SLJIT_R1, 0, SLJIT_R2, 0));
+	if (fragment.size() > 1) {
+		vector<sljit_jump *> next;
+		EmitSljitStringBytesMismatch(compiler, fragment, 1, fragment.size(), SLJIT_R4, 1, next);
+		auto found = sljit_emit_jump(compiler, SLJIT_JUMP);
+		SetSljitJumpLabels(next, sljit_emit_label(compiler));
+		sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R4, 0, SLJIT_R4, 0, SLJIT_IMM, 1);
+		sljit_set_label(sljit_emit_jump(compiler, SLJIT_JUMP), search);
+		sljit_set_label(found, sljit_emit_label(compiler));
+	}
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R4, 0, SLJIT_R1, 0);
 }
 
-//! A LIKE whose pattern holds no '_' over the bytes from R4 to R2: its first fragment starts the string where the
-//! pattern does not begin with '%', its last ends it where the pattern does not end with '%', and each other follows
-//! the one before at its first occurrence, as SljitNativeStringLikePercentOnly decides
+//! A LIKE whose pattern holds no '_' over the bytes from R4 to R2, R0 at the last eight readable ones: its first
+//! fragment starts the string where the pattern does not begin with '%', its last ends it where the pattern does not
+//! end with '%', and each other follows the one before at its first occurrence, as SljitNativeStringLikePercentOnly
+//! decides
 static void EmitSljitStringLikeBranches(struct sljit_compiler *compiler, const SljitNativeStringConstant &pattern,
+                                        const vector<SljitTypedExpressionTreeLoopHoist> *hoists,
                                         vector<sljit_jump *> &miss) {
 	auto &fragments = pattern.like_fragments;
 	if (fragments.empty()) {
@@ -182,10 +214,10 @@ static void EmitSljitStringLikeBranches(struct sljit_compiler *compiler, const S
 		const bool first = fragment_idx == 0;
 		const bool last = fragment_idx + 1 == fragments.size();
 		if (first && pattern.like_anchor_start) {
-			sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, SLJIT_R4, 0, SLJIT_IMM, length);
-			miss.push_back(sljit_emit_cmp(compiler, SLJIT_GREATER, SLJIT_R0, 0, SLJIT_R2, 0));
+			sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R1, 0, SLJIT_R4, 0, SLJIT_IMM, length);
+			miss.push_back(sljit_emit_cmp(compiler, SLJIT_GREATER, SLJIT_R1, 0, SLJIT_R2, 0));
 			EmitSljitStringBytesMismatch(compiler, fragment, 0, fragment.size(), SLJIT_R4, 0, miss);
-			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R4, 0, SLJIT_R0, 0);
+			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R4, 0, SLJIT_R1, 0);
 			if (last && pattern.like_anchor_end) {
 				miss.push_back(sljit_emit_cmp(compiler, SLJIT_NOT_EQUAL, SLJIT_R4, 0, SLJIT_R2, 0));
 			}
@@ -198,7 +230,7 @@ static void EmitSljitStringLikeBranches(struct sljit_compiler *compiler, const S
 			EmitSljitStringBytesMismatch(compiler, fragment, 0, fragment.size(), SLJIT_R0, 0, miss);
 			continue;
 		}
-		EmitSljitStringFindFragment(compiler, fragment, miss);
+		EmitSljitStringFindFragment(compiler, fragment, hoists, miss);
 	}
 }
 
@@ -311,6 +343,7 @@ static void EmitSljitStringCompareBranches(struct sljit_compiler *compiler, cons
 
 //! Tests the string in R0 (length R2) with the match's search: a miss jumps to miss, a pass runs on. Clobbers R0 to R4
 static void EmitSljitStringSearchBranches(struct sljit_compiler *compiler, const SljitStringMatch &match,
+                                          const vector<SljitTypedExpressionTreeLoopHoist> *hoists,
                                           vector<sljit_jump *> &miss) {
 	D_ASSERT(match.pattern);
 	auto &pattern = *match.pattern;
@@ -321,15 +354,22 @@ static void EmitSljitStringSearchBranches(struct sljit_compiler *compiler, const
 		EmitSljitStringCompareBranches(compiler, pattern.value, match.compare_op, miss);
 		return;
 	}
-	// R4 at the string's first byte, R2 past its last
+	// R4 at the string's first byte, R0 at its last eight, R2 past its last. An inlined string is followed by zeros up
+	// to the inline length, which are read with it
 	EmitLoadSljitStringMatchBytes(compiler);
+	const auto inline_length = NumericCast<sljit_sw>(string_t::INLINE_LENGTH);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_IMM, inline_length);
+	sljit_emit_op2u(compiler, SLJIT_SUB | SLJIT_SET_GREATER, SLJIT_R2, 0, SLJIT_IMM, inline_length);
+	sljit_emit_select(compiler, SLJIT_GREATER, SLJIT_R0, SLJIT_R2, 0, SLJIT_R0);
+	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, SLJIT_R4, 0, SLJIT_R0, 0);
+	sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_IMM, sizeof(sljit_sw));
 	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R2, 0, SLJIT_R4, 0, SLJIT_R2, 0);
 	switch (match.kind) {
 	case SljitStringMatchKind::CONTAINS:
-		EmitSljitStringFindFragment(compiler, pattern.value, miss);
+		EmitSljitStringFindFragment(compiler, pattern.value, hoists, miss);
 		return;
 	case SljitStringMatchKind::LIKE:
-		EmitSljitStringLikeBranches(compiler, pattern, miss);
+		EmitSljitStringLikeBranches(compiler, pattern, hoists, miss);
 		return;
 	default:
 		throw InternalException("SLJIT string match is no CONTAINS or LIKE search");
@@ -360,7 +400,7 @@ static void EmitSljitStringMatchConstantBranches(struct sljit_compiler *compiler
 	}
 	EmitLoadSljitStringMatchLength(compiler);
 	if (!match.TestsConstantList()) {
-		EmitSljitStringSearchBranches(compiler, match, miss);
+		EmitSljitStringSearchBranches(compiler, match, hoists, miss);
 		return;
 	}
 	if (match.kind != SljitStringMatchKind::ENDS_WITH) {

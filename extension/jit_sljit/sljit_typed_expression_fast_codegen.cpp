@@ -132,23 +132,30 @@ static bool SljitTypedExpressionTreeFastIsDoubleCompare(const ExecutionExpressio
 	       SljitTypedExpressionTreeIs(*node.left, SljitTypedValueClass::DOUBLE);
 }
 
-//! Jumps taken where the comparison of the DOUBLEs whose bits left_reg and right_reg hold is `when`, in DuckDB's order;
-//! the other outcome falls through. Clobbers R2, R3, FR0 and FR1
-static vector<sljit_jump *> EmitSljitTypedExpressionTreeFastDoubleCompareJumps(struct sljit_compiler *compiler,
-                                                                               const ExecutionExpressionIR &node,
-                                                                               sljit_s32 left_reg, sljit_s32 right_reg,
-                                                                               bool when) {
+//! The value of a comparison whose flags are set: 1 where the condition holds
+static void EmitSljitConditionReg(struct sljit_compiler *compiler, sljit_s32 condition, sljit_s32 target_reg) {
+	sljit_emit_op_flags(compiler, SLJIT_MOV, target_reg, 0, condition);
+}
+
+//! The jump taken where a comparison whose flags are set is `when`: a condition pairs with its inverse in the lowest
+//! bit
+static sljit_jump *EmitSljitConditionJump(struct sljit_compiler *compiler, sljit_s32 condition, bool when) {
+	return sljit_emit_jump(compiler, when ? condition : condition ^ 1);
+}
+
+//! Compares the DOUBLEs whose bits left_reg and right_reg hold, in DuckDB's order, and returns the condition its flags
+//! satisfy where the comparison is true. Clobbers scratch_reg, which may be either operand, FR0 and FR1
+static sljit_s32 EmitSljitTypedExpressionTreeFastDoubleCompareFlags(struct sljit_compiler *compiler,
+                                                                    const ExecutionExpressionIR &node,
+                                                                    sljit_s32 left_reg, sljit_s32 right_reg,
+                                                                    sljit_s32 scratch_reg) {
 	sljit_emit_fcopy(compiler, SLJIT_COPY_TO_F64, SLJIT_FR0, left_reg);
 	sljit_emit_fcopy(compiler, SLJIT_COPY_TO_F64, SLJIT_FR1, right_reg);
 	const bool right_is_number = node.right->kind == ExecutionExpressionIRKind::CONSTANT &&
 	                             !node.right->constant.IsNull() &&
 	                             !Value::IsNan(node.right->constant.GetValueUnsafe<double>());
-	vector<sljit_jump *> true_jumps;
-	vector<sljit_jump *> false_jumps;
-	EmitSljitDuckDBDoubleCompareJumps(compiler, SljitTypedExpressionTreeCompareOp(node.binary_op), false,
-	                                  right_is_number, true_jumps, false_jumps);
-	SetSljitJumpLabels(when ? false_jumps : true_jumps, sljit_emit_label(compiler));
-	return when ? true_jumps : false_jumps;
+	return EmitSljitDuckDBDoubleCompareFlags(compiler, SljitTypedExpressionTreeCompareOp(node.binary_op),
+	                                         right_is_number, scratch_reg);
 }
 
 //! An integer comparison, modulo or division reads a constant right operand as an immediate, so it never takes a
@@ -219,18 +226,15 @@ static void EmitSljitTypedExpressionTreeFastBinaryOpReg(struct sljit_compiler *c
                                                         vector<SljitArithmeticOverflowSite> &overflows,
                                                         const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists) {
 	if (SljitTypedExpressionTreeFastIsDoubleCompare(node)) {
-		auto holds = EmitSljitTypedExpressionTreeFastDoubleCompareJumps(compiler, node, left_reg, right_reg, true);
-		sljit_emit_op1(compiler, SLJIT_MOV, target_reg, 0, SLJIT_IMM, 0);
-		auto done = sljit_emit_jump(compiler, SLJIT_JUMP);
-		SetSljitJumpLabels(holds, sljit_emit_label(compiler));
-		sljit_emit_op1(compiler, SLJIT_MOV, target_reg, 0, SLJIT_IMM, 1);
-		sljit_set_label(done, sljit_emit_label(compiler));
+		const auto condition =
+		    EmitSljitTypedExpressionTreeFastDoubleCompareFlags(compiler, node, left_reg, right_reg, target_reg);
+		EmitSljitConditionReg(compiler, condition, target_reg);
 		return;
 	}
 	if (SljitTypedExpressionTreeComparisonSupported(node.binary_op)) {
 		// the flags of the subtraction set the result: a comparison takes no branch
-		auto condition = EmitSljitTypedExpressionTreeFastCompareFlags(compiler, node, left_reg, right_reg);
-		sljit_emit_op_flags(compiler, SLJIT_MOV, target_reg, 0, condition);
+		const auto condition = EmitSljitTypedExpressionTreeFastCompareFlags(compiler, node, left_reg, right_reg);
+		EmitSljitConditionReg(compiler, condition, target_reg);
 		return;
 	}
 	if (SljitTypedExpressionTreeIs(node, SljitTypedValueClass::DOUBLE)) {
@@ -319,10 +323,10 @@ EmitSljitTypedExpressionTreeFastStringMatchJumps(struct sljit_compiler *compiler
 	return EmitSljitTypedExpressionTreeStringMatchRowJumps(compiler, node, when, index_mode, data_hoists);
 }
 
-//! Jumps when a DOUBLE/FLOAT comparison with a constant, or of two FLOAT columns, is `when` at the row. Clobbers R0-R3,
-//! FR0 and FR1.
-static sljit_jump *EmitSljitTypedExpressionTreeFastFloatCompareJump(
-    struct sljit_compiler *compiler, const SljitTypedExpressionTreeFloatCompare &compare, bool when,
+//! Compares a DOUBLE/FLOAT source with a constant, or two FLOAT columns, at the row and returns the condition its flags
+//! satisfy where the comparison is true. Clobbers R0-R2, FR0 and FR1.
+static sljit_s32 EmitSljitTypedExpressionTreeFastFloatCompareFlags(
+    struct sljit_compiler *compiler, const SljitTypedExpressionTreeFloatCompare &compare,
     SljitTypedExpressionTreeFastIndexMode index_mode, const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists) {
 	sljit_s32 data_reg;
 	sljit_s32 index_reg;
@@ -330,24 +334,18 @@ static sljit_jump *EmitSljitTypedExpressionTreeFastFloatCompareJump(
 	                                          index_reg);
 	EmitLoadSljitTypedExpressionTreeFloatValue(compiler, compare, data_reg, index_reg);
 	if (compare.right_source_index == DConstants::INVALID_INDEX) {
-		return EmitSljitTypedExpressionTreeFloatCompareJump(compiler, compare, when, data_hoists);
+		return EmitSljitTypedExpressionTreeFloatCompareFlags(compiler, compare, data_hoists);
 	}
-	// both columns widen to DOUBLE exactly; either may be NaN, which DuckDB orders above every other value
+	// both columns widen to DOUBLE exactly; either may be NaN
 	EmitSljitTypedExpressionTreeFastSourceRow(compiler, compare.right_source_index, index_mode, data_hoists, data_reg,
 	                                          index_reg);
 	sljit_emit_fop1(compiler, SLJIT_MOV_F32, SLJIT_FR1, 0, SLJIT_MEM2(data_reg, index_reg), 2);
 	sljit_emit_fop1(compiler, SLJIT_CONV_F64_FROM_F32, SLJIT_FR1, 0, SLJIT_FR1, 0);
-	vector<sljit_jump *> true_jumps;
-	vector<sljit_jump *> false_jumps;
-	EmitSljitDuckDBDoubleCompareJumps(compiler, compare.op, false, false, true_jumps, false_jumps);
-	SetSljitJumpLabels(when ? true_jumps : false_jumps, sljit_emit_label(compiler));
-	auto taken = sljit_emit_jump(compiler, SLJIT_JUMP);
-	SetSljitJumpLabels(when ? false_jumps : true_jumps, sljit_emit_label(compiler));
-	return taken;
+	return EmitSljitDuckDBDoubleCompareFlags(compiler, compare.op, false, SLJIT_R2);
 }
 
 //! The upper and lower words of a 128-bit source's value at the row into the two registers, which are neither R1 nor,
-//! for the upper word, R0. Clobbers R0 and R1
+//! for the upper word, R0. Without a register for the upper word the lower one alone is loaded. Clobbers R0 and R1
 static void EmitLoadSljitTypedExpressionTreeFastInt128(struct sljit_compiler *compiler, idx_t source_index,
                                                        SljitTypedExpressionTreeFastIndexMode index_mode,
                                                        const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists,
@@ -355,77 +353,98 @@ static void EmitLoadSljitTypedExpressionTreeFastInt128(struct sljit_compiler *co
 	sljit_s32 data_reg;
 	sljit_s32 index_reg;
 	EmitSljitTypedExpressionTreeFastSourceRow(compiler, source_index, index_mode, data_hoists, data_reg, index_reg);
-	sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R1, 0, index_reg, 0, SLJIT_IMM, 4);
-	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R1, 0, SLJIT_R1, 0, data_reg, 0);
-	sljit_emit_op1(compiler, SLJIT_MOV, upper, 0, SLJIT_MEM1(SLJIT_R1), offsetof(hugeint_t, upper));
-	sljit_emit_op1(compiler, SLJIT_MOV, lower, 0, SLJIT_MEM1(SLJIT_R1), offsetof(hugeint_t, lower));
+	sljit_emit_op2_shift(compiler, SLJIT_ADD | SLJIT_SHL_IMM, SLJIT_R1, 0, data_reg, 0, index_reg, 0, 4);
+	static_assert(offsetof(hugeint_t, lower) == 0 && offsetof(hugeint_t, upper) == sizeof(sljit_sw),
+	              "SLJIT loads a hugeint_t's words as a pair");
+	if (!upper) {
+		sljit_emit_op1(compiler, SLJIT_MOV, lower, 0, SLJIT_MEM1(SLJIT_R1), 0);
+		return;
+	}
+	sljit_emit_mem(compiler, SLJIT_MOV, SLJIT_REG_PAIR(lower, upper), SLJIT_MEM1(SLJIT_R1), 0);
 }
 
-//! Jumps when a comparison of 128-bit integers is `when` at the row: the upper words compare signed, and only equal
-//! upper words leave the comparison to the lower words, unsigned. Clobbers R0-R4.
-static sljit_jump *EmitSljitTypedExpressionTreeFastInt128CompareJump(
-    struct sljit_compiler *compiler, const SljitTypedExpressionTreeInt128Compare &compare, bool when,
+//! Compares 128-bit integers at the row and returns the condition its flags satisfy where the comparison is true: an
+//! ordering subtracts the double words, whose borrow orders them as unsigned integers, so both sign bits are flipped.
+//! Clobbers R0-R4.
+static sljit_s32 EmitSljitTypedExpressionTreeFastInt128CompareFlags(
+    struct sljit_compiler *compiler, const SljitTypedExpressionTreeInt128Compare &compare,
     SljitTypedExpressionTreeFastIndexMode index_mode, const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists) {
-	// left: R4 upper, R3 lower; right: R2 upper, R0 lower, or the constant's words
+	if (compare.lower_words_decide) {
+		EmitLoadSljitTypedExpressionTreeFastInt128(compiler, compare.source_index, index_mode, data_hoists, 0,
+		                                           SLJIT_R3);
+		auto right = SljitOperand::Register(SLJIT_R0);
+		if (compare.right_source_index != DConstants::INVALID_INDEX) {
+			EmitLoadSljitTypedExpressionTreeFastInt128(compiler, compare.right_source_index, index_mode, data_hoists, 0,
+			                                           SLJIT_R0);
+		} else {
+			right = SljitTypedExpressionTreeConstantOperand(data_hoists, compare.ConstantLower());
+		}
+		const auto condition = NativeIntegerCompareJumpType(SljitNativeIntegerKind::INT64, compare.op);
+		sljit_emit_op2u(compiler, SLJIT_SUB | SljitCompareConditionSetFlags(condition), SLJIT_R3, 0, right.operand,
+		                right.operand_w);
+		return condition;
+	}
+	const bool equality = compare.IsEquality();
+	const auto sign_bit = NumericLimits<int64_t>::Minimum();
+	auto left_upper = SljitOperand::Register(SLJIT_R4);
+	auto left_lower = SljitOperand::Register(SLJIT_R3);
+	auto right_upper = SljitOperand::Register(SLJIT_R2);
+	auto right_lower = SljitOperand::Register(SLJIT_R0);
 	EmitLoadSljitTypedExpressionTreeFastInt128(compiler, compare.source_index, index_mode, data_hoists, SLJIT_R4,
 	                                           SLJIT_R3);
-	SljitOperand right_upper = SljitOperand::Immediate(compare.constant.upper);
-	SljitOperand right_lower = SljitOperand::Immediate(static_cast<int64_t>(compare.constant.lower));
 	if (compare.right_source_index != DConstants::INVALID_INDEX) {
 		EmitLoadSljitTypedExpressionTreeFastInt128(compiler, compare.right_source_index, index_mode, data_hoists,
 		                                           SLJIT_R2, SLJIT_R0);
-		right_upper = SljitOperand::Register(SLJIT_R2);
-		right_lower = SljitOperand::Register(SLJIT_R0);
-	}
-	vector<sljit_jump *> true_jumps;
-	vector<sljit_jump *> false_jumps;
-	auto upper_equal = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R4, 0, right_upper.operand, right_upper.operand_w);
-	switch (compare.op) {
-	case SljitNativeIntegerCompareOp::EQUAL:
-		false_jumps.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
-		sljit_set_label(upper_equal, sljit_emit_label(compiler));
-		true_jumps.push_back(
-		    sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R3, 0, right_lower.operand, right_lower.operand_w));
-		break;
-	case SljitNativeIntegerCompareOp::NOT_EQUAL:
-		true_jumps.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
-		sljit_set_label(upper_equal, sljit_emit_label(compiler));
-		true_jumps.push_back(
-		    sljit_emit_cmp(compiler, SLJIT_NOT_EQUAL, SLJIT_R3, 0, right_lower.operand, right_lower.operand_w));
-		break;
-	default: {
-		// unequal upper words decide signed; equal ones leave the order to the lower words, unsigned
-		const bool less = compare.op == SljitNativeIntegerCompareOp::LESS_THAN ||
-		                  compare.op == SljitNativeIntegerCompareOp::LESS_THAN_OR_EQUAL;
-		true_jumps.push_back(sljit_emit_cmp(compiler, less ? SLJIT_SIG_LESS : SLJIT_SIG_GREATER, SLJIT_R4, 0,
-		                                    right_upper.operand, right_upper.operand_w));
-		false_jumps.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
-		sljit_set_label(upper_equal, sljit_emit_label(compiler));
-		sljit_s32 lower_type;
-		switch (compare.op) {
-		case SljitNativeIntegerCompareOp::LESS_THAN:
-			lower_type = SLJIT_LESS;
-			break;
-		case SljitNativeIntegerCompareOp::LESS_THAN_OR_EQUAL:
-			lower_type = SLJIT_LESS_EQUAL;
-			break;
-		case SljitNativeIntegerCompareOp::GREATER_THAN:
-			lower_type = SLJIT_GREATER;
-			break;
-		default:
-			lower_type = SLJIT_GREATER_EQUAL;
-			break;
+		if (!equality) {
+			sljit_emit_op2(compiler, SLJIT_XOR, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_IMM, sign_bit);
 		}
-		true_jumps.push_back(
-		    sljit_emit_cmp(compiler, lower_type, SLJIT_R3, 0, right_lower.operand, right_lower.operand_w));
-		break;
+	} else {
+		right_upper = SljitTypedExpressionTreeConstantOperand(data_hoists, compare.ConstantUpper());
+		right_lower = SljitTypedExpressionTreeConstantOperand(data_hoists, compare.ConstantLower());
 	}
+	if (equality) {
+		sljit_emit_op2(compiler, SLJIT_XOR, SLJIT_R4, 0, SLJIT_R4, 0, right_upper.operand, right_upper.operand_w);
+		sljit_emit_op2(compiler, SLJIT_XOR, SLJIT_R3, 0, SLJIT_R3, 0, right_lower.operand, right_lower.operand_w);
+		sljit_emit_op2u(compiler, SLJIT_OR | SLJIT_SET_Z, SLJIT_R4, 0, SLJIT_R3, 0);
+		return compare.op == SljitNativeIntegerCompareOp::EQUAL ? SLJIT_ZERO : SLJIT_NOT_ZERO;
 	}
-	false_jumps.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
-	SetSljitJumpLabels(when ? true_jumps : false_jumps, sljit_emit_label(compiler));
-	auto taken = sljit_emit_jump(compiler, SLJIT_JUMP);
-	SetSljitJumpLabels(when ? false_jumps : true_jumps, sljit_emit_label(compiler));
-	return taken;
+	sljit_emit_op2(compiler, SLJIT_XOR, SLJIT_R4, 0, SLJIT_R4, 0, SLJIT_IMM, sign_bit);
+	// left < right borrows from left - right, and left > right from right - left
+	const bool left_first = compare.op == SljitNativeIntegerCompareOp::LESS_THAN ||
+	                        compare.op == SljitNativeIntegerCompareOp::GREATER_THAN_OR_EQUAL;
+	if (!left_first) {
+		std::swap(left_upper, right_upper);
+		std::swap(left_lower, right_lower);
+	}
+	sljit_emit_op2(compiler, SLJIT_SUB | SLJIT_SET_CARRY, SLJIT_R1, 0, left_lower.operand, left_lower.operand_w,
+	               right_lower.operand, right_lower.operand_w);
+	sljit_emit_op2(compiler, SLJIT_SUBC | SLJIT_SET_CARRY, SLJIT_R1, 0, left_upper.operand, left_upper.operand_w,
+	               right_upper.operand, right_upper.operand_w);
+	return compare.op == SljitNativeIntegerCompareOp::LESS_THAN ||
+	               compare.op == SljitNativeIntegerCompareOp::GREATER_THAN
+	           ? SLJIT_CARRY
+	           : SLJIT_NOT_CARRY;
+}
+
+//! Compares sources the fast emitters read in place, no value of theirs: a DOUBLE/FLOAT or a 128-bit integer. Returns
+//! whether the node is such a comparison, with the condition its flags satisfy where it is true. Clobbers R0-R4, FR0
+//! and FR1
+static bool TryEmitSljitTypedExpressionTreeFastInPlaceCompareFlags(
+    struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
+    SljitTypedExpressionTreeFastIndexMode index_mode, const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists,
+    sljit_s32 &condition) {
+	SljitTypedExpressionTreeFloatCompare float_compare;
+	if (TryReadSljitTypedExpressionTreeFloatCompareConstant(node, float_compare)) {
+		condition = EmitSljitTypedExpressionTreeFastFloatCompareFlags(compiler, float_compare, index_mode, data_hoists);
+		return true;
+	}
+	SljitTypedExpressionTreeInt128Compare int128_compare;
+	if (TryReadSljitTypedExpressionTreeInt128Compare(node, int128_compare)) {
+		condition =
+		    EmitSljitTypedExpressionTreeFastInt128CompareFlags(compiler, int128_compare, index_mode, data_hoists);
+		return true;
+	}
+	return false;
 }
 
 struct SljitTypedExpressionTreeFastOperands {
@@ -468,26 +487,9 @@ static void EmitSljitTypedExpressionTreeFastBinaryReg(struct sljit_compiler *com
                                                       vector<SljitArithmeticOverflowSite> &overflows,
                                                       SljitTypedExpressionTreeFastIndexMode index_mode,
                                                       const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists) {
-	SljitTypedExpressionTreeInt128Compare int128_compare;
-	if (TryReadSljitTypedExpressionTreeInt128Compare(node, int128_compare)) {
-		auto is_true =
-		    EmitSljitTypedExpressionTreeFastInt128CompareJump(compiler, int128_compare, true, index_mode, data_hoists);
-		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM, 0);
-		auto done = sljit_emit_jump(compiler, SLJIT_JUMP);
-		sljit_set_label(is_true, sljit_emit_label(compiler));
-		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM, 1);
-		sljit_set_label(done, sljit_emit_label(compiler));
-		return;
-	}
-	SljitTypedExpressionTreeFloatCompare float_compare;
-	if (TryReadSljitTypedExpressionTreeFloatCompareConstant(node, float_compare)) {
-		auto is_true =
-		    EmitSljitTypedExpressionTreeFastFloatCompareJump(compiler, float_compare, true, index_mode, data_hoists);
-		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM, 0);
-		auto done = sljit_emit_jump(compiler, SLJIT_JUMP);
-		sljit_set_label(is_true, sljit_emit_label(compiler));
-		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM, 1);
-		sljit_set_label(done, sljit_emit_label(compiler));
+	sljit_s32 condition;
+	if (TryEmitSljitTypedExpressionTreeFastInPlaceCompareFlags(compiler, node, index_mode, data_hoists, condition)) {
+		EmitSljitConditionReg(compiler, condition, SLJIT_R2);
 		return;
 	}
 	const ExecutionExpressionIR *other;
@@ -629,7 +631,8 @@ enum class SljitTypedExpressionTreeFastCaseSelect : uint8_t {
 	//! an integer comparison sets the flags and the leaves load without touching them: the conditional move replaces
 	//! the comparison's boolean and the jump on it
 	COMPARISON_FLAGS,
-	//! a BOOLEAN column's value is kept in R2 while the leaves load, and selects through a test of it
+	//! the condition's value, a BOOLEAN column's or that of a comparison whose flags the leaves' loads would break, is
+	//! kept in R2 while the leaves load, and selects through a test of it
 	CONDITION_VALUE
 };
 
@@ -646,11 +649,16 @@ GetSljitTypedExpressionTreeFastCaseConditionSelect(const ExecutionExpressionIR &
 	SljitTypedExpressionTreeInt128Compare int128_compare;
 	if (condition.kind != ExecutionExpressionIRKind::BINARY || !condition.left || !condition.right ||
 	    !SljitTypedExpressionTreeComparisonSupported(condition.binary_op) ||
-	    SljitTypedExpressionTreeFastIsStringMatch(condition) ||
-	    SljitTypedExpressionTreeFastIsDoubleCompare(condition) ||
-	    TryReadSljitTypedExpressionTreeFloatCompareConstant(condition, float_compare) ||
-	    TryReadSljitTypedExpressionTreeInt128Compare(condition, int128_compare)) {
+	    SljitTypedExpressionTreeFastIsStringMatch(condition)) {
 		return Select::NONE;
+	}
+	if (TryReadSljitTypedExpressionTreeFloatCompareConstant(condition, float_compare)) {
+		return Select::CONDITION_VALUE;
+	}
+	if (SljitTypedExpressionTreeFastIsDoubleCompare(condition) ||
+	    TryReadSljitTypedExpressionTreeInt128Compare(condition, int128_compare)) {
+		// computed in R0-R4
+		return leaf_operands ? Select::NONE : Select::CONDITION_VALUE;
 	}
 	if (leaf_operands && (!SljitTypedExpressionTreeFastIsLeaf(*condition.left) ||
 	                      !SljitTypedExpressionTreeFastIsLeaf(*condition.right))) {
@@ -948,27 +956,18 @@ EmitSljitTypedExpressionTreeFastLeafJumps(struct sljit_compiler *compiler, const
 		SetSljitJumpLabels(true_jumps, sljit_emit_label(compiler));
 		return {false_jump};
 	}
-	SljitTypedExpressionTreeFloatCompare float_compare;
-	if (TryReadSljitTypedExpressionTreeFloatCompareConstant(node, float_compare)) {
-		return {
-		    EmitSljitTypedExpressionTreeFastFloatCompareJump(compiler, float_compare, when, index_mode, data_hoists)};
-	}
-	SljitTypedExpressionTreeInt128Compare int128_compare;
-	if (TryReadSljitTypedExpressionTreeInt128Compare(node, int128_compare)) {
-		return {
-		    EmitSljitTypedExpressionTreeFastInt128CompareJump(compiler, int128_compare, when, index_mode, data_hoists)};
+	sljit_s32 condition;
+	if (TryEmitSljitTypedExpressionTreeFastInPlaceCompareFlags(compiler, node, index_mode, data_hoists, condition)) {
+		return {EmitSljitConditionJump(compiler, condition, when)};
 	}
 	if (node.kind == ExecutionExpressionIRKind::BINARY && SljitTypedExpressionTreeComparisonSupported(node.binary_op)) {
 		auto operands = EmitSljitTypedExpressionTreeFastBinaryOperands(compiler, node, spill_index, overflows,
 		                                                               index_mode, data_hoists);
-		if (SljitTypedExpressionTreeFastIsDoubleCompare(node)) {
-			return EmitSljitTypedExpressionTreeFastDoubleCompareJumps(compiler, node, operands.left, operands.right,
-			                                                          when);
-		}
-		const auto condition =
-		    EmitSljitTypedExpressionTreeFastCompareFlags(compiler, node, operands.left, operands.right);
-		// integer conditions pair with their inverse in the lowest bit
-		return {sljit_emit_jump(compiler, when ? condition : condition ^ 1)};
+		condition = SljitTypedExpressionTreeFastIsDoubleCompare(node)
+		                ? EmitSljitTypedExpressionTreeFastDoubleCompareFlags(compiler, node, operands.left,
+		                                                                     operands.right, SLJIT_R2)
+		                : EmitSljitTypedExpressionTreeFastCompareFlags(compiler, node, operands.left, operands.right);
+		return {EmitSljitConditionJump(compiler, condition, when)};
 	}
 	EmitSljitTypedExpressionTreeFastValueRegInternal(compiler, node, spill_index, overflows, index_mode, data_hoists);
 	return {sljit_emit_cmp(compiler, when ? SLJIT_NOT_EQUAL : SLJIT_EQUAL, SLJIT_R2, 0, SLJIT_IMM, 0)};
@@ -1402,14 +1401,12 @@ EmitSljitTypedExpressionTreeNullableBoolOutcomes(struct sljit_compiler *compiler
 		if (SljitTypedExpressionTreeComparisonSupported(node.binary_op)) {
 			auto operands = EmitSljitTypedExpressionTreeNullableBinaryOperands(compiler, node, spill_index, overflows,
 			                                                                   row, result.null_jumps);
-			if (SljitTypedExpressionTreeFastIsDoubleCompare(node)) {
-				outcome_jumps(!fallthrough) = EmitSljitTypedExpressionTreeFastDoubleCompareJumps(
-				    compiler, node, operands.left, operands.right, !fallthrough);
-				return result;
-			}
 			const auto condition =
-			    EmitSljitTypedExpressionTreeFastCompareFlags(compiler, node, operands.left, operands.right);
-			outcome_jumps(!fallthrough).push_back(sljit_emit_jump(compiler, fallthrough ? condition ^ 1 : condition));
+			    SljitTypedExpressionTreeFastIsDoubleCompare(node)
+			        ? EmitSljitTypedExpressionTreeFastDoubleCompareFlags(compiler, node, operands.left, operands.right,
+			                                                             SLJIT_R2)
+			        : EmitSljitTypedExpressionTreeFastCompareFlags(compiler, node, operands.left, operands.right);
+			outcome_jumps(!fallthrough).push_back(EmitSljitConditionJump(compiler, condition, !fallthrough));
 			return result;
 		}
 		break;

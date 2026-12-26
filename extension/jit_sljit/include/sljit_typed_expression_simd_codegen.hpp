@@ -132,9 +132,6 @@ void EmitSljitTypedExpressionTreeSimdProjectionLoop(struct sljit_compiler *compi
 // predicate's peak temporaries
 idx_t SljitTypedExpressionTreeSimdMaskRegisterCount(const SljitTypedExpressionTreeSimdPlan &plan);
 
-// Appends `index_reg` to the true-selection vector (shared with the scalar path).
-void EmitStoreSljitTypedExpressionTreeTrueSelection(struct sljit_compiler *compiler, sljit_s32 index_reg);
-
 // Plan for a pure integer value expression (references, constants, add/sub/mul) at a
 // required element width; used to gate SUM payloads (which must be values, not masks).
 SljitTypedExpressionTreeSimdPlan TryPlanSljitTypedExpressionTreeSimdValue(const ExecutionExpressionIR &root,

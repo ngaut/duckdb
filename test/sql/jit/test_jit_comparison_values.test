@@ -1,0 +1,165 @@
+# name: test/sql/jit/test_jit_comparison_values.test
+# description: Comparisons of 128-bit integers, FLOATs and DOUBLEs give their outcome as a value, not a branch
+# group: [jit]
+
+# Rows that pass at random update an aggregate, or join a selection, by the comparison's outcome. The 128-bit values lie
+# on both sides of zero and of the lower word's sign and carry, so an order that reads one word alone, signs the lower
+# one or drops the borrow is wrong. Columns whose statistics fit them in 64 bits compare their lower words, but not with
+# a constant that does not fit: 2^64 + 1 has the lower word of 1. FLOAT and DOUBLE operands on both sides are NaN, equal and of either sign.
+
+statement ok
+LOAD jit_sljit
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+CREATE TABLE edges AS
+SELECT row_number() OVER () - 1 AS n, e FROM (VALUES
+  (0::HUGEINT), (1::HUGEINT), (-1::HUGEINT), (9223372036854775807::HUGEINT), (9223372036854775808::HUGEINT),
+  (18446744073709551615::HUGEINT), (18446744073709551616::HUGEINT), (18446744073709551617::HUGEINT),
+  (-9223372036854775808::HUGEINT), (-9223372036854775809::HUGEINT), (-18446744073709551616::HUGEINT),
+  (-18446744073709551617::HUGEINT), (170141183460469231731687303715884105727::HUGEINT),
+  (-170141183460469231731687303715884105727::HUGEINT), (36893488147419103232::HUGEINT), (36893488147419103231::HUGEINT)
+) t(e)
+
+statement ok
+CREATE TABLE stored AS
+SELECT i AS id, (hash(i * 3) % 100)::INTEGER AS v, a.e AS h1, b.e AS h2,
+       CASE WHEN hash(i * 5) % 3 = 0 THEN NULL ELSE a.e END AS hn,
+       (hash(i * 37) % 9)::HUGEINT - 4 AS k1, (hash(i * 41) % 9)::HUGEINT - 4 AS k2,
+       CASE WHEN hash(i * 43) % 3 = 0 THEN NULL ELSE k1 END AS kn,
+       (((hash(i * 47) % 9)::INTEGER - 4) * 0.01)::DECIMAL(38, 2) AS m1,
+       k2::DECIMAL(38, 2) AS m2, CASE WHEN hash(i * 53) % 3 = 0 THEN NULL ELSE m1 END AS mn,
+       CASE hash(i * 7) % 5 WHEN 0 THEN 'nan' WHEN 1 THEN '-1.5' WHEN 2 THEN '0' WHEN 3 THEN '-0.0' ELSE '1.5' END::FLOAT AS f1,
+       CASE hash(i * 11) % 5 WHEN 0 THEN 'nan' WHEN 1 THEN '-1.5' WHEN 2 THEN '0' WHEN 3 THEN 'inf' ELSE '1.5' END::FLOAT AS f2,
+       CASE WHEN hash(i * 13) % 3 = 0 THEN NULL ELSE f1 END AS fn,
+       CASE hash(i * 17) % 5 WHEN 0 THEN 'nan' WHEN 1 THEN '-1' WHEN 2 THEN '0' WHEN 3 THEN '2' ELSE '1' END::DOUBLE AS d1,
+       CASE hash(i * 19) % 5 WHEN 0 THEN 'nan' WHEN 1 THEN '-1' WHEN 2 THEN '0' WHEN 3 THEN '3' ELSE '1' END::DOUBLE AS d2,
+       CASE WHEN hash(i * 23) % 3 = 0 THEN NULL ELSE d1 END AS dn
+FROM range(20000) t(i) JOIN edges a ON a.n = hash(i * 29) % 16 JOIN edges b ON b.n = hash(i * 31) % 16
+
+statement ok
+CREATE TABLE keys AS SELECT i AS id, i % 7 AS cat FROM range(0, 20000, 2) t(i)
+
+statement ok
+CREATE TEMP TABLE flat AS FROM stored
+
+# a constant right operand of each family: {family}2 is its column
+statement ok
+CREATE MACRO h_a() AS 18446744073709551616::HUGEINT
+
+statement ok
+CREATE MACRO h_b() AS (-1)::HUGEINT
+
+statement ok
+CREATE MACRO k_a() AS 1::HUGEINT
+
+statement ok
+CREATE MACRO k_b() AS 18446744073709551617::HUGEINT
+
+statement ok
+CREATE MACRO m_a() AS (-0.01)::DECIMAL(38, 2)
+
+statement ok
+CREATE MACRO m_b() AS 184467440737095516.17::DECIMAL(38, 2)
+
+statement ok
+CREATE MACRO f_a() AS 0::FLOAT
+
+statement ok
+CREATE MACRO f_b() AS (-1.5)::FLOAT
+
+statement ok
+CREATE MACRO d_a() AS 1::DOUBLE
+
+statement ok
+CREATE MACRO d_b() AS (-0.0)::DOUBLE
+
+foreach source flat stored
+
+foreach op < <= > >= = <>
+
+foreach policy off generated
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r_{policy} (q VARCHAR, k BIGINT, a HUGEINT, b HUGEINT)
+
+foreach family h k m f d
+
+foreach left 1 n 1-id%2
+
+foreach right 2 _a() _b()
+
+# ungrouped and grouped filters, CASEs, the rows a selection keeps, and rows a join selected
+statement ok
+INSERT INTO r_{policy} SELECT '{family} {left} {right} ' || q, k, a, b FROM (
+SELECT 'ungrouped' AS q, 0 AS k, sum(v) AS a, count(*) AS b FROM {source} WHERE {family}{left} {op} {family}{right}
+UNION ALL SELECT 'grouped', v, sum(id), count(*) FROM {source} WHERE {family}{left} {op} {family}{right} GROUP BY v
+UNION ALL SELECT 'or', v, sum(id), count(*) FROM {source} WHERE {family}{left} {op} {family}{right} OR id % 5 = 2 GROUP BY v
+UNION ALL SELECT 'case', 0, sum(CASE WHEN {family}{left} {op} {family}{right} THEN v ELSE 1000 END), sum(CASE WHEN {family}{left} {op} {family}{right} THEN v END) FROM {source}
+UNION ALL SELECT 'chain', 0, sum(CASE WHEN v < 50 THEN 1 WHEN {family}{left} {op} {family}{right} THEN v ELSE 1000 END), sum(CASE WHEN {family}{left} {op} {family}{right} THEN 1 WHEN v < 50 THEN v ELSE 1000 END) FROM {source}
+UNION ALL SELECT 'selection', 0, sum(id), count(*) FROM (SELECT DISTINCT id FROM {source} WHERE {family}{left} {op} {family}{right} OR id % 5 = 2)
+UNION ALL SELECT 'joined', cat, sum(id), count(*) FROM {source} LEFT JOIN keys USING (id) WHERE {family}{left} {op} {family}{right} OR cat = 3 GROUP BY cat)
+
+endloop
+
+endloop
+
+endloop
+
+endloop
+
+query IIIII
+SELECT * FROM ((FROM r_off EXCEPT ALL FROM r_generated) UNION ALL (FROM r_generated EXCEPT ALL FROM r_off)), (SELECT '{source} {op}')
+----
+
+endloop
+
+endloop
+
+# the shapes above reach the loops that take outcomes: rows appended to a selection, and grouped updates
+statement ok
+SET jit_trace_runtime=true
+
+statement ok
+SET jit_event_log_size=1000
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT max(id) FROM (SELECT DISTINCT id FROM flat WHERE f1 < f2 OR id % 5 = 2)
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.select.flat_valid.guarded=%'
+----
+true
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT max(id) FROM (SELECT DISTINCT id FROM flat WHERE fn < f2 OR v = 2)
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.select.logical_nullable.guarded=%'
+----
+true
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT v, sum(id) FROM flat WHERE h1 < 0 GROUP BY v
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.perfect_hash.flat_valid.guarded=%'
+----
+true

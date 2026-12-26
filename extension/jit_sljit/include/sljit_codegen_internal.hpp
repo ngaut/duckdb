@@ -232,11 +232,11 @@ void EmitSljitTypedExpressionTreeAcceptReg(struct sljit_compiler *compiler,
 void EmitLoadSljitTypedExpressionTreeFloatValue(struct sljit_compiler *compiler,
                                                 const SljitTypedExpressionTreeFloatCompare &compare, sljit_s32 data_reg,
                                                 sljit_s32 index_reg);
-//! Jumps when the comparison of the value in FR0 with the constant is `when`: the constant is no NaN, so one compare
-//! decides. Reads the constant from its hoisted slot, else materializes it in FR1.
-sljit_jump *EmitSljitTypedExpressionTreeFloatCompareJump(struct sljit_compiler *compiler,
-                                                         const SljitTypedExpressionTreeFloatCompare &compare, bool when,
-                                                         const vector<SljitTypedExpressionTreeLoopHoist> *hoists);
+//! Compares the value in FR0 with the constant, which is no NaN, and returns the condition the flags satisfy where the
+//! comparison is true. Reads the constant from its hoisted slot, else materializes it in FR1.
+sljit_s32 EmitSljitTypedExpressionTreeFloatCompareFlags(struct sljit_compiler *compiler,
+                                                        const SljitTypedExpressionTreeFloatCompare &compare,
+                                                        const vector<SljitTypedExpressionTreeLoopHoist> *hoists);
 
 //! DOUBLE adds each row to the state's running value in source order
 

@@ -98,6 +98,14 @@ bool SljitTypedExpressionTreeIsNarrowSourceWideningCast(const ExecutionExpressio
 //! Whether some node of the tree is a string: a column or constant the tree compares
 bool SljitTypedExpressionTreeReadsStrings(const ExecutionExpressionIR &node);
 struct SljitNativeStringConstant;
+//! A 64-bit word that holds the byte in each of its eight lanes
+static constexpr int64_t SljitByteLanes(uint8_t byte) {
+	return static_cast<int64_t>(0x0101010101010101ULL * byte);
+}
+//! The word a search for a fragment XORs a string's bytes with: the complement of its first byte
+static constexpr int64_t SljitStringSearchWord(char first_byte) {
+	return ~SljitByteLanes(static_cast<uint8_t>(first_byte));
+}
 //! How a string match tests a string, byte by byte: against each of its constants (EQUALS, STARTS_WITH, ENDS_WITH), or
 //! by a search of its one pattern (CONTAINS, LIKE, COMPARE)
 enum class SljitStringMatchKind : uint8_t { EQUALS, STARTS_WITH, ENDS_WITH, CONTAINS, LIKE, COMPARE };
@@ -131,6 +139,9 @@ struct SljitStringMatch {
 	//! constant's string_t, for STARTS_WITH the first word's prefix and the mask that keeps it, for COMPARE the
 	//! big-endian prefix above the length
 	vector<int64_t> HeaderWords(const string &constant) const;
+	//! The 64-bit words its generated test reads for every row: its constants' header words, and the word of
+	//! each fragment a search looks for (SljitStringSearchWord)
+	vector<int64_t> RowTestWords() const;
 	//! Whether it decides every constant, so the match runs on whatever bits a NULL row left there. Read with the
 	//! constants
 	bool ReadsStringHeaderOnly() const;
@@ -187,13 +198,27 @@ bool TryReadSljitTypedExpressionTreeFloatCompareConstant(const ExecutionExpressi
                                                          SljitTypedExpressionTreeFloatCompare &compare);
 //! A comparison of 128-bit integers of one type (HUGEINT, or a DECIMAL of one width and scale stored in 128 bits): a
 //! column with a constant or with another column, read as `column op right`. A tree compares them in place, with no
-//! 128-bit value of its own
+//! 128-bit value of its own. Columns whose statistics prove their values narrower are cast to a 64-bit type
+//! (SljitElideStatsProvenChecks): their lower words decide
 struct SljitTypedExpressionTreeInt128Compare {
 	idx_t source_index = 0;
 	//! the right column, or INVALID_INDEX for the constant
 	idx_t right_source_index = DConstants::INVALID_INDEX;
 	hugeint_t constant;
 	SljitNativeIntegerCompareOp op = SljitNativeIntegerCompareOp::EQUAL;
+	bool lower_words_decide = false;
+
+	bool IsEquality() const {
+		return op == SljitNativeIntegerCompareOp::EQUAL || op == SljitNativeIntegerCompareOp::NOT_EQUAL;
+	}
+	//! The constant's upper word as the generated test compares it: an ordering compares unsigned words, so the sign
+	//! bit is flipped
+	int64_t ConstantUpper() const {
+		return IsEquality() ? constant.upper : constant.upper ^ NumericLimits<int64_t>::Minimum();
+	}
+	int64_t ConstantLower() const {
+		return static_cast<int64_t>(constant.lower);
+	}
 };
 bool TryReadSljitTypedExpressionTreeInt128Compare(const ExecutionExpressionIR &node,
                                                   SljitTypedExpressionTreeInt128Compare &compare);

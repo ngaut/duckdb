@@ -12,6 +12,8 @@
 
 #include "duckdb/common/operator/numeric_cast.hpp"
 #include "duckdb/common/types/date.hpp"
+#include "duckdb/common/types/cast_helpers.hpp"
+#include "duckdb/common/types/decimal.hpp"
 
 namespace duckdb {
 
@@ -217,6 +219,58 @@ static bool SljitTreeArithmeticCheckedRange(const ExecutionExpressionIR &node, S
 	return true;
 }
 
+//! Casts both operands of a comparison of 128-bit integers to a 64-bit type of their scale, where every value either
+//! takes fits it: their lower words then decide the comparison
+static void SljitNarrowStatsProvenInt128Compare(ExecutionExpressionIR &node, const vector<Value> &min_values,
+                                                const vector<Value> &max_values) {
+	SljitTypedExpressionTreeInt128Compare compare;
+	if (!TryReadSljitTypedExpressionTreeInt128Compare(node, compare) || compare.lower_words_decide) {
+		return;
+	}
+	const auto &type = node.left->return_type;
+	const bool decimal = type.id() == LogicalTypeId::DECIMAL;
+	if (!decimal && type.id() != LogicalTypeId::HUGEINT) {
+		return;
+	}
+	const auto scale = decimal ? DecimalType::GetScale(type) : uint8_t(0);
+	if (scale > Decimal::MAX_WIDTH_INT64) {
+		return;
+	}
+	const auto narrow_type = decimal ? LogicalType::DECIMAL(Decimal::MAX_WIDTH_INT64, scale) : LogicalType::BIGINT;
+	const auto max_value =
+	    decimal ? NumericHelper::POWERS_OF_TEN[Decimal::MAX_WIDTH_INT64] - 1 : NumericLimits<int64_t>::Maximum();
+	SljitExecutableInt128Range ranges[2];
+	auto operands = {&node.left, &node.right};
+	idx_t operand_idx = 0;
+	for (auto operand : operands) {
+		auto &range = ranges[operand_idx++];
+		if (!SljitExecutableExpressionTreeRange(**operand, min_values, max_values, range) ||
+		    range.min < hugeint_t(-max_value) || range.max > hugeint_t(max_value)) {
+			return;
+		}
+	}
+	operand_idx = 0;
+	for (auto operand : operands) {
+		auto narrow = make_uniq<ExecutionExpressionIR>();
+		narrow->return_type = narrow_type;
+		narrow->physical_type = PhysicalType::INT64;
+		narrow->validity = (*operand)->validity;
+		narrow->source = (*operand)->source;
+		narrow->exception_behavior = ExecutionExpressionExceptionKind::NONE;
+		auto &range = ranges[operand_idx++];
+		if ((*operand)->kind == ExecutionExpressionIRKind::CONSTANT) {
+			const auto value = Hugeint::Cast<int64_t>(range.min);
+			narrow->constant = decimal ? Value::DECIMAL(value, Decimal::MAX_WIDTH_INT64, scale) : Value::BIGINT(value);
+		} else {
+			narrow->kind = ExecutionExpressionIRKind::CAST;
+			narrow->validity = ExecutionExpressionValidityKind::CHILD;
+			narrow->value_preserving_cast = true;
+			narrow->left = std::move(*operand);
+		}
+		*operand = std::move(narrow);
+	}
+}
+
 static void SljitElideStatsProvenTreeChecks(ExecutionExpressionIR &node, const vector<Value> &min_values,
                                             const vector<Value> &max_values) {
 	for (auto child : {node.left.get(), node.right.get(), node.else_node.get()}) {
@@ -238,6 +292,7 @@ static void SljitElideStatsProvenTreeChecks(ExecutionExpressionIR &node, const v
 		}
 		return;
 	}
+	SljitNarrowStatsProvenInt128Compare(node, min_values, max_values);
 	if (node.kind != ExecutionExpressionIRKind::BINARY || !node.arithmetic_overflow_check) {
 		return;
 	}

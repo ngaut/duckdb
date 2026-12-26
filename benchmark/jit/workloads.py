@@ -630,6 +630,56 @@ GENERIC_WORKLOADS = (
         "compiled": {1: True, 4: True},
     },
     {
+        # a 128-bit comparison whose rows pass in no order, inside the grouped update
+        "name": "scattered_decimal_filter_groups",
+        "setup_sql": (
+            "CREATE OR REPLACE TABLE __jit_generic_scattered_decimals AS "
+            "SELECT (hash(i * 3) % 100000)::DECIMAL(38, 2) AS amount, (i % 1000)::BIGINT AS value, "
+            "(hash(i * 11) % 100)::INTEGER AS bucket FROM range(10000000) tbl(i);"
+        ),
+        "sql": (
+            "SELECT bucket, sum(value) AS total FROM __jit_generic_scattered_decimals "
+            "WHERE amount <= 50000 GROUP BY bucket"
+        ),
+        "floor": {1: 1.11, 4: 1.15},
+        "ceiling": {1: 377_100_000, 4: 379_300_000},
+        "compiled": {1: True, 4: True},
+    },
+    {
+        # rows an OR keeps in no order, appended to a selection for a sink DuckDB runs
+        "name": "scattered_float_or_distinct",
+        "setup_sql": (
+            "CREATE OR REPLACE TABLE __jit_generic_scattered_floats AS "
+            "SELECT (hash(i * 3) % 100000)::FLOAT AS amount, (hash(i * 5) % 1000)::INTEGER AS code, "
+            "(i % 1000)::BIGINT * 1000003 AS value FROM range(10000000) tbl(i);"
+        ),
+        "sql": (
+            "SELECT count(*) AS value_count, sum(value) AS total FROM (SELECT DISTINCT value "
+            "FROM __jit_generic_scattered_floats WHERE amount <= 50000 OR code = 3)"
+        ),
+        "floor": {1: 1.05, 4: 1.05},
+        "ceiling": {1: 675_200_000, 4: 680_700_000},
+        "compiled": {1: True, 4: True},
+    },
+    {
+        # a search of strings longer than string_t inlines, which hold its first byte at several places
+        "name": "long_string_search",
+        "setup_sql": (
+            "CREATE OR REPLACE TABLE __jit_generic_long_strings AS "
+            "SELECT 'the ' || ['quick', 'special', 'pending', 'final'][(hash(i * 3) % 4)::INTEGER + 1] || ' deposits ' || "
+            "(hash(i * 5) % 1000) || ' sleep ' || ['requests', 'foxes', 'accounts'][(hash(i * 7) % 3)::INTEGER + 1] || "
+            "' furiously ' || (hash(i * 11) % 1000) AS note, (i % 1000)::INTEGER AS code "
+            "FROM range(2000000) tbl(i);"
+        ),
+        "sql": (
+            "SELECT sum(code) AS total, count(*) AS row_count FROM __jit_generic_long_strings "
+            "WHERE note LIKE '%foxes%' OR code = 3"
+        ),
+        "floor": {1: 1.10, 4: 1.08},
+        "ceiling": {1: 868_000_000, 4: 871_300_000},
+        "compiled": {1: True, 4: True},
+    },
+    {
         # grouped updates of values whose NULLs come in no order
         "name": "scattered_null_groups",
         "setup_sql": (
