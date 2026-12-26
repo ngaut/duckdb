@@ -67,9 +67,9 @@ static bool SljitPayloadRangeLocalSumLowerNeverOverflows(const SljitNativeRegion
 		}
 		break;
 	case SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE:
-		if (!payload.expression_tree ||
-		    !SljitExecutableExpressionPlanRange(payload, *payload.expression_tree, source_min_values, source_max_values,
-		                                        range)) {
+		// the kernel's references are its sources' positions, which the ranges are listed by
+		if (!payload.expression_tree || !SljitExecutableExpressionTreeRange(*payload.expression_tree, source_min_values,
+		                                                                    source_max_values, range)) {
 			return false;
 		}
 		break;
