@@ -138,6 +138,12 @@ static double TypicalRuntime(vector<double> &runtimes) {
 	return sum / static_cast<double>(runtimes.size() - 2 * quarter);
 }
 
+//! Whether a trial whose remaining runtimes were all zero would still be no faster than typical
+static bool TrialIsLost(vector<double> runtimes, idx_t trial_length, double typical) {
+	runtimes.resize(trial_length, 0.0);
+	return TypicalRuntime(runtimes) >= typical;
+}
+
 bool AdaptiveFilter::AdaptRuntimeStatistics(double duration) {
 	D_ASSERT(!disable_permutations);
 	runtimes.push_back(duration);
@@ -150,7 +156,9 @@ bool AdaptiveFilter::AdaptRuntimeStatistics(double duration) {
 		return false;
 	}
 	bool kept = false;
-	if (observe && runtimes.size() == observe_interval) {
+	if (observe && (runtimes.size() == observe_interval || TrialIsLost(runtimes, observe_interval, prev_runtime))) {
+		// a lost trial ends early with the decision its last vectors could not have changed
+		runtimes.resize(observe_interval, 0.0);
 		// keep the swap if it saves more than the timings of a busy host vary, a sixteenth, or if it was faster in each
 		// of the last few trials: keeping noise would reset the swap's likeliness and swap back and forth between
 		// orders that cost the same, while a saving below the margin keeps winning

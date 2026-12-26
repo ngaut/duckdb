@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/unordered_map.hpp"
 #include "duckdb/common/types/selection_vector.hpp"
 #include "duckdb/planner/table_filter.hpp"
 #include "duckdb/execution/expression_executor.hpp"
@@ -152,6 +153,29 @@ struct FilterSelectivityState {
 	idx_t pause_multiplier;
 };
 
+//! The selectivity states of one scan's filter expression, one per filter whose policy may pause it: whichever path
+//! evaluates the filter, a cached dictionary, a storage codec or an executor, learns from the rows of all of them
+class FilterSelectivityStates {
+public:
+	//! The state of the filter whose bind data sets the policy
+	shared_ptr<FilterSelectivityState> Get(const FunctionData &filter, idx_t n_vectors_to_check,
+	                                       float selectivity_threshold);
+
+private:
+	unordered_map<const FunctionData *, shared_ptr<FilterSelectivityState>> states;
+};
+
+//! The buffer a filter writes its selection to. A returned dictionary may still reference the last selection, so a
+//! buffer in use is left alone and another one written
+class FilterSelectionBuffer {
+public:
+	SelectionVector &Prepare(idx_t count);
+
+private:
+	SelectionVector output;
+	SelectionVector spare;
+};
+
 enum class FastInternalFilterOperationType : uint8_t { SIGNED_NUMERIC_RANGE, PREFIX_RANGE, BLOOM_FILTER };
 
 //! One analyzed operation in a fully supported internal expression filter. The
@@ -173,7 +197,7 @@ struct FastInternalFilterOperation {
 	hugeint_t prefix_range_key_lower;
 	hugeint_t prefix_range_key_upper;
 	optional_ptr<const BloomFilterFunctionData> bloom_filter_data;
-	unique_ptr<FilterSelectivityState> selectivity;
+	shared_ptr<FilterSelectivityState> selectivity;
 };
 
 //! Immutable storage-scan dispatch derived from the analyzed filter operations.
@@ -192,6 +216,9 @@ struct ExpressionFilterExecutor {
 	virtual ~ExpressionFilterExecutor() = default;
 
 	static unique_ptr<ExpressionFilterExecutor> TryCreate(const Expression &expression);
+	//! An executor whose filters share their selectivity through states
+	static unique_ptr<ExpressionFilterExecutor> TryCreate(const Expression &expression,
+	                                                      FilterSelectivityStates &states);
 
 	virtual idx_t FilterSelection(SelectionVector &sel, Vector &vector, idx_t scan_count,
 	                              idx_t &approved_tuple_count) = 0;
@@ -238,6 +265,8 @@ private:
 struct ExpressionFilterState : public TableFilterState {
 public:
 	ExpressionFilterState(Context &context, const Expression &expression);
+	//! The state of a part of an expression whose selectivity states it shares
+	ExpressionFilterState(Context &context, const Expression &expression, shared_ptr<FilterSelectivityStates> states);
 	~ExpressionFilterState() override;
 
 	Context &GetContext() {
@@ -250,6 +279,7 @@ public:
 	const Expression &expression;
 	bool TryFilterDictionary(SelectionVector &sel, Vector &vector, idx_t &approved_tuple_count);
 
+	shared_ptr<FilterSelectivityStates> selectivity_states;
 	unique_ptr<ExpressionExecutor> executor;
 	unique_ptr<ExpressionFilterExecutor> fast_executor;
 	unique_ptr<TableFilterKernelState> kernel;
@@ -263,8 +293,8 @@ public:
 	PhysicalType fast_internal_filter_type = PhysicalType::INVALID;
 	vector<FastInternalFilterOperation> fast_internal_filter_operations;
 	FastInternalFilterScanPlan fast_internal_filter_scan_plan;
-	unique_ptr<Expression> fast_internal_filter_residual_expression;
-	unique_ptr<ExpressionFilterState> fast_internal_filter_residual;
+	//! The conjuncts of the expression that are no fast operation
+	vector<unique_ptr<ExpressionFilterState>> fast_internal_filter_residuals;
 
 	bool fast_signed_numeric_range_filter_initialized = false;
 	bool fast_signed_numeric_range_filter_supported = false;
@@ -279,12 +309,10 @@ public:
 	bool constant_filter_filters_nulls = false;
 	bool constant_filter_filters_valid_values = false;
 
-	//! Output selection of the native fast paths; it may become the input selection of the next operation, which
-	//! the operations compact in place.
-	SelectionVector fast_filter_sel;
+	//! Output selection of the native fast paths and of the expression executor
+	FilterSelectionBuffer output_sel;
 	//! Positions local to the input selection (e.g. prefix-range lookups); never aliases the input selection.
 	SelectionVector fast_filter_local_sel;
-	SelectionVector result_selection;
 	bool can_cache_result = false;
 
 private:

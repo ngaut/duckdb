@@ -4,8 +4,9 @@
 #
 #   unit  builds, then checks the architecture boundaries, the generated sources, the harness's own tests, the JIT
 #         unit suite, the JIT's SQL tests with the JIT forced on and a differential fuzz campaign
-#   full  also builds the assertion build, runs a longer campaign, the other SQL suites with the JIT forced on and the
-#         JIT unit suite in the assertion build, and then the generated code gates and the performance gates
+#   full  also builds the assertion build, runs a longer campaign, the other SQL suites with the JIT forced on, DuckDB's
+#         C++ tests and the JIT unit suite in the assertion build, and then the generated code gates and the performance
+#         gates
 #
 # The checks that only verify results run side by side, the longest first, so that none starts late and outlasts the
 # others; the builds come first and the gates last, alone, so that nothing else runs while they count cycles.
@@ -48,6 +49,8 @@ FUZZ_SESSIONS = {"unit": 8, "full": 40}
 # shapes (joins, subqueries, aggregates, CTE exchanges, TPC-H) of the sink and drain protocols. The suites that take
 # longest come first.
 FORCED_JIT_CONFIG = "test/configs/jit_cbo_correctness.json"
+# the C++ tests DuckDB runs by default: a hidden test is one it runs on demand
+CORE_TESTS = "~[.]cpp:duckdb_tests:*"
 FORCED_JIT_TESTS = "test/sql/jit/*"
 FORCED_JIT_SUITES = (
     "test/sql/aggregate/*",
@@ -125,7 +128,9 @@ def checks(level: str) -> list[Check]:
         if level == "unit":
             return [forced[FORCED_JIT_TESTS], unit_suite, fuzz]
         assertion_suite = suite_check("assertion JIT unit suite", workers, ASSERTION_TEST_RUNNER, "[jit]")
-        return [assertion_suite, fuzz, *forced.values(), unit_suite]
+        # the JIT shares the scan, its filters and the pipeline executor with DuckDB, whose C++ tests hold their contracts
+        core_suite = suite_check("DuckDB C++ suite", workers, TEST_RUNNER, CORE_TESTS)
+        return [assertion_suite, fuzz, core_suite, *forced.values(), unit_suite]
 
     # the checks that run side by side share the processes
     results = result_checks(RESULT_PROCESSES // min(CONCURRENT_CHECKS, len(result_checks(1))))

@@ -25,14 +25,20 @@ TEST_CASE("Adaptive filter trials stop when they cannot improve the previous ord
 	}
 	REQUIRE(filter.GetPermutation()[0] == 1);
 
-	SECTION("One expensive chunk exhausts the trial budget") {
-		filter.AdaptRuntimeStatistics(11);
-		REQUIRE(filter.GetPermutation()[0] == 0);
-	}
-	SECTION("Several chunks exhaust the trial budget") {
-		filter.AdaptRuntimeStatistics(6);
+	SECTION("One expensive chunk does not decide a trial") {
+		filter.AdaptRuntimeStatistics(100);
 		REQUIRE(filter.GetPermutation()[0] == 1);
-		filter.AdaptRuntimeStatistics(4);
+		for (idx_t i = 0; i < 9; i++) {
+			filter.AdaptRuntimeStatistics(0.5);
+		}
+		REQUIRE(filter.GetPermutation()[0] == 1);
+	}
+	SECTION("A trial ends once its remaining chunks cannot win it") {
+		// the typical runtime of ten chunks is the mean of the middle six: here at least 10 / 6
+		filter.AdaptRuntimeStatistics(10);
+		filter.AdaptRuntimeStatistics(10);
+		REQUIRE(filter.GetPermutation()[0] == 1);
+		filter.AdaptRuntimeStatistics(10);
 		REQUIRE(filter.GetPermutation()[0] == 0);
 	}
 	SECTION("An initially slower trial can still improve overall") {
@@ -42,8 +48,8 @@ TEST_CASE("Adaptive filter trials stop when they cannot improve the previous ord
 		}
 		REQUIRE(filter.GetPermutation()[0] == 1);
 	}
-	SECTION("A tie is rejected only when its budget is exhausted") {
-		for (idx_t i = 0; i < 9; i++) {
+	SECTION("A tie is rejected only when no chunk left can win it") {
+		for (idx_t i = 0; i < 7; i++) {
 			filter.AdaptRuntimeStatistics(1);
 			REQUIRE(filter.GetPermutation()[0] == 1);
 		}

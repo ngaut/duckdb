@@ -343,10 +343,6 @@ static SelectionVector &EnsureSelectionCapacity(SelectionVector &selection, idx_
 	return selection;
 }
 
-static SelectionVector &GetFastFilterSelection(ExpressionFilterState &state, idx_t count) {
-	return EnsureSelectionCapacity(state.fast_filter_sel, count);
-}
-
 template <class T, class OP, bool HAS_NULL>
 static idx_t TemplatedFilterSelection(const UnifiedVectorFormat &vdata, T predicate, const SelectionVector &sel,
                                       const idx_t approved_tuple_count, SelectionVector &result_sel) {
@@ -471,11 +467,7 @@ static idx_t ExecuteExpressionFilterSelection(SelectionVector &sel, Vector &vect
 		return 0;
 	}
 	D_ASSERT(scan_count <= STANDARD_VECTOR_SIZE);
-	auto &result_sel = EnsureSelectionCapacity(state.result_selection, approved_tuple_count);
-	if (result_sel.sel_data().use_count(std::memory_order_acquire) != 1) {
-		// a sliced vector still references the previous result
-		result_sel.Initialize(MaxValue<idx_t>(approved_tuple_count, STANDARD_VECTOR_SIZE));
-	}
+	auto &result_sel = state.output_sel.Prepare(approved_tuple_count);
 	DataChunk chunk;
 	chunk.data.emplace_back(Vector::Ref(vector));
 	chunk.SetChildCardinality(scan_count);
@@ -542,7 +534,7 @@ template <class T>
 static void SignedNumericRangeSelectionSwitch(ExpressionFilterState &state, const UnifiedVectorFormat &vdata,
                                               SelectionVector &sel, idx_t &approved_tuple_count, const bool has_lower,
                                               const int64_t lower, const bool has_upper, const int64_t upper) {
-	auto &result_sel = GetFastFilterSelection(state, approved_tuple_count);
+	auto &result_sel = state.output_sel.Prepare(approved_tuple_count);
 	const auto result_count =
 	    vdata.validity.CannotHaveNull()
 	        ? TemplatedSignedNumericRangeSelection<T, false>(vdata, sel, approved_tuple_count, result_sel, has_lower,
@@ -776,19 +768,18 @@ static void ApplyFastPrefixRangeFilter(ExpressionFilterState &state, SelectionVe
 	D_ASSERT(data.mode == PrefixRangeFilterMode::MATCHES);
 	if (!sel.IsSet()) {
 		// without an input selection the lookup positions are the row ids
-		auto &result_sel = GetFastFilterSelection(state, approved_tuple_count);
+		auto &result_sel = state.output_sel.Prepare(approved_tuple_count);
 		const auto result_count = data.filter->LookupKeys(input_vector, result_sel, approved_tuple_count);
 		KeepFilteredRows(sel, result_sel, result_count, approved_tuple_count);
 		return;
 	}
-	// the lookup yields positions local to sel; they are strictly increasing and at least their own index, so the
-	// translation back to row ids can compact into a buffer that aliases sel
+	// the lookup yields positions local to sel
 	auto &local_sel = EnsureSelectionCapacity(state.fast_filter_local_sel, approved_tuple_count);
 	const auto result_count = data.filter->LookupKeys(input_vector, sel, local_sel, approved_tuple_count);
 	if (result_count == approved_tuple_count) {
 		return;
 	}
-	auto &result_sel = GetFastFilterSelection(state, approved_tuple_count);
+	auto &result_sel = state.output_sel.Prepare(approved_tuple_count);
 	for (idx_t i = 0; i < result_count; i++) {
 		result_sel.set_index(i, sel.get_index(local_sel.get_index(i)));
 	}
@@ -806,7 +797,7 @@ static void ApplyFastPrefixRangeKeyCastsTyped(ExpressionFilterState &state, Sele
 	const auto lower = Hugeint::Cast<T>(operation.prefix_range_key_lower);
 	const auto upper = Hugeint::Cast<T>(operation.prefix_range_key_upper);
 	const bool null_keys_pass = operation.prefix_range_data->mode == PrefixRangeFilterMode::MATCHES_OR_NULL;
-	auto &result_sel = GetFastFilterSelection(state, approved_tuple_count);
+	auto &result_sel = state.output_sel.Prepare(approved_tuple_count);
 	idx_t result_count = 0;
 	for (idx_t i = 0; i < approved_tuple_count; i++) {
 		const auto row_idx = sel.get_index(i);
@@ -863,7 +854,7 @@ static void ApplyFastBloomFilterTyped(ExpressionFilterState &state, SelectionVec
                                       const UnifiedVectorFormat &vdata, const BloomFilterFunctionData &data,
                                       idx_t &approved_tuple_count) {
 	auto input_data = UnifiedVectorFormat::GetData<T>(vdata);
-	auto &result_sel = GetFastFilterSelection(state, approved_tuple_count);
+	auto &result_sel = state.output_sel.Prepare(approved_tuple_count);
 	idx_t result_count = 0;
 	for (idx_t i = 0; i < approved_tuple_count; i++) {
 		auto row_idx = sel.get_index(i);
@@ -935,7 +926,7 @@ static void ApplyFastBloomFilter(ExpressionFilterState &state, SelectionVector &
 	}
 }
 
-static bool TryBuildFastInternalFilterOperation(Context &context, const Expression &expr,
+static bool TryBuildFastInternalFilterOperation(ExpressionFilterState &state, const Expression &expr,
                                                 const LogicalType &target_type, FastInternalFilterOperation &operation,
                                                 bool &exact) {
 	if (auto optional_data = TryGetSelectivityOptionalData(expr)) {
@@ -944,13 +935,13 @@ static bool TryBuildFastInternalFilterOperation(Context &context, const Expressi
 		}
 		// the wrapper owns the selectivity policy of the single operation it wraps
 		FastInternalFilterOperation child_operation {FastInternalFilterOperationType::SIGNED_NUMERIC_RANGE};
-		if (!TryBuildFastInternalFilterOperation(context, *optional_data->child_filter_expr, target_type,
-		                                         child_operation, exact) ||
+		if (!TryBuildFastInternalFilterOperation(state, *optional_data->child_filter_expr, target_type, child_operation,
+		                                         exact) ||
 		    child_operation.selectivity) {
 			return false;
 		}
-		child_operation.selectivity =
-		    make_uniq<FilterSelectivityState>(optional_data->n_vectors_to_check, optional_data->selectivity_threshold);
+		child_operation.selectivity = state.selectivity_states->Get(*optional_data, optional_data->n_vectors_to_check,
+		                                                            optional_data->selectivity_threshold);
 		operation = std::move(child_operation);
 		return true;
 	}
@@ -966,7 +957,7 @@ static bool TryBuildFastInternalFilterOperation(Context &context, const Expressi
 		exact = false;
 		return true;
 	}
-	if (TryBuildPrefixRangeOperation(context, expr, target_type, operation)) {
+	if (TryBuildPrefixRangeOperation(state.GetContext(), expr, target_type, operation)) {
 		exact = false;
 		return true;
 	}
@@ -979,14 +970,13 @@ static bool TryBuildFastInternalFilterOperation(Context &context, const Expressi
 	return false;
 }
 
-static void ExtractFastInternalFilterOperations(Context &context, const Expression &expr,
+static void ExtractFastInternalFilterOperations(ExpressionFilterState &state, const Expression &expr,
                                                 const LogicalType &target_type,
                                                 vector<FastInternalFilterOperation> &exact_operations,
-                                                vector<FastInternalFilterOperation> &residual_operations,
-                                                vector<unique_ptr<Expression>> &residual_expressions) {
+                                                vector<FastInternalFilterOperation> &residual_operations) {
 	FastInternalFilterOperation operation {FastInternalFilterOperationType::SIGNED_NUMERIC_RANGE};
 	bool exact = false;
-	if (TryBuildFastInternalFilterOperation(context, expr, target_type, operation, exact)) {
+	if (TryBuildFastInternalFilterOperation(state, expr, target_type, operation, exact)) {
 		(exact ? exact_operations : residual_operations).push_back(std::move(operation));
 		return;
 	}
@@ -994,26 +984,12 @@ static void ExtractFastInternalFilterOperations(Context &context, const Expressi
 	    expr.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
 		auto &conjunction = expr.Cast<BoundConjunctionExpression>();
 		for (auto &child : conjunction.GetChildren()) {
-			ExtractFastInternalFilterOperations(context, *child, target_type, exact_operations, residual_operations,
-			                                    residual_expressions);
+			ExtractFastInternalFilterOperations(state, *child, target_type, exact_operations, residual_operations);
 		}
 		return;
 	}
-	residual_expressions.push_back(expr.Copy());
-}
-
-static unique_ptr<Expression> BuildFastInternalFilterResidual(vector<unique_ptr<Expression>> expressions) {
-	if (expressions.empty()) {
-		return nullptr;
-	}
-	if (expressions.size() == 1) {
-		return std::move(expressions[0]);
-	}
-	auto conjunction = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND);
-	for (auto &expression : expressions) {
-		conjunction->GetChildrenMutable().push_back(std::move(expression));
-	}
-	return std::move(conjunction);
+	state.fast_internal_filter_residuals.push_back(
+	    make_uniq<ExpressionFilterState>(state.GetContext(), expr, state.selectivity_states));
 }
 
 static void BuildFastInternalFilterScanPlan(ExpressionFilterState &state) {
@@ -1041,9 +1017,7 @@ bool ColumnSegment::PrepareInternalFilterPlan(ExpressionFilterState &state, cons
 	state.fast_internal_filter_type = target_type.InternalType();
 	vector<FastInternalFilterOperation> exact_operations;
 	vector<FastInternalFilterOperation> residual_operations;
-	vector<unique_ptr<Expression>> residual_expressions;
-	ExtractFastInternalFilterOperations(state.GetContext(), expr, target_type, exact_operations, residual_operations,
-	                                    residual_expressions);
+	ExtractFastInternalFilterOperations(state, expr, target_type, exact_operations, residual_operations);
 	state.fast_internal_filter_supported = !exact_operations.empty() || !residual_operations.empty();
 	if (!state.fast_internal_filter_supported) {
 		return false;
@@ -1056,11 +1030,6 @@ bool ColumnSegment::PrepareInternalFilterPlan(ExpressionFilterState &state, cons
 		state.fast_internal_filter_operations.push_back(std::move(operation));
 	}
 	BuildFastInternalFilterScanPlan(state);
-	state.fast_internal_filter_residual_expression = BuildFastInternalFilterResidual(std::move(residual_expressions));
-	if (state.fast_internal_filter_residual_expression) {
-		state.fast_internal_filter_residual =
-		    make_uniq<ExpressionFilterState>(state.GetContext(), *state.fast_internal_filter_residual_expression);
-	}
 	return true;
 }
 
@@ -1118,7 +1087,7 @@ void ColumnSegment::ApplyInternalFilterPlan(ExpressionFilterState &state, Select
 
 idx_t ColumnSegment::ApplyInternalFilterResidual(ExpressionFilterState &state, SelectionVector &sel,
                                                  Vector &input_vector, idx_t scan_count, idx_t &approved_tuple_count) {
-	if (approved_tuple_count == 0 || !state.fast_internal_filter_residual_expression) {
+	if (approved_tuple_count == 0 || state.fast_internal_filter_residuals.empty()) {
 		return approved_tuple_count;
 	}
 	if (state.kernel) {
@@ -1128,9 +1097,10 @@ idx_t ColumnSegment::ApplyInternalFilterResidual(ExpressionFilterState &state, S
 			return approved_tuple_count;
 		}
 	}
-	D_ASSERT(state.fast_internal_filter_residual);
-	return ExecuteFilterSelection(sel, input_vector, *state.fast_internal_filter_residual, scan_count,
-	                              approved_tuple_count);
+	for (auto &residual : state.fast_internal_filter_residuals) {
+		ExecuteFilterSelection(sel, input_vector, *residual, scan_count, approved_tuple_count);
+	}
+	return approved_tuple_count;
 }
 
 static bool TryFastInternalFilterExpression(SelectionVector &sel, Vector &input_vector, ExpressionFilterState &state,

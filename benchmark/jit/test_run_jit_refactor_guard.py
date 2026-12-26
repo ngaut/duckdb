@@ -39,7 +39,7 @@ class ChecksTest(unittest.TestCase):
         results = [check for check in full if check.concurrent]
         self.assertEqual(
             {check.name for check in results},
-            {"JIT unit suite", "differential fuzz", "assertion JIT unit suite"}
+            {"JIT unit suite", "differential fuzz", "assertion JIT unit suite", "DuckDB C++ suite"}
             | {f"forced JIT suite {suite}" for suite in guard.FORCED_JIT_SUITES},
         )
 
@@ -80,6 +80,7 @@ class ChecksTest(unittest.TestCase):
             | {
                 "assertion build",
                 "assertion JIT unit suite",
+                "DuckDB C++ suite",
                 "generated code gate on 1 threads",
                 "generated code gate on 4 threads",
             },
