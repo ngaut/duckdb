@@ -5,6 +5,7 @@
 #include "sljit_pre_join_projection_descriptor.hpp"
 #include "sljit_join_projection_aggregate_state.hpp"
 #include "sljit_join_projection_aggregate_input_binding.hpp"
+#include "sljit_native_codegen.hpp"
 #include "sljit_projection_perfect_hash_aggregate_descriptor.hpp"
 #include "sljit_region_kernel.hpp"
 #include "sljit_region_plan_internal.hpp"
@@ -955,6 +956,82 @@ TEST_CASE("JIT aggregate sinks expose ready native state-update contracts", "[ap
 		REQUIRE(StringUtil::Contains(event.ir, "primitive_payloads=native:reference"));
 	}
 	REQUIRE(found_aggregate_update);
+}
+
+TEST_CASE("JIT string order filters read nothing through a NULL row's string", "[api][jit]") {
+	auto compare = [](ExecutionExpressionBinaryOp op, const string &constant) {
+		auto node = MakeStringFormulaBoolean(ExecutionExpressionIRKind::BINARY);
+		node->binary_op = op;
+		node->left = MakeStringFormulaColumn();
+		node->right = MakeStringFormulaLeaf(Value(constant));
+		return node;
+	};
+	// the strings of valid rows: inside the range and above the constant, below both, above both
+	const string kept = "abcdefgh";
+	const string below = "abcd";
+	const string above = "abcz and past the inline length";
+	string_t wild(kept.c_str(), 20);
+	wild.SetPointer(nullptr);
+	const auto count = STANDARD_VECTOR_SIZE;
+	vector<string_t> strings;
+	ValidityMask validity(count);
+	vector<idx_t> in_range;
+	vector<idx_t> over;
+	for (idx_t row_idx = 0; row_idx < count; row_idx++) {
+		switch (row_idx * 7 % 5) {
+		case 0:
+			strings.emplace_back(kept);
+			in_range.push_back(row_idx);
+			over.push_back(row_idx);
+			break;
+		case 1:
+			strings.emplace_back(below);
+			break;
+		case 2:
+			strings.emplace_back(above);
+			over.push_back(row_idx);
+			break;
+		case 3:
+			// a NULL row that still holds a string both filters keep
+			strings.emplace_back(kept);
+			validity.SetInvalid(row_idx);
+			break;
+		default:
+			// a NULL row whose string points nowhere
+			strings.push_back(wild);
+			validity.SetInvalid(row_idx);
+			break;
+		}
+	}
+	auto require_selects = [&](const ExecutionExpressionIR &filter, const vector<idx_t> &expected) {
+		SljitNativeVectorFunction function = nullptr;
+		string error;
+		auto code = BuildSljitNativeTypedExpressionTreeSelect(filter, function, error);
+		INFO(error);
+		REQUIRE(code);
+		const_data_ptr_t source = const_data_ptr_cast(strings.data());
+		const validity_t *source_validity = validity.GetData();
+		SelectionVector selected(count);
+		SljitNativeVectorInput input;
+		input.source_data_array = &source;
+		input.source_validity_array = &source_validity;
+		input.true_sel = selected.data();
+		input.count = count;
+		input.expression_tree_flat_no_selection = true;
+		function(&input);
+		REQUIRE(input.selected_count == expected.size());
+		for (idx_t idx = 0; idx < expected.size(); idx++) {
+			REQUIRE(selected.get_index(idx) == expected[idx]);
+		}
+	};
+	auto range = MakeStringFormulaBoolean(ExecutionExpressionIRKind::CONJUNCTION);
+	range->conjunction_op = ExecutionExpressionConjunctionOp::AND;
+	range->children.push_back(compare(ExecutionExpressionBinaryOp::COMPARE_GREATERTHANOREQUALTO, "abcde"));
+	range->children.push_back(compare(ExecutionExpressionBinaryOp::COMPARE_LESSTHANOREQUALTO, "abcdefghijk"));
+	require_selects(*range, in_range);
+	require_selects(*compare(ExecutionExpressionBinaryOp::COMPARE_GREATERTHAN, "abcde"), over);
+	require_selects(*compare(ExecutionExpressionBinaryOp::COMPARE_GREATERTHAN, "abcd and past the inline length"),
+	                over);
 }
 
 TEST_CASE("JIT string matches read one column's tests and decide entries by three-valued logic", "[api][jit]") {

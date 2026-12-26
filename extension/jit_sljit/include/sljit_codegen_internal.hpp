@@ -215,20 +215,18 @@ bool SljitTypedExpressionTreeReadsStringMatchResults(const ExecutionExpressionIR
 //! R2 = whether a string match is TRUE, 1 or 0, at a row read as `row` says; its list holds no NULL. A dictionary
 //! result the batch computed loads without a jump on it, nor a look at the row's validity: a NULL entry's result is
 //! FALSE. Without results, a NULL row is FALSE by a jump on its validity, which a caller that branches on the outcome
-//! predicts with it, or with null_without_branch by its validity bit where the string_t alone decides the match.
+//! predicts with it, or with null_without_branch by its validity bit where SljitStringMatch::HasValueAtNullRow.
 //! Clobbers R0-R4
 void EmitSljitTypedExpressionTreeStringMatchReg(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
                                                 const SljitTreeRowAccess &row, bool null_without_branch = false);
 //! Whether the two are a lower and an upper bound of one string source, constants of one prefix no longer than an
 //! inlined string
 bool SljitTypedExpressionTreeIsStringRange(const ExecutionExpressionIR &left, const ExecutionExpressionIR &right);
-//! R2 = whether both comparisons of such a range are TRUE, 1 or 0, at a row that is not NULL. Clobbers R0-R4
+//! R2 = whether both comparisons of such a range are TRUE, 1 or 0. Clobbers R0-R4
 void EmitSljitTypedExpressionTreeStringRangeReg(struct sljit_compiler *compiler, const ExecutionExpressionIR &left,
-                                                const ExecutionExpressionIR &right,
-                                                SljitTypedExpressionTreeFastIndexMode index_mode,
-                                                const vector<SljitTypedExpressionTreeLoopHoist> *hoists);
+                                                const ExecutionExpressionIR &right, const SljitTreeRowAccess &row);
 //! Whether EmitSljitTypedExpressionTreeAcceptReg computes the predicate: NULL decides its leaves FALSE, and they run on
-//! whatever bits a NULL row holds
+//! whatever bits a NULL row holds or, a string match, on a NULL row's string as empty
 bool SljitTypedExpressionTreeAcceptsWithoutBranch(const ExecutionExpressionIR &predicate);
 //! R2 = whether every conjunct is TRUE at the row, 1 or 0, NULL counting as FALSE, without a branch on a value or its
 //! validity: rows that pass, or are NULL, at random would mispredict one. Clobbers R0-R4
@@ -371,7 +369,8 @@ vector<sljit_jump *> EmitSljitTypedExpressionTreeJumps(struct sljit_compiler *co
 //! Whether the tree is a conjunction whose children after the first cannot throw: its children may all run at every
 //! row and fold into one outcome
 bool SljitTypedExpressionTreeFoldsConjunction(const ExecutionExpressionIR &node);
-//! As EmitSljitTypedExpressionTreeJumps, but a conjunction that folds (on a row without NULLs) evaluates every child
+//! As EmitSljitTypedExpressionTreeJumps, but a conjunction that folds (on a row that may be NULL, one that also
+//! SljitTypedExpressionTreeAcceptsWithoutBranch) evaluates every child
 //! and jumps once on the outcome: a child true at random mispredicts its short-circuit branch, the folded outcome
 //! only as often as the conjunction's own outcome varies
 vector<sljit_jump *> EmitSljitTypedExpressionTreeFoldedJumps(struct sljit_compiler *compiler,

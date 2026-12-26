@@ -139,6 +139,65 @@ WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.select.flat_null
 ----
 true
 
+# an OR whose first child, over a column with NULLs, varies while the OR holds nearly everywhere: its children fold
+# into one outcome
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+query II
+SELECT count(*), sum(id) FROM flat_rows WHERE nd < 25 OR b < 999
+----
+99946	4997423590
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.ungrouped.flat_nullable.folded=%'
+----
+true
+
+# a payload with NULLs under a packed predicate: rows kept at random update by the outcome, rows kept rarely lane by lane
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+query I
+SELECT sum(nd) FROM flat_rows WHERE b BETWEEN 200 AND 700
+----
+920243
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.ungrouped.flat_nullable.guarded=%'
+----
+true
+
+# the same, rarely
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+query I
+SELECT sum(nd) FROM flat_rows WHERE b BETWEEN 200 AND 203
+----
+8024
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.ungrouped.packed.hybrid.nullable=%'
+----
+true
+
+# a filter that orders strings with NULLs in no order appends its rows by their outcome
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT id FROM flat_rows WHERE ns >= 'ABCDE' OR nd = 7
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.select.flat_nullable.guarded=%'
+----
+true
+
 # a projection's values in packed lanes
 statement ok
 SELECT * FROM duckdb_jit_clear_events()

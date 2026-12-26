@@ -1,0 +1,95 @@
+# name: test/sql/jit/test_jit_long_string_order.test
+# description: Ordering comparisons and ranges of strings with constants shorter than, as long as and longer than a string_t keeps inline agree with the native engine: strings that leave the constant at any byte, end before it, run on past it, or hold a zero byte or a multi-byte character there, with NULLs in no order, in a storage filter and under OR beside another column
+# group: [jit]
+
+require jit_sljit
+
+load {TEST_DIR}/jit_long_string_order.db
+
+statement ok
+SET force_compression='uncompressed'
+
+# base[1:keep], then a byte that differs or none, then up to twelve more; the fourth byte alone differs in some
+statement ok
+CREATE TABLE t AS
+SELECT i, (hash(i) % 100)::INTEGER AS v,
+       CASE WHEN hash(i * 13) % 5 = 0 THEN 'abcaefghijklmnopqrstuvwxyz0123456789'
+            WHEN hash(i * 13) % 5 = 1 THEN 'abczefghijklmnopqrstuvwxyz0123456789'
+            ELSE 'abcdefghijklmnopqrstuvwxyz0123456789' END[1:(hash(i * 3) % 34)::INTEGER] ||
+       CASE hash(i * 5) % 6 WHEN 0 THEN '' WHEN 1 THEN chr(0) WHEN 2 THEN ' ' WHEN 3 THEN '~' WHEN 4 THEN 'é' ELSE 'h' END ||
+       'abcdefghijkl'[1:(hash(i * 7) % 13)::INTEGER] AS s,
+       CASE WHEN hash(i * 11) % 4 > 0 THEN s END AS ns, s AS us
+FROM range(20000) t(i)
+
+statement ok
+CHECKPOINT
+
+# rows that turn NULL in an update
+statement ok
+UPDATE t SET us = NULL WHERE hash(i * 17) % 4 = 0
+
+statement ok
+SET threads=1
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+CREATE TEMP TABLE results(policy VARCHAR, q VARCHAR, c BIGINT, s HUGEINT)
+
+foreach policy off generated
+
+statement ok
+SET jit_policy='{policy}'
+
+foreach column s ns us
+
+foreach constant 'abc' 'abcd' 'abcde' 'abcdefghijkl' 'abcdefghijklm' 'abcdefghijklmnopqrs' 'abcdefghijklmnopqrst' 'abcdefghijklmnopqrstu' 'abcdefghijklmnopqrstuvwxyz01' 'abcdefghijklmnopqrstuvwxyz0123' ('abcdefgh'||chr(0)) ('abcdefghijklmnop'||chr(0)) ('abcdefghijklmno'||'é')
+
+foreach op < <= > >=
+
+statement ok
+INSERT INTO results SELECT '{policy}', $$filter {column} {op} {constant}$$, count(*), sum(v) FROM t WHERE {column} {op} {constant}
+
+statement ok
+INSERT INTO results SELECT '{policy}', $$or {column} {op} {constant}$$, count(*), sum(v) FROM t WHERE {column} {op} {constant} OR v = 3
+
+statement ok
+INSERT INTO results SELECT '{policy}', $$not {column} {op} {constant}$$, count(*), sum(v) FROM t WHERE NOT ({column} {op} {constant} AND v > 3)
+
+endloop
+
+# both bounds of a range
+statement ok
+INSERT INTO results SELECT '{policy}', $$range {column} {constant}$$, count(*), sum(v) FROM t WHERE {column} >= {constant} AND {column} < 'abcdefghijklmnopqrstuz'
+
+statement ok
+INSERT INTO results SELECT '{policy}', $$short range {column} {constant}$$, count(*), sum(v) FROM t WHERE {column} BETWEEN 'abcde' AND 'abcdefghijk' OR ({column} > {constant} AND v < 50)
+
+endloop
+
+# a range whose bounds a string_t keeps inline, compared together
+statement ok
+INSERT INTO results SELECT '{policy}', 'inline range {column}', count(*), sum(v) FROM t WHERE {column} BETWEEN 'abcde' AND 'abcdefghijk'
+
+statement ok
+INSERT INTO results SELECT '{policy}', 'inline range or {column}', count(*), sum(v) FROM t WHERE {column} BETWEEN 'abcde' AND 'abcdefghijk' OR v = 3
+
+endloop
+
+endloop
+
+query I
+SELECT count(*) FROM results
+----
+1104
+
+query IIII
+SELECT q, policy, c, s FROM results WHERE q IN (SELECT q FROM results GROUP BY q HAVING count(DISTINCT (c, s)) > 1) ORDER BY ALL
+----
+
+# the comparisons that ran generated keep some rows and not others
+query I
+SELECT count(*) > 500 FROM results WHERE policy = 'generated' AND c BETWEEN 1 AND 19999
+----
+true

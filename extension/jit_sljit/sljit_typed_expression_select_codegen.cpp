@@ -537,8 +537,7 @@ static void EmitSljitSelectPackedPrefixResidualRow(struct sljit_compiler *compil
 			const bool first = child_idx == 0;
 			auto &child = residual[child_idx++].get();
 			if (child_idx < residual.size() && SljitTypedExpressionTreeIsStringRange(child, residual[child_idx])) {
-				EmitSljitTypedExpressionTreeStringRangeReg(compiler, child, residual[child_idx++], access.index_mode,
-				                                           access.hoists);
+				EmitSljitTypedExpressionTreeStringRangeReg(compiler, child, residual[child_idx++], access);
 			} else {
 				idx_t spill_index = 0;
 				EmitSljitTypedExpressionTreeValueReg(compiler, child, spill_index, overflows, access, null_exits);

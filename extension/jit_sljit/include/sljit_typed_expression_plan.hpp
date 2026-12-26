@@ -142,7 +142,7 @@ struct SljitStringMatch {
 	//! COMPARE's constant behind its prefix: the bytes a string_t keeps inline there, zero-padded, as a big-endian
 	//! number. A string with the constant's prefix whose own number and then length are less than this one and
 	//! OrderLengthBound is < or <= the constant, which > and >= negate
-	int64_t OrderKey(const string &constant) const;
+	int64_t OrderKey(const string &constant, idx_t begin) const;
 	int64_t OrderLengthBound(const string &constant) const;
 	bool OrderNegates() const {
 		return compare_op == SljitNativeIntegerCompareOp::GREATER_THAN ||
@@ -158,6 +158,9 @@ struct SljitStringMatch {
 	//! Whether it decides every constant, so the match runs on whatever bits a NULL row left there. Read with the
 	//! constants
 	bool ReadsStringHeaderOnly() const;
+	//! Whether generated code computes the match without a branch on the row being NULL
+	//! (EmitSljitTypedExpressionTreeStringMatchReg). Read with the constants
+	bool HasValueAtNullRow() const;
 	//! Whether the string matches a constant, or passes the search
 	bool Matches(const string_t &value) const;
 };

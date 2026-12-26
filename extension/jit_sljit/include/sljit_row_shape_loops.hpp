@@ -100,11 +100,13 @@ struct SljitRowShapeLoops {
 	//! before a shape's loop; after its loop, the loop's exits become what end_shape returns
 	std::function<void(SljitRowShape)> begin_shape;
 	std::function<vector<sljit_jump *>(SljitRowShape, vector<sljit_jump *>)> end_shape;
-	//! the packed loop a flat shape runs before its scalar loop, leaving S1 at the first row it did not take
+	//! The packed loop a flat shape runs before its scalar loop, leaving S1 at the first row it did not take. A flat
+	//! batch with NULLs runs it only where prelude_masks_nulls and the sample chooses it
 	std::function<void(SljitRowShape)> prelude;
 	//! whether the prelude branches for each lane its predicate keeps: with emit_guarded_row it runs where the sample
 	//! chose branching
 	bool prelude_branches = false;
+	bool prelude_masks_nulls = false;
 	//! the kernel's own loop for a shape: returns true with its exits, or false for the standard loop
 	std::function<bool(SljitRowShape, vector<sljit_jump *> &)> emit_shape;
 
@@ -132,6 +134,8 @@ private:
 	//! whether the sample also counts the outcomes of the predicate's first conjunct, which decide whether branching
 	//! rows fold the conjunction
 	bool SamplesFirstConjunct(SljitRowShape shape) const;
+	//! R2 = whether the tree, the predicate or a conjunct of it, is TRUE at a row guarded rows may be, without a branch
+	void EmitOutcomeReg(const ExecutionExpressionIR &tree, const SljitTreeRowAccess &row);
 	bool CanGuard(const SljitTreeRowAccess &row) const;
 	bool GuardsRow(const SljitTreeRowAccess &row) const;
 	bool SamplesGuard(SljitRowShape shape) const;

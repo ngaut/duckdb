@@ -302,84 +302,171 @@ static void EmitSljitStringHeaderCompareReg(struct sljit_compiler *compiler, con
 	sljit_emit_op_flags(compiler, SLJIT_MOV, SLJIT_R0, 0, passes);
 }
 
-//! Orders the prefix of the string in R0 against the constant's, both zero-padded big-endian numbers: jumps to equal
-//! where they are the same, and runs on with the unsigned order's flags where they decide. Clobbers R1
-static sljit_jump *EmitSljitStringPrefixOrder(struct sljit_compiler *compiler, const string &constant) {
+//! A constant's prefix, zero-padded, as a big-endian number
+static sljit_sw SljitStringPrefixNumber(const string &constant) {
 	sljit_sw prefix = 0;
 	for (idx_t byte_idx = 0; byte_idx < string_t::PREFIX_BYTES; byte_idx++) {
 		prefix = (prefix << 8) | (byte_idx < constant.size() ? static_cast<unsigned char>(constant[byte_idx]) : 0);
 	}
-	sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_R0), SLJIT_STRING_INLINE_OFFSET);
-	sljit_emit_op1(compiler, SLJIT_REV_U32, SLJIT_R1, 0, SLJIT_R1, 0);
-	sljit_emit_op2u(compiler, SLJIT_SUB | SLJIT_SET_Z | SLJIT_SET_LESS, SLJIT_R1, 0, SLJIT_IMM, prefix);
+	return prefix;
+}
+
+//! target = the prefix of the string in R0, zero-padded, as a big-endian number
+static void EmitLoadSljitStringPrefixNumber(struct sljit_compiler *compiler, sljit_s32 target) {
+	sljit_emit_op1(compiler, SLJIT_MOV_U32, target, 0, SLJIT_MEM1(SLJIT_R0), SLJIT_STRING_INLINE_OFFSET);
+	sljit_emit_op1(compiler, SLJIT_REV_U32, target, 0, target, 0);
+}
+
+//! Orders the prefix of the string in R0 against the constant's: jumps to equal where they are the same, and runs on
+//! with the unsigned order's flags where they decide. Clobbers R1
+static sljit_jump *EmitSljitStringPrefixOrder(struct sljit_compiler *compiler, const string &constant) {
+	EmitLoadSljitStringPrefixNumber(compiler, SLJIT_R1);
+	sljit_emit_op2u(compiler, SLJIT_SUB | SLJIT_SET_Z | SLJIT_SET_LESS, SLJIT_R1, 0, SLJIT_IMM,
+	                SljitStringPrefixNumber(constant));
 	return sljit_emit_jump(compiler, SLJIT_EQUAL);
 }
 
 //! R3 = the bytes of the string in R0 behind its prefix, as many as a string_t keeps inline, zero-padded, as a
-//! big-endian number; R2 = its length and R4 = its bytes
+//! big-endian number, and R4 = its bytes; R2 holds its length
 static void EmitLoadSljitStringOrderKey(struct sljit_compiler *compiler) {
-	EmitLoadSljitStringMatchLength(compiler);
 	EmitLoadSljitStringMatchBytes(compiler);
 	sljit_emit_mem(compiler, SLJIT_MOV | SLJIT_MEM_UNALIGNED, SLJIT_R3, SLJIT_MEM1(SLJIT_R4), string_t::PREFIX_BYTES);
 	sljit_emit_op1(compiler, SLJIT_REV, SLJIT_R3, 0, SLJIT_R3, 0);
 }
 
-//! Orders a string with the constant's prefix by its key and then its length, one 128-bit subtraction: returns the
-//! condition its flags satisfy where the string passes. Clobbers R1
+//! R3 = the bytes from begin on of a string longer than begin, which a string_t does not keep inline, zero-padded, as a
+//! big-endian number: its last eight bytes where fewer are left, shifted. R2 holds its length, R4 its bytes. Clobbers
+//! R0 and R1
+static void EmitLoadSljitStringOrderWord(struct sljit_compiler *compiler, idx_t begin) {
+	D_ASSERT(begin >= string_t::INLINE_LENGTH);
+	static constexpr sljit_sw WORD = sizeof(sljit_sw);
+	const auto end = NumericCast<sljit_sw>(begin) + WORD;
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R1, 0, SLJIT_IMM, end);
+	sljit_emit_op2u(compiler, SLJIT_SUB | SLJIT_SET_LESS, SLJIT_R2, 0, SLJIT_IMM, end);
+	sljit_emit_select(compiler, SLJIT_LESS, SLJIT_R1, SLJIT_R2, 0, SLJIT_R1);
+	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R3, 0, SLJIT_R4, 0, SLJIT_R1, 0);
+	sljit_emit_mem(compiler, SLJIT_MOV | SLJIT_MEM_UNALIGNED, SLJIT_R3, SLJIT_MEM1(SLJIT_R3), -WORD);
+	sljit_emit_op1(compiler, SLJIT_REV, SLJIT_R3, 0, SLJIT_R3, 0);
+	sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R0, 0, SLJIT_IMM, end, SLJIT_R1, 0);
+	sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_IMM, 3);
+	sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R3, 0, SLJIT_R3, 0, SLJIT_R0, 0);
+}
+
+//! Orders a string that agrees with the constant before begin by its bytes from there on, the number in R3, and then
+//! its length, one 128-bit subtraction: returns the condition its flags satisfy where the string passes. Clobbers R1
 static sljit_s32 EmitSljitStringOrderFlags(struct sljit_compiler *compiler, const SljitStringMatch &match,
-                                           const vector<SljitTypedExpressionTreeLoopHoist> *hoists) {
+                                           const vector<SljitTypedExpressionTreeLoopHoist> *hoists,
+                                           idx_t begin = string_t::PREFIX_BYTES) {
 	auto &constant = match.constants[0];
-	const auto key = SljitTypedExpressionTreeConstantOperand(hoists, match.OrderKey(constant));
+	const auto key = SljitTypedExpressionTreeConstantOperand(hoists, match.OrderKey(constant, begin));
 	sljit_emit_op2(compiler, SLJIT_SUB | SLJIT_SET_CARRY, SLJIT_R1, 0, SLJIT_R2, 0, SLJIT_IMM,
 	               match.OrderLengthBound(constant));
 	sljit_emit_op2(compiler, SLJIT_SUBC | SLJIT_SET_CARRY, SLJIT_R1, 0, SLJIT_R3, 0, key.operand, key.operand_w);
 	return match.OrderNegates() ? SLJIT_NOT_CARRY : SLJIT_CARRY;
 }
 
-//! R0 = whether the string in R0 passes an ordering comparison with a constant its string_t alone does not decide, as
-//! DuckDB compares strings: the first byte that differs, unsigned, decides, else the shorter string is the smaller. The
-//! one branch is on whether the prefixes are equal, which a column's strings mostly agree on, and which leaves the
-//! string's bytes alone where they do not matter; what remains is hard to predict. Only a string that equals a longer
-//! constant in every byte a string_t keeps inline compares the rest, byte by byte. Clobbers R1 to R4
-static void EmitSljitStringCompareReg(struct sljit_compiler *compiler, const SljitStringMatch &match,
-                                      const vector<SljitTypedExpressionTreeLoopHoist> *hoists) {
+//! R0 = whether a string that agrees with the constant before `begin` passes: R3 is the number of its eight bytes from
+//! there on, R2 its length and R4 its bytes. Only a string that equals a longer constant in all of them compares the
+//! next eight. Clobbers R1 and R3
+static void EmitSljitStringOrderWordsReg(struct sljit_compiler *compiler, const SljitStringMatch &match,
+                                         const vector<SljitTypedExpressionTreeLoopHoist> *hoists, idx_t begin) {
 	auto &constant = match.constants[0];
 	vector<sljit_jump *> decided;
-	auto equal_prefix = EmitSljitStringPrefixOrder(compiler, constant);
-	sljit_emit_op_flags(compiler, SLJIT_MOV, SLJIT_R0, 0, match.OrderNegates() ? SLJIT_GREATER_EQUAL : SLJIT_LESS);
-	decided.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
-
-	sljit_set_label(equal_prefix, sljit_emit_label(compiler));
-	EmitLoadSljitStringOrderKey(compiler);
-	sljit_jump *equal_key = nullptr;
-	if (constant.size() > string_t::INLINE_LENGTH) {
-		const auto key = SljitTypedExpressionTreeConstantOperand(hoists, match.OrderKey(constant));
-		equal_key = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R3, 0, key.operand, key.operand_w);
-	}
-	const auto passes = EmitSljitStringOrderFlags(compiler, match, hoists);
-	sljit_emit_op_flags(compiler, SLJIT_MOV, SLJIT_R0, 0, passes);
-	if (equal_key) {
-		vector<sljit_jump *> less;
-		vector<sljit_jump *> greater;
+	vector<sljit_jump *> less;
+	auto emit_decide = [&]() {
+		const auto passes = EmitSljitStringOrderFlags(compiler, match, hoists, begin);
+		sljit_emit_op_flags(compiler, SLJIT_MOV, SLJIT_R0, 0, passes);
+	};
+	while (begin + sizeof(sljit_sw) < constant.size()) {
+		const auto key = SljitTypedExpressionTreeConstantOperand(hoists, match.OrderKey(constant, begin));
+		auto equal_word = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R3, 0, key.operand, key.operand_w);
+		emit_decide();
 		decided.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
-		sljit_set_label(equal_key, sljit_emit_label(compiler));
-		for (idx_t byte_idx = string_t::INLINE_LENGTH; byte_idx < constant.size(); byte_idx++) {
-			const auto offset = NumericCast<sljit_sw>(byte_idx);
-			// the string ends first: it is the smaller
-			less.push_back(sljit_emit_cmp(compiler, SLJIT_LESS_EQUAL, SLJIT_R2, 0, SLJIT_IMM, offset));
-			sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_R4), offset);
-			const auto byte = static_cast<sljit_sw>(static_cast<unsigned char>(constant[byte_idx]));
-			less.push_back(sljit_emit_cmp(compiler, SLJIT_LESS, SLJIT_R1, 0, SLJIT_IMM, byte));
-			greater.push_back(sljit_emit_cmp(compiler, SLJIT_GREATER, SLJIT_R1, 0, SLJIT_IMM, byte));
-		}
-		less.push_back(sljit_emit_cmp(compiler, SLJIT_LESS, SLJIT_R2, 0, SLJIT_IMM, match.OrderLengthBound(constant)));
-		SetSljitJumpLabels(greater, sljit_emit_label(compiler));
-		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_IMM, match.OrderNegates() ? 1 : 0);
+		sljit_set_label(equal_word, sljit_emit_label(compiler));
+		begin += sizeof(sljit_sw);
+		// the string ends first: it is the smaller
+		less.push_back(
+		    sljit_emit_cmp(compiler, SLJIT_LESS_EQUAL, SLJIT_R2, 0, SLJIT_IMM, NumericCast<sljit_sw>(begin)));
+		EmitLoadSljitStringOrderWord(compiler, begin);
+	}
+	emit_decide();
+	if (!less.empty()) {
 		decided.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
 		SetSljitJumpLabels(less, sljit_emit_label(compiler));
 		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_IMM, match.OrderNegates() ? 0 : 1);
 	}
 	SetSljitJumpLabels(decided, sljit_emit_label(compiler));
+}
+
+//! R0 = whether the string in R0 passes an ordering comparison with a constant its string_t alone does not decide, as
+//! DuckDB compares strings: the first byte that differs, unsigned, decides, else the shorter string is the smaller. The
+//! one branch is on whether the prefixes are equal, which a column's strings mostly agree on, and which leaves the
+//! string's bytes alone where they do not matter; what remains is hard to predict. Clobbers R1 to R4
+static void EmitSljitStringCompareReg(struct sljit_compiler *compiler, const SljitStringMatch &match,
+                                      const vector<SljitTypedExpressionTreeLoopHoist> *hoists) {
+	auto equal_prefix = EmitSljitStringPrefixOrder(compiler, match.constants[0]);
+	sljit_emit_op_flags(compiler, SLJIT_MOV, SLJIT_R0, 0, match.OrderNegates() ? SLJIT_GREATER_EQUAL : SLJIT_LESS);
+	auto decided = sljit_emit_jump(compiler, SLJIT_JUMP);
+	sljit_set_label(equal_prefix, sljit_emit_label(compiler));
+	EmitLoadSljitStringMatchLength(compiler);
+	EmitLoadSljitStringOrderKey(compiler);
+	EmitSljitStringOrderWordsReg(compiler, match, hoists, string_t::PREFIX_BYTES);
+	sljit_set_label(decided, sljit_emit_label(compiler));
+}
+
+//! R0 = whether the row's string passes every one of these ordering comparisons (EmitSljitStringCompareReg's, of one
+//! column), or anything at a NULL row. NULL rows are hard to predict and hold any prefix, so neither the validity nor
+//! the prefix is branched on: a NULL row's string counts as empty, whose bytes lie in its string_t, and the prefix
+//! joins the order as its highest word. Only the string and a constant longer than a string_t keeps inline
+//! being equal in every byte it does keep takes a branch. Clobbers R1 to R4
+static void EmitSljitStringNullableCompareReg(struct sljit_compiler *compiler,
+                                              const vector<reference<const SljitStringMatch>> &matches,
+                                              SljitTypedExpressionTreeFastIndexMode index_mode,
+                                              const vector<SljitTypedExpressionTreeLoopHoist> *hoists) {
+	const auto source_index = matches[0].get().source_index;
+	EmitSljitTypedExpressionTreeFastSourceValidBit(compiler, source_index, index_mode, hoists);
+	sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R3, 0, SLJIT_IMM, 0, SLJIT_R2, 0);
+	EmitLoadSljitStringMatchString(compiler, source_index, index_mode, hoists);
+	EmitLoadSljitStringMatchLength(compiler);
+	sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_R3, 0);
+	EmitLoadSljitStringOrderKey(compiler);
+	EmitLoadSljitStringPrefixNumber(compiler, SLJIT_R0);
+	auto emit_order_flags = [&](const SljitStringMatch &match) {
+		const auto passes = EmitSljitStringOrderFlags(compiler, match, hoists);
+		sljit_emit_op2(compiler, SLJIT_SUBC | SLJIT_SET_CARRY, SLJIT_R1, 0, SLJIT_R0, 0, SLJIT_IMM,
+		               SljitStringPrefixNumber(match.constants[0]));
+		return passes;
+	};
+	if (matches.size() == 1) {
+		auto &match = matches[0].get();
+		auto &constant = match.constants[0];
+		sljit_jump *decided = nullptr;
+		if (constant.size() > string_t::INLINE_LENGTH) {
+			const auto key =
+			    SljitTypedExpressionTreeConstantOperand(hoists, match.OrderKey(constant, string_t::PREFIX_BYTES));
+			auto other_key = sljit_emit_cmp(compiler, SLJIT_NOT_EQUAL, SLJIT_R3, 0, key.operand, key.operand_w);
+			auto other_prefix =
+			    sljit_emit_cmp(compiler, SLJIT_NOT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, SljitStringPrefixNumber(constant));
+			EmitSljitStringOrderWordsReg(compiler, match, hoists, string_t::PREFIX_BYTES);
+			decided = sljit_emit_jump(compiler, SLJIT_JUMP);
+			auto differs = sljit_emit_label(compiler);
+			sljit_set_label(other_key, differs);
+			sljit_set_label(other_prefix, differs);
+		}
+		const auto passes = emit_order_flags(match);
+		sljit_emit_op_flags(compiler, SLJIT_MOV, SLJIT_R0, 0, passes);
+		if (decided) {
+			sljit_set_label(decided, sljit_emit_label(compiler));
+		}
+	} else {
+		// constants a string_t keeps inline: the bytes' address is not read again
+		for (idx_t match_idx = 0; match_idx < matches.size(); match_idx++) {
+			D_ASSERT(matches[match_idx].get().constants[0].size() <= string_t::INLINE_LENGTH);
+			const auto passes = emit_order_flags(matches[match_idx]);
+			sljit_emit_op_flags(compiler, match_idx == 0 ? SLJIT_MOV : SLJIT_AND, SLJIT_R4, 0, passes);
+		}
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_R4, 0);
+	}
 }
 
 //! Tests the string in R0 (length R2) with the match's search: a miss jumps to miss, a pass runs on. Clobbers R0 to R4
@@ -537,9 +624,7 @@ void EmitSljitTypedExpressionTreeStringMatchReg(struct sljit_compiler *compiler,
 	}
 	vector<sljit_jump *> miss;
 	const bool has_value = !match.constants.empty() && match.HasValueWithoutSearch();
-	// a header compares on whatever bits a NULL row holds
-	const bool masks_null =
-	    row.nullable && !match.constants.empty() && match.ReadsStringHeaderOnly() && null_without_branch;
+	const bool masks_null = row.nullable && null_without_branch && has_value && match.HasValueAtNullRow();
 	sljit_jump *null_row = nullptr;
 	if (row.nullable && !masks_null) {
 		// without results, a NULL row holds no string to compare
@@ -547,8 +632,12 @@ void EmitSljitTypedExpressionTreeStringMatchReg(struct sljit_compiler *compiler,
 	}
 	sljit_jump *hit_done = nullptr;
 	if (has_value) {
-		EmitLoadSljitStringMatchString(compiler, match.source_index, index_mode, hoists);
-		EmitSljitStringMatchValueReg(compiler, match, hoists);
+		if (masks_null && !match.ReadsStringHeaderOnly()) {
+			EmitSljitStringNullableCompareReg(compiler, {match}, index_mode, hoists);
+		} else {
+			EmitLoadSljitStringMatchString(compiler, match.source_index, index_mode, hoists);
+			EmitSljitStringMatchValueReg(compiler, match, hoists);
+		}
 		if (match.negated) {
 			sljit_emit_op2(compiler, SLJIT_XOR, SLJIT_R2, 0, SLJIT_R0, 0, SLJIT_IMM, 1);
 		} else {
@@ -600,10 +689,10 @@ bool SljitTypedExpressionTreeIsStringRange(const ExecutionExpressionIR &left, co
 }
 
 void EmitSljitTypedExpressionTreeStringRangeReg(struct sljit_compiler *compiler, const ExecutionExpressionIR &left,
-                                                const ExecutionExpressionIR &right,
-                                                SljitTypedExpressionTreeFastIndexMode index_mode,
-                                                const vector<SljitTypedExpressionTreeLoopHoist> *hoists) {
+                                                const ExecutionExpressionIR &right, const SljitTreeRowAccess &row) {
 	D_ASSERT(SljitTypedExpressionTreeIsStringRange(left, right));
+	const auto index_mode = row.index_mode;
+	const auto hoists = row.hoists;
 	const auto first = ReadSljitTypedExpressionTreeStringMatch(left);
 	const auto second = ReadSljitTypedExpressionTreeStringMatch(right);
 	sljit_jump *compare_first = nullptr;
@@ -621,19 +710,26 @@ void EmitSljitTypedExpressionTreeStringRangeReg(struct sljit_compiler *compiler,
 		sljit_set_label(compare_first, compare_rows);
 		sljit_set_label(compare_second, compare_rows);
 	}
-	EmitLoadSljitStringMatchString(compiler, first.source_index, index_mode, hoists);
-	auto equal_prefix = EmitSljitStringPrefixOrder(compiler, first.constants[0]);
-	// a string with another prefix is below both constants or above both: outside the range
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM, 0);
-	auto other_prefix = sljit_emit_jump(compiler, SLJIT_JUMP);
-	sljit_set_label(equal_prefix, sljit_emit_label(compiler));
-	EmitLoadSljitStringOrderKey(compiler);
-	auto passes = EmitSljitStringOrderFlags(compiler, first, hoists);
-	sljit_emit_op_flags(compiler, SLJIT_MOV, SLJIT_R0, 0, passes);
-	passes = EmitSljitStringOrderFlags(compiler, second, hoists);
-	sljit_emit_op_flags(compiler, SLJIT_AND, SLJIT_R0, 0, passes);
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_R0, 0);
-	sljit_set_label(other_prefix, sljit_emit_label(compiler));
+	if (row.nullable) {
+		EmitSljitStringNullableCompareReg(compiler, {first, second}, index_mode, hoists);
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_R0, 0);
+		EmitSljitTypedExpressionTreeAndSourceValidBit(compiler, first.source_index, index_mode, hoists);
+	} else {
+		EmitLoadSljitStringMatchString(compiler, first.source_index, index_mode, hoists);
+		auto equal_prefix = EmitSljitStringPrefixOrder(compiler, first.constants[0]);
+		// a string with another prefix is below both constants or above both: outside the range
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM, 0);
+		auto other_prefix = sljit_emit_jump(compiler, SLJIT_JUMP);
+		sljit_set_label(equal_prefix, sljit_emit_label(compiler));
+		EmitLoadSljitStringMatchLength(compiler);
+		EmitLoadSljitStringOrderKey(compiler);
+		auto passes = EmitSljitStringOrderFlags(compiler, first, hoists);
+		sljit_emit_op_flags(compiler, SLJIT_MOV, SLJIT_R0, 0, passes);
+		passes = EmitSljitStringOrderFlags(compiler, second, hoists);
+		sljit_emit_op_flags(compiler, SLJIT_AND, SLJIT_R0, 0, passes);
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, SLJIT_R0, 0);
+		sljit_set_label(other_prefix, sljit_emit_label(compiler));
+	}
 	if (looked_up) {
 		sljit_set_label(looked_up, sljit_emit_label(compiler));
 	}

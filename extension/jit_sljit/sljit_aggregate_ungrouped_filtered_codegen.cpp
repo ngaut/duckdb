@@ -861,12 +861,15 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 	    choice.null_checked ? SljitFlatNullStrategy::NULL_AWARE : SljitFlatNullStrategy::COMBINED_MASK;
 	loops.row_sources = row_source_refs;
 	loops.combined_validity_offset = combined_validity_offset;
+	// whether a flat batch with NULLs samples its first rows to choose between the hybrid loop and guarded rows
+	const bool samples_null_prelude =
+	    choice.simd_is_hybrid && choice.simd_nullable_ok && choice.guard_null_rows && null_row_accumulators.fits;
 	// A loop over rows that may be NULL keeps its sums in the registers of the layout that lets a sum skip a row; a
 	// loop over valid rows (and the flat rows without NULLs of a combined mask) keeps them in the other layout
 	loops.begin_shape = [&](SljitRowShape shape) {
-		const bool null_rows =
-		    shape == SljitRowShape::SELECTED_NULLABLE || shape == SljitRowShape::LOGICAL_NULLABLE ||
-		    (shape == SljitRowShape::FLAT_NULLABLE && !choice.simd_nullable_ok && choice.null_checked);
+		const bool null_rows = shape == SljitRowShape::SELECTED_NULLABLE || shape == SljitRowShape::LOGICAL_NULLABLE ||
+		                       (shape == SljitRowShape::FLAT_NULLABLE && choice.null_checked &&
+		                        (!choice.simd_nullable_ok || samples_null_prelude));
 		begin_register_accumulators(null_rows);
 	};
 	loops.end_shape = [&](SljitRowShape, vector<sljit_jump *> exits) {
@@ -1021,11 +1024,27 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 			                                                 validity_refs, hoists);
 		}
 	};
-	loops.prelude = [&](SljitRowShape) {
-		emit_packed_loop(nullptr);
+	// jumps where a source whose NULLs the packed loop does not mask brings some
+	auto emit_unmasked_nulls_jumps = [&]() {
+		vector<sljit_jump *> unmasked;
+		for (auto source_index : choice.simd_unmasked_refs) {
+			EmitLoadSljitNativeSourceValidity(compiler, source_index, SLJIT_R0);
+			unmasked.push_back(sljit_emit_cmp(compiler, SLJIT_NOT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0));
+		}
+		return unmasked;
+	};
+	loops.prelude = [&](SljitRowShape shape) {
+		if (shape == SljitRowShape::FLAT_VALID) {
+			emit_packed_loop(nullptr);
+			return;
+		}
+		auto unmasked = emit_unmasked_nulls_jumps();
+		emit_packed_loop(&choice.simd_validity_refs);
+		SetSljitJumpLabels(unmasked, sljit_emit_label(compiler));
 	};
 	// the hybrid's payload updates branch per kept lane, which a predicate that keeps few rows predicts and skips
 	loops.prelude_branches = choice.simd_is_hybrid;
+	loops.prelude_masks_nulls = samples_null_prelude;
 	// A flat batch with NULLs runs the packed loops with a lane-expanded validity mask ANDed into the predicate mask,
 	// and the scalar rows after them skip a row with a NULL in a masked source
 	// The packed prefix over a batch without NULLs whose rows are the prefix sources' rows (no execute selection, the
@@ -1117,14 +1136,10 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 			emit_packed_prefix_shape(shape, exits);
 			return true;
 		}
-		if (shape != SljitRowShape::FLAT_NULLABLE || !choice.simd_nullable_ok) {
+		if (shape != SljitRowShape::FLAT_NULLABLE || !choice.simd_nullable_ok || samples_null_prelude) {
 			return false;
 		}
-		vector<sljit_jump *> masked;
-		for (auto source_index : choice.simd_unmasked_refs) {
-			EmitLoadSljitNativeSourceValidity(compiler, source_index, SLJIT_R0);
-			masked.push_back(sljit_emit_cmp(compiler, SLJIT_NOT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0));
-		}
+		auto masked = emit_unmasked_nulls_jumps();
 		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_IMM, 0);
 		emit_packed_loop(&choice.simd_validity_refs);
 		exits = loops.EmitSourcesCheckedLoop(choice.simd_validity_refs);

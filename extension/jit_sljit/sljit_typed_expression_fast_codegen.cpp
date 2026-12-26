@@ -588,8 +588,8 @@ static void EmitSljitTypedExpressionTreeFoldedChildrenReg(
 		}
 		auto &child = *node.children[child_idx++];
 		if (is_and && child_idx < end && SljitTypedExpressionTreeIsStringRange(child, *node.children[child_idx])) {
-			EmitSljitTypedExpressionTreeStringRangeReg(compiler, child, *node.children[child_idx++], index_mode,
-			                                           data_hoists);
+			EmitSljitTypedExpressionTreeStringRangeReg(compiler, child, *node.children[child_idx++],
+			                                           {index_mode, data_hoists, false});
 		} else {
 			EmitSljitTypedExpressionTreeFastValueRegInternal(compiler, child, spill_index, overflows, index_mode,
 			                                                 data_hoists);
@@ -1308,8 +1308,11 @@ EmitSljitTypedExpressionTreeNullableBoolOutcomes(struct sljit_compiler *compiler
 	};
 	if (SljitTypedExpressionTreeNullableIsStrict(node)) {
 		D_ASSERT(SljitTypedExpressionTreeFastPathSupported(node));
-		if (null_as_false && SljitTypedExpressionTreeReadsStringMatchResults(node, row.hoists)) {
-			EmitSljitTypedExpressionTreeStringMatchReg(compiler, node, row);
+		SljitStringMatch match;
+		if (null_as_false && TryReadSljitStringMatch(node, match) &&
+		    (SljitTypedExpressionTreeReadsStringMatchResults(node, row.hoists) ||
+		     (match.HasValueAtNullRow() && !match.ReadsStringHeaderOnly()))) {
+			EmitSljitTypedExpressionTreeStringMatchReg(compiler, node, row, true);
 			outcome_jumps(!fallthrough)
 			    .push_back(
 			        sljit_emit_cmp(compiler, fallthrough ? SLJIT_EQUAL : SLJIT_NOT_EQUAL, SLJIT_R2, 0, SLJIT_IMM, 0));
@@ -1481,9 +1484,27 @@ vector<sljit_jump *> EmitSljitTypedExpressionTreeJumps(struct sljit_compiler *co
 	return std::move(when ? outcome.true_jumps : outcome.false_jumps);
 }
 
+//! Whether every leaf runs at a NULL row: on the bits it holds or, a string match, on its string as empty
+static bool SljitTypedExpressionTreeLeavesTakeNullRows(const ExecutionExpressionIR &predicate) {
+	SljitStringMatch match;
+	if (TryReadSljitStringMatch(predicate, match)) {
+		return !match.list_has_null && match.HasValueAtNullRow();
+	}
+	if (predicate.kind != ExecutionExpressionIRKind::CONJUNCTION) {
+		return SljitTypedExpressionTreeEvaluatesAnyBits(predicate);
+	}
+	for (auto &child : predicate.children) {
+		if (!SljitTypedExpressionTreeLeavesTakeNullRows(*child)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 bool SljitTypedExpressionTreeAcceptsWithoutBranch(const ExecutionExpressionIR &predicate) {
 	return SljitTypedExpressionTreeNullDecidesFalse(predicate) &&
-	       SljitTypedExpressionTreeFastPathSupported(predicate) && SljitTypedExpressionTreeEvaluatesAnyBits(predicate);
+	       SljitTypedExpressionTreeFastPathSupported(predicate) &&
+	       SljitTypedExpressionTreeLeavesTakeNullRows(predicate);
 }
 
 void EmitSljitTypedExpressionTreeAcceptReg(struct sljit_compiler *compiler,
@@ -1504,18 +1525,22 @@ void EmitSljitTypedExpressionTreeAcceptReg(struct sljit_compiler *compiler,
 	// the leaves' sources, each tested once
 	vector<idx_t> sources;
 	vector<idx_t> matched_sources;
-	for (auto &conjunct_ref : conjuncts) {
-		auto &conjunct = conjunct_ref.get();
+	for (idx_t conjunct_idx = 0; conjunct_idx < conjuncts.size(); conjunct_idx++) {
+		auto &conjunct = conjuncts[conjunct_idx].get();
 		if (!first) {
 			keep();
 		}
 		SljitStringMatch match;
-		if (TryReadSljitStringMatchShape(conjunct, match)) {
+		if (conjunct_idx + 1 < conjuncts.size() &&
+		    SljitTypedExpressionTreeIsStringRange(conjunct, conjuncts[conjunct_idx + 1])) {
+			EmitSljitTypedExpressionTreeStringRangeReg(compiler, conjunct, conjuncts[++conjunct_idx], row);
+		} else if (TryReadSljitStringMatch(conjunct, match)) {
 			// a NULL row's outcome is 0, which its dictionary's results hold already. The first match of a column
-			// decides it for the conjuncts: the others run on whatever bits the row holds
+			// decides it for the conjuncts: the others that read the string_t alone run on whatever bits it holds
 			auto match_row = row;
-			match_row.nullable = row.nullable && std::find(matched_sources.begin(), matched_sources.end(),
-			                                               match.source_index) == matched_sources.end();
+			const bool matched =
+			    std::find(matched_sources.begin(), matched_sources.end(), match.source_index) != matched_sources.end();
+			match_row.nullable = row.nullable && !(matched && match.ReadsStringHeaderOnly());
 			matched_sources.push_back(match.source_index);
 			EmitSljitTypedExpressionTreeStringMatchReg(compiler, conjunct, match_row, true);
 		} else if (conjunct.kind != ExecutionExpressionIRKind::CONJUNCTION) {
@@ -1562,10 +1587,16 @@ vector<sljit_jump *> EmitSljitTypedExpressionTreeFoldedJumps(struct sljit_compil
                                                              idx_t &spill_index,
                                                              vector<SljitArithmeticOverflowSite> &overflows,
                                                              const SljitTreeRowAccess &row) {
-	if (row.nullable || !SljitTypedExpressionTreeFoldsConjunction(node)) {
+	if (!SljitTypedExpressionTreeFoldsConjunction(node) ||
+	    (row.nullable && !SljitTypedExpressionTreeAcceptsWithoutBranch(node))) {
 		return EmitSljitTypedExpressionTreeJumps(compiler, node, when, spill_index, overflows, row);
 	}
-	EmitSljitTypedExpressionTreeFastConjunctionReg(compiler, node, spill_index, overflows, row.index_mode, row.hoists);
+	if (row.nullable) {
+		EmitSljitTypedExpressionTreeAcceptReg(compiler, {node}, spill_index, overflows, row);
+	} else {
+		EmitSljitTypedExpressionTreeFastConjunctionReg(compiler, node, spill_index, overflows, row.index_mode,
+		                                               row.hoists);
+	}
 	return {sljit_emit_cmp(compiler, when ? SLJIT_NOT_EQUAL : SLJIT_EQUAL, SLJIT_R2, 0, SLJIT_IMM, 0)};
 }
 

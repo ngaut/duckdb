@@ -197,10 +197,10 @@ int64_t SljitStringMatch::OrderLengthBound(const string &constant) const {
 	return NumericCast<int64_t>(constant.size()) + (or_equal ? 1 : 0);
 }
 
-int64_t SljitStringMatch::OrderKey(const string &constant) const {
+int64_t SljitStringMatch::OrderKey(const string &constant, idx_t begin) const {
 	D_ASSERT(kind == SljitStringMatchKind::COMPARE);
 	uint64_t key = 0;
-	for (idx_t byte_idx = string_t::PREFIX_BYTES; byte_idx < string_t::INLINE_LENGTH; byte_idx++) {
+	for (idx_t byte_idx = begin; byte_idx < begin + sizeof(key); byte_idx++) {
 		key = (key << 8) | (byte_idx < constant.size() ? static_cast<unsigned char>(constant[byte_idx]) : 0);
 	}
 	return static_cast<int64_t>(key);
@@ -226,10 +226,14 @@ vector<int64_t> SljitStringMatch::RowTestWords() const {
 				result.push_back(word);
 			}
 		} else if (kind == SljitStringMatchKind::COMPARE) {
-			result.push_back(OrderKey(constant));
+			result.push_back(OrderKey(constant, string_t::PREFIX_BYTES));
 		}
 	}
 	return result;
+}
+
+bool SljitStringMatch::HasValueAtNullRow() const {
+	return ReadsStringHeaderOnly() || kind == SljitStringMatchKind::COMPARE;
 }
 
 bool SljitStringMatch::ReadsStringHeaderOnly() const {
