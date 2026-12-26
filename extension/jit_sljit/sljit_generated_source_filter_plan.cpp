@@ -507,7 +507,7 @@ bool SljitSourceStringColumnRepeats(const ExecutionRegionTableScanContract &cont
 
 bool SljitSourceFilterMatchesCompressedStrings(const ExecutionRegionTableScanContract &contract,
                                                const ExecutionRegionSourceFilter &filter) {
-	if (!contract.compressed_storage || filter.scan_columns.size() != 1 ||
+	if (filter.scan_columns.size() != 1 || !contract.CompressesColumn(filter.scan_columns[0]) ||
 	    !SljitSourceColumnIsUnread(contract, filter.scan_columns[0]) ||
 	    SljitSourceStringColumnRepeats(contract, filter.scan_columns[0])) {
 		return false;

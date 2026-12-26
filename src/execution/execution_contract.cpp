@@ -1885,14 +1885,25 @@ BuildExecutionContractUngroupedAggregateContract(const PhysicalUngroupedAggregat
 	return result;
 }
 
-//! DuckDB compresses table data at checkpoint unless the database is in-memory and was not attached with COMPRESS
-static bool ExecutionContractTableStorageCompresses(const PhysicalTableScan &scan) {
+//! DuckDB compresses table data at checkpoint unless the database is in-memory and was not attached with COMPRESS, or
+//! the column was declared uncompressed
+static vector<bool> BuildExecutionContractTableScanCompressedColumns(const PhysicalTableScan &scan) {
+	vector<bool> result(scan.column_ids.size(), false);
 	if (!GetExecutionSourceContractCapability(scan).uses_storage_scan) {
-		return false;
+		return result;
 	}
-	auto &storage_manager =
-	    scan.bind_data->Cast<TableScanBindData>().table.GetStorage().GetAttached().GetStorageManager();
-	return !storage_manager.InMemory() || storage_manager.CompressionIsEnabled();
+	auto &table = scan.bind_data->Cast<TableScanBindData>().table;
+	auto &storage_manager = table.GetStorage().GetAttached().GetStorageManager();
+	if (storage_manager.InMemory() && !storage_manager.CompressionIsEnabled()) {
+		return result;
+	}
+	for (idx_t column_idx = 0; column_idx < scan.column_ids.size(); column_idx++) {
+		auto &column_id = scan.column_ids[column_idx];
+		result[column_idx] = !column_id.HasPrimaryIndex() || column_id.IsVirtualColumn() ||
+		                     table.GetColumn(LogicalIndex(column_id.GetPrimaryIndex())).CompressionType() !=
+		                         CompressionType::COMPRESSION_UNCOMPRESSED;
+	}
+	return result;
 }
 
 static ExecutionRegionTableScanContract BuildExecutionContractTableScanContract(const PhysicalTableScan &scan) {
@@ -1914,7 +1925,7 @@ static ExecutionRegionTableScanContract BuildExecutionContractTableScanContract(
 			        *ExpressionFilter::GetExpressionFilter(*filter, "execution source contract").expr);
 		}
 	}
-	result.compressed_storage = ExecutionContractTableStorageCompresses(scan);
+	result.compressed_columns = BuildExecutionContractTableScanCompressedColumns(scan);
 	if (GetExecutionSourceContractCapability(scan).uses_storage_scan) {
 		result.row_group_size = scan.bind_data->Cast<TableScanBindData>().table.GetStorage().GetRowGroupSize();
 	}

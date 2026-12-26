@@ -127,12 +127,24 @@ struct ExecutionRegionTableScanContract {
 	bool finalized_dynamic_filter_cardinality_estimate = false;
 	//! The scan columns the finalized runtime join filters read
 	vector<idx_t> dynamic_filter_columns;
-	//! The table's checkpointed data is compressed (dictionary strings, bit-packed integers), so a storage scan
-	//! filter can evaluate against the compressed form
-	bool compressed_storage = false;
+	//! The scan columns whose checkpointed data is compressed (dictionary strings, bit-packed integers), so a storage
+	//! scan filter can evaluate against the compressed form
+	vector<bool> compressed_columns;
 	//! The rows of one row group: a compressed segment holds at most that many, so a column repeats within a segment
 	//! only when it has few distinct values compared to it
 	idx_t row_group_size = 0;
+
+	bool CompressesColumn(idx_t scan_column) const {
+		return scan_column < compressed_columns.size() && compressed_columns[scan_column];
+	}
+	bool CompressesAnyColumn() const {
+		for (const bool compressed : compressed_columns) {
+			if (compressed) {
+				return true;
+			}
+		}
+		return false;
+	}
 };
 
 struct ExecutionRegionHashJoinContract {

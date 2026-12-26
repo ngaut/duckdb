@@ -39,7 +39,8 @@ SELECT i AS id, (i * 7919 % 97)::INTEGER AS g, (i // 1000)::INTEGER AS clustered
        (i // 20480 % 2 * 1000 + i * 17 % 1000)::INTEGER AS every_other,
        (i % 100000)::DECIMAL(15,2) AS price,
        'Brand#' || (i * 7 % 5 + 1) || (i * 11 % 5 + 1) || ' of the product line' AS brand,
-       CASE WHEN i % 17 = 0 THEN NULL ELSE 'segment number ' || (i * 13 % 300) END AS seg
+       CASE WHEN i % 17 = 0 THEN NULL ELSE 'segment number ' || (i * 13 % 300) END AS seg,
+       (hash(i) % 100000000000)::BIGINT AS wide
 FROM range(400000) tbl(i)
 
 statement ok
@@ -63,7 +64,13 @@ statement ok
 DELETE FROM facts WHERE id % 1000 = 3 OR id BETWEEN 200000 AND 203000
 
 statement ok
-INSERT INTO facts SELECT id + 1000000, g, clustered, n, f, every_other, price, brand, seg FROM facts WHERE id < 50000
+INSERT INTO facts SELECT id + 1000000, g, clustered, n, f, every_other, price, brand, seg, wide FROM facts WHERE id < 50000
+
+# without the measurement, a step that hands over to DuckDB's operators keeps the region's filters
+foreach legs true false
+
+statement ok
+SET jit_measure_native_legs={legs}
 
 foreach threads 1 4
 
@@ -113,6 +120,16 @@ SELECT 'string group', g, sum(n), count(*), max(price) FROM facts WHERE brand >=
 UNION ALL
 SELECT 'many groups', id * 7 // 3, sum(n), count(*), max(price) FROM facts WHERE f < 300 GROUP BY id * 7 // 3
 UNION ALL
+SELECT 'two keys', id * 100 + g, n, count(*), 0 FROM facts WHERE f < 300 GROUP BY id, g, n
+UNION ALL
+SELECT 'wide key', wide, count(*), 0, 0 FROM facts WHERE f < 300 GROUP BY wide
+UNION ALL
+SELECT 'wide key, few dropped', wide, count(*), 0, 0 FROM facts WHERE f < 900 GROUP BY wide
+UNION ALL
+SELECT 'wide key and tests', wide, sum(CASE WHEN brand LIKE 'Brand#1%' THEN n ELSE id END),
+       count(*) FILTER (seg = 'segment number 5'), 0
+FROM facts WHERE f < 300 GROUP BY wide
+UNION ALL
 SELECT 'groups in runs', clustered, sum(n), count(*), max(price) FROM facts WHERE f < 600 GROUP BY clustered
 UNION ALL
 SELECT 'join', k, sum(n), count(*), max(price) FROM facts JOIN dims ON g = k WHERE f < 400 GROUP BY k
@@ -130,6 +147,11 @@ SELECT count(*) FROM ((SELECT * FROM r_off EXCEPT ALL SELECT * FROM r_auto)
 0
 
 endloop
+
+endloop
+
+statement ok
+SET jit_measure_native_legs=true
 
 # one thread sums doubles in the order of the rows, whichever side takes them. (DuckDB's joins hold small chunks back
 # behind larger ones, so their sums have no such order.)
@@ -173,10 +195,30 @@ SELECT sum(n), sum(price) FROM facts WHERE f < 300 AND g < 60
 
 query II
 SELECT max(input_rows) < 400000, count(*) > 0 FROM duckdb_jit_events()
-WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%native_leg_measurement.%'
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%source.native_continuation=%'
   AND jit_runtime_path_counts LIKE '%filtered_primitive_update%'
 ----
 true	true
+
+# a region that handed its aggregate to DuckDB's operators still filters what it reads, which then has every row
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+CREATE OR REPLACE TEMP TABLE counts AS SELECT wide, count(*) AS n FROM facts WHERE f < 300 GROUP BY wide
+
+statement ok
+SET jit_measure_native_legs=true
+
+query I
+SELECT count(*) FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND input_rows > 300000
+  AND jit_runtime_path_counts LIKE '%source.native_continuation=%'
+----
+1
 
 statement ok
 USE memory
@@ -230,6 +272,6 @@ endloop
 query I
 SELECT count(*) FROM duckdb_jit_events()
 WHERE phase = 'runtime' AND reason = 'full pipeline kernel executed on pushed input'
-  AND jit_runtime_path_counts LIKE '%native_leg_measurement.%'
+  AND jit_runtime_path_counts LIKE '%source.native_continuation=%'
 ----
 2

@@ -6,6 +6,7 @@
 #include "duckdb/execution/physical_operator.hpp"
 #include "duckdb/execution/execution_region_runtime.hpp"
 
+#include "sljit_native_leg_pool.hpp"
 #include "sljit_native_runtime.hpp"
 
 #include <algorithm>
@@ -1552,4 +1553,61 @@ TEST_CASE("JIT event IDs are unique under concurrent compilation", "[api][jit]")
 	}
 	std::sort(event_ids.begin(), event_ids.end());
 	REQUIRE(std::adjacent_find(event_ids.begin(), event_ids.end()) == event_ids.end());
+}
+
+//! The ratios the measurement took before it decided, or none when it did not
+static idx_t LegPairsUntilDecision(SljitNativeLegPool &pool, const vector<double> &native_ratios) {
+	for (idx_t pair_idx = 0; pair_idx < native_ratios.size(); pair_idx++) {
+		pool.AddRatio(native_ratios[pair_idx]);
+		if (pool.Decided()) {
+			return pair_idx + 1;
+		}
+	}
+	return 0;
+}
+
+TEST_CASE("SLJIT leg measurement decides as soon as every pair agrees", "[jit]") {
+	SECTION("a leg half again as slow is known after three pairs, whichever leg it is") {
+		SljitNativeLegPool generated;
+		REQUIRE(LegPairsUntilDecision(generated, vector<double>(16, 1.45)) == 3);
+		REQUIRE(!generated.Native());
+		SljitNativeLegPool native;
+		REQUIRE(LegPairsUntilDecision(native, vector<double>(16, 1 / 1.45)) == 3);
+		REQUIRE(native.Native());
+	}
+	SECTION("a single pair decides only for the region, when DuckDB's leg took twice its time") {
+		SljitNativeLegPool twice;
+		REQUIRE(LegPairsUntilDecision(twice, {2.1}) == 1);
+		REQUIRE(!twice.Native());
+		SljitNativeLegPool less;
+		REQUIRE(LegPairsUntilDecision(less, {1.9}) == 0);
+		SljitNativeLegPool native;
+		REQUIRE(LegPairsUntilDecision(native, {0.01}) == 0);
+		REQUIRE(LegPairsUntilDecision(native, {0.01}) == 1);
+		REQUIRE(native.Native());
+	}
+	SECTION("a pair that disagrees keeps the measurement going, and the median decides") {
+		vector<double> ratios(16, 1.4);
+		ratios[0] = 0.5;
+		SljitNativeLegPool generated;
+		REQUIRE(LegPairsUntilDecision(generated, ratios) == 16);
+		REQUIRE(!generated.Native());
+		ratios.assign(16, 0.9);
+		ratios[3] = 50;
+		SljitNativeLegPool native;
+		REQUIRE(LegPairsUntilDecision(native, ratios) == 16);
+		REQUIRE(native.Native());
+	}
+	SECTION("DuckDB's leg has to win by more than the noise") {
+		SljitNativeLegPool pool;
+		REQUIRE(LegPairsUntilDecision(pool, vector<double>(16, 0.98)) == 16);
+		REQUIRE(!pool.Native());
+	}
+	SECTION("one thread measures at a time") {
+		SljitNativeLegPool pool;
+		REQUIRE(pool.Claim());
+		REQUIRE(!pool.Claim());
+		pool.Release();
+		REQUIRE(pool.Claim());
+	}
 }

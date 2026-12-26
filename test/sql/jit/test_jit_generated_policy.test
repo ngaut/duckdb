@@ -55,7 +55,7 @@ SELECT sum(id * 3), count(n) FROM facts
 
 query I
 SELECT count(*) > 0 FROM duckdb_jit_events()
-WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%native_leg_measurement.%'
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%source.native_continuation=%'
 ----
 true
 
@@ -86,7 +86,7 @@ SELECT sum(id * 3), count(n) FROM facts
 239999400000	369230
 
 query II
-SELECT count(*) > 0, count(*) FILTER (jit_runtime_path_counts LIKE '%native_leg_measurement.%')
+SELECT count(*) > 0, count(*) FILTER (jit_runtime_path_counts LIKE '%source.native_continuation=%')
 FROM duckdb_jit_events()
 WHERE phase = 'runtime' AND input_rows >= 400000
 ----

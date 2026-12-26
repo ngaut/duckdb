@@ -24,7 +24,7 @@ CREATE TABLE facts AS
 SELECT i AS id, (i % 97)::INTEGER AS g, CASE WHEN i % 13 = 0 THEN NULL ELSE i % 10007 END AS n,
        (i % 100000)::DECIMAL(15,2) AS price, (i % 127)::TINYINT AS ti, (i % 30000)::SMALLINT AS si,
        ['AIR','MAIL','SHIP','RAIL'][(i % 4) + 1] AS mode, (i * 0.37)::DOUBLE / 7 AS dbl
-FROM range(400000) tbl(i)
+FROM range(600000) tbl(i)
 
 foreach threads 1 4
 
@@ -70,7 +70,7 @@ SELECT count(*) FROM ((SELECT * FROM p_off EXCEPT ALL SELECT * FROM p_auto)
 
 endloop
 
-# the measurement ran and decided, one way or the other
+# the measurement ran and decided, one way or the other: the table has the rows of all its pairs of legs
 query I
 SELECT count(*) > 0 FROM duckdb_jit_events()
 WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%native_leg_measurement.%'
@@ -103,6 +103,6 @@ SELECT count(*) FROM ((SELECT * FROM o_off EXCEPT ALL SELECT * FROM o_auto)
 
 query I
 SELECT count(*) > 0 FROM duckdb_jit_events()
-WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%native_leg_measurement.%'
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%source.native_continuation=%'
 ----
 true

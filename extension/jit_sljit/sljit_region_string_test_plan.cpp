@@ -156,7 +156,7 @@ vector<SljitNativeStringTestPlan> PlanSljitRegionStringTests(const ExecutionRegi
 	}
 	auto &source = *region_ir.nodes[0].source;
 	auto &contract = source.table_scan_contract;
-	if (!contract.present || !contract.compressed_storage) {
+	if (!contract.present || !contract.CompressesAnyColumn()) {
 		return {};
 	}
 	auto &scan_types = contract.source_contract_input_types;
@@ -166,8 +166,9 @@ vector<SljitNativeStringTestPlan> PlanSljitRegionStringTests(const ExecutionRegi
 	auto columns = contract.source_contract_output_projection_map;
 	SljitStringTestReads reads(scan_types.size());
 	for (idx_t column = 0; column < scan_types.size(); column++) {
-		// the scan returns such a column as a storage dictionary, which generated code tests once per entry
-		if (SljitSourceStringColumnRepeats(contract, column)) {
+		// the scan returns a column that repeats its values as a storage dictionary, which generated code tests once
+		// per entry
+		if (!contract.CompressesColumn(column) || SljitSourceStringColumnRepeats(contract, column)) {
 			reads.ReadValues(column);
 		}
 	}

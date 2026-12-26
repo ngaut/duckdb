@@ -72,3 +72,51 @@ endloop
 endloop
 
 endloop
+
+# storage keeps a filter on one string column when it compressed that column: generated code runs the same filter on a
+# column declared uncompressed beside it
+statement ok
+USE checkpointed
+
+statement ok
+CREATE TABLE declared(id BIGINT NOT NULL, plain VARCHAR USING COMPRESSION uncompressed, packed VARCHAR)
+
+statement ok
+INSERT INTO declared
+SELECT i, brand, brand FROM (SELECT i, 'Brand#' || (i * 7 % 5 + 1) || (i * 11 % 5 + 1) AS brand FROM range(400000) t(i))
+
+statement ok
+CHECKPOINT
+
+statement ok
+SET jit_policy='auto'
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+foreach column,compiled plain,1 packed,0
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+query I
+SELECT sum(id) FROM declared WHERE {column} LIKE 'Brand#1%'
+----
+15999800000
+
+query I
+SELECT count(*) = {compiled} FROM duckdb_jit_events() WHERE phase = 'compile' AND status = 'compiled'
+----
+true
+
+endloop
+
+# a table function returns every column it has, whichever ones the query reads
+query II
+SELECT count(*) > 0, max(segment_type) FROM pragma_storage_info('declared')
+WHERE column_name = 'id' AND (segment_type = 'BIGINT' OR compression = 'none')
+----
+true	BIGINT

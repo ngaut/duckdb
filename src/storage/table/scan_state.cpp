@@ -122,9 +122,10 @@ ScanFilterInfo &TableScanState::GetFilterInfo() {
 	return reads_natively ? *native_filters : filters;
 }
 
-void TableScanState::InitializeNativeReads(TableScanInput input, ClientContext &context) {
+ScanFilterInfo &TableScanState::InitializeNativeReads(TableScanInput input, ClientContext &context) {
 	native_filters = make_uniq<ScanFilterInfo>();
 	native_filters->Initialize(context, input);
+	return *native_filters;
 }
 
 void TableScanState::SetReadsNatively(bool native) {

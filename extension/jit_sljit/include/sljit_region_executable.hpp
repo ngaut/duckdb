@@ -714,7 +714,7 @@ enum class SljitNativeHandover : uint8_t { GENERATED, NATIVE, PENDING };
 
 //! What a region that may hand its pipeline to DuckDB's operators needs to decide and to continue natively
 struct SljitExecutableNativeContinuation {
-	//! Projections that turn a natively read source chunk into the native scan's output
+	//! Turn a fetched source chunk into the native scan's output: the source's own filters and layout repair
 	vector<SljitExecutableRegionOp> source_ops;
 	//! The fetched chunk's column the hash aggregate's single group key derives from, sampled for group runs; invalid
 	//! when the key does not derive from one source column

@@ -716,7 +716,7 @@ public:
 	ScanFilterInfo &GetFilterInfo();
 	//! Lets the scan read vectors natively too: through these filters over the same columns, with every column read
 	//! and holding its own values, whatever the scan's own reads leave to their consumer
-	void InitializeNativeReads(TableScanInput input, ClientContext &context);
+	ScanFilterInfo &InitializeNativeReads(TableScanInput input, ClientContext &context);
 	//! Whether an assignment is being scanned
 	bool HasRowGroup() const {
 		return table_state.GetRowGroup() || local_state.GetRowGroup();

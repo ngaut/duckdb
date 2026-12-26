@@ -380,6 +380,19 @@ public:
 	bool execution_source_contract_cursor = false;
 	unique_ptr<TableScanDeferredColumns> execution_source_contract_deferred_columns;
 
+	//! Tells the filters which of their columns nobody reads behind them
+	static void MarkFilteredColumns(const TableScanGlobalSourceState &gstate, ScanFilterInfo &filters) {
+		auto &contract = gstate.execution_source_contract;
+		if (contract.return_source_contract_input) {
+			return;
+		}
+		filters.MarkUnreadColumns(gstate.execution_source_config.read_columns);
+		if (contract.can_remove_filter_columns) {
+			// the scan references only the projected columns of each vector it reads
+			filters.MarkDroppedColumns(contract.projection_ids);
+		}
+	}
+
 private:
 	void InitializeExecutionSourceContract(ExecutionContext &context, TableScanGlobalSourceState &gstate,
 	                                       const PhysicalTableScan &op) {
@@ -392,14 +405,7 @@ private:
 			execution_source_contract_all_columns.Initialize(context.client,
 			                                                 gstate.execution_source_contract.scanned_types);
 		}
-		if (!gstate.execution_source_contract.return_source_contract_input) {
-			execution_source_contract_scan_state.filters.MarkUnreadColumns(gstate.execution_source_config.read_columns);
-			if (gstate.execution_source_contract.can_remove_filter_columns) {
-				// the scan references only the projected columns of each vector it reads
-				execution_source_contract_scan_state.filters.MarkDroppedColumns(
-				    gstate.execution_source_contract.projection_ids);
-			}
-		}
+		MarkFilteredColumns(gstate, execution_source_contract_scan_state.filters);
 		execution_source_contract_scan_state.options.force_fetch_row =
 		    Settings::Get<DebugForceFetchRowSetting>(context.client);
 		// A region source copies the vectors it batches: their filtered columns are copied by the scan already
@@ -533,7 +539,8 @@ SourceResultType PhysicalTableScan::GetExecutionSourceContractDataInternal(Execu
 			read_natively =
 			    input.read_choice && input.read_choice->BeginRead(scan_state.GetFilterInfo().AllFiltersAlwaysTrue());
 			if (read_natively && !scan_state.SupportsNativeReads()) {
-				scan_state.InitializeNativeReads(contract_state.native_scan_input, context.client);
+				l_state.MarkFilteredColumns(
+				    g_state, scan_state.InitializeNativeReads(contract_state.native_scan_input, context.client));
 			}
 			scan_state.SetReadsNatively(read_natively);
 		}

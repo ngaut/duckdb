@@ -500,17 +500,24 @@ private:
 	bool operator_layout = false;
 };
 
-//! Beside its filters, a source node lowers to a layout repair only
-static SljitNativeRegionOpPlan CopySljitSourceProjectionPlan(const SljitNativeRegionOpPlan &op) {
-	D_ASSERT(op.Kind() == SljitNativeRegionOpKind::PROJECTION);
+//! A source node lowers to filters and a layout repair only
+static SljitNativeRegionOpPlan CopySljitSourceOpPlan(const SljitNativeRegionOpPlan &op) {
 	SljitNativeRegionOpPlan result(op.Kind());
 	result.operator_index = op.operator_index;
 	result.input_types = op.input_types;
 	result.output_types = op.output_types;
-	for (auto &projection : op.Projections()) {
-		result.Projections().push_back(projection.Copy());
+	switch (op.Kind()) {
+	case SljitNativeRegionOpKind::FILTER:
+		result.Filter() = op.Filter().Copy();
+		return result;
+	case SljitNativeRegionOpKind::PROJECTION:
+		for (auto &projection : op.Projections()) {
+			result.Projections().push_back(projection.Copy());
+		}
+		return result;
+	default:
+		throw InternalException("SLJIT source node lowered to an operator other than a filter or projection");
 	}
-	return result;
 }
 
 //! The tree's references, back from the plan's source slots to the columns of its input
@@ -567,12 +574,12 @@ static bool SljitFilterStaysSelection(const SljitNativeRegionPlan &region,
 static bool SljitPayloadDecodesSourceStrings(const SljitNativeRegionExpressionPlan &payload,
                                              const ExecutionRegionTableScanContract &contract) {
 	const auto &types = contract.source_contract_input_types;
-	return contract.present && contract.compressed_storage &&
-	       std::any_of(payload.expression_tree_source_indices.begin(), payload.expression_tree_source_indices.end(),
-	                   [&](idx_t column) {
-		                   return types[column].InternalType() == PhysicalType::VARCHAR &&
-		                          !SljitSourceStringColumnRepeats(contract, column);
-	                   });
+	return contract.present && std::any_of(payload.expression_tree_source_indices.begin(),
+	                                       payload.expression_tree_source_indices.end(), [&](idx_t column) {
+		                                       return contract.CompressesColumn(column) &&
+		                                              types[column].InternalType() == PhysicalType::VARCHAR &&
+		                                              !SljitSourceStringColumnRepeats(contract, column);
+	                                       });
 }
 
 //! Places the filter right before the region's aggregate (SljitFilterPlacement): in the kernel of an aggregate whose
@@ -790,7 +797,7 @@ ExecutionRegionLoweringPlan BuildSljitRegionPlan(const ExecutionRegionIR &region
 				}
 				vector<bool> source_not_null;
 				if (node.source && node.source->table_scan_contract.present) {
-					native_region.source_compressed = node.source->table_scan_contract.compressed_storage;
+					native_region.source_compressed = node.source->table_scan_contract.CompressesAnyColumn();
 					native_region.source_distinct_counts =
 					    BuildSljitSourceDistinctCountsForContractPlan(*node.source, node_plan.source_contract);
 					native_region.source_distinct_reserve_counts =
@@ -803,9 +810,7 @@ ExecutionRegionLoweringPlan BuildSljitRegionPlan(const ExecutionRegionIR &region
 					native_region.source_not_null = source_not_null;
 				}
 				for (auto &op : node_plan.native_ops) {
-					if (op.Kind() != SljitNativeRegionOpKind::FILTER) {
-						native_region.native_continuation_source_ops.push_back(CopySljitSourceProjectionPlan(op));
-					}
+					native_region.native_continuation_source_ops.push_back(CopySljitSourceOpPlan(op));
 				}
 				cursor.AcceptSource(node, node_plan, std::move(source_not_null));
 			} else {

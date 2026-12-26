@@ -54,7 +54,7 @@ public:
 		SljitCastErrorScope cast_errors(SljitCastErrorBindings(runtime));
 		SljitLoopVersionScope loop_versions(runtime, traces_runtime);
 		return native_continuation.ContinuesNatively(
-		    input, proof.read_natively,
+		    input, proof,
 		    [&](const SljitExecutableNativeContinuation &plan) { return executor.HandsOverToNative(input, plan); },
 		    [&]() { return SljitChunkStepResult(executor.FlushChunks(), result) == SinkResultType::FINISHED; });
 	}

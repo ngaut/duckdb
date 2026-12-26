@@ -335,7 +335,7 @@ static bool SljitPreferStorageFilters(const ExecutionRegionNode &node, const Exe
 		}
 		compares_int128 = compares_int128 || (has_root && SljitExpressionComparesInt128(*filter.expression->root));
 		// a filter of several columns is not one storage matches in compressed form
-		if (contract.compressed_storage && filter.scan_columns.size() == 1 &&
+		if (filter.scan_columns.size() == 1 && contract.CompressesColumn(filter.scan_columns[0]) &&
 		    SljitSourceFilterReadsString(filter, contract) &&
 		    (!packed_prefix_pays || !SljitSourceStringColumnRepeats(contract, filter.scan_columns[0]) || !has_root ||
 		     !SljitExpressionTestsEquality(*filter.expression->root))) {

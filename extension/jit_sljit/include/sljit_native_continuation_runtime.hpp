@@ -20,38 +20,52 @@
 
 namespace duckdb {
 
-//! One thread's side of the pooled leg measurements. The legs alternate read by read, so both see the pipeline's state
-//! warm up alike (the first chunks of an aggregate touch most of its groups for the first time). A read is timed from
-//! the source's first look at the data to its next: DuckDB's side scans, filters and aggregates as it does without a
-//! region, and the region's side does all of that its own way. The waits for the scan's lock are left out. Reads that
-//! find few rows scan more of them, so times compare per scanned row. The thread's first read of each leg, which warms
-//! its code, is left out. Each of DuckDB's reads is compared with the generated one before it, which ran on the same
-//! kind of core unless the thread just moved. The reads whose zone maps prove the source's filters are measured apart
-//! from the rest, since the region runs them through different steps.
+//! The measurement of a region's two legs on one of its threads. A leg reads until it scanned LEG_ROWS, and the
+//! region's also as many as DuckDB's leg before it, whose reads can be longer: the region batches the rows it finds
+//! across reads, and what a batch costs shows only once it filled. The legs alternate, so both see the pipeline's
+//! state warm up alike (the first chunks of an aggregate touch most of its groups for the first time) and neither pays
+//! for its first cold read more than the other. A read is timed from the source's first look at the data to its next:
+//! DuckDB's side scans, filters and aggregates as it does without a region, and the region's side does all of that its
+//! own way. The waits for the scan's lock are left out. A read scans more rows the fewer it finds, so times compare
+//! per scanned row. The thread's first pair of legs warms their code, the region's first: it counts only when the
+//! region won it all the same. The reads whose zone maps prove the source's filters are measured apart from the rest,
+//! since the region runs them through different steps.
 class SljitNativeLegMeasurement {
 public:
-	static constexpr idx_t LEG_READS = SljitNativeLegPool::LEG_CHUNKS;
+	static constexpr idx_t LEG_ROWS = 8 * STANDARD_VECTOR_SIZE;
 
 	SljitNativeLegMeasurement(ExecutionRegionRuntime &runtime_p, std::array<SljitNativeLegPool, 2> &pools)
 	    : runtime(runtime_p), classes {{ReadClass(pools[0]), ReadClass(pools[1])}} {
 	}
 
-	//! Whether DuckDB's operators take the next read
+	~SljitNativeLegMeasurement() {
+		for (auto &read_class : classes) {
+			if (read_class.measures) {
+				read_class.pool.get().Release();
+			}
+		}
+	}
+
+	//! Whether the source reads natively next
 	bool BeginRead(bool table_filters_hold) {
 		auto &read_class = classes[table_filters_hold];
 		auto &pool = read_class.pool.get();
-		if (!pool.Decided() && read_class.read_count == 2 * LEG_READS) {
-			FinishRead();
-			if (!pool.Decided()) {
-				pool.Decide();
-				RecordDecision(pool);
-			}
-		}
 		if (pool.Decided()) {
 			return pool.Native();
 		}
+		if (!read_class.measures) {
+			read_class.measures = pool.Claim();
+			if (!read_class.measures) {
+				return false;
+			}
+		}
+		const auto leg_rows = read_class.native ? LEG_ROWS : read_class.generated_leg_rows;
+		if (!read_class.pair_complete && read_class.legs[read_class.native].rows >= leg_rows) {
+			read_class.pair_complete = read_class.native;
+			read_class.native = !read_class.native;
+		}
 		current.filters_hold = table_filters_hold;
-		current.native = !read_class.last_native;
+		current.native = read_class.native;
 		current.start = ExecutionClockNanos();
 		reading = true;
 		return current.native;
@@ -62,18 +76,20 @@ public:
 			return;
 		}
 		reading = false;
-		current.nanos = ExecutionClockNanos() - current.start;
+		const auto nanos = ExecutionClockNanos() - current.start;
 		if (scanned_rows == 0) {
 			// it took the rest of the rows the read before it scanned
-			previous.nanos += current.nanos;
+			LegOf(previous).nanos += nanos;
 			return;
 		}
-		FinishRead();
 		auto &read_class = classes[current.filters_hold];
-		read_class.last_native = current.native;
+		if (read_class.pair_complete) {
+			FinishPair(read_class);
+		}
+		auto &leg = LegOf(current);
+		leg.nanos += nanos;
+		leg.rows += scanned_rows;
 		previous = current;
-		previous.rows = scanned_rows;
-		previous.warm = ++read_class.read_count > 2;
 	}
 
 	//! Runs work the read before left behind, on that read's time
@@ -85,7 +101,7 @@ public:
 		const auto start = ExecutionClockNanos();
 		auto result = work();
 		const auto nanos = ExecutionClockNanos() - start;
-		previous.nanos += nanos;
+		LegOf(previous).nanos += nanos;
 		current.start += nanos;
 		return result;
 	}
@@ -94,10 +110,11 @@ private:
 	struct Read {
 		bool filters_hold = false;
 		bool native = false;
-		bool warm = false;
 		int64_t start = 0;
+	};
+
+	struct Leg {
 		int64_t nanos = 0;
-		//! none once its time is recorded
 		idx_t rows = 0;
 	};
 
@@ -106,42 +123,40 @@ private:
 		}
 
 		reference<SljitNativeLegPool> pool;
-		idx_t read_count = 0;
-		bool last_native = true;
-		//! The generated read DuckDB's next one is compared with, or 0
-		int64_t generated_nanos_per_row = 0;
+		//! Whether this thread measures the class for all the region's threads
+		bool measures = false;
+		//! The leg that reads: the region's and DuckDB's take turns
+		bool native = false;
+		std::array<Leg, 2> legs;
+		idx_t generated_leg_rows = LEG_ROWS;
+		//! Both legs read their rows; the next read that scans rows shows that no work of theirs is left
+		bool pair_complete = false;
+		bool warm = false;
 	};
 
-	//! Records the time of the read before, which no later one adds to
-	void FinishRead() {
-		auto &read_class = classes[previous.filters_hold];
-		auto &pool = read_class.pool.get();
-		const auto rows = previous.rows;
-		previous.rows = 0;
-		if (rows == 0 || !previous.warm || pool.Decided()) {
-			return;
-		}
-		constexpr auto scale = SljitNativeLegPool::RATIO_SCALE;
-		const auto nanos_per_row =
-		    std::max<int64_t>(std::max<int64_t>(previous.nanos, 1) * scale / NumericCast<int64_t>(rows), 1);
-		if (!previous.native) {
-			read_class.generated_nanos_per_row = nanos_per_row;
-			return;
-		}
-		if (read_class.generated_nanos_per_row != 0) {
-			pool.AddRatio(nanos_per_row * scale / read_class.generated_nanos_per_row);
-			read_class.generated_nanos_per_row = 0;
-			if (pool.Decided()) {
-				RecordDecision(pool);
-			}
-		}
+	Leg &LegOf(const Read &read) {
+		return classes[read.filters_hold].legs[read.native];
 	}
 
-	void RecordDecision(const SljitNativeLegPool &pool) {
-		if (runtime.TraceRuntime()) {
-			runtime.RecordJitRuntimePath(pool.Native() ? "native_leg_measurement.native"
-			                                           : "native_leg_measurement.generated");
+	void FinishPair(ReadClass &read_class) {
+		const auto &generated = read_class.legs[0];
+		const auto &native = read_class.legs[1];
+		auto &pool = read_class.pool.get();
+		const auto nanos_per_row = [](const Leg &leg) {
+			return static_cast<double>(std::max<int64_t>(leg.nanos, 1)) / static_cast<double>(leg.rows);
+		};
+		const auto native_ratio = nanos_per_row(native) / nanos_per_row(generated);
+		if (read_class.warm || native_ratio > 1) {
+			pool.AddRatio(native_ratio);
+			if (pool.Decided() && runtime.TraceRuntime()) {
+				runtime.RecordJitRuntimePath(pool.Native() ? "native_leg_measurement.native"
+				                                           : "native_leg_measurement.generated");
+			}
 		}
+		read_class.warm = true;
+		read_class.generated_leg_rows = std::max(native.rows, LEG_ROWS);
+		read_class.legs = {};
+		read_class.pair_complete = false;
 	}
 
 private:
@@ -153,29 +168,77 @@ private:
 	bool reading = false;
 };
 
-//! Turns the chunks a source reads natively into the ones DuckDB's scan hands its operators: the layout differs
+//! Turns the chunks of a source contract into the ones DuckDB's scan hands its operators: the region's own filters
+//! drop the rows of a chunk the source read for the region, and the layout differs in every chunk
 class SljitNativeContinuation {
 public:
 	explicit SljitNativeContinuation(SljitExecutableNativeContinuation &plan_p)
 	    : plan(plan_p), ops(plan_p.source_ops), adapters(ops.size()), projections(ops.size()) {
 		for (idx_t op_idx = 0; op_idx < ops.size(); op_idx++) {
-			adapters[op_idx].resize(ops[op_idx].Projections().size());
+			auto &op = ops[op_idx];
+			adapters[op_idx].resize(op.Kind() == SljitNativeRegionOpKind::PROJECTION ? op.Projections().size() : 1);
 		}
 	}
 
-	DataChunk &Prepare(ExecutionRegionRuntime &runtime, DataChunk &input) {
+	//! A chunk whose rows all pass the source's filters, proven by zone maps or read natively, skips them. The columns
+	//! the scan deferred are read for the rows the source's filter keeps, as no source filter reads them, or whole
+	//! before any other op
+	DataChunk &Prepare(ExecutionRegionRuntime &runtime, DataChunk &input, bool source_filters_hold,
+	                   optional_ptr<ExecutionDeferredColumns> deferred_columns) {
+		const auto source_rows = input.size();
 		reference<DataChunk> current(input);
 		for (idx_t op_idx = 0; op_idx < ops.size(); op_idx++) {
+			auto &op = ops[op_idx];
+			if (op.Kind() == SljitNativeRegionOpKind::FILTER) {
+				if (source_filters_hold) {
+					continue;
+				}
+				const auto count = current.get().size();
+				const auto selected =
+				    SljitSelectFilter(op, current.get(), selection, adapters[op_idx][0], nullptr, count, &runtime);
+				if (deferred_columns) {
+					deferred_columns->Read(current.get(), selected == count ? nullptr : &selection, selected);
+					deferred_columns = nullptr;
+				}
+				if (selected == count) {
+					continue;
+				}
+				// Gathering costs every kept row while a slice costs the same for any count: a filter that keeps at
+				// most half of the rows hands them over gathered
+				if (selected * 2 > count) {
+					current.get().Slice(selection, selected);
+				} else {
+					auto &output = Output(runtime, op_idx);
+					Compact(current.get(), selected, output);
+					current = output;
+				}
+				continue;
+			}
+			D_ASSERT(op.Kind() == SljitNativeRegionOpKind::PROJECTION);
+			if (deferred_columns) {
+				deferred_columns->ReadAll(current.get());
+				deferred_columns = nullptr;
+			}
 			auto &output = Output(runtime, op_idx);
 			output.Reset();
-			SljitExecuteProjection(runtime, *this, op_idx, ops[op_idx], current.get(), output);
+			SljitExecuteProjection(runtime, *this, op_idx, op, current.get(), output);
 			current = output;
 		}
+		if (deferred_columns) {
+			deferred_columns->ReadAll(current.get());
+		}
 		if (runtime.TraceRuntime()) {
-			runtime.RecordJitRuntimePath("source.native_continuation", input.size());
-			runtime.RecordJitRuntimeProof(ExecutionRegionJitRuntimeProof::NATIVE_CONTINUATION, input.size());
+			runtime.RecordJitRuntimePath("source.native_continuation", current.get().size());
+			runtime.RecordJitRuntimeProof(ExecutionRegionJitRuntimeProof::NATIVE_CONTINUATION, source_rows);
 		}
 		return current.get();
+	}
+
+	//! Whether the region filters the rows the source reads for it
+	bool FiltersRows() const {
+		return std::any_of(ops.begin(), ops.end(), [](const SljitExecutableRegionOp &op) {
+			return op.Kind() == SljitNativeRegionOpKind::FILTER;
+		});
 	}
 
 	const SljitExecutableNativeContinuation &Plan() const {
@@ -191,6 +254,29 @@ public:
 	}
 
 private:
+	//! The rows the filter selected, as DuckDB's scan hands a region source the rows its filters keep: a flat
+	//! fixed-width column holds just those rows, any other column keeps its entries under the selection
+	void Compact(DataChunk &input, idx_t selected, DataChunk &output) {
+		output.Reset();
+		for (idx_t col_idx = 0; col_idx < input.ColumnCount(); col_idx++) {
+			auto &source = input.data[col_idx];
+			auto &target = output.data[col_idx];
+			const auto physical_type = source.GetType().InternalType();
+			if (source.GetVectorType() != VectorType::FLAT_VECTOR || !TypeIsConstantSize(physical_type)) {
+				target.Slice(source, selection, selected);
+			} else if (FlatVector::Validity(source).AllValid()) {
+				UnifiedVectorFormat source_format;
+				source.ToUnifiedFormat(source_format);
+				source_format.sel = &selection;
+				SljitCopyFixedWidthUnifiedAllValid(source_format, FlatVector::GetDataMutable(target), selected,
+				                                   GetTypeIdSize(physical_type));
+			} else {
+				VectorOperations::Copy(source, target, selection, selected, 0, 0);
+			}
+		}
+		output.SetChildCardinality(selected);
+	}
+
 	DataChunk &Output(ExecutionRegionRuntime &runtime, idx_t op_idx) {
 		if (outputs.size() <= op_idx) {
 			outputs.resize(op_idx + 1);
@@ -208,10 +294,13 @@ private:
 	vector<vector<SljitExpressionAdapterScratch>> adapters;
 	vector<SljitProjectionAdapterScratch> projections;
 	vector<unique_ptr<DataChunk>> outputs;
+	SelectionVector selection {STANDARD_VECTOR_SIZE};
 };
 
-//! Which chunks of a step DuckDB's operators take. A region whose sink takes chunks of either side is measured; any
-//! other decides once, on its first chunk, or after its own batches decided when the first chunk left it pending
+//! Which chunks of a step DuckDB's operators take, and who reads them. A region whose sink takes chunks of either side
+//! is measured against DuckDB's operators on chunks of their own scan. Any other decides once, on its first chunk, or
+//! after its own batches decided when the first chunk left it pending; once DuckDB's operators took over, the region's
+//! filters are measured against the scan's own
 class SljitNativeContinuationDecision {
 public:
 	SljitNativeContinuationDecision(ExecutionRegionRuntime &runtime_p,
@@ -236,13 +325,19 @@ public:
 			return measurement.BeginRead(table_filters_hold);
 		}
 		if (!asked) {
-			// either side can run the first chunk, whichever the step decides for
+			// either side can run a chunk the source filtered, and the decision may look at any of its columns
 			return true;
 		}
 		if (handover == SljitNativeHandover::PENDING) {
 			handover = pending_handover();
 		}
-		return handover == SljitNativeHandover::NATIVE;
+		if (handover != SljitNativeHandover::NATIVE) {
+			return false;
+		}
+		if (!continuation->FiltersRows()) {
+			return true;
+		}
+		return runtime.MeasureNativeLegs() && measurement.BeginRead(table_filters_hold);
 	}
 
 	void EndRead(idx_t scanned_rows) {
@@ -253,15 +348,15 @@ public:
 	//! first chunk. FLUSH sinks the rows the step holds before DuckDB's operators take a chunk, and returns whether
 	//! that finished the pipeline: the chunk then is not handed over
 	template <class HANDS_OVER, class FLUSH>
-	optional_ptr<DataChunk> ContinuesNatively(DataChunk &input, bool read_natively, HANDS_OVER &&hands_over,
-	                                          FLUSH &&flush) {
+	optional_ptr<DataChunk> ContinuesNatively(DataChunk &input, const ExecutionSourceChunkProof &proof,
+	                                          HANDS_OVER &&hands_over, FLUSH &&flush) {
 		if (!continuation) {
 			return nullptr;
 		}
-		bool native = read_natively;
+		bool native = proof.read_natively;
 		if (!measured) {
 			if (!asked) {
-				D_ASSERT(read_natively);
+				D_ASSERT(proof.read_natively);
 				asked = true;
 				handover = hands_over(continuation->Plan());
 			}
@@ -269,15 +364,14 @@ public:
 				continuation.reset();
 				return nullptr;
 			}
-			// a chunk the source read for the region before the step decided still runs through it
-			native = read_natively && handover == SljitNativeHandover::NATIVE;
+			native = handover == SljitNativeHandover::NATIVE;
 		}
 		const bool hands_over_now = native && !previous_native;
 		previous_native = native;
 		if (!native || (hands_over_now && measurement.FinishPreviousRead(flush))) {
 			return nullptr;
 		}
-		return &continuation->Prepare(runtime, input);
+		return &continuation->Prepare(runtime, input, proof.table_filters_hold, proof.deferred_columns);
 	}
 
 private:
