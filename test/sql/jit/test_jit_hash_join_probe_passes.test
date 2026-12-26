@@ -1,0 +1,343 @@
+# name: test/sql/jit/test_jit_hash_join_probe_passes.test
+# description: The backend's one probe answers every join type over every key shape as DuckDB's does
+# group: [jit]
+
+# The keys decide how the probe looks rows up: a dense integer finds its position in a table, a single key or a pair of
+# integers is compared by a loop of its own, and every other list of keys column by column. NULLs come on either side,
+# in keys that equal them and in keys that do not, and further conditions leave some of a key's build rows out.
+
+load {TEST_DIR}/jit_hash_join_probe_passes.db
+
+statement ok
+LOAD jit_sljit
+
+statement ok
+SET jit_event_log_size=100000
+
+statement ok
+SET jit_trace_runtime=true
+
+statement ok
+CREATE TABLE nullable AS
+SELECT i::BIGINT AS id, (hash(i) % 10)::INTEGER AS v,
+       CASE WHEN hash(i * 3) % 11 = 0 THEN NULL ELSE ((hash(i * 7 + 30000) % 5000) * 1000003)::BIGINT END AS k,
+       CASE WHEN hash(i * 5) % 11 = 0 THEN NULL ELSE ((hash(i * 7 + 30000) % 5000) % 3000)::INTEGER END AS i,
+       CASE WHEN hash(i * 5) % 11 = 0 THEN NULL ELSE ((hash(i * 7 + 30000) % 5000) % 3000)::BIGINT END AS w,
+       CASE WHEN hash(i * 7) % 11 = 0 THEN NULL ELSE 'name of key ' || ((hash(i * 7 + 30000) % 5000) % 2000) END AS s,
+       CASE WHEN hash(i * 9) % 11 = 0 THEN NULL ELSE ((hash(i * 7 + 30000) % 5000) % 2500)::HUGEINT * 100000000000000000000 END AS h,
+       CASE WHEN hash(i * 13) % 11 = 0 THEN NULL ELSE ((hash(i * 7 + 30000) % 5000) % 97)::TINYINT - 48::TINYINT END AS t
+FROM range(30000) r(i)
+
+statement ok
+CREATE TABLE few AS
+SELECT i::BIGINT AS id, (hash(i) % 10)::INTEGER AS v,
+       CASE WHEN hash(i * 3) % 11 = 0 THEN NULL ELSE ((hash(i * 7 + 7000) % 6000) * 1000003)::BIGINT END AS k,
+       CASE WHEN hash(i * 5) % 11 = 0 THEN NULL ELSE ((hash(i * 7 + 7000) % 6000) % 3000)::INTEGER END AS i,
+       CASE WHEN hash(i * 5) % 11 = 0 THEN NULL ELSE ((hash(i * 7 + 7000) % 6000) % 3000)::BIGINT END AS w,
+       CASE WHEN hash(i * 7) % 11 = 0 THEN NULL ELSE 'name of key ' || ((hash(i * 7 + 7000) % 6000) % 2000) END AS s,
+       CASE WHEN hash(i * 9) % 11 = 0 THEN NULL ELSE ((hash(i * 7 + 7000) % 6000) % 2500)::HUGEINT * 100000000000000000000 END AS h,
+       CASE WHEN hash(i * 13) % 11 = 0 THEN NULL ELSE ((hash(i * 7 + 7000) % 6000) % 97)::TINYINT - 48::TINYINT END AS t
+FROM range(7000) r(i)
+
+statement ok
+CREATE TABLE valid AS
+SELECT i::BIGINT AS id, (hash(i) % 10)::INTEGER AS v,
+       ((hash(i * 7 + 7000) % 6000) * 1000003)::BIGINT AS k,
+       ((hash(i * 7 + 7000) % 6000) % 3000)::INTEGER AS i,
+       ((hash(i * 7 + 7000) % 6000) % 3000)::BIGINT AS w,
+       'name of key ' || ((hash(i * 7 + 7000) % 6000) % 2000) AS s,
+       ((hash(i * 7 + 7000) % 6000) % 2500)::HUGEINT * 100000000000000000000 AS h,
+       ((hash(i * 7 + 7000) % 6000) % 97)::TINYINT - 48::TINYINT AS t
+FROM range(7000) r(i)
+
+# rows a filter kept, whose keys all sit behind its selection
+statement ok
+CREATE VIEW filtered AS SELECT * FROM nullable WHERE v < 6
+
+statement ok
+CHECKPOINT
+
+statement ok
+SET threads=4
+
+foreach l nullable filtered few
+
+foreach r few valid nullable
+
+# both sides' rows
+foreach join INNER LEFT RIGHT FULL
+
+foreach policy off generated
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE OR REPLACE TABLE result_{policy} AS
+SELECT 'k' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li, sum(r.v) AS rv, sum(r.id) AS ri FROM {l} l {join} JOIN {r} r ON l.k = r.k
+UNION ALL
+SELECT 'i' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li, sum(r.v) AS rv, sum(r.id) AS ri FROM {l} l {join} JOIN {r} r ON l.i = r.i
+UNION ALL
+SELECT 's' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li, sum(r.v) AS rv, sum(r.id) AS ri FROM {l} l {join} JOIN {r} r ON l.s = r.s
+UNION ALL
+SELECT 'h' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li, sum(r.v) AS rv, sum(r.id) AS ri FROM {l} l {join} JOIN {r} r ON l.h = r.h
+UNION ALL
+SELECT 'cast' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li, sum(r.v) AS rv, sum(r.id) AS ri FROM {l} l {join} JOIN {r} r ON l.w::INTEGER = r.i
+UNION ALL
+SELECT 'k null' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li, sum(r.v) AS rv, sum(r.id) AS ri FROM {l} l {join} JOIN {r} r ON l.k IS NOT DISTINCT FROM r.k
+UNION ALL
+SELECT 'i null' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li, sum(r.v) AS rv, sum(r.id) AS ri FROM {l} l {join} JOIN {r} r ON l.i IS NOT DISTINCT FROM r.i
+UNION ALL
+SELECT 's null' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li, sum(r.v) AS rv, sum(r.id) AS ri FROM {l} l {join} JOIN {r} r ON l.s IS NOT DISTINCT FROM r.s
+UNION ALL
+SELECT 'k i' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li, sum(r.v) AS rv, sum(r.id) AS ri FROM {l} l {join} JOIN {r} r ON l.k = r.k AND l.i = r.i
+UNION ALL
+SELECT 'k s' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li, sum(r.v) AS rv, sum(r.id) AS ri FROM {l} l {join} JOIN {r} r ON l.k = r.k AND l.s = r.s
+UNION ALL
+SELECT 'k i s' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li, sum(r.v) AS rv, sum(r.id) AS ri FROM {l} l {join} JOIN {r} r ON l.k = r.k AND l.i = r.i AND l.s = r.s
+UNION ALL
+SELECT 'k i null' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li, sum(r.v) AS rv, sum(r.id) AS ri FROM {l} l {join} JOIN {r} r ON l.k = r.k AND l.i IS NOT DISTINCT FROM r.i
+UNION ALL
+SELECT 'k h null' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li, sum(r.v) AS rv, sum(r.id) AS ri FROM {l} l {join} JOIN {r} r ON l.k IS NOT DISTINCT FROM r.k AND l.h IS NOT DISTINCT FROM r.h
+UNION ALL
+SELECT 'k <' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li, sum(r.v) AS rv, sum(r.id) AS ri FROM {l} l {join} JOIN {r} r ON l.k = r.k AND l.v < r.v
+UNION ALL
+SELECT 'i <>' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li, sum(r.v) AS rv, sum(r.id) AS ri FROM {l} l {join} JOIN {r} r ON l.i = r.i AND l.v <> r.v
+UNION ALL
+SELECT 'k i >=' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li, sum(r.v) AS rv, sum(r.id) AS ri FROM {l} l {join} JOIN {r} r ON l.k = r.k AND l.i = r.i AND l.v >= r.v
+UNION ALL
+SELECT 's nullable >' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li, sum(r.v) AS rv, sum(r.id) AS ri FROM {l} l {join} JOIN {r} r ON l.s = r.s AND l.t > r.t
+UNION ALL
+SELECT 'i null <' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li, sum(r.v) AS rv, sum(r.id) AS ri FROM {l} l {join} JOIN {r} r ON l.i IS NOT DISTINCT FROM r.i AND l.v < r.v
+UNION ALL
+SELECT 'i residual' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li, sum(r.v) AS rv, sum(r.id) AS ri FROM {l} l {join} JOIN {r} r ON l.i = r.i AND l.v + r.v < 9
+
+endloop
+
+query II
+SELECT (SELECT count(*) FROM result_off WHERE c > 0), (SELECT count(*) FROM (FROM result_off EXCEPT ALL FROM result_generated))
+----
+19	0
+
+endloop
+
+# whether a row has a match: with few rows on the left, the probe marks the build side's
+foreach join SEMI ANTI
+
+foreach policy off generated
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE OR REPLACE TABLE result_{policy} AS
+SELECT 'k' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li FROM {l} l {join} JOIN {r} r ON l.k = r.k
+UNION ALL
+SELECT 'i' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li FROM {l} l {join} JOIN {r} r ON l.i = r.i
+UNION ALL
+SELECT 's' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li FROM {l} l {join} JOIN {r} r ON l.s = r.s
+UNION ALL
+SELECT 'h' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li FROM {l} l {join} JOIN {r} r ON l.h = r.h
+UNION ALL
+SELECT 'cast' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li FROM {l} l {join} JOIN {r} r ON l.w::INTEGER = r.i
+UNION ALL
+SELECT 'k null' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li FROM {l} l {join} JOIN {r} r ON l.k IS NOT DISTINCT FROM r.k
+UNION ALL
+SELECT 'i null' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li FROM {l} l {join} JOIN {r} r ON l.i IS NOT DISTINCT FROM r.i
+UNION ALL
+SELECT 's null' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li FROM {l} l {join} JOIN {r} r ON l.s IS NOT DISTINCT FROM r.s
+UNION ALL
+SELECT 'k i' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li FROM {l} l {join} JOIN {r} r ON l.k = r.k AND l.i = r.i
+UNION ALL
+SELECT 'k s' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li FROM {l} l {join} JOIN {r} r ON l.k = r.k AND l.s = r.s
+UNION ALL
+SELECT 'k i s' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li FROM {l} l {join} JOIN {r} r ON l.k = r.k AND l.i = r.i AND l.s = r.s
+UNION ALL
+SELECT 'k i null' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li FROM {l} l {join} JOIN {r} r ON l.k = r.k AND l.i IS NOT DISTINCT FROM r.i
+UNION ALL
+SELECT 'k h null' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li FROM {l} l {join} JOIN {r} r ON l.k IS NOT DISTINCT FROM r.k AND l.h IS NOT DISTINCT FROM r.h
+UNION ALL
+SELECT 'k <' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li FROM {l} l {join} JOIN {r} r ON l.k = r.k AND l.v < r.v
+UNION ALL
+SELECT 'i <>' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li FROM {l} l {join} JOIN {r} r ON l.i = r.i AND l.v <> r.v
+UNION ALL
+SELECT 'k i >=' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li FROM {l} l {join} JOIN {r} r ON l.k = r.k AND l.i = r.i AND l.v >= r.v
+UNION ALL
+SELECT 's nullable >' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li FROM {l} l {join} JOIN {r} r ON l.s = r.s AND l.t > r.t
+UNION ALL
+SELECT 'i null <' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li FROM {l} l {join} JOIN {r} r ON l.i IS NOT DISTINCT FROM r.i AND l.v < r.v
+UNION ALL
+SELECT 'i residual' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li FROM {l} l {join} JOIN {r} r ON l.i = r.i AND l.v + r.v < 9
+
+endloop
+
+query II
+SELECT (SELECT count(*) >= 10 FROM result_off WHERE c > 0), (SELECT count(*) FROM (FROM result_off EXCEPT ALL FROM result_generated))
+----
+true	0
+
+endloop
+
+endloop
+
+endloop
+
+# the smaller left side is the build side: the probe emits no row, and marks the build rows with a match. A computed
+# filter on the probe's scan gives the pipeline work to compile
+statement ok
+CREATE TABLE fewest AS FROM few WHERE id % 5 = 0
+
+foreach r nullable valid
+
+foreach join SEMI ANTI
+
+foreach policy off generated
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE OR REPLACE TABLE result_{policy} AS
+SELECT 'k' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li FROM fewest l {join} JOIN (FROM {r} WHERE v * 3 + id % 2 < 20) r ON l.k = r.k
+UNION ALL
+SELECT 'i' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li FROM fewest l {join} JOIN (FROM {r} WHERE v * 3 + id % 2 < 20) r ON l.i = r.i
+UNION ALL
+SELECT 's' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li FROM fewest l {join} JOIN (FROM {r} WHERE v * 3 + id % 2 < 20) r ON l.s = r.s
+UNION ALL
+SELECT 'i null' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li FROM fewest l {join} JOIN (FROM {r} WHERE v * 3 + id % 2 < 20) r ON l.i IS NOT DISTINCT FROM r.i
+UNION ALL
+SELECT 't null' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li FROM fewest l {join} JOIN (FROM {r} WHERE v * 3 + id % 2 < 20) r ON l.t IS NOT DISTINCT FROM r.t
+UNION ALL
+SELECT 'k i' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li FROM fewest l {join} JOIN (FROM {r} WHERE v * 3 + id % 2 < 20) r ON l.k = r.k AND l.i = r.i
+UNION ALL
+SELECT 'k <' AS q, count(*) AS c, sum(l.v) AS lv, sum(l.id) AS li FROM fewest l {join} JOIN (FROM {r} WHERE v * 3 + id % 2 < 20) r ON l.k = r.k AND l.v < r.v
+
+endloop
+
+query II
+SELECT (SELECT count(*) >= 6 FROM result_off WHERE c > 0), (SELECT count(*) FROM (FROM result_off EXCEPT ALL FROM result_generated))
+----
+true	0
+
+endloop
+
+endloop
+
+# marks: a row without a match has a NULL mark if its key is NULL or a build key is
+foreach key k i s h t
+
+foreach r few valid
+
+foreach policy off generated
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE OR REPLACE TABLE result_{policy} AS
+SELECT 'mark' AS q, {key} IN (SELECT {key} FROM {r} WHERE v < 8) AS mark, count(*) AS c, sum(id) AS s FROM nullable GROUP BY mark
+UNION ALL
+SELECT 'not in', NULL, count(*), sum(id) FROM nullable WHERE {key} NOT IN (SELECT {key} FROM {r} WHERE v < 8)
+UNION ALL
+SELECT 'or', NULL, count(*), sum(id) FROM nullable WHERE {key} IN (SELECT {key} FROM {r} WHERE v < 8) OR v = 3
+
+endloop
+
+query II
+SELECT (SELECT count(*) >= 4 FROM result_off), (SELECT count(*) FROM (FROM result_off EXCEPT ALL FROM result_generated))
+----
+true	0
+
+endloop
+
+endloop
+
+# a key with many build rows: its matches fill the output many times over
+foreach condition l.v<r.v l.v<>3 l.id%2<>r.id%2
+
+foreach policy off generated
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE OR REPLACE TABLE result_{policy} AS
+SELECT count(*) AS c, sum(l.id) AS li, sum(r.id) AS ri, sum(l.v * r.v) AS v
+FROM nullable l LEFT JOIN few r ON l.t = r.t AND {condition}
+
+endloop
+
+query II
+SELECT (SELECT c > 500000 FROM result_off), (SELECT count(*) FROM (FROM result_off EXCEPT ALL FROM result_generated))
+----
+true	0
+
+endloop
+
+# Rows whose key pairs share the hash bits a table entry tells apart, a NULL's among them: a probe row reaches its
+# build row behind those of the other pairs
+statement ok
+CREATE TABLE same_salt AS
+SELECT i::BIGINT AS id, (i // 6 % 2)::BIGINT AS a, (i % 7)::INTEGER AS v,
+       ([NULL, 1374211518, 2412750954, 4145863132, 4500806863, 5827613286])[i % 6 + 1]::BIGINT AS b
+FROM range(12000) t(i)
+
+query I
+SELECT count(DISTINCT (hash(a, b) >> 48, hash(a, b) & 16383)) FROM same_salt WHERE a = 1
+----
+1
+
+statement ok
+CREATE TABLE same_salt_build AS SELECT id, a, b FROM same_salt WHERE id < 12
+
+foreach join INNER LEFT SEMI ANTI
+
+foreach policy off generated
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE OR REPLACE TABLE result_{policy} AS
+SELECT l.a, l.b, count(*) AS c, sum(l.id) AS li, sum(l.v * 3) AS v
+FROM same_salt l {join} JOIN (FROM same_salt_build WHERE id <> 9) r ON l.a = r.a AND l.b = r.b
+GROUP BY ALL
+UNION ALL
+SELECT l.a, l.b, count(*) AS c, sum(l.id) AS li, sum(l.v * 3) AS v
+FROM same_salt l {join} JOIN (FROM same_salt_build WHERE id <> 9) r ON l.a = r.a AND l.b IS NOT DISTINCT FROM r.b
+GROUP BY ALL
+
+endloop
+
+query I
+SELECT count(*) FROM (FROM result_off EXCEPT ALL FROM result_generated)
+----
+0
+
+endloop
+
+# a key the elided cast rejects raises its error, though the rows before it hold NULLs
+statement ok
+SET jit_policy='generated'
+
+statement ok
+INSERT INTO nullable (id, v, w) VALUES (30000, 1, NULL), (30001, 1, 3000000000)
+
+foreach join INNER LEFT SEMI ANTI
+
+statement error
+SELECT count(*), sum(l.v) FROM nullable l {join} JOIN few r ON l.w::INTEGER = r.i
+----
+Conversion Error: Type INT64 with value 3000000000 can't be cast
+
+endloop
+
+query IIII
+SELECT count(*) FILTER (jit_runtime_path_counts LIKE '%regular_probe.directory=%') > 0,
+       count(*) FILTER (jit_runtime_path_counts LIKE '%regular_probe.single_key=%') > 0,
+       count(*) FILTER (jit_runtime_path_counts LIKE '%regular_probe.integer_pair=%') > 0,
+       count(*) FILTER (jit_runtime_path_counts LIKE '%regular_probe.key_columns=%') > 0
+FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND status = 'executed'
+----
+true	true	true	true

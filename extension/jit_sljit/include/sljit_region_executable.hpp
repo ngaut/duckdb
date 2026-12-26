@@ -12,7 +12,6 @@
 #include "sljit_compiled_function.hpp"
 #include "sljit_fsst_string_matcher.hpp"
 #include "sljit_function_types.hpp"
-#include "sljit_hash_join_probe_specialization.hpp"
 #include "sljit_perfect_hash_predicate_classification.hpp"
 #include "sljit_string_test_runtime.hpp"
 
@@ -192,41 +191,13 @@ static inline bool SljitSourceKnownNotNull(const vector<bool> *source_not_null, 
 	return source_not_null && input_index < source_not_null->size() && (*source_not_null)[input_index];
 }
 
-struct SljitExecutableRegularHashJoinProbeCode {
-	SljitLazyCompiledFunction<SljitNativeRegularHashJoinProbeFunction> &
-	Specialization(const SljitHashJoinProbeSpecializationKey &key) {
-		return specializations[key.CacheIndex()];
-	}
-
-	idx_t CodeSize() const {
-		idx_t result = 0;
-		for (auto &specialization : specializations) {
-			result += specialization.CodeSize();
-		}
-		return result;
-	}
-
-private:
-	array<SljitLazyCompiledFunction<SljitNativeRegularHashJoinProbeFunction>,
-	      SljitHashJoinProbeSpecializationKey::SPECIALIZATION_COUNT>
-	    specializations;
-};
-
 struct SljitExecutableHashJoinProbe {
 	SljitNativeHashJoinProbePlan plan;
-	SljitExecutableRegularHashJoinProbeCode regular;
 	SljitLazyCompiledFunction<SljitNativePerfectHashJoinProbeFunction> perfect;
 	SljitExecutableRegionExpression residual_filter;
 
-	bool ValidateDeferredCodegen(string &error) const;
-
-	bool HasDeferredCodegen() const;
-
 	idx_t CodeSize() const {
-		idx_t result = regular.CodeSize();
-		result += perfect.CodeSize();
-		result += residual_filter.CodeSize();
-		return result;
+		return perfect.CodeSize() + residual_filter.CodeSize();
 	}
 };
 
@@ -718,11 +689,8 @@ struct SljitExecutableRegionOp {
 	}
 
 	bool HasExecutableBody() const {
-		if (CodeSize() > 0) {
+		if (CodeSize() > 0 || Kind() == SljitNativeRegionOpKind::HASH_JOIN_PROBE) {
 			return true;
-		}
-		if (Kind() == SljitNativeRegionOpKind::HASH_JOIN_PROBE) {
-			return HashJoinProbe().HasDeferredCodegen();
 		}
 		return Kind() == SljitNativeRegionOpKind::AGGREGATE_UPDATE &&
 		       AggregateUpdate().primitive_run_update.HasDeferredCodegen();

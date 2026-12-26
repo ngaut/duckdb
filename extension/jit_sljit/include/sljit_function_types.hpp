@@ -19,7 +19,6 @@ using SljitNativeAggregateUpdateFunction = void(SLJIT_FUNC *)(SljitNativeVectorI
 using SljitNativePrimitiveRunFunction = void(SLJIT_FUNC *)(SljitNativePrimitiveRunInput *);
 using SljitNativePreaggregatedPrimitiveUpdateFunction =
     void(SLJIT_FUNC *)(SljitNativePreaggregatedPrimitiveUpdateInput *);
-using SljitNativeRegularHashJoinProbeFunction = void(SLJIT_FUNC *)(SljitNativeRegularHashJoinProbeInput *);
 using SljitNativePerfectHashJoinProbeFunction = void(SLJIT_FUNC *)(SljitNativePerfectHashJoinProbeInput *);
 
 } // namespace duckdb

@@ -10,10 +10,11 @@
 
 #include "sljit_hash_join_probe_execution_contract.hpp"
 #include "sljit_hash_join_probe_primitive.hpp"
+#include "sljit_hash_join_probe_passes.hpp"
 #include "sljit_hash_join_probe_path_runtime.hpp"
 #include "sljit_hash_join_probe_runtime.hpp"
 #include "sljit_hash_join_runtime.hpp"
-#include "sljit_hash_join_single_key_reader_runtime.hpp"
+#include "sljit_hash_join_key_reader_runtime.hpp"
 #include "sljit_native_binding_runtime.hpp"
 #include "sljit_native_function_runtime.hpp"
 #include "sljit_region_runtime_trace.hpp"
@@ -42,7 +43,6 @@ static void SljitExecuteMarkProbeNoTrueNonMatches(ExecutionRegionRuntime &runtim
                                                   DataChunk &output, SljitHashJoinProbeDrainState &state,
                                                   idx_t input_count) {
 	state.input_offset = input_count;
-	state.resume_row_pointer = nullptr;
 	state.finished = true;
 	state.output_proof.Reset();
 	RecordSljitRegionRuntimePath(runtime, op.Kind(), "mark_nonmatch_empty_due_to_build_null");
@@ -124,7 +124,6 @@ static void SljitAnswerHashJoinProbeByExactSourceFilter(ExecutionRegionRuntime &
 	// any build row serves as the source of outputs nothing reads
 	std::fill_n(build_selection.data(), count, sel_t(0));
 	state.input_offset = count;
-	state.resume_row_pointer = nullptr;
 	state.finished = true;
 	state.output_proof.source_key0_int64_to_int32 =
 	    count != 0 && SljitHashJoinKeyCanUseInt64SourceForInt32Key(
@@ -186,7 +185,6 @@ static void SljitExecutePerfectHashJoinProbe(
 		RecordSljitRegionBackendWork(runtime, native_input.selected_count);
 	}
 	state.input_offset = native_input.input_offset;
-	state.resume_row_pointer = nullptr;
 	state.finished = native_input.finished;
 	state.output_proof.source_key0_int64_to_int32 =
 	    native_input.selected_count != 0 && native_input.source_key0_int64_to_int32;
@@ -264,18 +262,14 @@ static void SljitExecuteRegularHashJoinProbe(
 	if (exact_source_filter_identity) {
 		runtime.RecordJitRuntimePath("hash_join_probe.regular_probe.exact_source_filter_candidate");
 	}
-	auto prepared_input = SljitPrepareRegularHashJoinProbeInput(
+	auto native_input = SljitPrepareRegularHashJoinProbeInput(
 	    runtime, op_idx, op.Kind(), plan, layout, input, match_selection, row_pointers, source_scratch, state,
 	    table_layout_kind, source_key0_int64_to_int32_unchecked, layout.stored_keys_have_null, probe.use_bloom_filter);
-	auto &native_input = prepared_input.native_input;
 	if (SljitRegularProbeAnsweredByExactSourceFilter(exact_source_filter_identity, probe, plan) &&
 	    SljitHashJoinProbeProducesSelectedView(output_contract)) {
 		SljitExactRegularHashJoinMembershipFilterDispatch dispatch {layout, native_input};
-		if (!SljitDispatchHashJoinIntegralKeyReader(plan, native_input, dispatch)) {
-			throw InternalException("SLJIT exact regular membership filter has an unsupported key type");
-		}
+		SljitDispatchHashJoinDirectoryKeyReader(plan, native_input, dispatch);
 		state.input_offset = input.size();
-		state.resume_row_pointer = nullptr;
 		state.finished = true;
 		state.output_proof.source_key0_int64_to_int32 =
 		    native_input.selected_count != 0 && native_input.source_key0_int64_to_int32;
@@ -290,16 +284,11 @@ static void SljitExecuteRegularHashJoinProbe(
 	                                     ? SljitHashJoinMarkSelectionMode::NON_MATCHES
 	                                     : SljitHashJoinMarkSelectionModeForOutputContract(output_contract);
 
-	auto generated_stage_start = SljitRegionStageStart(runtime);
-	const auto executed_probe_stage =
-	    SljitExecuteRegularHashJoinProbePath(owner, runtime, prepared_input.input_kind, op.HashJoinProbe(), plan,
-	                                         layout.needs_chain_matcher, native_input, mark_selection_mode);
-	if (native_input.error) {
-		std::rethrow_exception(native_input.error);
-	}
-	RecordSljitRegionStageRuntimePath(runtime, op_idx, op.Kind(), executed_probe_stage, generated_stage_start);
+	auto probe_stage_start = SljitRegionStageStart(runtime);
+	const auto probe_stage = SljitExecuteHashJoinProbePasses(plan, native_input, mark_selection_mode);
+	RecordSljitRegionBackendWork(runtime, native_input.count);
+	RecordSljitRegionStageRuntimePath(runtime, op_idx, op.Kind(), probe_stage, probe_stage_start);
 	state.input_offset = native_input.input_offset;
-	state.resume_row_pointer = native_input.resume_row_pointer;
 	state.chain_walk = native_input.chain_walk;
 	state.finished = native_input.finished;
 	auto selected_count = native_input.selected_count;

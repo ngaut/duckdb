@@ -89,8 +89,14 @@ def main() -> int:
         f'.open --readonly "{args.database}"\nSET threads=1; SET jit_policy=\'{args.policy}\'; {args.settings}\n'
         ".mode trash\n" + statement * 100_000
     )
+    directory = tempfile.TemporaryDirectory()
+    # sample(1) names no frame before it has read the debug information of every object file the executable lists,
+    # which takes minutes: a copy without the list keeps the functions' names
+    executable = Path(directory.name) / "duckdb"
+    subprocess.run(["strip", "-S", "-o", str(executable), str(args.duckdb)], capture_output=True, check=True)
+    subprocess.run(["codesign", "--force", "--sign", "-", str(executable)], capture_output=True, check=True)
     process = subprocess.Popen(
-        [str(args.duckdb)],
+        [str(executable)],
         stdin=subprocess.PIPE,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -109,16 +115,17 @@ def main() -> int:
     try:
         # the first runs compile and warm the caches
         time.sleep(2)
-        with tempfile.TemporaryDirectory() as directory:
-            sample_file = Path(directory) / "sample.txt"
-            subprocess.run(
-                ["sample", str(process.pid), str(args.seconds), "1", "-mayDie", "-file", str(sample_file)],
-                capture_output=True,
-            )
-            sample = sample_file.read_text()
+        sample_file = Path(directory.name) / "sample.txt"
+        subprocess.run(
+            ["sample", str(process.pid), str(args.seconds), "1", "-mayDie", "-file", str(sample_file)],
+            capture_output=True,
+            timeout=args.seconds + 60,
+        )
+        sample = sample_file.read_text()
     finally:
         process.kill()
         process.wait()
+        directory.cleanup()
     counts = leaf_counts(sample, text_symbols(args.duckdb))
     total = sum(counts.values())
     if not total:

@@ -59,25 +59,9 @@ bool SljitValidatePerfectHashJoinProbePlan(const SljitNativeHashJoinProbePlan &p
 	return true;
 }
 
-bool SljitValidateRegularHashJoinProbePlan(const SljitNativeHashJoinProbePlan &plan, string &error) {
-	if (!SljitValidateHashJoinProbeBase(plan, error)) {
-		return false;
-	}
-	return true;
-}
-
 bool SljitValidateHashJoinProbePlan(const SljitNativeHashJoinProbePlan &plan, string &error) {
 	return plan.perfect_hash_probe ? SljitValidatePerfectHashJoinProbePlan(plan, error)
-	                               : SljitValidateRegularHashJoinProbePlan(plan, error);
-}
-
-bool SljitExecutableHashJoinProbe::ValidateDeferredCodegen(string &error) const {
-	return SljitValidateHashJoinProbePlan(plan, error);
-}
-
-bool SljitExecutableHashJoinProbe::HasDeferredCodegen() const {
-	string unused_error;
-	return ValidateDeferredCodegen(unused_error);
+	                               : SljitValidateHashJoinProbeBase(plan, error);
 }
 
 } // namespace duckdb

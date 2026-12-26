@@ -10,12 +10,12 @@
 
 #include "sljit_aggregate_payload_lane_runtime.hpp"
 #include "sljit_direct_join_output_aggregate_state.hpp"
-#include "sljit_hash_join_all_valid_probe_api.hpp"
-#include "sljit_hash_join_all_valid_probe_base_runtime.hpp"
 #include "sljit_hash_join_direct_ungrouped_aggregate_probe_consumer_runtime.hpp"
+#include "sljit_hash_join_directory_runtime.hpp"
+#include "sljit_hash_join_key_reader_runtime.hpp"
+#include "sljit_hash_join_probe_passes.hpp"
 #include "sljit_hash_join_probe_path_runtime.hpp"
 #include "sljit_hash_join_rhs_fixed_column_runtime.hpp"
-#include "sljit_hash_join_single_key_reader_runtime.hpp"
 #include "sljit_native_binding_runtime.hpp"
 #include "sljit_region_runtime_trace.hpp"
 
@@ -51,7 +51,7 @@ static void SljitRecordDirectUngroupedAggregateRows(ExecutionOperatorRuntime &na
 	}
 }
 
-//! Counts the rows of an all-valid key whose bit a direct membership table has set
+//! Counts the rows of a key without NULLs whose bit a direct membership table has set
 struct SljitHashJoinMembershipCount {
 	const SljitNativeRegularHashJoinProbeInput &input;
 	idx_t matched_count = 0;
@@ -101,14 +101,12 @@ static bool SljitTryCountHashJoinMembership(ExecutionRegionRuntime &runtime, Exe
 	    runtime, hash_join_idx, hash_join_op.Kind(), plan, layout, probe_input, scratch.FilterSelection(hash_join_idx),
 	    scratch.HashJoinRowPointers(hash_join_idx), scratch.HashJoinSources(hash_join_idx), state,
 	    SljitHashJoinTableLayoutKind(layout), source_key0_int64_to_int32_unchecked, false, false);
-	if (prepared.native_input.source_validity) {
+	if (prepared.source_validity) {
 		return false;
 	}
 	auto stage_start = SljitRegionStageStart(runtime);
-	SljitHashJoinMembershipCount membership {prepared.native_input};
-	if (!SljitDispatchHashJoinIntegralKeyReader(plan, prepared.native_input, membership)) {
-		return false;
-	}
+	SljitHashJoinMembershipCount membership {prepared};
+	SljitDispatchHashJoinDirectoryKeyReader(plan, prepared, membership);
 	counted_rows = counts_matches ? membership.matched_count : probe_input.size() - membership.matched_count;
 	auto &lane = SljitBindDirectUngroupedAggregateLane(runtime, native_runtime, scratch, strategy.aggregate_idx,
 	                                                   aggregate_op, probe_input);
@@ -125,7 +123,7 @@ static bool SljitTryCountHashJoinMembership(ExecutionRegionRuntime &runtime, Exe
 static bool SljitTryExecuteHashJoinDirectUngroupedAggregateConsumer(
     ExecutionRegionRuntime &runtime, ExecutionOperatorRuntime &native_runtime, SljitRegionExecutionScratch &scratch,
     idx_t hash_join_idx, SljitExecutableRegionOp &hash_join_op, const SljitNativeHashJoinProbePlan &probe_plan,
-    SljitNativeRegularHashJoinProbeInput &native_input, bool selected, SljitDirectJoinOutputAggregateStrategy &strategy,
+    SljitNativeRegularHashJoinProbeInput &native_input, SljitDirectJoinOutputAggregateStrategy &strategy,
     SljitExecutableRegionOp &aggregate_op, DataChunk &probe_input, idx_t &matched_count) {
 	auto &plan = strategy.descriptor.direct_ungrouped_aggregate;
 	auto &hash_join_binding = scratch.OperatorBinding(hash_join_idx).hash_join_probe;
@@ -169,15 +167,12 @@ static bool SljitTryExecuteHashJoinDirectUngroupedAggregateConsumer(
 	default:
 		return false;
 	}
-	if (!SljitTryListAllValidSingleKeyNoChainMatches(selected, probe_plan, native_input)) {
+	if (!SljitTryListHashJoinMatches(probe_plan, native_input)) {
 		return false;
 	}
 	SljitHashJoinDirectUngroupedAggregateProbeConsumer consumer(plan.primitive_kind, rhs_source);
 	consumer.Consume(native_input.probe_pointers, native_input.selected_count);
 	matched_count = native_input.selected_count;
-	if (native_input.error) {
-		std::rethrow_exception(native_input.error);
-	}
 	if (AggregatePrimitiveFacts(plan.primitive_kind).IsCount()) {
 		*lane.sum_int64_value += UnsafeNumericCast<int64_t>(consumer.AggregateDelta());
 	} else if (consumer.AggregateDelta() != 0) {
@@ -189,11 +184,8 @@ static bool SljitTryExecuteHashJoinDirectUngroupedAggregateConsumer(
 		*lane.state_is_set = true;
 	}
 	SljitRecordDirectUngroupedAggregateRows(native_runtime, lane, matched_count);
-	RecordSljitRegionStageRuntimePath(
-	    runtime, hash_join_idx, hash_join_op.Kind(),
-	    selected ? "regular_probe.all_valid.selected.single_key.no_chain.direct_ungrouped_aggregate_consumer"
-	             : "regular_probe.all_valid.flat.single_key.no_chain.direct_ungrouped_aggregate_consumer",
-	    probe_start);
+	RecordSljitRegionStageRuntimePath(runtime, hash_join_idx, hash_join_op.Kind(),
+	                                  "regular_probe.direct_ungrouped_aggregate_consumer", probe_start);
 	RecordSljitRegionMaterializationElision(runtime, aggregate_op.Kind(),
 	                                        "join_output_probe_consumer_ungrouped_aggregate", matched_count);
 	const char *source_path = "join_output_probe_consumer_ungrouped_aggregate.source_none";

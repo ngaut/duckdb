@@ -212,7 +212,6 @@ static bool SljitDispatchHashJoinKeyKind(SljitNativeHashJoinKeyKind kind, DISPAT
 }
 
 enum class SljitHashJoinProbeLayoutKind : int8_t {
-	RUNTIME = -1,
 	NO_CHAIN = 0,
 	NO_CHAIN_SALT = 1,
 	CHAIN_DIRECT = 2,
@@ -497,6 +496,10 @@ struct SljitHashJoinBloomFilterVerdict {
 	idx_t untested_chunks = 0;
 };
 
+//! What a hash join probe makes of the rows' matches: every row's match or mark (NONE), or the selection of the rows
+//! with a match (MATCHES) or without one (NON_MATCHES)
+enum class SljitHashJoinMarkSelectionMode : uint8_t { NONE, MATCHES, NON_MATCHES };
+
 struct SljitNativeRegularHashJoinProbeInput {
 	const_data_ptr_t *source_data = nullptr;
 	const sel_t **source_sel = nullptr;
@@ -532,14 +535,12 @@ struct SljitNativeRegularHashJoinProbeInput {
 	idx_t output_capacity = 0;
 	idx_t selected_count = 0;
 	idx_t input_offset = 0;
-	data_ptr_t resume_row_pointer = nullptr;
 	//! A probe's lists: probe rows and each one's build row, STANDARD_VECTOR_SIZE entries each (a chain walk keeps its
 	//! place in them)
 	sel_t *probe_rows = nullptr;
 	data_ptr_t *probe_pointers = nullptr;
 	SljitHashJoinChainWalk chain_walk;
 	bool finished = false;
-	std::exception_ptr error;
 };
 
 struct SljitNativePerfectHashJoinProbeInput {

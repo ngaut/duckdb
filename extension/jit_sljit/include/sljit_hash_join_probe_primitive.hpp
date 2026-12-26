@@ -47,8 +47,7 @@ struct SljitMarkProbeFilterBoundaryPrimitive {
 static bool SljitCanBindHashJoinProbeMaterializePrimitive(const vector<SljitExecutableRegionOp> &ops,
                                                           idx_t hash_join_idx) {
 	return hash_join_idx < ops.size() && ops[hash_join_idx].Kind() == SljitNativeRegionOpKind::HASH_JOIN_PROBE &&
-	       ops[hash_join_idx].HashJoinProbe().plan.output_mode != ExecutionHashJoinProbeOutputMode::NONE &&
-	       ops[hash_join_idx].HashJoinProbe().plan.output_mode != ExecutionHashJoinProbeOutputMode::MARK_BUILD_ONLY;
+	       ops[hash_join_idx].HashJoinProbe().plan.output_mode != ExecutionHashJoinProbeOutputMode::NONE;
 }
 
 static bool SljitTryBindHashJoinProbeMaterializePrimitive(const vector<SljitExecutableRegionOp> &ops,

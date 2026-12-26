@@ -64,7 +64,6 @@ public:
 
 	const sel_t *CanonicalizeCommonSelection(SljitSourceVectorScratch &other);
 	const sel_t *CanonicalizeCommonSourceSelection();
-	bool HasCommonSelection() const;
 	//! Where some source has a selection, gives the others the identity: a kernel reads the sources all at the row or
 	//! all through their selections. A source without data (a key the kernel computes) is none it reads
 	void CompleteSelections();

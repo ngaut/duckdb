@@ -9,7 +9,7 @@
 #pragma once
 
 #include "sljit_direct_join_output_aggregate_api.hpp"
-#include "sljit_hash_join_all_valid_probe_api.hpp"
+#include "sljit_hash_join_probe_passes.hpp"
 #include "sljit_hash_join_consumer_result.hpp"
 #include "sljit_hash_join_probe_execution_contract.hpp"
 #include "sljit_hash_join_probe_executor_runtime.hpp"
@@ -168,12 +168,12 @@ private:
 
 template <class FLUSH_ACCUMULATOR>
 static bool SljitTryExecuteComplementaryCountProbeConsumer(
-    bool selected, const SljitNativeHashJoinProbePlan &plan, SljitNativeRegularHashJoinProbeInput &input,
+    const SljitNativeHashJoinProbePlan &plan, SljitNativeRegularHashJoinProbeInput &input,
     SljitDirectJoinOutputAggregateStrategy &strategy, Vector &group_input,
     const ExecutionRowPointerGroupKeySource &group_source, const SljitComplementaryCountRHSField &predicate_field,
     const SljitStringSetComplementaryCountDescriptor &classification, FLUSH_ACCUMULATOR &flush_accumulator,
     bool &used_dictionary_groups) {
-	if (!SljitTryListAllValidSingleKeyNoChainMatches(selected, plan, input)) {
+	if (!SljitTryListHashJoinMatches(plan, input)) {
 		return false;
 	}
 	D_ASSERT(input.selected_count <= STANDARD_VECTOR_SIZE);
@@ -760,7 +760,7 @@ SljitHashJoinAggregateConsumerResult SljitTryExecuteHashJoinAggregateConsumer(
 	if (regular_hash_join) {
 		auto &layout = probe.table_layout;
 		table_layout_kind = SljitHashJoinTableLayoutKind(layout);
-		if (layout.needs_chain_matcher || layout.lookup == ExecutionHashJoinLookup::BITMAP ||
+		if (layout.lookup == ExecutionHashJoinLookup::BITMAP ||
 		    SljitHashJoinProbeLayoutChainsLongerThanOne(table_layout_kind)) {
 			return result;
 		}
@@ -798,11 +798,9 @@ SljitHashJoinAggregateConsumerResult SljitTryExecuteHashJoinAggregateConsumer(
 		    scratch.FilterSelection(hash_join_idx), scratch.HashJoinRowPointers(hash_join_idx),
 		    scratch.HashJoinSources(hash_join_idx), direct_state, table_layout_kind,
 		    probe_primitive.source_key0_int64_to_int32_unchecked, rhs_keys_have_null, probe.use_bloom_filter);
-		if (direct_input.input_kind != SljitHashJoinProbeInputKind::GENERIC &&
-		    SljitTryExecuteHashJoinDirectUngroupedAggregateConsumer(
-		        runtime, native_runtime, scratch, hash_join_idx, hash_join_op, plan, direct_input.native_input,
-		        direct_input.input_kind == SljitHashJoinProbeInputKind::SELECTED_ALL_VALID, strategy, aggregate_op,
-		        probe_input, result.matched_count)) {
+		if (SljitTryExecuteHashJoinDirectUngroupedAggregateConsumer(runtime, native_runtime, scratch, hash_join_idx,
+		                                                            hash_join_op, plan, direct_input, strategy,
+		                                                            aggregate_op, probe_input, result.matched_count)) {
 			runtime.RecordHashJoinProbeLayout(SljitHashJoinProbeLayoutName(probe.layout_kind));
 			result.status = SljitHashJoinAggregateConsumerStatus::EXECUTED;
 			return result;
@@ -877,41 +875,23 @@ SljitHashJoinAggregateConsumerResult SljitTryExecuteHashJoinAggregateConsumer(
 
 	auto &layout = probe.table_layout;
 	SljitHashJoinProbeDrainState state;
-	auto prepared_input = SljitPrepareRegularHashJoinProbeInput(
+	auto native_input = SljitPrepareRegularHashJoinProbeInput(
 	    runtime, hash_join_idx, hash_join_op.Kind(), plan, layout, probe_input, scratch.FilterSelection(hash_join_idx),
 	    scratch.HashJoinRowPointers(hash_join_idx), scratch.HashJoinSources(hash_join_idx), state, table_layout_kind,
 	    probe_primitive.source_key0_int64_to_int32_unchecked, rhs_keys_have_null, probe.use_bloom_filter);
-	if (prepared_input.input_kind == SljitHashJoinProbeInputKind::GENERIC) {
-		return result;
-	}
-	auto &native_input = prepared_input.native_input;
 	auto probe_start = SljitRegionStageStart(runtime);
-	const bool selected = prepared_input.input_kind == SljitHashJoinProbeInputKind::SELECTED_ALL_VALID;
 	bool used_dictionary_groups = false;
 	const bool executed = SljitTryExecuteComplementaryCountProbeConsumer(
-	    selected, plan, native_input, strategy, probe_input.data[complementary_plan.join_input_group_column_idx],
+	    plan, native_input, strategy, probe_input.data[complementary_plan.join_input_group_column_idx],
 	    prepared_aggregate.group_source, complementary_plan.predicate_field, complementary_plan.classification,
 	    flush_accumulator, used_dictionary_groups);
 	if (!executed) {
 		return result;
 	}
-	if (native_input.error) {
-		std::rethrow_exception(native_input.error);
-	}
 	result.matched_count = native_input.selected_count;
-	const bool used_unchecked_narrowing = native_input.source_key0_int64_to_int32_unchecked;
 	runtime.RecordHashJoinProbeLayout(SljitHashJoinProbeLayoutName(probe.layout_kind));
-	RecordSljitRegionStageRuntimePath(
-	    runtime, hash_join_idx, hash_join_op.Kind(),
-	    selected
-	        ? (used_unchecked_narrowing
-	               ? "regular_probe.all_valid.selected.single_key.unchecked_int64_to_int32.no_chain.direct_aggregate_"
-	                 "consumer"
-	               : "regular_probe.all_valid.selected.single_key.no_chain.direct_aggregate_consumer")
-	        : (used_unchecked_narrowing ? "regular_probe.all_valid.flat.single_key.unchecked_int64_to_int32.no_chain."
-	                                      "direct_aggregate_consumer"
-	                                    : "regular_probe.all_valid.flat.single_key.no_chain.direct_aggregate_consumer"),
-	    probe_start);
+	RecordSljitRegionStageRuntimePath(runtime, hash_join_idx, hash_join_op.Kind(),
+	                                  "regular_probe.direct_aggregate_consumer", probe_start);
 	if (used_dictionary_groups) {
 		RecordSljitRegionMaterializationElision(runtime, aggregate_op.Kind(),
 		                                        "join_input_probe_consumer_dictionary_groups", result.matched_count);

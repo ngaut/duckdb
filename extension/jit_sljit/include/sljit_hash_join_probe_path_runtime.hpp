@@ -9,9 +9,7 @@
 #pragma once
 
 #include "sljit_filter_runtime.hpp"
-#include "sljit_hash_join_all_valid_probe_fast_path_runtime.hpp"
 #include "sljit_hash_join_probe_runtime.hpp"
-#include "sljit_hash_join_probe_specialization.hpp"
 #include "sljit_hash_join_runtime.hpp"
 #include "sljit_native_function_runtime.hpp"
 #include "sljit_region_adapter_scratch.hpp"
@@ -61,82 +59,7 @@ static idx_t SljitApplyNativeHashJoinResidualPredicate(
 	return selected_count;
 }
 
-template <bool SELECTED, class OWNER>
-static const char *SljitExecuteAllValidRegularHashJoinProbePath(OWNER &owner, ExecutionRegionRuntime &runtime,
-                                                                SljitExecutableHashJoinProbe &hash_join_probe,
-                                                                const SljitNativeHashJoinProbePlan &plan,
-                                                                bool needs_chain_matcher,
-                                                                SljitNativeRegularHashJoinProbeInput &native_input) {
-	const bool can_use_chain_input = SljitHashJoinCanUseAllValidChainInput(native_input);
-	const SljitAllValidHashJoinProbeFacts facts {can_use_chain_input, can_use_chain_input && !needs_chain_matcher};
-	for (auto &fast_path : SljitAllValidHashJoinProbeFastPaths(SELECTED)) {
-		if (fast_path.execute(plan, native_input, facts)) {
-			RecordSljitRegionBackendWork(runtime, native_input.count);
-			return SljitAllValidHashJoinProbeFastPathStage(fast_path, SELECTED);
-		}
-	}
-	auto key = SljitHashJoinProbeAllValidSpecializationKey::FromLayoutKind(SELECTED, native_input.layout_kind);
-	auto function = owner.EnsureAllValidRegularHashJoinProbeCode(runtime, hash_join_probe, native_input.lookup, key);
-	SljitExecuteNativeFunction(function, native_input);
-	RecordSljitRegionGeneratedWork(runtime, SljitNativeRegionOpKind::HASH_JOIN_PROBE, native_input.count);
-	return SljitGeneratedAllValidRegularHashJoinProbeStage(SELECTED);
-}
-
-template <bool SELECTED, class OWNER>
-static const char *SljitExecuteAllValidRegularHashJoinMarkSelectionProbePath(
-    OWNER &owner, ExecutionRegionRuntime &runtime, SljitExecutableHashJoinProbe &hash_join_probe,
-    const SljitNativeHashJoinProbePlan &plan, bool needs_chain_matcher,
-    SljitNativeRegularHashJoinProbeInput &native_input, SljitHashJoinMarkSelectionMode mark_selection_mode) {
-	const bool can_use_chain_input = SljitHashJoinCanUseAllValidChainInput(native_input);
-	const SljitAllValidHashJoinProbeFacts facts {can_use_chain_input, can_use_chain_input && !needs_chain_matcher};
-	for (auto &fast_path : SljitAllValidHashJoinMarkSelectionProbeFastPaths(SELECTED)) {
-		if (fast_path.execute(plan, native_input, facts, mark_selection_mode)) {
-			RecordSljitRegionBackendWork(runtime, native_input.count);
-			return SljitAllValidHashJoinMarkSelectionProbeFastPathStage(fast_path, SELECTED, mark_selection_mode);
-		}
-	}
-	auto key = SljitHashJoinProbeAllValidSpecializationKey::FromLayoutKind(SELECTED, native_input.layout_kind);
-	auto function = owner.EnsureAllValidRegularHashJoinProbeCode(runtime, hash_join_probe, native_input.lookup, key,
-	                                                             mark_selection_mode);
-	SljitExecuteNativeFunction(function, native_input);
-	RecordSljitRegionGeneratedWork(runtime, SljitNativeRegionOpKind::HASH_JOIN_PROBE, native_input.count);
-	return SljitGeneratedAllValidRegularHashJoinProbeStage(SELECTED, mark_selection_mode);
-}
-
-template <class OWNER>
-static const char *SljitExecuteRegularHashJoinProbePath(
-    OWNER &owner, ExecutionRegionRuntime &runtime, SljitHashJoinProbeInputKind input_kind,
-    SljitExecutableHashJoinProbe &hash_join_probe, const SljitNativeHashJoinProbePlan &plan, bool needs_chain_matcher,
-    SljitNativeRegularHashJoinProbeInput &native_input,
-    SljitHashJoinMarkSelectionMode mark_selection_mode = SljitHashJoinMarkSelectionMode::NONE) {
-	// a probe that decides each row by whether it has a match, and lists no match: the rows it emits, or their marks
-	const bool decides_rows = SljitHashJoinEmitsMarkSelection(mark_selection_mode) ||
-	                          plan.output_mode == ExecutionHashJoinProbeOutputMode::MARK_PROBE;
-	if (input_kind == SljitHashJoinProbeInputKind::FLAT_ALL_VALID) {
-		if (!decides_rows) {
-			return SljitExecuteAllValidRegularHashJoinProbePath<false>(owner, runtime, hash_join_probe, plan,
-			                                                           needs_chain_matcher, native_input);
-		}
-		return SljitExecuteAllValidRegularHashJoinMarkSelectionProbePath<false>(
-		    owner, runtime, hash_join_probe, plan, needs_chain_matcher, native_input, mark_selection_mode);
-	}
-	if (input_kind == SljitHashJoinProbeInputKind::SELECTED_ALL_VALID) {
-		if (!decides_rows) {
-			return SljitExecuteAllValidRegularHashJoinProbePath<true>(owner, runtime, hash_join_probe, plan,
-			                                                          needs_chain_matcher, native_input);
-		}
-		return SljitExecuteAllValidRegularHashJoinMarkSelectionProbePath<true>(
-		    owner, runtime, hash_join_probe, plan, needs_chain_matcher, native_input, mark_selection_mode);
-	}
-	const bool uses_bloom_filter = native_input.bloom_filter_bits != nullptr;
-	auto function = owner.EnsureRegularHashJoinProbeCode(runtime, hash_join_probe, native_input.lookup,
-	                                                     uses_bloom_filter, mark_selection_mode);
-	SljitExecuteNativeFunction(function, native_input);
-	RecordSljitRegionGeneratedWork(runtime, SljitNativeRegionOpKind::HASH_JOIN_PROBE, native_input.count);
-	return SljitGeneratedRegularHashJoinProbeStage(uses_bloom_filter, mark_selection_mode);
-}
-
-static SljitPreparedRegularHashJoinProbeInput SljitPrepareRegularHashJoinProbeInput(
+static SljitNativeRegularHashJoinProbeInput SljitPrepareRegularHashJoinProbeInput(
     ExecutionRegionRuntime &runtime, idx_t op_idx, SljitNativeRegionOpKind op_kind,
     const SljitNativeHashJoinProbePlan &plan, const ExecutionHashJoinTableLayout &layout, DataChunk &input,
     SelectionVector &match_selection, Vector &row_pointers, SljitHashJoinProbeSourceScratch &source_scratch,
@@ -150,19 +73,16 @@ static SljitPreparedRegularHashJoinProbeInput SljitPrepareRegularHashJoinProbeIn
 
 	auto source_sel_array = source_scratch.SelectionArrayOrNull();
 	auto source_validity_array = source_scratch.ValidityArrayOrNull();
-	const bool source_selection_present = source_sel_array != nullptr;
-	const SljitRegularHashJoinProbeInputShape input_shape {
-	    source_selection_present, source_selection_present && source_scratch.HasCommonSelection(),
-	    source_validity_array != nullptr, !rhs_keys_have_null};
 
-	SljitPreparedRegularHashJoinProbeInput result;
-	result.input_kind = input_shape.PathKind();
-	auto &native_input = result.native_input;
+	SljitNativeRegularHashJoinProbeInput native_input;
 	native_input.source_data = source_scratch.DataArray();
 	native_input.source_sel = source_sel_array;
 	native_input.source_validity = source_validity_array;
 	native_input.source_key0_int64_to_int32 = source_key0_int64_to_int32;
 	native_input.source_key0_int64_to_int32_unchecked = source_key0_int64_to_int32 && allow_unchecked_int64_to_int32;
+	if (native_input.source_key0_int64_to_int32_unchecked) {
+		runtime.RecordJitRuntimePath("hash_join_probe.unchecked_key_cast");
+	}
 	native_input.source_key0_cast = {source_key0_int64_to_int32 ? &plan.keys[0].source_cast : nullptr, &runtime};
 	native_input.source_key0_hashes = source_scratch.Key0Hashes();
 	native_input.count = input.size();
@@ -193,11 +113,10 @@ static SljitPreparedRegularHashJoinProbeInput SljitPrepareRegularHashJoinProbeIn
 	native_input.output_capacity = STANDARD_VECTOR_SIZE;
 	native_input.selected_count = 0;
 	native_input.input_offset = state.input_offset;
-	native_input.resume_row_pointer = state.resume_row_pointer;
 	source_scratch.PrepareProbeLists(native_input);
 	native_input.chain_walk = state.chain_walk;
 	native_input.finished = false;
-	return result;
+	return native_input;
 }
 
 } // namespace duckdb

@@ -643,7 +643,6 @@ inline bool JoinHashTable::UseSalt() const {
 
 bool JoinHashTable::GetExecutionHashJoinTableLayout(ExecutionHashJoinTableLayout &layout) const {
 	layout = ExecutionHashJoinTableLayout();
-	layout.needs_chain_matcher = needs_chain_matcher;
 	layout.chains_longer_than_one = chains_longer_than_one;
 	layout.dictionary_emission = materialized_dictionary != nullptr;
 	layout.use_salt = UseSalt();

@@ -196,8 +196,8 @@ GENERIC_WORKLOADS = (
             "SELECT count(*), sum(v) FROM __jit_generic_double_condition_probe f "
             "JOIN __jit_generic_double_condition_build b ON f.id = b.id AND f.d < b.d"
         ),
-        "floor": {1: 1.14, 4: 1.11},
-        "ceiling": {1: 160_400_000, 4: 164_200_000},
+        "floor": {1: 1.58, 4: 1.57},
+        "ceiling": {1: 237_600_000, 4: 240_800_000},
         "compiled": {1: True, 4: True},
     },
     {
@@ -606,8 +606,8 @@ GENERIC_WORKLOADS = (
             "SELECT group_id, sum(value) AS value FROM __jit_generic_run_fact "
             "JOIN __jit_generic_run_dim USING (join_key) WHERE category < 7 GROUP BY group_id"
         ),
-        "floor": {1: 1.36, 4: 1.33},
-        "ceiling": {1: 259_300_000, 4: 284_500_000},
+        "floor": {1: 1.42, 4: 1.36},
+        "ceiling": {1: 257_500_000, 4: 281_900_000},
         "compiled": {1: True, 4: True},
     },
     {
@@ -680,7 +680,7 @@ GENERIC_WORKLOADS = (
         "ceiling": {1: 80_500_000, 4: 86_800_000},
         "compiled": {1: True, 4: True},
         "required_runtime_paths": (
-            "hash_join_probe.regular_probe.all_valid.flat.single_key.no_chain." "direct_ungrouped_aggregate_consumer=",
+            "hash_join_probe.regular_probe.direct_ungrouped_aggregate_consumer=",
             "aggregate_update.join_output_probe_consumer_ungrouped_aggregate.dictionary_source=",
         ),
     },
@@ -705,8 +705,8 @@ GENERIC_WORKLOADS = (
         "ceiling": {1: 674_300_000, 4: 696_100_000},
         "compiled": {1: True, 4: True},
         "required_runtime_paths": (
-            "hash_join_probe.regular_probe.all_valid.selected.single_key.unchecked_int64_to_int32.no_chain."
-            "direct_aggregate_consumer=",
+            "hash_join_probe.unchecked_key_cast=",
+            "hash_join_probe.regular_probe.direct_aggregate_consumer=",
             "aggregate_update.join_input_row_pointer_preaggregated_complementary_count_update=",
         ),
     },

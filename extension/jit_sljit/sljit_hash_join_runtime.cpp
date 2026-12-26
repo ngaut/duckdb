@@ -116,11 +116,6 @@ SljitHashJoinProbeLayoutKind SljitHashJoinTableLayoutKind(const ExecutionHashJoi
 	                                             layout.dictionary_emission);
 }
 
-bool SljitHashJoinCanUseAllValidChainInput(const SljitNativeRegularHashJoinProbeInput &input) {
-	return SljitHashJoinProbeLayoutChainsLongerThanOne(input.layout_kind) &&
-	       (!SljitHashJoinProbeLayoutUsesDictionaryEmission(input.layout_kind) || input.aux_next_ptrs);
-}
-
 void SljitMarkHashJoinBuildMatchesAfterResidual(const SljitNativeHashJoinProbePlan &plan, Vector &row_pointers,
                                                 idx_t count) {
 	if (!plan.mark_build_match_after_residual) {
@@ -287,39 +282,7 @@ SljitValidateRegularHashJoinProbeExecutionLayout(const SljitNativeHashJoinProbeP
 	return table_layout_kind;
 }
 
-static constexpr const char *SLJIT_GENERATED_REGULAR_HASH_JOIN_PROBE_STAGE = "regular_probe.generated";
-static constexpr const char *SLJIT_GENERATED_REGULAR_HASH_JOIN_PROBE_BLOOM_STAGE = "regular_probe.generated.bloom";
-static constexpr const char *SLJIT_GENERATED_REGULAR_HASH_JOIN_MARK_MATCH_SELECTION_PROBE_STAGE =
-    "regular_probe.generated.mark_match_selection";
-static constexpr const char *SLJIT_GENERATED_REGULAR_HASH_JOIN_MARK_MATCH_SELECTION_BLOOM_PROBE_STAGE =
-    "regular_probe.generated.mark_match_selection.bloom";
-static constexpr const char *SLJIT_GENERATED_REGULAR_HASH_JOIN_MARK_NONMATCH_SELECTION_PROBE_STAGE =
-    "regular_probe.generated.mark_nonmatch_selection";
-static constexpr const char *SLJIT_GENERATED_REGULAR_HASH_JOIN_MARK_NONMATCH_SELECTION_BLOOM_PROBE_STAGE =
-    "regular_probe.generated.mark_nonmatch_selection.bloom";
 static constexpr const char *SLJIT_GENERATED_PERFECT_HASH_JOIN_PROBE_STAGE = "perfect_probe.generated";
-
-const char *SljitGeneratedRegularHashJoinProbeStage() {
-	return SLJIT_GENERATED_REGULAR_HASH_JOIN_PROBE_STAGE;
-}
-
-const char *SljitGeneratedRegularHashJoinProbeStage(bool uses_bloom_filter) {
-	return uses_bloom_filter ? SLJIT_GENERATED_REGULAR_HASH_JOIN_PROBE_BLOOM_STAGE
-	                         : SLJIT_GENERATED_REGULAR_HASH_JOIN_PROBE_STAGE;
-}
-
-const char *SljitGeneratedRegularHashJoinProbeStage(bool uses_bloom_filter,
-                                                    SljitHashJoinMarkSelectionMode mark_selection_mode) {
-	if (mark_selection_mode == SljitHashJoinMarkSelectionMode::NONE) {
-		return SljitGeneratedRegularHashJoinProbeStage(uses_bloom_filter);
-	}
-	if (mark_selection_mode == SljitHashJoinMarkSelectionMode::MATCHES) {
-		return uses_bloom_filter ? SLJIT_GENERATED_REGULAR_HASH_JOIN_MARK_MATCH_SELECTION_BLOOM_PROBE_STAGE
-		                         : SLJIT_GENERATED_REGULAR_HASH_JOIN_MARK_MATCH_SELECTION_PROBE_STAGE;
-	}
-	return uses_bloom_filter ? SLJIT_GENERATED_REGULAR_HASH_JOIN_MARK_NONMATCH_SELECTION_BLOOM_PROBE_STAGE
-	                         : SLJIT_GENERATED_REGULAR_HASH_JOIN_MARK_NONMATCH_SELECTION_PROBE_STAGE;
-}
 
 const char *SljitGeneratedPerfectHashJoinProbeStage() {
 	return SLJIT_GENERATED_PERFECT_HASH_JOIN_PROBE_STAGE;

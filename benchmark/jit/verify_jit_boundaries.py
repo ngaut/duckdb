@@ -136,21 +136,6 @@ def verify_dependency_boundaries() -> None:
         ("src/execution/operator/join/physical_hash_join.cpp",),
     )
     reject_regex(
-        "all-valid hash-probe template dispatch outside its runtime owner",
-        (r'#include\s+"sljit_hash_join_all_valid_probe_dispatch_runtime\.hpp"',),
-        BACKEND_SOURCES,
-        ("extension/jit_sljit/sljit_hash_join_all_valid_probe_fast_path_runtime.cpp",),
-    )
-    reject_regex(
-        "all-valid hash-probe matcher policy outside dispatch",
-        (r'#include\s+"sljit_hash_join_all_valid_probe_matcher_runtime\.hpp"',),
-        BACKEND_SOURCES,
-        (
-            "extension/jit_sljit/include/sljit_hash_join_all_valid_mark_selection_probe_dispatch_runtime.hpp",
-            "extension/jit_sljit/include/sljit_hash_join_all_valid_probe_dispatch_runtime.hpp",
-        ),
-    )
-    reject_regex(
         "full-pipeline template graph outside its runtime owner",
         (r'#include\s+"sljit_full_pipeline_dispatch_runtime\.hpp"',),
         BACKEND_SOURCES,
@@ -253,7 +238,7 @@ def verify_backend_and_platform_abi() -> None:
             "class DUCKDB_API ExecutionRegionBackend",
             "EXECUTION_REGION_BACKEND_ABI_VERSION",
             "uint64_t backend_abi_version",
-            "EXECUTION_REGION_BACKEND_ABI_VERSION = 29",
+            "EXECUTION_REGION_BACKEND_ABI_VERSION = 30",
         ),
     )
     require_text(

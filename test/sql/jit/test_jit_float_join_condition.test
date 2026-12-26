@@ -142,6 +142,6 @@ endloop
 
 query I
 SELECT count(*) >= 40 FROM duckdb_jit_events()
-WHERE status = 'executed' AND jit_runtime_path_counts LIKE '%hash_join_probe.regular_probe.generated%'
+WHERE status = 'executed' AND jit_runtime_path_counts LIKE '%hash_join_probe.regular_probe.%'
 ----
 true

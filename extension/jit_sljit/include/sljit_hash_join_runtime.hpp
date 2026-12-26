@@ -8,7 +8,6 @@
 
 #pragma once
 
-#include "sljit_hash_join_probe_specialization.hpp"
 #include "sljit_region_plan.hpp"
 
 #include "duckdb/common/enums/operator_result_type.hpp"
@@ -28,37 +27,6 @@ struct ExecutionHashJoinTableLayout;
 struct ExecutionPerfectHashJoinTableLayout;
 struct SljitHashJoinProbeDrainState;
 
-enum class SljitHashJoinProbeInputKind { GENERIC, FLAT_ALL_VALID, SELECTED_ALL_VALID };
-
-static inline bool SljitHashJoinEmitsMarkSelection(SljitHashJoinMarkSelectionMode mode) {
-	return mode != SljitHashJoinMarkSelectionMode::NONE;
-}
-
-struct SljitRegularHashJoinProbeInputShape {
-	bool source_selection_present = false;
-	bool source_common_selection_present = false;
-	bool source_validity_present = false;
-	bool rhs_keys_all_valid = false;
-
-	SljitHashJoinProbeInputKind PathKind() const {
-		if (!rhs_keys_all_valid || source_validity_present) {
-			return SljitHashJoinProbeInputKind::GENERIC;
-		}
-		if (!source_selection_present) {
-			return SljitHashJoinProbeInputKind::FLAT_ALL_VALID;
-		}
-		if (source_common_selection_present) {
-			return SljitHashJoinProbeInputKind::SELECTED_ALL_VALID;
-		}
-		return SljitHashJoinProbeInputKind::GENERIC;
-	}
-};
-
-struct SljitPreparedRegularHashJoinProbeInput {
-	SljitNativeRegularHashJoinProbeInput native_input;
-	SljitHashJoinProbeInputKind input_kind;
-};
-
 struct SljitPreparedPerfectHashJoinProbeInput {
 	UnifiedVectorFormat source_format;
 	SljitNativePerfectHashJoinProbeInput native_input;
@@ -69,7 +37,6 @@ const_data_ptr_t NativeHashJoinKeySourceData(UnifiedVectorFormat &format, SljitN
 void SljitPopulateWidePerfectHashJoinSelections(SljitNativePerfectHashJoinProbeInput &input, bool unsigned_key);
 
 SljitHashJoinProbeLayoutKind SljitHashJoinTableLayoutKind(const ExecutionHashJoinTableLayout &layout);
-bool SljitHashJoinCanUseAllValidChainInput(const SljitNativeRegularHashJoinProbeInput &input);
 const char *SljitHashJoinProbeLayoutName(ExecutionHashJoinProbeLayoutKind kind);
 void SljitMarkHashJoinBuildMatchesAfterResidual(const SljitNativeHashJoinProbePlan &plan, Vector &row_pointers,
                                                 idx_t count);
@@ -86,10 +53,6 @@ SljitHashJoinProbeLayoutKind
 SljitValidateRegularHashJoinProbeExecutionLayout(const SljitNativeHashJoinProbePlan &plan,
                                                  const ExecutionHashJoinProbeBinding &probe);
 
-const char *SljitGeneratedRegularHashJoinProbeStage();
-const char *SljitGeneratedRegularHashJoinProbeStage(bool uses_bloom_filter);
-const char *SljitGeneratedRegularHashJoinProbeStage(bool uses_bloom_filter,
-                                                    SljitHashJoinMarkSelectionMode mark_selection_mode);
 const char *SljitGeneratedPerfectHashJoinProbeStage();
 
 SinkResultType SljitExecuteNativeHashJoinBuildUpdate(ExecutionRegionRuntime &runtime, idx_t op_idx,

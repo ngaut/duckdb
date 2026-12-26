@@ -544,7 +544,7 @@ The runtime cascades that try alternatives in order:
 | Row-pointer grouped update | `sljit_row_pointer_grouped_aggregate_update_runtime.hpp` | caller throws |
 | Direct join-output aggregate | `sljit_direct_join_output_aggregate_runtime.hpp` | native materialize |
 | Probe aggregate consumer | `sljit_hash_join_probe_aggregate_consumer_runtime.hpp` | generic probe drain |
-| Probe path | `sljit_hash_join_probe_executor_runtime.hpp` | generated kernel |
+| Probe path | `sljit_hash_join_probe_executor_runtime.hpp` | generated kernel for a perfect hash join; passes over the chunk's rows (`sljit_hash_join_probe_passes.cpp`) for every other table |
 | Grouped bound update | `sljit_grouped_aggregate_direct_update_runtime.hpp` | generic path |
 | Projection chain | `sljit_projection_chain_runtime.hpp` | expression runtime |
 | Full-pipeline step | `sljit_native_pipeline_runtime.hpp` | throw |
@@ -557,7 +557,7 @@ dispatch bound access recipes: expression preparation and source mapping run
 once before the descriptor becomes ready. Capacity, selection, and current
 hash-table storage checks remain batch-dependent. The precompiled families are
 preaggregation (mostly C++, with generated-kernel call sites), complementary
-sums, all-valid probe templates, probe aggregate consumers, count-star
+sums, the hash join probe's passes, probe aggregate consumers, count-star
 preaggregation and string-set classification, all pure C++ apart from the
 first.
 

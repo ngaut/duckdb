@@ -13,7 +13,6 @@
 namespace duckdb {
 
 bool SljitValidatePerfectHashJoinProbePlan(const SljitNativeHashJoinProbePlan &plan, string &error);
-bool SljitValidateRegularHashJoinProbePlan(const SljitNativeHashJoinProbePlan &plan, string &error);
 bool SljitValidateHashJoinProbePlan(const SljitNativeHashJoinProbePlan &plan, string &error);
 
 } // namespace duckdb

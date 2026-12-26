@@ -382,8 +382,9 @@ TEST_CASE("JIT exact prefix membership elides only equivalent unique hash probes
 		                                "hash_join_probe.regular_probe.exact_source_filter=");
 	    },
 	    [](const ExecutionRegionEvent &event) {
-		    REQUIRE_FALSE(
-		        StringUtil::Contains(EventJitRuntimePathCounts(event), "hash_join_probe.regular_probe.all_valid"));
+		    const auto paths = EventJitRuntimePathCounts(event);
+		    REQUIRE_FALSE(StringUtil::Contains(paths, "hash_join_probe.regular_probe.single_key="));
+		    REQUIRE_FALSE(StringUtil::Contains(paths, "hash_join_probe.regular_probe.directory="));
 		    REQUIRE(StringUtil::Contains(EventJitRuntimeProofCounts(event), "backend_owned_work="));
 	    });
 
@@ -854,10 +855,10 @@ TEST_CASE("JIT hash join lazy code is published once across parallel pipeline ex
 
 	ConfigureSljitForCoverage(con, false, true, 10000, 12);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_parallel_lazy_probe_l AS "
-	                          "SELECT CASE WHEN i % 1024 = 0 THEN NULL ELSE ((i % 32) * 1000003)::BIGINT END AS k, "
+	                          "SELECT CASE WHEN i % 1024 = 0 THEN NULL ELSE (i % 32)::BIGINT END AS k, "
 	                          "i::BIGINT AS v FROM range(4194304) tbl(i)"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_parallel_lazy_probe_r AS "
-	                          "SELECT (i * 1000003)::BIGINT AS k, (i * 3)::BIGINT AS w FROM range(32) tbl(i)"));
+	                          "SELECT i::BIGINT AS k, (i * 3)::BIGINT AS w FROM range(32) tbl(i)"));
 
 	REQUIRE_NO_FAIL(con.Query("SET jit_policy='off'"));
 	auto expected = con.Query("SELECT sum(l.v + r.w) FROM jit_parallel_lazy_probe_l l "
@@ -1815,8 +1816,7 @@ TEST_CASE("JIT fuses selected transformed groups into the hash probe consumer", 
 		    const auto paths = EventJitRuntimePathCounts(event);
 		    return EventPhase(event) == "runtime" && EventStatus(event) == "executed" &&
 		           EventExecutionMode(event) == "native" && HasJitAggregateUpdatePath(event) &&
-		           StringUtil::Contains(paths, "hash_join_probe.regular_probe.all_valid.selected.single_key.no_chain."
-		                                       "direct_aggregate_consumer=");
+		           StringUtil::Contains(paths, "hash_join_probe.regular_probe.direct_aggregate_consumer=");
 	    },
 	    [](const ExecutionRegionEvent &event) {
 		    const auto paths = EventJitRuntimePathCounts(event);
@@ -2030,8 +2030,8 @@ TEST_CASE("JIT probes selected BIGINT keys through proven INTEGER narrowing", "[
 		    const auto paths = EventJitRuntimePathCounts(event);
 		    return EventPhase(event) == "runtime" && EventStatus(event) == "executed" &&
 		           EventExecutionMode(event) == "native" &&
-		           StringUtil::Contains(paths, "hash_join_probe.regular_probe.all_valid.selected.single_key.unchecked_"
-		                                       "int64_to_int32.no_chain.direct_aggregate_consumer=");
+		           StringUtil::Contains(paths, "hash_join_probe.unchecked_key_cast=") &&
+		           StringUtil::Contains(paths, "hash_join_probe.regular_probe.direct_aggregate_consumer=");
 	    },
 	    [](const ExecutionRegionEvent &event) {
 		    REQUIRE(event.jit_runtime.hash_join_probe_layout == "regular_hash_table");
@@ -2057,11 +2057,11 @@ TEST_CASE("JIT probes selected BIGINT keys through proven INTEGER narrowing", "[
 	RequireJitEvent(
 	    manager,
 	    [](const ExecutionRegionEvent &event) {
+		    const auto paths = EventJitRuntimePathCounts(event);
 		    return EventPhase(event) == "runtime" && EventStatus(event) == "executed" &&
 		           EventExecutionMode(event) == "native" &&
-		           StringUtil::Contains(EventJitRuntimePathCounts(event),
-		                                "hash_join_probe.regular_probe.all_valid.flat.single_key.unchecked_int64_to_"
-		                                "int32.no_chain=");
+		           StringUtil::Contains(paths, "hash_join_probe.unchecked_key_cast=") &&
+		           StringUtil::Contains(paths, "hash_join_probe.regular_probe.single_key=");
 	    },
 	    [](const ExecutionRegionEvent &event) {
 		    REQUIRE(event.jit_runtime.hash_join_probe_layout == "regular_hash_table");
@@ -2523,14 +2523,13 @@ TEST_CASE("JIT single mark filter aggregate uses projected source grouped update
 	RequireJitEvent(
 	    manager,
 	    [](const ExecutionRegionEvent &event) {
-		    const auto stages = EventGeneratedStageCountBreakdown(event);
 		    return EventPhase(event) == "runtime" && EventStatus(event) == "executed" &&
-		           EventExecutionMode(event) == "native" && StringUtil::Contains(stages, "mark_nonmatch") &&
-		           HasJitFilterRuntimePath(event);
+		           EventExecutionMode(event) == "native" &&
+		           StringUtil::Contains(EventJitRuntimePathCounts(event), "filter.mark_probe_nonmatch_materialized=");
 	    },
 	    [](const ExecutionRegionEvent &event) {
 		    RequireGeneratedAggregateUpdateRuntimeOwnership(event);
-		    REQUIRE(StringUtil::Contains(EventGeneratedStageCountBreakdown(event), "mark_nonmatch"));
+		    REQUIRE(StringUtil::Contains(EventJitRuntimePathCounts(event), "hash_join_probe.regular_probe."));
 		    REQUIRE(HasJitFilterRuntimePath(event));
 		    REQUIRE(EventJitRuntimeDelegationCounts(event).empty());
 	    });
@@ -2574,13 +2573,12 @@ TEST_CASE("JIT mark match filter emits LHS selected boundary", "[api][jit]") {
 	RequireJitEvent(
 	    manager,
 	    [](const ExecutionRegionEvent &event) {
-		    const auto stages = EventGeneratedStageCountBreakdown(event);
 		    return EventPhase(event) == "runtime" && EventStatus(event) == "executed" &&
-		           EventExecutionMode(event) == "native" && StringUtil::Contains(stages, "mark_match") &&
-		           HasJitFilterRuntimePath(event);
+		           EventExecutionMode(event) == "native" &&
+		           StringUtil::Contains(EventJitRuntimePathCounts(event), "filter.mark_probe_match_materialized=");
 	    },
 	    [](const ExecutionRegionEvent &event) {
-		    REQUIRE(StringUtil::Contains(EventGeneratedStageCountBreakdown(event), "mark_match"));
+		    REQUIRE(StringUtil::Contains(EventJitRuntimePathCounts(event), "hash_join_probe.regular_probe."));
 		    REQUIRE(HasJitFilterRuntimePath(event));
 		    REQUIRE(EventJitRuntimeDelegationCounts(event).empty());
 	    });
@@ -2702,13 +2700,12 @@ TEST_CASE("JIT mark filter projection preserves selected nonmatches", "[api][jit
 	RequireJitEvent(
 	    manager,
 	    [](const ExecutionRegionEvent &event) {
-		    const auto stages = EventGeneratedStageCountBreakdown(event);
 		    return EventPhase(event) == "runtime" && EventStatus(event) == "executed" &&
-		           EventExecutionMode(event) == "native" && StringUtil::Contains(stages, "mark_nonmatch") &&
-		           HasJitFilterRuntimePath(event);
+		           EventExecutionMode(event) == "native" &&
+		           StringUtil::Contains(EventJitRuntimePathCounts(event), "filter.mark_probe_nonmatch_materialized=");
 	    },
 	    [](const ExecutionRegionEvent &event) {
-		    REQUIRE(StringUtil::Contains(EventGeneratedStageCountBreakdown(event), "mark_nonmatch"));
+		    REQUIRE(StringUtil::Contains(EventJitRuntimePathCounts(event), "hash_join_probe.regular_probe."));
 		    REQUIRE(HasJitFilterRuntimePath(event));
 	    });
 

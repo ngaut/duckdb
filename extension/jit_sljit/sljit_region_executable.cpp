@@ -1,3 +1,4 @@
+#include "sljit_hash_join_probe_codegen_validation.hpp"
 #include "sljit_region_executable.hpp"
 #include "sljit_typed_expression_plan.hpp"
 
@@ -43,7 +44,7 @@ static bool BuildExecutableRegionOp(const SljitNativeRegionOpPlan &op, SljitExec
 		                                                      &op.HashJoinProbe().residual_source_not_null)) {
 			return false;
 		}
-		return executable.HashJoinProbe().ValidateDeferredCodegen(error);
+		return SljitValidateHashJoinProbePlan(executable.HashJoinProbe().plan, error);
 	case SljitNativeRegionOpKind::HASH_JOIN_BUILD:
 		executable.HashJoinBuild().plan.sink_info = op.HashJoinBuild().sink_info;
 		executable.HashJoinBuild().plan.input_types = op.HashJoinBuild().input_types;

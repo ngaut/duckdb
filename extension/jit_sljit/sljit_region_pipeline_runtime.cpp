@@ -102,54 +102,6 @@ SljitNativeRegionKernel::EnsurePerfectHashJoinProbeCode(ExecutionRegionRuntime &
 	                                   });
 }
 
-SljitNativeRegularHashJoinProbeFunction SljitNativeRegionKernel::EnsureRegularHashJoinProbeCode(
-    ExecutionRegionRuntime &runtime, SljitExecutableHashJoinProbe &probe, ExecutionHashJoinLookup lookup,
-    bool uses_bloom_filter, SljitHashJoinMarkSelectionMode mark_selection_mode) {
-	auto key = SljitHashJoinProbeSpecializationKey::General(lookup, uses_bloom_filter, mark_selection_mode);
-	auto &specialization = probe.regular.Specialization(key);
-	SljitHashJoinProbeCodegenConfig config;
-	config.lookup = lookup;
-	config.uses_bloom_filter = uses_bloom_filter;
-	config.mark_selection_mode = mark_selection_mode;
-	return EnsureLazyHashJoinProbeCode(runtime, specialization,
-	                                   "SLJIT native hash join probe lazy code generation failed",
-	                                   [&](SljitNativeRegularHashJoinProbeFunction &function, string &error) {
-		                                   return BuildSljitRegularHashJoinProbe(probe.plan, function, error, config);
-	                                   });
-}
-
-SljitNativeRegularHashJoinProbeFunction SljitNativeRegionKernel::EnsureAllValidRegularHashJoinProbeCode(
-    ExecutionRegionRuntime &runtime, SljitExecutableHashJoinProbe &probe, ExecutionHashJoinLookup lookup,
-    const SljitHashJoinProbeAllValidSpecializationKey &key, SljitHashJoinMarkSelectionMode mark_selection_mode) {
-	auto specialization_key = SljitHashJoinProbeSpecializationKey::AllValid(lookup, key, mark_selection_mode);
-	auto &specialization = probe.regular.Specialization(specialization_key);
-	auto config = SljitHashJoinProbeCodegenConfig::ForAllValidSpecialization(key);
-	config.lookup = lookup;
-	config.mark_selection_mode = mark_selection_mode;
-	// the message is a literal: the call runs per chunk, and only a failed compile reads it
-	const char *failure_message;
-	switch (mark_selection_mode) {
-	case SljitHashJoinMarkSelectionMode::NONE:
-		failure_message = key.selected ? "SLJIT native selected all-valid hash join probe codegen failed"
-		                               : "SLJIT native flat all-valid hash join probe codegen failed";
-		break;
-	case SljitHashJoinMarkSelectionMode::MATCHES:
-		failure_message = key.selected ? "SLJIT native selected all-valid MARK-match hash join probe codegen failed"
-		                               : "SLJIT native flat all-valid MARK-match hash join probe codegen failed";
-		break;
-	case SljitHashJoinMarkSelectionMode::NON_MATCHES:
-		failure_message = key.selected ? "SLJIT native selected all-valid MARK-nonmatch hash join probe codegen failed"
-		                               : "SLJIT native flat all-valid MARK-nonmatch hash join probe codegen failed";
-		break;
-	default:
-		throw InternalException("SLJIT hash join probe has an unknown MARK selection mode");
-	}
-	return EnsureLazyHashJoinProbeCode(runtime, specialization, failure_message,
-	                                   [&](SljitNativeRegularHashJoinProbeFunction &function, string &error) {
-		                                   return BuildSljitRegularHashJoinProbe(probe.plan, function, error, config);
-	                                   });
-}
-
 unique_ptr<ExecutionRegionLocalState> SljitNativeRegionKernel::CreateLocalState(Allocator &allocator) const {
 	return make_uniq<SljitNativeRegionLocalState>(allocator, artifact->ops, bindings.exact_source_filters,
 	                                              bindings.aggregate_parameters, bindings.cast_errors);

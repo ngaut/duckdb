@@ -395,10 +395,6 @@ const sel_t *SljitSourceVectorScratch::CanonicalizeCommonSourceSelection() {
 	return SljitCanonicalizeCommonSourceSelection(selections);
 }
 
-bool SljitSourceVectorScratch::HasCommonSelection() const {
-	return SljitCommonSelectionOrNull(selections) != nullptr;
-}
-
 void SljitSourceVectorScratch::CompleteSelections() {
 	if (!HasAnySelection()) {
 		return;

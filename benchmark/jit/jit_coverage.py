@@ -50,10 +50,6 @@ CONFIRM_REPEATS = 7
 # measured native legs. A shape leaves the list with the change that lifts it over the floor, or that makes the cost
 # model decline it: the gate fails on a listed shape that no longer loses
 GENERATED_BELOW_FLOOR: dict[tuple[str, str], str] = {
-    (
-        "joins",
-        "anti",
-    ): "few rows match: the probe's hash and bloom filter passes carry the rows' list, which DuckDB's do not",
     ("joins", "left_join_ungrouped"): "the matched and the unmatched rows reach the aggregate as two selected batches",
 }
 
@@ -116,6 +112,7 @@ def table_sql(name: str, key_ordinal: str) -> str:
   (i % 1000)::DOUBLE AS f,
   CASE WHEN i % 7 = 0 THEN NULL ELSE (i % 100)::INTEGER END AS nv,
   k * 1000003 AS fk,
+  CASE WHEN k % 10 = 0 THEN NULL ELSE k * 1000003 END AS nfk,
   k::UBIGINT * 1000003 AS ufk
 FROM (SELECT i, {key_ordinal} AS k FROM range({ROWS}) t(i));"""
 
@@ -192,6 +189,7 @@ def shapes(family: str | None) -> list[tuple[str, str, str]]:
         add("ungrouped", aggregate, f"SELECT {expression} FROM random")
     for filter_name, predicate in FILTERS.items():
         add("ungrouped", f"filter/{filter_name}", f"SELECT sum(v), count(*) FROM random WHERE {predicate}")
+    half = "(FROM dim WHERE cat < 6)"
     joins = {
         "group_by_build_column": "SELECT name, sum(v) FROM random JOIN dim USING (fk) GROUP BY name",
         "group_by_probe_key": "SELECT fk, sum(v) FROM random JOIN dim USING (fk) GROUP BY fk",
@@ -214,6 +212,18 @@ def shapes(family: str | None) -> list[tuple[str, str, str]]:
         "GROUP BY name",
         "clustered_probe_groups": "SELECT key_bigint_sparse, sum(v) FROM clustered JOIN dim USING (fk) WHERE cat < 7 "
         "GROUP BY ALL",
+        "nullable_key": f"SELECT cat, sum(v) FROM random JOIN {half} d ON nfk = d.fk GROUP BY cat",
+        "nullable_key_left": f"SELECT cat, sum(v) FROM random LEFT JOIN {half} d ON nfk = d.fk GROUP BY cat",
+        "nullable_key_anti": f"SELECT count(*) FROM random WHERE NOT EXISTS (FROM {half} d WHERE d.fk = nfk)",
+        "nullable_key_not_in": f"SELECT count(*) FROM random WHERE nfk NOT IN (SELECT fk FROM {half} d)",
+        "right_semi": "SELECT count(*), sum(cat) FROM dim WHERE EXISTS (FROM random WHERE nfk = dim.fk)",
+        "right_anti": "SELECT count(*), sum(cat) FROM dim WHERE NOT EXISTS (FROM random WHERE nfk = dim.fk)",
+        "two_key_anti": f"SELECT count(*) FROM random WHERE NOT EXISTS (FROM {half} d WHERE d.fk = nfk AND cat % 7 = "
+        "key_second)",
+        "three_key": f"SELECT cat, sum(v) FROM random JOIN {half} d ON random.fk = d.fk AND key_second = cat % 7 "
+        "AND random.ufk = d.ufk GROUP BY cat",
+        "condition": f"SELECT cat, sum(v) FROM random JOIN {half} d ON random.fk = d.fk AND v > cat GROUP BY cat",
+        "condition_left": f"SELECT cat, sum(v) FROM random LEFT JOIN {half} d ON nfk = d.fk AND v > cat GROUP BY cat",
     }
     for join, sql in joins.items():
         add("joins", join, sql)

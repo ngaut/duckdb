@@ -105,7 +105,6 @@ struct ExecutionHashJoinBloomFilterView {
 
 struct ExecutionHashJoinTableLayout {
 	ExecutionHashJoinTableLayoutStatus status = ExecutionHashJoinTableLayoutStatus::INVALID;
-	bool needs_chain_matcher = false;
 	bool chains_longer_than_one = false;
 	bool dictionary_emission = false;
 	bool use_salt = false;

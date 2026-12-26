@@ -89,96 +89,6 @@ static inline sljit_sw SljitHashJoinKeyScale(SljitNativeHashJoinKeyKind kind) {
 	}
 }
 
-static inline bool SljitHashJoinKeyHashesAsUInt32(SljitNativeHashJoinKeyKind kind) {
-	return kind != SljitNativeHashJoinKeyKind::INT64 && kind != SljitNativeHashJoinKeyKind::UINT64 &&
-	       !SljitHashJoinKeyKindIs128(kind);
-}
-
-static inline bool SljitHashJoinKeyKindIsSigned(SljitNativeHashJoinKeyKind kind) {
-	switch (kind) {
-	case SljitNativeHashJoinKeyKind::INT8:
-	case SljitNativeHashJoinKeyKind::INT16:
-	case SljitNativeHashJoinKeyKind::INT32:
-	case SljitNativeHashJoinKeyKind::INT64:
-	case SljitNativeHashJoinKeyKind::INT128:
-		return true;
-	default:
-		return false;
-	}
-}
-
-static inline sljit_s32 SljitHashJoinPredicateMismatchComparison(ExecutionRegionComparisonType comparison_type,
-                                                                 SljitNativeHashJoinKeyKind key_kind) {
-	const bool signed_compare = SljitHashJoinKeyKindIsSigned(key_kind);
-	switch (comparison_type) {
-	case ExecutionRegionComparisonType::NOT_EQUAL:
-		return SLJIT_EQUAL;
-	case ExecutionRegionComparisonType::LESS_THAN:
-		return signed_compare ? SLJIT_SIG_GREATER_EQUAL : SLJIT_GREATER_EQUAL;
-	case ExecutionRegionComparisonType::GREATER_THAN:
-		return signed_compare ? SLJIT_SIG_LESS_EQUAL : SLJIT_LESS_EQUAL;
-	case ExecutionRegionComparisonType::LESS_THAN_OR_EQUAL:
-		return signed_compare ? SLJIT_SIG_GREATER : SLJIT_GREATER;
-	case ExecutionRegionComparisonType::GREATER_THAN_OR_EQUAL:
-		return signed_compare ? SLJIT_SIG_LESS : SLJIT_LESS;
-	default:
-		throw InternalException("Unknown SLJIT hash join match predicate");
-	}
-}
-
-static inline SljitNativeIntegerCompareOp
-SljitHashJoinPredicateCompareOp(ExecutionRegionComparisonType comparison_type) {
-	switch (comparison_type) {
-	case ExecutionRegionComparisonType::NOT_EQUAL:
-		return SljitNativeIntegerCompareOp::NOT_EQUAL;
-	case ExecutionRegionComparisonType::LESS_THAN:
-		return SljitNativeIntegerCompareOp::LESS_THAN;
-	case ExecutionRegionComparisonType::GREATER_THAN:
-		return SljitNativeIntegerCompareOp::GREATER_THAN;
-	case ExecutionRegionComparisonType::LESS_THAN_OR_EQUAL:
-		return SljitNativeIntegerCompareOp::LESS_THAN_OR_EQUAL;
-	case ExecutionRegionComparisonType::GREATER_THAN_OR_EQUAL:
-		return SljitNativeIntegerCompareOp::GREATER_THAN_OR_EQUAL;
-	default:
-		throw InternalException("Unknown SLJIT hash join match predicate");
-	}
-}
-
-static inline sljit_sw DuckDBMurmurHashMultiplierImmediate() {
-	return static_cast<sljit_sw>(0xd6e8feb86659fd93ULL);
-}
-
-static inline sljit_sw DuckDBNullHashImmediate() {
-	return static_cast<sljit_sw>(0xbf58476d1ce4e5b9ULL);
-}
-
-static inline void EmitDuckDBMurmurMultiply(struct sljit_compiler *compiler, sljit_s32 target, sljit_s32 scratch,
-                                            sljit_s32 multiplier_reg) {
-	if (multiplier_reg != 0) {
-		sljit_emit_op2(compiler, SLJIT_MUL, target, 0, target, 0, multiplier_reg, 0);
-		return;
-	}
-	sljit_emit_op1(compiler, SLJIT_MOV, scratch, 0, SLJIT_IMM, DuckDBMurmurHashMultiplierImmediate());
-	sljit_emit_op2(compiler, SLJIT_MUL, target, 0, target, 0, scratch, 0);
-}
-
-static inline void EmitDuckDBMurmurHash64(struct sljit_compiler *compiler, sljit_s32 target, sljit_s32 scratch,
-                                          sljit_s32 multiplier_reg = 0) {
-	sljit_emit_op1(compiler, SLJIT_MOV, scratch, 0, target, 0);
-	sljit_emit_op2(compiler, SLJIT_LSHR, scratch, 0, scratch, 0, SLJIT_IMM, 32);
-	sljit_emit_op2(compiler, SLJIT_XOR, target, 0, target, 0, scratch, 0);
-	EmitDuckDBMurmurMultiply(compiler, target, scratch, multiplier_reg);
-
-	sljit_emit_op1(compiler, SLJIT_MOV, scratch, 0, target, 0);
-	sljit_emit_op2(compiler, SLJIT_LSHR, scratch, 0, scratch, 0, SLJIT_IMM, 32);
-	sljit_emit_op2(compiler, SLJIT_XOR, target, 0, target, 0, scratch, 0);
-	EmitDuckDBMurmurMultiply(compiler, target, scratch, multiplier_reg);
-
-	sljit_emit_op1(compiler, SLJIT_MOV, scratch, 0, target, 0);
-	sljit_emit_op2(compiler, SLJIT_LSHR, scratch, 0, scratch, 0, SLJIT_IMM, 32);
-	sljit_emit_op2(compiler, SLJIT_XOR, target, 0, target, 0, scratch, 0);
-}
-
 static inline void EmitLoadHashJoinKey(struct sljit_compiler *compiler, SljitNativeHashJoinKeyKind kind,
                                        sljit_s32 target, sljit_s32 base, sljit_s32 index, sljit_sw offset) {
 	if (SljitHashJoinKeyKindIs128(kind)) {
@@ -209,23 +119,6 @@ static inline void EmitLoadHashJoinKeyWord(struct sljit_compiler *compiler, slji
 		sljit_emit_op2(compiler, SLJIT_ADD, scratch, 0, scratch, 0, SLJIT_IMM, offset);
 	}
 	sljit_emit_op1(compiler, SLJIT_MOV, target, 0, SLJIT_MEM2(base, scratch), 0);
-}
-
-static inline void EmitHashJoinKeyHash(struct sljit_compiler *compiler, SljitNativeHashJoinKeyKind key_kind,
-                                       sljit_s32 hash_reg, sljit_s32 scratch, sljit_s32 multiplier_reg = 0) {
-	if (SljitHashJoinKeyHashesAsUInt32(key_kind)) {
-		sljit_emit_op2(compiler, SLJIT_AND, hash_reg, 0, hash_reg, 0, SLJIT_IMM, 0xffffffffULL);
-	}
-	EmitDuckDBMurmurHash64(compiler, hash_reg, scratch, multiplier_reg);
-}
-
-static inline void EmitDuckDBCombineHashScalar(struct sljit_compiler *compiler, sljit_s32 current_hash,
-                                               sljit_s32 other_hash, sljit_s32 scratch, sljit_s32 multiplier_reg = 0) {
-	sljit_emit_op1(compiler, SLJIT_MOV, scratch, 0, current_hash, 0);
-	sljit_emit_op2(compiler, SLJIT_LSHR, scratch, 0, scratch, 0, SLJIT_IMM, 32);
-	sljit_emit_op2(compiler, SLJIT_XOR, current_hash, 0, current_hash, 0, scratch, 0);
-	EmitDuckDBMurmurMultiply(compiler, current_hash, scratch, multiplier_reg);
-	sljit_emit_op2(compiler, SLJIT_XOR, current_hash, 0, current_hash, 0, other_hash, 0);
 }
 
 } // namespace duckdb

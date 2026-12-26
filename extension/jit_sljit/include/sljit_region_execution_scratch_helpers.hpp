@@ -120,10 +120,6 @@ struct SljitHashJoinProbeSourceScratch {
 		return sources.ValidityArrayOrNull();
 	}
 
-	bool HasCommonSelection() const {
-		return sources.HasCommonSelection();
-	}
-
 	SljitHashJoinBloomFilterVerdict &BloomFilterVerdict() {
 		return bloom_filter_verdict;
 	}

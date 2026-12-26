@@ -49,10 +49,9 @@ set(JIT_SLJIT_EXTENSION_FILES
     sljit_expression_tree_source_codegen.cpp
     sljit_hash_join_runtime.cpp
     sljit_hash_join_aggregate_consumer_runtime.cpp
-    sljit_hash_join_all_valid_probe_fast_path_runtime.cpp
     sljit_hash_join_probe_codegen_validation.cpp
+    sljit_hash_join_probe_passes.cpp
     sljit_hash_join_probe_perfect_codegen.cpp
-    sljit_hash_join_probe_regular_codegen.cpp
     sljit_grouped_aggregate_preaggregation_runtime.cpp
     sljit_loop_version.cpp
     sljit_native_codegen.cpp
