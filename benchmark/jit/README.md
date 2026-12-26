@@ -59,8 +59,8 @@ by side:
 - the assertion build's JIT unit suite (`build/relassert/test/run "[jit]"`), which runs the
   debug-only checks and stops at the first undefined behavior;
 
-and then runs the generated code gate (`jit_coverage.py --gate`) and the performance gates: `generic` and `encodings`
-on one and on four threads, `tpch` on one and on eight.
+and then runs the generated code gate (`jit_coverage.py --gate`) on one and on four threads, and the performance
+gates: `generic` and `encodings` on one and on four threads, `tpch` on one and on eight.
 
 ### Git hooks
 

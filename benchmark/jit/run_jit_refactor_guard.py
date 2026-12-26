@@ -5,7 +5,7 @@
 #   unit  builds, then checks the architecture boundaries, the generated sources, the harness's own tests, the JIT
 #         unit suite, the JIT's SQL tests with the JIT forced on and a differential fuzz campaign
 #   full  also builds the assertion build, runs a longer campaign, the other SQL suites with the JIT forced on and the
-#         JIT unit suite in the assertion build, and then the generated code gate and the performance gates
+#         JIT unit suite in the assertion build, and then the generated code gates and the performance gates
 #
 # The checks that only verify results run side by side, the longest first, so that none starts late and outlasts the
 # others; the builds come first and the gates last, alone, so that nothing else runs while they count cycles.
@@ -28,6 +28,8 @@ from pathlib import Path
 
 from duckdb_shell import duckdb_shell_environment, repo_root
 from workloads import PERFORMANCE_GATES
+
+GENERATED_CODE_GATE_THREADS = (1, 4)
 
 ROOT = repo_root()
 BUILD = ROOT / "build" / "reldebug"
@@ -131,7 +133,13 @@ def checks(level: str) -> list[Check]:
         return builds + sources + results
     # the workload gates measure production, which leaves a slow generated path through its measured native legs: the
     # matrix of query shapes holds the generated code itself to its floor
-    generated_code = Check("generated code gate", script("benchmark/jit/jit_coverage.py", "--gate", "--repeats", "2"))
+    generated_code = [
+        Check(
+            f"generated code gate on {threads} threads",
+            script("benchmark/jit/jit_coverage.py", "--gate", "--repeats", "2", "--threads", str(threads)),
+        )
+        for threads in GENERATED_CODE_GATE_THREADS
+    ]
     gates = [
         Check(
             f"{suite} performance gate on {threads} threads",
@@ -140,7 +148,7 @@ def checks(level: str) -> list[Check]:
         )
         for suite, threads in PERFORMANCE_GATES
     ]
-    return builds + sources + results + [generated_code] + gates
+    return builds + sources + results + generated_code + gates
 
 
 def run(check: Check) -> None:
