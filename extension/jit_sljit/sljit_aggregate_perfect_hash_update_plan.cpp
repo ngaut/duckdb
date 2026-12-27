@@ -301,8 +301,8 @@ bool TryBuildSljitPerfectHashFusedUpdatePlan(
 	result = SljitPerfectHashFusedUpdatePlan();
 	const auto &registers = GetSljitPerfectHashRegisterLayout();
 	if (!TryBuildSljitPerfectHashGroupPlans(groups, group_expressions, contract, result.group_plans) ||
-	    result.group_plans.empty() || !contract.grouped_state_layout_ready ||
-	    !BuildSljitFusedAggregateCodegenPlan(payloads, aggregates, result.codegen_plan)) {
+	    result.group_plans.empty() ||
+	    !BuildSljitFusedAggregateCodegenPlan(payloads, aggregates, contract, result.codegen_plan)) {
 		error = "unsupported fused perfect-hash aggregate payload shape";
 		return false;
 	}
@@ -339,12 +339,6 @@ bool TryBuildSljitPerfectHashFusedUpdatePlan(
 		return false;
 	}
 	result.perfect_hash_group_count = idx_t(1) << contract.perfect_required_bits_total;
-	for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
-		if (!SljitPerfectHashAggregatePayloadSupported(payloads[payload_idx], aggregates[payload_idx], contract)) {
-			error = "unsupported fused perfect-hash aggregate payload shape";
-			return false;
-		}
-	}
 
 	const auto tree_local_size = SljitTypedExpressionTreeSpillSize(result.codegen_plan.tree_node_count);
 	result.state_pointer_offset = tree_local_size;

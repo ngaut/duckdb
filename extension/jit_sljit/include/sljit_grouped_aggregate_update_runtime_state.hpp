@@ -107,11 +107,10 @@ public:
 				           ? SljitSourceGroupRuns::PRESENT
 				           : SljitSourceGroupRuns::ABSENT;
 			}
-			if (!SljitPendingRunShapeSupported(aggregate_op, projected_direct_update->group_sources)) {
+			if (!SljitGroupKeyRunsSupported(aggregate_op, projected_direct_update->group_sources)) {
 				return SljitSourceGroupRuns::ABSENT;
 			}
-		} else if (!materialized_direct_descriptor_ready ||
-		           !SljitPendingRunShapeSupported(aggregate_op, materialized_direct_group_sources)) {
+		} else if (!SljitGroupKeyRunsSupported(aggregate_op, materialized_direct_group_sources)) {
 			return SljitSourceGroupRuns::ABSENT;
 		}
 		// a key tuple is not one source column
@@ -345,18 +344,10 @@ private:
 		if (!ProjectedDirectSourceInputMatches(input_chunk)) {
 			throw InternalException("SLJIT projected grouped aggregate direct update input schema mismatch");
 		}
-		DataChunk *source_input = &input_chunk;
-		if (input.selection) {
-			projected_direct_selected_input.Ensure(runtime.GetAllocator(), input_chunk.GetTypes());
-			auto &selected_input = projected_direct_selected_input.chunk;
-			selected_input.Reset();
-			selected_input.Slice(input_chunk, *input.selection, input.count);
-			source_input = &selected_input;
-		}
 		auto &aggregate_op = ops[primitive.aggregate_idx];
 		string failure;
-		if (!grouped_update.Consume(runtime, scratch, primitive.aggregate_idx, aggregate_op, *source_input,
-		                            grouped_update_sources, failure)) {
+		if (!grouped_update.Consume(runtime, scratch, primitive.aggregate_idx, aggregate_op, input_chunk,
+		                            input.selection, input.count, grouped_update_sources, failure)) {
 			RecordSljitRegionStageRuntime(runtime, primitive.aggregate_idx, aggregate_op.Kind(),
 			                              "projected_source_input_grouped_update_miss", stage_start);
 			throw InternalException(
@@ -419,7 +410,6 @@ private:
 
 private:
 	shared_ptr<SljitProjectedInputGroupedAggregateDescriptor> projected_direct_update;
-	SljitDataChunkBatch projected_direct_selected_input;
 	//! the aggregate's update from projected source chunks, or from the materialized input's pending runs
 	SljitGroupedUpdate grouped_update;
 	SljitGroupedUpdateSources grouped_update_sources;

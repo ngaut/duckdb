@@ -94,7 +94,9 @@ TEST_CASE("JIT full-width sum kernels match checked HUGEINT addition", "[api][ji
 		unique_ptr<ExecutionRegionCodeHandle> code;
 		SljitExecutableAggregateUpdate ungrouped;
 		if (grouped) {
-			code = BuildSljitNativeGroupedFusedPrimitiveAggregateUpdate(payloads, aggregates, contract, update, error);
+			bool walks_runs = false;
+			code = BuildSljitNativeGroupedAggregateUpdate(nullptr, payloads, aggregates, contract, update, walks_runs,
+			                                              error);
 			INFO(error);
 			REQUIRE(code);
 		} else {
@@ -436,7 +438,7 @@ TEST_CASE("JIT generated preaggregated state writer preserves canonical primitiv
 	REQUIRE(Load<bool>(states[2].data() + lanes[2].state_offset + lanes[2].state_is_set_offset));
 }
 
-TEST_CASE("JIT generated preaggregated state writer follows row and address selections", "[api][jit]") {
+TEST_CASE("JIT generated preaggregated state writer follows an address selection", "[api][jit]") {
 	if (!SljitPrimitiveRunCodegenSupported()) {
 		return;
 	}
@@ -444,11 +446,11 @@ TEST_CASE("JIT generated preaggregated state writer follows row and address sele
 	const vector<AggregatePrimitiveUpdateKind> primitive_kinds {AggregatePrimitiveUpdateKind::SUM_INT64};
 	const vector<idx_t> state_offsets {0};
 	string error;
-	SljitNativePreaggregatedPrimitiveUpdateFunction row_selected_update = nullptr;
-	auto row_selected_update_code = BuildSljitNativePreaggregatedPrimitiveUpdate(
-	    primitive_kinds, state_offsets, false, row_selected_update, error, false, true);
-	REQUIRE(row_selected_update_code);
-	REQUIRE(row_selected_update);
+	SljitNativePreaggregatedPrimitiveUpdateFunction update = nullptr;
+	auto update_code =
+	    BuildSljitNativePreaggregatedPrimitiveUpdate(primitive_kinds, state_offsets, false, update, error, true);
+	REQUIRE(update_code);
+	REQUIRE(update);
 
 	const vector<int64_t> values {10, 20, 30};
 	const vector<uint8_t> value_is_set {1, 1, 1};
@@ -466,38 +468,15 @@ TEST_CASE("JIT generated preaggregated state writer follows row and address sele
 		addresses[state_idx] = reinterpret_cast<uintptr_t>(states[state_idx].data());
 	}
 
-	const sel_t execute_sel[] = {2, 0};
+	const sel_t address_sel[] = {1, 2, 0};
 	SljitNativePreaggregatedPrimitiveUpdateInput input;
 	input.addresses = addresses.data();
-	input.execute_sel = execute_sel;
+	input.address_sel = address_sel;
 	input.lane_inputs = &lane;
 	input.count = 2;
-	row_selected_update(&input);
-	REQUIRE(Load<int64_t>(states[0].data()) == 130);
+	update(&input);
+	REQUIRE(Load<int64_t>(states[0].data()) == 100);
 	REQUIRE(Load<int64_t>(states[1].data()) == 210);
-	REQUIRE(Load<int64_t>(states[2].data()) == 300);
-
-	const sel_t address_sel[] = {1, 2, 0};
-	input.address_sel = address_sel;
-	SljitNativePreaggregatedPrimitiveUpdateFunction fully_selected_update = nullptr;
-	auto fully_selected_update_code = BuildSljitNativePreaggregatedPrimitiveUpdate(
-	    primitive_kinds, state_offsets, false, fully_selected_update, error, true, true);
-	REQUIRE(fully_selected_update_code);
-	REQUIRE(fully_selected_update);
-	fully_selected_update(&input);
-	REQUIRE(Load<int64_t>(states[0].data()) == 160);
-	REQUIRE(Load<int64_t>(states[1].data()) == 220);
-	REQUIRE(Load<int64_t>(states[2].data()) == 300);
-
-	input.execute_sel = nullptr;
-	SljitNativePreaggregatedPrimitiveUpdateFunction address_selected_update = nullptr;
-	auto address_selected_update_code = BuildSljitNativePreaggregatedPrimitiveUpdate(
-	    primitive_kinds, state_offsets, false, address_selected_update, error, true, false);
-	REQUIRE(address_selected_update_code);
-	REQUIRE(address_selected_update);
-	address_selected_update(&input);
-	REQUIRE(Load<int64_t>(states[0].data()) == 160);
-	REQUIRE(Load<int64_t>(states[1].data()) == 230);
 	REQUIRE(Load<int64_t>(states[2].data()) == 320);
 }
 
@@ -1627,11 +1606,10 @@ TEST_CASE("Grouped aggregate input-vector group targets use descriptor lookup di
 		REQUIRE(span.addresses);
 		REQUIRE(span.count == input.size());
 		for (idx_t target_idx = 0; target_idx < span.count; target_idx++) {
-			const auto row_idx = span.row_sel ? span.row_sel[target_idx] : target_idx;
 			const auto address_idx = span.address_sel ? span.address_sel[target_idx] : target_idx;
 			const auto address = span.addresses[address_idx];
 			REQUIRE(address != 0);
-			const auto key = input.data[0].GetValue(row_idx).GetValue<int64_t>();
+			const auto key = input.data[0].GetValue(target_idx).GetValue<int64_t>();
 			REQUIRE(key >= 0);
 			REQUIRE(UnsafeNumericCast<idx_t>(key) < address_by_key.size());
 			auto &stored_address = address_by_key[UnsafeNumericCast<idx_t>(key)];
@@ -2702,8 +2680,8 @@ TEST_CASE("JIT affine grouped projections preserve nullable invariant semantics"
 	}
 	INFO("nullable affine group runtime paths:\n" + observed_runtime_paths);
 
-	// the nullable offset keeps the affine key from forming group runs: DuckDB's operators run the pipeline
-	RequireNativeContinuation(manager);
+	// the key and its NULLs are computed before its runs are found
+	REQUIRE(StringUtil::Contains(observed_runtime_paths, "aggregate_update.resolve_run_state_addresses="));
 }
 
 TEST_CASE("JIT large projected grouped sums admit cross-batch run preaggregation", "[api][jit]") {

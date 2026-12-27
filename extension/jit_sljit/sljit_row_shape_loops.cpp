@@ -513,7 +513,7 @@ vector<sljit_jump *> SljitRowShapeLoops::EmitShape(SljitRowShape shape) {
 	return end_shape ? end_shape(shape, std::move(exits)) : exits;
 }
 
-static sljit_jump *EmitSljitSkipShapeUnless(struct sljit_compiler *compiler, sljit_sw flag_offset) {
+sljit_jump *EmitSljitSkipShapeUnless(struct sljit_compiler *compiler, sljit_sw flag_offset) {
 	sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0), flag_offset);
 	return sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
 }

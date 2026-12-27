@@ -124,10 +124,11 @@ struct ExecutionGroupedAggregateStateAddressState {
 		(void)recorder;
 		return false;
 	}
-	virtual bool TryUpdateGroupKeysWithSelectedStateAddresses(
-	    DataChunk &groups, const ExecutionRegionAggregateSinkInfo &sink_info,
-	    ExecutionGroupedAggregateStateSelectedAddressUpdateFunction update_function, void *update_state,
-	    optional_ptr<ExecutionOperatorStageRecorder> recorder = nullptr) {
+	virtual bool
+	TryUpdateGroupKeysWithStateAddresses(DataChunk &groups, const ExecutionRegionAggregateSinkInfo &sink_info,
+	                                     ExecutionGroupedAggregateStateAddressUpdateFunction update_function,
+	                                     void *update_state,
+	                                     optional_ptr<ExecutionOperatorStageRecorder> recorder = nullptr) {
 		(void)groups;
 		(void)sink_info;
 		(void)update_function;

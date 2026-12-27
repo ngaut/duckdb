@@ -52,9 +52,17 @@ struct SljitFusedAggregateCodegenPlan {
 void TryBuildSljitSharedBinaryPayloadPlan(const vector<SljitNativeRegionExpressionPlan> &payloads,
                                           const vector<SljitAggregatePayloadDescriptor> &descriptors,
                                           SljitSharedBinaryPayloadPlan &result);
-//! A COUNT payload updates its state from whether its value is NULL alone
+//! Whether, and how, a kernel updates the aggregate with the payload: the one rule of the planner and the kernels. A
+//! COUNT updates its state from whether its value is NULL alone. Every kernel takes the accumulations; only grouped
+//! states have an update for an extremum or an average
+bool TryPlanSljitAggregatePayload(const SljitNativeRegionExpressionPlan &payload,
+                                  const ExecutionRegionAggregateInput &aggregate,
+                                  SljitTypedExpressionTreePlan &payload_plan,
+                                  SljitAggregatePayloadDescriptor &descriptor);
+//! The payloads one kernel updates grouped states with, false when it cannot take one of them
 bool BuildSljitFusedAggregateCodegenPlan(const vector<SljitNativeRegionExpressionPlan> &payloads,
                                          const vector<ExecutionRegionAggregateInput> &aggregates,
+                                         const ExecutionRegionAggregateContract &contract,
                                          SljitFusedAggregateCodegenPlan &codegen_plan);
 //! The trees a kernel evaluates at a row: the predicate, if any, then the payloads'
 vector<reference<const ExecutionExpressionIR>>

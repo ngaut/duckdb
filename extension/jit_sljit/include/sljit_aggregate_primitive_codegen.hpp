@@ -58,15 +58,8 @@ static inline void EmitSljitRowStreams(struct sljit_compiler *compiler, sljit_sw
 	SetSljitJumpLabels({in_order, few_rows}, sljit_emit_label(compiler));
 }
 
-//! The stack a grouped update whose rows run in streams reserves, at offset 0, for EmitSljitRowStreams. Integer
-//! accumulations, extremums and integer averages leave no trace of the order their rows arrive in; a DOUBLE sum rounds
-//! by it, and runs its rows in order
-static constexpr sljit_s32 SLJIT_GROUPED_STREAM_LOCALS = 2 * sizeof(sljit_sw);
-
 void EmitSljitAggregateIncrementLocalCount(struct sljit_compiler *compiler, sljit_sw local_count_offset);
 
-void EmitLoadGroupedAggregateStateAddress(struct sljit_compiler *compiler, sljit_s32 target_reg,
-                                          sljit_s32 logical_index_reg);
 void EmitSljitGroupedAggregateValuePointerImmediate(struct sljit_compiler *compiler, sljit_s32 base_reg,
                                                     idx_t state_offset, idx_t value_offset);
 //! Stores 1 into the state's set flag, from one: SLJIT_IMM, or a register holding 1
@@ -86,10 +79,6 @@ void EmitSljitAccumulateHugeintUpperIfNeeded(struct sljit_compiler *compiler, sl
 void EmitSljitGroupedAggregateAccumulateHugeintImmediate(struct sljit_compiler *compiler, sljit_s32 base_reg,
                                                          idx_t state_offset, idx_t value_offset,
                                                          idx_t state_is_set_offset, sljit_s32 value_reg);
-void EmitSljitGroupedAggregateAccumulateHugeintValueImmediate(struct sljit_compiler *compiler, sljit_s32 base_reg,
-                                                              idx_t state_offset, idx_t value_offset,
-                                                              idx_t state_is_set_offset, sljit_s32 lower_value_reg,
-                                                              sljit_s32 upper_value_reg);
 void EmitSljitGroupedAggregateAccumulateHugeintImmediateNoStateSet(struct sljit_compiler *compiler, sljit_s32 base_reg,
                                                                    idx_t state_offset, idx_t value_offset,
                                                                    sljit_s32 value_reg);

@@ -8,10 +8,10 @@
 
 namespace duckdb {
 
-static bool BuildSljitFusedAggregatePayloadPlan(const SljitNativeRegionExpressionPlan &payload,
-                                                const ExecutionRegionAggregateInput &aggregate,
-                                                SljitTypedExpressionTreePlan &payload_plan,
-                                                SljitAggregatePayloadDescriptor &descriptor) {
+bool TryPlanSljitAggregatePayload(const SljitNativeRegionExpressionPlan &payload,
+                                  const ExecutionRegionAggregateInput &aggregate,
+                                  SljitTypedExpressionTreePlan &payload_plan,
+                                  SljitAggregatePayloadDescriptor &descriptor) {
 	if (!SljitTryBindAggregatePayloadDescriptor(payload, aggregate, descriptor)) {
 		return false;
 	}
@@ -312,8 +312,9 @@ void TryBuildSljitSharedBinaryPayloadPlan(const vector<SljitNativeRegionExpressi
 
 bool BuildSljitFusedAggregateCodegenPlan(const vector<SljitNativeRegionExpressionPlan> &payloads,
                                          const vector<ExecutionRegionAggregateInput> &aggregates,
+                                         const ExecutionRegionAggregateContract &contract,
                                          SljitFusedAggregateCodegenPlan &codegen_plan) {
-	if (payloads.size() != aggregates.size()) {
+	if (!contract.grouped_state_layout_ready || payloads.size() != aggregates.size()) {
 		return false;
 	}
 	codegen_plan = SljitFusedAggregateCodegenPlan();
@@ -322,9 +323,10 @@ bool BuildSljitFusedAggregateCodegenPlan(const vector<SljitNativeRegionExpressio
 	codegen_plan.fast_path_supported = true;
 	bool has_typed_payload = false;
 	for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
-		if (!BuildSljitFusedAggregatePayloadPlan(payloads[payload_idx], aggregates[payload_idx],
-		                                         codegen_plan.payloads[payload_idx],
-		                                         codegen_plan.payload_descriptors[payload_idx])) {
+		if (aggregates[payload_idx].aggregate_index >= contract.grouped_state_offsets.size() ||
+		    !TryPlanSljitAggregatePayload(payloads[payload_idx], aggregates[payload_idx],
+		                                  codegen_plan.payloads[payload_idx],
+		                                  codegen_plan.payload_descriptors[payload_idx])) {
 			return false;
 		}
 		if (codegen_plan.payload_descriptors[payload_idx].primitive_kind == AggregatePrimitiveUpdateKind::COUNT_STAR) {

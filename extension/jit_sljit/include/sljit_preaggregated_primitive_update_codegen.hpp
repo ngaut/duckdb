@@ -18,10 +18,8 @@ class ExecutionRegionRuntime;
 struct ExecutionPrimitiveAggregateUpdateLane;
 struct SljitExecutablePrimitiveRunUpdate;
 
-SljitNativePreaggregatedPrimitiveUpdateFunction
-SljitEnsureExecutablePreaggregatedPrimitiveUpdate(ExecutionRegionRuntime &runtime,
-                                                  SljitExecutablePrimitiveRunUpdate &primitive_run_update,
-                                                  const vector<const ExecutionPrimitiveAggregateUpdateLane *> &lanes,
-                                                  bool initialize_states, bool address_selected, bool row_selected);
+SljitNativePreaggregatedPrimitiveUpdateFunction SljitEnsureExecutablePreaggregatedPrimitiveUpdate(
+    ExecutionRegionRuntime &runtime, SljitExecutablePrimitiveRunUpdate &primitive_run_update,
+    const vector<const ExecutionPrimitiveAggregateUpdateLane *> &lanes, bool initialize_states, bool address_selected);
 
 } // namespace duckdb

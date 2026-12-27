@@ -399,16 +399,15 @@ struct SljitNativeVectorInput {
 	std::exception_ptr error;
 	//! Groups whose aggregate states the perfect-hash update marked set on the group's first touch
 	bool *perfect_hash_group_states_marked = nullptr;
-	//! With grouped state addresses some of which are null (groups not resolved yet), the update skips their rows and
-	//! appends the rows' indexes here, for the caller to replay once it resolved them
-	sel_t *aggregate_state_deferred_rows = nullptr;
-	idx_t aggregate_state_deferred_row_count = 0;
 	//! The batch's group keys repeat in runs, which rows a quarter batch apart leave: an update whose row order is
 	//! invisible runs its rows in interleaved streams (EmitSljitRowStreams)
 	bool keys_repeat = false;
-	//! Consecutive rows that reach their states through aggregate_state_address_sel share them in runs, one run per
-	//! state, and every address is resolved: the update carries a run's state in registers
-	bool aggregate_state_address_runs = false;
+	//! The rows that start the runs of the batch's keys, then count: run i updates the state
+	//! aggregate_state_addresses[i], which the update carries in registers. Null where the rows reach their states one
+	//! by one
+	const sel_t *aggregate_run_starts = nullptr;
+	//! ... and a source is NULL, or not, too often for a branch on it to predict (SljitSourceVectorScratch::OftenNull)
+	bool sources_often_null = false;
 	//! The perfect-hash update carries each run's states in registers: its keys repeat in runs, every key is a column
 	//! or brought as one, and the payloads are flat
 	bool perfect_hash_carries_runs = false;
@@ -461,7 +460,6 @@ struct SljitNativePreaggregatedPrimitiveLaneInput {
 struct SljitNativePreaggregatedPrimitiveUpdateInput {
 	const uintptr_t *addresses = nullptr;
 	const sel_t *address_sel = nullptr;
-	const sel_t *execute_sel = nullptr;
 	const SljitNativePreaggregatedPrimitiveLaneInput *lane_inputs = nullptr;
 	idx_t count = 0;
 };

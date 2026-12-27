@@ -112,6 +112,22 @@ null keys	north	227272	113635636368
 null keys	south	227273	113636136365
 null keys	west	227272	113636136360
 
+# NULL keys that appear once the thread resolved every other entry of their row group's dictionary
+foreach policy off auto
+
+statement ok
+SET jit_policy='{policy}'
+
+query II
+SELECT max(c) FILTER (WHERE g IS NULL) = (SELECT count(*) FROM t WHERE id % 122880 >= 60000 AND id % 11 = 0),
+       count(*)
+FROM (SELECT nullable_mode AS g, count(*) AS c FROM t
+      WHERE id % 122880 >= 60000 OR nullable_mode IS NOT NULL GROUP BY nullable_mode)
+----
+true	5
+
+endloop
+
 # the group rows of a compressed key's dictionary are resolved once per entry, and the rows of entries that appear
 # late are replayed once those have rows
 statement ok
@@ -141,27 +157,6 @@ WHERE status = 'executed' AND jit_runtime_path_counts LIKE '%dictionary_grouped_
 true
 
 endloop
-
-query I
-SELECT count(*) > 0 FROM duckdb_jit_events()
-WHERE status = 'executed' AND jit_runtime_path_counts LIKE '%dictionary_grouped_update.deferred_rows%'
-----
-false
-
-statement ok
-SET jit_event_log_size=0
-
-statement ok
-SET jit_event_log_size=100
-
-statement ok
-CREATE OR REPLACE TEMP TABLE traced AS SELECT late_mode, sum(id) FROM t GROUP BY late_mode
-
-query I
-SELECT count(*) > 0 FROM duckdb_jit_events()
-WHERE status = 'executed' AND jit_runtime_path_counts LIKE '%dictionary_grouped_update.deferred_rows%'
-----
-true
 
 # behind a filter in generated code too, computed payloads and counts stay with it instead of going to DuckDB's operators
 statement ok

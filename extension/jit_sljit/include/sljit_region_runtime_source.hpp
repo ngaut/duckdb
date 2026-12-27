@@ -50,9 +50,6 @@ public:
 	void PrepareTypedExpressionSource(DataChunk &input, idx_t input_index, idx_t source_idx,
 	                                  const SelectionVector *execute_sel, idx_t count, const char *out_of_range_error,
 	                                  bool source_known_not_null = false);
-	void PrepareIntegerSource(DataChunk &input, idx_t input_index, idx_t source_idx,
-	                          SljitNativeIntegerKind integer_kind, const SelectionVector *execute_sel, idx_t count,
-	                          const char *out_of_range_error, bool source_known_not_null = false);
 	void PrepareValiditySource(DataChunk &input, idx_t input_index, idx_t source_idx,
 	                           const SelectionVector *execute_sel, idx_t count, const char *out_of_range_error,
 	                           bool source_known_not_null = false);
@@ -72,6 +69,8 @@ public:
 	bool HasAnySelection() const;
 	//! Sources whose NULLs the shape tests skip: the kernel reads only their validity bits (validity is kept)
 	void SetValidityOnly(const vector<bool> &sources);
+	//! Whether the first of count rows show a prepared source NULL, or not NULL, in a quarter of them or more
+	bool OftenNull(idx_t count) const;
 	bool AllValid() const;
 	bool FlatNoSelection(const SelectionVector *execute_sel) const;
 	bool FlatAllValid(const SelectionVector *execute_sel) const;

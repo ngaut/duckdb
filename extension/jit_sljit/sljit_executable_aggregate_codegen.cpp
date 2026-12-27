@@ -21,6 +21,7 @@
 #include "duckdb/execution/execution_region_backend.hpp"
 #include "duckdb/execution/execution_region_runtime.hpp"
 
+#include <algorithm>
 #include <chrono>
 
 namespace duckdb {
@@ -168,42 +169,52 @@ static bool BuildPerfectHashGroupedFusedAggregateUpdate(const SljitNativeAggrega
 	return false;
 }
 
-static bool TryBuildGroupedFusedTypedExpressionAggregateUpdate(const SljitNativeAggregateUpdatePlan &op,
-                                                               SljitExecutableAggregateUpdate &executable,
-                                                               string &error, const vector<bool> &input_not_null) {
-	if (!op.GeneratesUpdate(ExecutionRegionSinkKind::HASH_AGGREGATE_UPDATE) || op.payloads.empty() ||
-	    op.payloads.size() != op.sink_info.aggregates.size()) {
-		return true;
-	}
-
+//! The kernel that updates the states DuckDB's hash table resolves. Payloads that are all columns read a source each,
+//! as the reductions of group runs do; a computed one reads the combined sources of all payloads
+static bool BuildGroupedAggregateUpdate(const SljitNativeAggregateUpdatePlan &op,
+                                        SljitExecutableAggregateUpdate &executable, string &error,
+                                        const vector<bool> &input_not_null) {
 	SljitFusedAggregatePayloads payloads;
-	if (!TryBuildFusedAggregatePayloads(op, payloads, &input_not_null)) {
-		return true;
+	const bool computes_payloads =
+	    std::any_of(op.payloads.begin(), op.payloads.end(),
+	                [](const SljitNativeRegionExpressionPlan &payload) { return payload.ComputesTree(); });
+	if (!computes_payloads) {
+		for (idx_t payload_idx = 0; payload_idx < op.payloads.size(); payload_idx++) {
+			SljitNativeRegionExpressionPlan payload;
+			payload.kind = op.payloads[payload_idx].kind;
+			payload.return_type = op.payloads[payload_idx].return_type;
+			payload.integer_kind = op.payloads[payload_idx].integer_kind;
+			payload.source_index = payload_idx;
+			payloads.codegen_payloads.push_back(std::move(payload));
+		}
+	} else if (!TryBuildFusedAggregatePayloads(op, payloads, &input_not_null)) {
+		error = "unsupported grouped aggregate payload shape";
+		return false;
 	}
 
-	SljitNativeAggregateUpdateFunction fused_function = nullptr;
-	string fused_error;
+	SljitNativeAggregateUpdateFunction function = nullptr;
+	string kernel_error;
 	auto shared_guard = SljitTakeSharedAggregateGuard(payloads.codegen_payloads, op.sink_info.aggregates);
 	SljitCombinedSourceFacts string_match_facts;
-	SljitCollectStringMatchFacts(shared_guard.get(), payloads.codegen_payloads, payloads.combined_sources.size(),
-	                             string_match_facts);
-	auto fused_code = BuildSljitNativeGroupedFusedTypedExpressionAggregateUpdate(
-	    shared_guard.get(), payloads.codegen_payloads, op.sink_info.aggregates, op.sink_info.contract, fused_function,
-	    fused_error);
-	auto compiled =
-	    SljitCompiledFunction<SljitNativeAggregateUpdateFunction>::TryCreate(std::move(fused_code), fused_function);
-	if (compiled.IsExecutable()) {
+	if (computes_payloads) {
+		SljitCollectStringMatchFacts(shared_guard.get(), payloads.codegen_payloads, payloads.combined_sources.size(),
+		                             string_match_facts);
+	}
+	auto code = BuildSljitNativeGroupedAggregateUpdate(shared_guard.get(), payloads.codegen_payloads,
+	                                                   op.sink_info.aggregates, op.sink_info.contract, function,
+	                                                   executable.fused_payload_update_walks_runs, kernel_error);
+	auto compiled = SljitCompiledFunction<SljitNativeAggregateUpdateFunction>::TryCreate(std::move(code), function);
+	if (!compiled.IsExecutable()) {
+		error = kernel_error.empty() ? "SLJIT grouped aggregate update has no kernel" : kernel_error;
+		return false;
+	}
+	executable.fused_payload_update = std::move(compiled);
+	if (computes_payloads) {
 		executable.payloads = std::move(payloads.executable_payloads);
-		executable.fused_payload_update = std::move(compiled);
 		executable.payload_source_layout = SljitAggregatePayloadSourceLayout::FUSED_COMBINED;
 		executable.combined_payload_source_indices = std::move(payloads.combined_sources);
 		executable.combined_payload_source_not_null = std::move(payloads.combined_source_not_null);
 		executable.combined_payload_source_facts = std::move(string_match_facts);
-		return true;
-	}
-	if (!fused_error.empty() && fused_error.rfind("unsupported", 0) != 0) {
-		error = fused_error;
-		return false;
 	}
 	return true;
 }
@@ -291,26 +302,8 @@ bool SljitBuildExecutableAggregateUpdatePayloadCode(const SljitNativeAggregateUp
 	case ExecutionRegionSinkKind::PERFECT_HASH_AGGREGATE_UPDATE:
 		return BuildPerfectHashGroupedFusedAggregateUpdate(op, executable, error, input_not_null, input_min_values,
 		                                                   input_max_values);
-	case ExecutionRegionSinkKind::HASH_AGGREGATE_UPDATE: {
-		if (!TryBuildGroupedFusedTypedExpressionAggregateUpdate(op, executable, error, input_not_null)) {
-			return false;
-		}
-		if (executable.fused_payload_update.Function()) {
-			return true;
-		}
-		SljitNativeAggregateUpdateFunction fused_function = nullptr;
-		string fused_error;
-		auto fused_code = BuildSljitNativeGroupedFusedPrimitiveAggregateUpdate(
-		    op.payloads, op.sink_info.aggregates, op.sink_info.contract, fused_function, fused_error);
-		auto compiled =
-		    SljitCompiledFunction<SljitNativeAggregateUpdateFunction>::TryCreate(std::move(fused_code), fused_function);
-		if (compiled.IsExecutable()) {
-			executable.fused_payload_update = std::move(compiled);
-			return true;
-		}
-		error = fused_error.empty() ? "SLJIT grouped aggregate update has no fused payload backend" : fused_error;
-		return false;
-	}
+	case ExecutionRegionSinkKind::HASH_AGGREGATE_UPDATE:
+		return BuildGroupedAggregateUpdate(op, executable, error, input_not_null);
 	default:
 		if (!SljitTryBuildUngroupedAggregateKernel(executable, error, input_not_null)) {
 			return false;
@@ -528,18 +521,14 @@ void SljitPlanExecutablePrimitiveRunUpdate(const SljitNativeAggregateUpdatePlan 
                                            SljitExecutableAggregateUpdate &executable) {
 	SljitPlanExecutableFusedAffineRunUpdate(executable);
 	auto &sink = op.sink_info;
-	if (!op.GeneratesUpdate(ExecutionRegionSinkKind::HASH_AGGREGATE_UPDATE) || sink.groups.empty() ||
+	if (!op.GeneratesUpdate(ExecutionRegionSinkKind::HASH_AGGREGATE_UPDATE) || sink.groups.size() != 1 ||
 	    sink.aggregates.empty() || sink.aggregates.size() != executable.payload_descriptors.size() ||
 	    !SljitPrimitiveRunCodegenSupported()) {
 		return;
 	}
-	// a single key the run update keys directly keys its runs; any other key (a tuple, a string) its runs' ordinals
-	auto group_type = SLJIT_GROUP_KEY_RUN_ORDINAL_TYPE;
-	if (sink.groups.size() == 1) {
-		const auto key_type = sink.groups[0].type.InternalType();
-		if (SljitPrimitiveRunGroupCastSupported(key_type, key_type, ExecutionRowPointerGroupKeyCastKind::NONE)) {
-			group_type = key_type;
-		}
+	const auto group_type = sink.groups[0].type.InternalType();
+	if (!SljitPrimitiveRunGroupCastSupported(group_type, group_type, ExecutionRowPointerGroupKeyCastKind::NONE)) {
+		return;
 	}
 	vector<PhysicalType> payload_types;
 	vector<AggregatePrimitiveUpdateKind> primitive_kinds;
@@ -788,15 +777,13 @@ SljitBindPreaggregatedPrimitiveUpdateLayout(const SljitExecutablePrimitiveRunUpd
 	return true;
 }
 
-SljitNativePreaggregatedPrimitiveUpdateFunction
-SljitEnsureExecutablePreaggregatedPrimitiveUpdate(ExecutionRegionRuntime &runtime,
-                                                  SljitExecutablePrimitiveRunUpdate &primitive_run_update,
-                                                  const vector<const ExecutionPrimitiveAggregateUpdateLane *> &lanes,
-                                                  bool initialize_states, bool address_selected, bool row_selected) {
+SljitNativePreaggregatedPrimitiveUpdateFunction SljitEnsureExecutablePreaggregatedPrimitiveUpdate(
+    ExecutionRegionRuntime &runtime, SljitExecutablePrimitiveRunUpdate &primitive_run_update,
+    const vector<const ExecutionPrimitiveAggregateUpdateLane *> &lanes, bool initialize_states, bool address_selected) {
 	if (!SljitBindPreaggregatedPrimitiveUpdateLayout(primitive_run_update, lanes)) {
 		return nullptr;
 	}
-	auto &artifact = primitive_run_update.PreaggregatedArtifact(initialize_states, address_selected, row_selected);
+	auto &artifact = primitive_run_update.PreaggregatedArtifact(initialize_states, address_selected);
 	return artifact.Ensure([&]() {
 		SljitNativePreaggregatedPrimitiveUpdateFunction function = nullptr;
 		string error;
@@ -807,7 +794,7 @@ SljitEnsureExecutablePreaggregatedPrimitiveUpdate(ExecutionRegionRuntime &runtim
 			SljitCodegenTimingScope codegen_timing_scope(&timings);
 			code = BuildSljitNativePreaggregatedPrimitiveUpdate(primitive_run_update.primitive_kinds,
 			                                                    primitive_run_update.state_offsets, initialize_states,
-			                                                    function, error, address_selected, row_selected);
+			                                                    function, error, address_selected);
 		}
 		if (!code || !function) {
 			throw InternalException("SLJIT preaggregated primitive update lazy code generation failed: %s",

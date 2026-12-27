@@ -255,7 +255,7 @@ struct SljitExecutablePrimitiveRunSpecialization {
 };
 
 struct SljitExecutablePrimitiveRunUpdate {
-	static constexpr idx_t PREAGGREGATED_SELECTOR_SHAPE_COUNT = 4;
+	static constexpr idx_t PREAGGREGATED_SELECTOR_SHAPE_COUNT = 2;
 
 	PhysicalType group_type = PhysicalType::INVALID;
 	vector<PhysicalType> payload_types;
@@ -283,9 +283,8 @@ struct SljitExecutablePrimitiveRunUpdate {
 	}
 
 	SljitLazyCompiledFunction<SljitNativePreaggregatedPrimitiveUpdateFunction> &
-	PreaggregatedArtifact(bool initialize_states, bool address_selected, bool row_selected) {
-		const auto selector_shape = (address_selected ? idx_t(1) : idx_t(0)) | (row_selected ? idx_t(2) : idx_t(0));
-		D_ASSERT(selector_shape < PREAGGREGATED_SELECTOR_SHAPE_COUNT);
+	PreaggregatedArtifact(bool initialize_states, bool address_selected) {
+		const auto selector_shape = address_selected ? idx_t(1) : idx_t(0);
 		return initialize_states ? preaggregated_initialize[selector_shape] : preaggregated_update[selector_shape];
 	}
 
@@ -433,6 +432,9 @@ struct SljitExecutableAggregateUpdate {
 	SljitExecutableAggregatePayloadStage payload_stage;
 	SljitExecutableFusedAffineRunUpdate fused_affine_run_update;
 	SljitCompiledFunction<SljitNativeAggregateUpdateFunction> fused_payload_update;
+	//! A grouped update that takes a batch whose keys come in runs run by run
+	//! (SljitNativeVectorInput::aggregate_run_starts)
+	bool fused_payload_update_walks_runs = false;
 	//! A perfect-hash fused update that leaves the groups it touches unmarked
 	SljitPerfectHashGroupWitness fused_payload_group_witness;
 	SljitExecutableRunCarriedUpdate run_carried_update;

@@ -91,11 +91,10 @@ public:
 		}
 		if (input.selection) {
 			auto &source = SljitBindRuntimeBatchInput(input, context);
-			auto &selected_source = InputBatch(selected_source_inputs, target_hash_join_idx);
-			selected_source.Ensure(runtime.GetAllocator(), source.GetTypes());
-			auto &selected = selected_source.chunk;
-			selected.Reset();
-			selected.Slice(source, *input.selection, input.count);
+			if (target_hash_join_idx >= selected_source_inputs.size()) {
+				throw InternalException("%s: target hash join index out of range", context);
+			}
+			auto &selected = selected_source_inputs[target_hash_join_idx].Slice(source, *input.selection, input.count);
 			RecordSljitRegionRuntimePath(runtime, ops[target_hash_join_idx].Kind(), "selected_source_view",
 			                             input.count);
 			return selected;
@@ -213,7 +212,7 @@ private:
 	vector<SljitExecutableRegionOp> &ops;
 	SljitRegionExecutionScratch &scratch;
 	vector<SljitDataChunkBatch> selected_hash_join_inputs;
-	vector<SljitDataChunkBatch> selected_source_inputs;
+	vector<SljitSlicedChunk> selected_source_inputs;
 };
 
 } // namespace duckdb

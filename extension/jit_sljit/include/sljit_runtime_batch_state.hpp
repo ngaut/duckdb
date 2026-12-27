@@ -12,8 +12,41 @@
 
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
+#include "duckdb/common/types/sel_cache.hpp"
 
 namespace duckdb {
+
+//! Rows of a batch, as a chunk that refers to the batch's columns: it owns no vectors of its own
+struct SljitSlicedChunk {
+	DataChunk &Slice(DataChunk &input, const SelectionVector &selection, idx_t count) {
+		return Slice(input, selection, count, [](idx_t) { return true; });
+	}
+
+	//! The other columns hold no rows: a caller slices the same columns of every batch
+	template <class READS_COLUMN>
+	DataChunk &Slice(DataChunk &input, const SelectionVector &selection, idx_t count,
+	                 const READS_COLUMN &reads_column) {
+		bool matches = chunk.ColumnCount() == input.ColumnCount();
+		for (idx_t column = 0; matches && column < input.ColumnCount(); column++) {
+			matches = chunk.data[column].GetType() == input.data[column].GetType();
+		}
+		if (!matches) {
+			chunk.Destroy();
+			chunk.InitializeEmpty(input.GetTypes());
+		}
+		SelCache merge_cache;
+		for (idx_t column = 0; column < input.ColumnCount(); column++) {
+			if (reads_column(column)) {
+				chunk.data[column].Reference(input.data[column]);
+				chunk.data[column].Slice(selection, count, merge_cache);
+			}
+		}
+		chunk.SetChildCardinality(count);
+		return chunk;
+	}
+
+	DataChunk chunk;
+};
 
 struct SljitDataChunkBatch {
 	idx_t Count() const {

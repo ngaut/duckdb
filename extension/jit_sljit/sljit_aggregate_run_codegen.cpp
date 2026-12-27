@@ -30,8 +30,7 @@ bool SljitPrimitiveRunCodegenSupported() {
 	return GetSljitTargetCapabilities().SupportsPrimitiveRunRegisterABI();
 }
 
-//! The keys the run update keys directly, the types the preaggregation runtime loads keys as; any other key is keyed by
-//! its runs' ordinals
+//! The keys of the run update, the types the preaggregation runtime loads keys as
 static bool SljitPrimitiveRunGroupTypeSupported(PhysicalType type) {
 	switch (type) {
 	case PhysicalType::INT8:
@@ -1330,7 +1329,7 @@ unique_ptr<ExecutionRegionCodeHandle>
 BuildSljitNativePreaggregatedPrimitiveUpdate(const vector<AggregatePrimitiveUpdateKind> &primitive_kinds,
                                              const vector<idx_t> &state_offsets, bool initialize_states,
                                              SljitNativePreaggregatedPrimitiveUpdateFunction &function, string &error,
-                                             bool address_selected, bool row_selected) {
+                                             bool address_selected) {
 	function = nullptr;
 	if (!SljitPrimitiveRunMachineWordSupported() || !SljitPrimitiveRunCodegenSupported() || primitive_kinds.empty() ||
 	    primitive_kinds.size() != state_offsets.size()) {
@@ -1355,10 +1354,8 @@ BuildSljitNativePreaggregatedPrimitiveUpdate(const vector<AggregatePrimitiveUpda
 		return nullptr;
 	}
 
-	const auto local_size =
-	    row_selected && use_homogeneous_lane_loop ? NumericCast<sljit_s32>(sizeof(sljit_sw)) : sljit_s32(0);
-	sljit_emit_enter(compiler, 0, SLJIT_ARGS1V(P), 7, 6, local_size);
-	sljit_emit_op1(compiler, SLJIT_MOV, row_selected ? SLJIT_R6 : SLJIT_S1, 0, SLJIT_IMM, 0);
+	sljit_emit_enter(compiler, 0, SLJIT_ARGS1V(P), 7, 6, 0);
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_IMM, 0);
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S2, 0, SLJIT_MEM1(SLJIT_S0),
 	               offsetof(SljitNativePreaggregatedPrimitiveUpdateInput, count));
 	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_S3, 0, SLJIT_MEM1(SLJIT_S0),
@@ -1369,25 +1366,16 @@ BuildSljitNativePreaggregatedPrimitiveUpdate(const vector<AggregatePrimitiveUpda
 	}
 
 	auto row_loop = EmitSljitLoopHeadLabel(compiler);
-	const auto logical_row_register = row_selected ? SLJIT_R6 : SLJIT_S1;
-	auto rows_done = sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, logical_row_register, 0, SLJIT_S2, 0);
-	if (row_selected) {
-		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
-		               offsetof(SljitNativePreaggregatedPrimitiveUpdateInput, execute_sel));
-		sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_S1, 0, SLJIT_MEM2(SLJIT_R0, SLJIT_R6), 2);
-	}
+	auto rows_done = sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_S1, 0, SLJIT_S2, 0);
 	if (address_selected) {
 		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
 		               offsetof(SljitNativePreaggregatedPrimitiveUpdateInput, address_sel));
 		sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_R1, 0, SLJIT_MEM2(SLJIT_R0, SLJIT_S1), 2);
 		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_S5, 0, SLJIT_MEM2(SLJIT_S3, SLJIT_R1), 3);
 	} else {
-		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_S5, 0, SLJIT_MEM2(SLJIT_S3, logical_row_register), 3);
+		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_S5, 0, SLJIT_MEM2(SLJIT_S3, SLJIT_S1), 3);
 	}
 	if (use_homogeneous_lane_loop) {
-		if (row_selected) {
-			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), 0, SLJIT_R6, 0);
-		}
 		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_S4, 0, SLJIT_MEM1(SLJIT_S0),
 		               offsetof(SljitNativePreaggregatedPrimitiveUpdateInput, lane_inputs));
 		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R6, 0, SLJIT_IMM, 0);
@@ -1414,9 +1402,6 @@ BuildSljitNativePreaggregatedPrimitiveUpdate(const vector<AggregatePrimitiveUpda
 		auto repeat_lane =
 		    sljit_emit_cmp(compiler, SLJIT_LESS, SLJIT_R6, 0, SLJIT_IMM, NumericCast<sljit_sw>(primitive_kinds.size()));
 		sljit_set_label(repeat_lane, lane_loop);
-		if (row_selected) {
-			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R6, 0, SLJIT_MEM1(SLJIT_SP), 0);
-		}
 	} else {
 		for (idx_t lane_idx = 0; lane_idx < primitive_kinds.size(); lane_idx++) {
 			switch (primitive_kinds[lane_idx]) {
@@ -1437,7 +1422,7 @@ BuildSljitNativePreaggregatedPrimitiveUpdate(const vector<AggregatePrimitiveUpda
 			}
 		}
 	}
-	sljit_emit_op2(compiler, SLJIT_ADD, logical_row_register, 0, logical_row_register, 0, SLJIT_IMM, 1);
+	sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_S1, 0, SLJIT_S1, 0, SLJIT_IMM, 1);
 	auto next_row = sljit_emit_jump(compiler, SLJIT_JUMP);
 	sljit_set_label(next_row, row_loop);
 

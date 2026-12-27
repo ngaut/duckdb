@@ -53,6 +53,9 @@ enum class SljitFlatNullStrategy : uint8_t {
 
 SljitTreeRowAccess SljitRowShapeAccess(SljitRowShape shape, const vector<SljitTypedExpressionTreeLoopHoist> *hoists);
 
+//! The jump a batch takes past a shape's loop where its flag, a SljitNativeVectorInput field, is unset
+sljit_jump *EmitSljitSkipShapeUnless(struct sljit_compiler *compiler, sljit_sw flag_offset);
+
 //! A kernel's rows across the batch shapes: a predicate (or none) decides each row, and emit_row runs for each row it
 //! keeps. Every shape evaluates the predicate and the row with the one evaluator; the kernel hooks in what is its own:
 //! a row's prologue, the loop entry and exits (accumulator registers), packed preludes, or a whole loop of its own

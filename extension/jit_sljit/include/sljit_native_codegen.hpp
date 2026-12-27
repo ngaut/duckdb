@@ -84,15 +84,14 @@ unique_ptr<ExecutionRegionCodeHandle>
 BuildSljitNativePreaggregatedPrimitiveUpdate(const vector<AggregatePrimitiveUpdateKind> &primitive_kinds,
                                              const vector<idx_t> &state_offsets, bool initialize_states,
                                              SljitNativePreaggregatedPrimitiveUpdateFunction &function, string &error,
-                                             bool address_selected = false, bool row_selected = false);
-unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeGroupedFusedPrimitiveAggregateUpdate(
-    const vector<SljitNativeRegionExpressionPlan> &payloads, const vector<ExecutionRegionAggregateInput> &aggregates,
-    const ExecutionRegionAggregateContract &contract, SljitNativeAggregateUpdateFunction &function, string &error);
-//! The predicate, or nullptr, filters the rows that update the payloads' aggregates
-unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeGroupedFusedTypedExpressionAggregateUpdate(
+                                             bool address_selected = false);
+//! The update of the states DuckDB's hash table resolves, whose addresses the caller passes for every row.
+//! The predicate, or nullptr, filters the rows that update the payloads' aggregates. walks_runs: the update takes a
+//! batch in runs as the runs' addresses (SljitNativeVectorInput::aggregate_run_starts)
+unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeGroupedAggregateUpdate(
     optional_ptr<const ExecutionExpressionIR> predicate, const vector<SljitNativeRegionExpressionPlan> &payloads,
     const vector<ExecutionRegionAggregateInput> &aggregates, const ExecutionRegionAggregateContract &contract,
-    SljitNativeAggregateUpdateFunction &function, string &error);
+    SljitNativeAggregateUpdateFunction &function, bool &walks_runs, string &error);
 unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativePerfectHashGroupedFusedAggregateUpdate(
     const vector<SljitNativeRegionExpressionPlan> &payloads, const vector<ExecutionRegionAggregateInput> &aggregates,
     const vector<ExecutionRegionGroupInput> &groups, const vector<SljitNativeRegionExpressionPlan> &group_expressions,

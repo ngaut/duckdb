@@ -145,9 +145,8 @@ SljitExecutePreclassifiedStringSetComplementaryCountSpan(const ExecutionGroupedA
 	auto predicate_sel = predicate_format.sel;
 	auto &predicate_validity = predicate_format.validity;
 	for (idx_t idx = 0; idx < span.count; idx++) {
-		const auto row_idx = span.row_sel ? span.row_sel[idx] : idx;
-		const auto address_idx = SljitSelectedGroupedStateAddressIndex(span.address_sel, span.row_sel, idx, row_idx);
-		const auto predicate_idx = predicate_sel->get_index(row_idx);
+		const auto address_idx = span.address_sel ? span.address_sel[idx] : idx;
+		const auto predicate_idx = predicate_sel->get_index(idx);
 		auto state_address = reinterpret_cast<data_ptr_t>(span.addresses[address_idx]);
 		const bool predicate_is_valid = predicate_validity.RowIsValid(predicate_idx);
 		const bool matches = predicate_is_valid && predicate_data[predicate_idx] != 0;

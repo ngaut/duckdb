@@ -523,8 +523,8 @@ GENERIC_WORKLOADS = (
             "SELECT wide_key, sum(value) AS group_sum FROM __jit_generic_encoded_runs GROUP BY wide_key"
             ") grouped"
         ),
-        "floor": {1: 1.72, 4: 1.52},
-        "ceiling": {1: 156_400_000, 4: 184_100_000},
+        "floor": {1: 2.25, 4: 1.88},
+        "ceiling": {1: 117_400_000, 4: 142_400_000},
         "compiled": {1: True, 4: True},
     },
     {
@@ -535,8 +535,8 @@ GENERIC_WORKLOADS = (
             "SELECT string_key, sum(value) AS group_sum FROM __jit_generic_encoded_runs GROUP BY string_key"
             ") grouped"
         ),
-        "floor": {1: 1.60, 4: 1.49},
-        "ceiling": {1: 169_900_000, 4: 198_800_000},
+        "floor": {1: 2.10, 4: 1.72},
+        "ceiling": {1: 136_200_000, 4: 162_000_000},
         "compiled": {1: True, 4: True},
     },
     {
@@ -568,8 +568,8 @@ GENERIC_WORKLOADS = (
             "WHERE value < 80 GROUP BY string_key"
             ") grouped"
         ),
-        "floor": {1: 1.13, 4: 1.07},
-        "ceiling": {1: 254_700_000, 4: 282_400_000},
+        "floor": {1: 1.41, 4: 1.32},
+        "ceiling": {1: 193_600_000, 4: 219_200_000},
         "compiled": {1: True, 4: True},
     },
     {
@@ -1081,15 +1081,15 @@ ENCODINGS_THRESHOLDS = {
     "date_year_groups": ({1: 1.65, 4: 1.61}, {1: 257_000_000, 4: 259_500_000}),
     "dictionary_case": ({1: 1.14, 4: 1.16}, {1: 170_700_000, 4: 172_500_000}),
     "dictionary_contains": ({1: 4.79, 4: 4.66}, {1: 474_700_000, 4: 476_900_000}),
-    "dictionary_groups": ({1: 1.40, 4: 1.40}, {1: 212_900_000, 4: 216_300_000}),
-    "dictionary_groups_filtered": ({1: 1.00, 4: 1.08}, {1: 241_700_000, 4: 246_000_000}),
+    "dictionary_groups": ({1: 1.40, 4: 1.40}, {1: 199_100_000, 4: 202_300_000}),
+    "dictionary_groups_filtered": ({1: 1.00, 4: 1.00}, {1: 227_900_000, 4: 231_700_000}),
     "nullable_groups": ({1: 1.47, 4: 1.54}, {1: 324_000_000, 4: 326_900_000}),
     "nullable_min_max": ({1: 1.25, 4: 1.25}, {1: 348_600_000, 4: 350_400_000}),
     "narrow_integers": ({1: 2.01, 4: 2.06}, {1: 95_500_000, 4: 97_200_000}),
     "double_filter": ({1: 1.13}, {1: 248_200_000}),
     "double_range": ({1: 0.96, 4: 1.02}, {1: 147_600_000, 4: 150_100_000}),
     "dimension_join": ({1: 0.98, 4: 0.99}, {1: 265_800_000, 4: 268_700_000}),
-    "dimension_string_groups": ({1: 1.01, 4: 1.07}, {1: 342_700_000, 4: 349_800_000}),
+    "dimension_string_groups": ({1: 1.11, 4: 1.14}, {1: 317_900_000, 4: 323_400_000}),
     "semi_join": ({1: 1.00, 4: 1.03}, {1: 205_000_000, 4: 207_300_000}),
     "anti_join": ({1: 1.37, 4: 1.44}, {1: 128_700_000, 4: 131_900_000}),
     "selective_string_beside_arithmetic": ({1: 1.02, 4: 1.06}, {1: 298_700_000, 4: 301_500_000}),

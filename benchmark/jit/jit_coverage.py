@@ -201,6 +201,13 @@ def shapes(family: str | None) -> list[tuple[str, str, str]]:
         "product_payload": "SELECT key_bigint_sparse, sum(v * d), sum(d - v) FROM {t} GROUP BY ALL",
         "wide_aggregates": "SELECT key_bigint_sparse, sum(v), sum(d), sum(f), min(v), max(v), avg(d), count(nv), "
         "count(*), max(f) FROM {t} GROUP BY ALL",
+        "computed_payloads": "SELECT key_bigint_sparse, sum(v * 2), min(v + 2) FROM {t} GROUP BY ALL",
+        "computed_double_payload": "SELECT key_bigint_sparse, sum(f * 2) FROM {t} GROUP BY ALL",
+        "computed_payload/nulls": "SELECT key_bigint_sparse, sum(nv * 2), avg(nv) FROM {t} GROUP BY ALL",
+        "computed_payload/filter": "SELECT key_bigint_sparse, sum(f * 1.5 + d) FROM {t} WHERE v < 50 GROUP BY ALL",
+        "filter_payload": "SELECT key_varchar, sum(v) FILTER (WHERE v > 50) FROM {t} GROUP BY ALL",
+        "filter_payload/two": "SELECT key_bigint_sparse, sum(v) FILTER (WHERE v > 50), min(d) FILTER (WHERE v < 20) "
+        "FROM {t} GROUP BY ALL",
         "having": "SELECT key_bigint_sparse, sum(v) AS s FROM {t} GROUP BY ALL HAVING s > 3000",
         "top_n": "SELECT key_bigint_sparse, sum(v) AS s FROM {t} GROUP BY ALL ORDER BY s DESC LIMIT 10",
         "case_keys": "SELECT CASE WHEN v < 30 THEN 'low' WHEN v < 70 THEN 'mid' ELSE 'high' END, sum(d), count(*) "
@@ -240,6 +247,7 @@ def shapes(family: str | None) -> list[tuple[str, str, str]]:
         "semi": "SELECT sum(v) FROM random WHERE fk IN (SELECT fk FROM dim WHERE cat = 3)",
         "anti": "SELECT count(*) FROM random WHERE fk NOT IN (SELECT fk FROM dim WHERE cat = 3)",
         "projection_out": "SELECT v, name FROM random JOIN dim USING (fk) WHERE cat = 3 AND v = 7",
+        "computed_payload_two_keys": "SELECT name, v, sum(d * 2 - cat) FROM random JOIN dim USING (fk) GROUP BY ALL",
         "ubigint_key": "SELECT name, sum(v) FROM random JOIN dim USING (ufk) GROUP BY name",
         "varchar_key": "SELECT cat, sum(v) FROM random JOIN dim ON random.s = 'key_' || (dim.fk // 1000003) GROUP BY cat",
         "left_join": "SELECT cat, sum(v) FROM random LEFT JOIN (FROM dim WHERE cat < 6) USING (fk) GROUP BY cat",

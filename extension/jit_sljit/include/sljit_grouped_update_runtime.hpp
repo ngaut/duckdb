@@ -23,15 +23,18 @@ namespace duckdb {
 //! an aggregate from such batches goes through one, so what the update decides about the aggregate it decides once
 class SljitGroupedUpdate {
 public:
-	//! Updates the aggregate with a batch. The batch gathers small batches into a vector's worth of rows: a batch of
-	//! half a vector or more updates the aggregate as it is when nothing waits. A key that resolves its groups once per
-	//! dictionary entry keeps its dictionary: the gathered rows keep their entries and copy the other columns, and rows
-	//! of another dictionary, or none, flush what waits first. False, with a reason, when the update cannot take it
+	//! Updates the aggregate with a batch, or the rows a selection keeps of it. The batch gathers small batches into a
+	//! vector's worth of rows: a batch of half a vector or more updates the aggregate as it is when nothing waits. A
+	//! key that resolves its groups once per dictionary entry keeps its dictionary: the gathered rows keep their
+	//! entries and copy the other columns, and rows of another dictionary, or none, flush what waits first. False, with
+	//! a reason, when the update cannot take it
 	bool Consume(ExecutionRegionRuntime &runtime, SljitRegionExecutionScratch &scratch, idx_t op_idx,
-	             SljitExecutableRegionOp &op, DataChunk &input, const SljitGroupedUpdateSources &sources,
-	             string &failure) {
+	             SljitExecutableRegionOp &op, DataChunk &batch, optional_ptr<const SelectionVector> selection,
+	             idx_t count, const SljitGroupedUpdateSources &sources, string &failure) {
 		scratch_ptr = &scratch;
-		const auto count = input.size();
+		auto &input = selection ? selected_rows.Slice(batch, *selection, count,
+		                                              [&](idx_t column) { return SourcesRead(sources, column); })
+		                        : batch;
 		if (gathered_count == 0 && count * 2 >= STANDARD_VECTOR_SIZE) {
 			return Execute(runtime, scratch, op_idx, op, input, sources, failure);
 		}
@@ -45,7 +48,7 @@ public:
 		    !FlushGathered(runtime, op_idx, op, sources, failure)) {
 			return false;
 		}
-		gathered.Ensure(runtime.GetAllocator(), input.GetTypes());
+		gathered.EnsureFromChunk(runtime.GetAllocator(), input);
 		// the gathered rows copy the columns the update reads: its keys' and payloads' (a dictionary key keeps its
 		// entries instead)
 		const auto key_column = dictionary_key ? KeyColumn(sources) : DConstants::INVALID_INDEX;
@@ -188,6 +191,8 @@ private:
 private:
 	optional_ptr<SljitRegionExecutionScratch> scratch_ptr;
 	SljitPendingPreaggregatedPrimitiveGroupBatch pending;
+	//! the rows a selection keeps, with the columns the update reads
+	SljitSlicedChunk selected_rows;
 	SljitDataChunkBatch gathered;
 	idx_t gathered_count = 0;
 	buffer_ptr<DictionaryEntry> gathered_key_dictionary;

@@ -32,13 +32,12 @@ static bool TryUsePrimitiveReferenceAggregateUpdate(const vector<LogicalType> &i
 		return false;
 	}
 
-	// a perfect hash's kernel takes more payloads than the updates of the states DuckDB's table resolves
 	const bool perfect_hash = sink.Kind() == ExecutionRegionSinkKind::PERFECT_HASH_AGGREGATE_UPDATE;
 	vector<SljitNativeRegionExpressionPlan> payloads;
 	payloads.reserve(sink.aggregates.size());
 	for (auto &aggregate : sink.aggregates) {
 		SljitNativeRegionExpressionPlan payload;
-		if (!TryBuildSljitPrimitiveReferencePayload(input_types, aggregate, payload, grouped_state, perfect_hash,
+		if (!TryBuildSljitPrimitiveReferencePayload(input_types, aggregate, payload, grouped_state,
 		                                            render_diagnostics)) {
 			return false;
 		}

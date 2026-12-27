@@ -44,8 +44,7 @@ bool TryPartiallyFuseNativeProjectionIntoPerfectHashAggregateUpdate(const vector
 	for (auto &aggregate : sink.aggregates) {
 		if (aggregate.primitive_update_kind == AggregatePrimitiveUpdateKind::COUNT_STAR) {
 			SljitNativeRegionExpressionPlan payload;
-			if (!TryBuildSljitPrimitiveReferencePayload(input_types, aggregate, payload, true, true,
-			                                            render_diagnostics)) {
+			if (!TryBuildSljitPrimitiveReferencePayload(input_types, aggregate, payload, true, render_diagnostics)) {
 				return false;
 			}
 			payloads.push_back(std::move(payload));
@@ -56,7 +55,7 @@ bool TryPartiallyFuseNativeProjectionIntoPerfectHashAggregateUpdate(const vector
 		                                                    render_diagnostics)) {
 			return false;
 		}
-		if (!SljitPrimitiveAggregatePayloadSupported(payload, aggregate, true, true)) {
+		if (!SljitPrimitiveAggregatePayloadSupported(payload, aggregate, true)) {
 			return false;
 		}
 		payloads.push_back(std::move(payload));
@@ -131,8 +130,7 @@ bool TryPartiallyFuseNativeProjectionIntoRegularHashAggregateUpdate(const vector
 	for (auto &aggregate : sink.aggregates) {
 		if (aggregate.primitive_update_kind == AggregatePrimitiveUpdateKind::COUNT_STAR) {
 			SljitNativeRegionExpressionPlan payload;
-			if (!TryBuildSljitPrimitiveReferencePayload(input_types, aggregate, payload, true, false,
-			                                            render_diagnostics)) {
+			if (!TryBuildSljitPrimitiveReferencePayload(input_types, aggregate, payload, true, render_diagnostics)) {
 				return false;
 			}
 			payloads.push_back(std::move(payload));
@@ -172,8 +170,9 @@ bool TryPartiallyFuseNativeProjectionIntoRegularHashAggregateUpdate(const vector
 		return false;
 	}
 
-	// admit exactly what the generated grouped typed update compiles
-	if (!SljitGroupedStateAddressTypedPayloadsSupported(sink, payloads)) {
+	// admit exactly what the generated update compiles: payloads that are all columns gain nothing from this split
+	if (!SljitPrimitiveAggregatePayloadsContainNonReference(payloads, sink) ||
+	    !SljitGroupedStateAddressPayloadsSupported(sink, payloads)) {
 		return false;
 	}
 

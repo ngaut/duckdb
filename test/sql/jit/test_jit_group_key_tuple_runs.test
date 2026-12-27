@@ -1,9 +1,9 @@
 # name: test/sql/jit/test_jit_group_key_tuple_runs.test
-# description: A GROUP BY whose keys repeat in runs preaggregates the runs
+# description: A GROUP BY whose keys repeat in runs looks each run's group up once
 # group: [jit]
 
-# Rows clustered on their key tuple take the generated run update keyed by each row's run ordinal; every run reaches the
-# table once, under the tuple of its first row. Tuples compare by their bytes: NULL keys form runs of their own, -0.0
+# Rows clustered on their key tuple take the generated update that carries each run's state in registers; every run
+# reaches the table once, under the tuple of its first row. Tuples compare by their bytes: NULL keys form runs of their own, -0.0
 # and 0.0 start separate runs that the table merges, and string keys compare by content. A run that crosses a batch
 # boundary reaches the table once per batch. Keys without runs (cyclic, or thinned by a filter) leave the update to
 # DuckDB's operators.
@@ -106,7 +106,7 @@ SELECT count(*) FROM ((FROM expected EXCEPT ALL FROM actual) UNION ALL (FROM act
 
 query I
 SELECT count(*) > 0 FROM duckdb_jit_events()
-WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%generated_group_key_tuple_runs=%'
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%aggregate_update.resolve_run_state_addresses=%'
 ----
 true
 

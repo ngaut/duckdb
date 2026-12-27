@@ -516,8 +516,8 @@ static bool SljitTryMaterializeInputVectorGroupSource(DataChunk &payload_input,
 	}
 }
 
-static bool SljitTryBuildInputVectorGroups(ExecutionRegionRuntime &runtime,
-                                           SljitAggregatePayloadAdapterScratch &scratch, DataChunk &payload_input,
+static bool SljitTryBuildInputVectorGroups(ExecutionRegionRuntime &runtime, SljitGroupKeyChunk &key_chunk,
+                                           DataChunk &payload_input,
                                            const vector<ExecutionRowPointerGroupKeySource> &group_sources,
                                            DataChunk *&groups, bool source_key0_int64_to_int32_unchecked) {
 	if (group_sources.empty()) {
@@ -528,7 +528,7 @@ static bool SljitTryBuildInputVectorGroups(ExecutionRegionRuntime &runtime,
 			return false;
 		}
 	}
-	auto &target_groups = scratch.PrepareInputVectorGroups(runtime.GetAllocator(), group_sources);
+	auto &target_groups = key_chunk.Prepare(runtime.GetAllocator(), group_sources);
 	for (idx_t group_idx = 0; group_idx < group_sources.size(); group_idx++) {
 		if (!SljitTryMaterializeInputVectorGroupSource(payload_input, group_sources[group_idx],
 		                                               target_groups.data[group_idx], payload_input.size(),

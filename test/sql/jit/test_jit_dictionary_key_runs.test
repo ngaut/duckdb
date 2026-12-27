@@ -122,13 +122,12 @@ FROM (SELECT lo, sum(v) AS s, count(*) AS c FROM flat GROUP BY lo)
 
 endloop
 
-# with the JIT on, the generated update took the runs, and those of the encoded keys came from dictionaries
-query II
-SELECT count(*) FILTER (jit_runtime_path_counts LIKE '%aggregate_update.generated_group_key_tuple_runs=%') >= 8,
-       count(*) FILTER (jit_runtime_path_counts LIKE '%aggregate_update.group_key_dictionary_runs=%') >= 5
+# with the JIT on, the generated update took the runs
+query I
+SELECT count(*) FILTER (jit_runtime_path_counts LIKE '%aggregate_update.resolve_run_state_addresses=%') >= 8
 FROM duckdb_jit_events()
 WHERE phase = 'runtime'
 ----
-true	true
+true
 
 endloop

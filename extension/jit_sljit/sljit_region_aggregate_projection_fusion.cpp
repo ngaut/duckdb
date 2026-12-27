@@ -107,8 +107,7 @@ bool TryFuseNativeProjectionIntoPrimitiveAggregateUpdate(const vector<LogicalTyp
 	for (auto &aggregate : sink.aggregates) {
 		if (aggregate.primitive_update_kind == AggregatePrimitiveUpdateKind::COUNT_STAR) {
 			SljitNativeRegionExpressionPlan payload;
-			if (!TryBuildSljitPrimitiveReferencePayload(input_types, aggregate, payload, false, false,
-			                                            render_diagnostics)) {
+			if (!TryBuildSljitPrimitiveReferencePayload(input_types, aggregate, payload, false, render_diagnostics)) {
 				return false;
 			}
 			payloads.push_back(std::move(payload));
@@ -175,8 +174,7 @@ bool TryFuseNativeProjectionIntoPerfectHashAggregateUpdate(const vector<LogicalT
 	for (auto &aggregate : sink.aggregates) {
 		if (aggregate.primitive_update_kind == AggregatePrimitiveUpdateKind::COUNT_STAR) {
 			SljitNativeRegionExpressionPlan payload;
-			if (!TryBuildSljitPrimitiveReferencePayload(input_types, aggregate, payload, true, true,
-			                                            render_diagnostics)) {
+			if (!TryBuildSljitPrimitiveReferencePayload(input_types, aggregate, payload, true, render_diagnostics)) {
 				return false;
 			}
 			payloads.push_back(std::move(payload));
@@ -188,7 +186,7 @@ bool TryFuseNativeProjectionIntoPerfectHashAggregateUpdate(const vector<LogicalT
 			return false;
 		}
 		if (payload.kind == SljitNativeRegionExpressionKind::REFERENCE) {
-			if (!SljitPrimitiveAggregatePayloadSupported(payload, aggregate, true, true)) {
+			if (!SljitPrimitiveAggregatePayloadSupported(payload, aggregate, true)) {
 				return false;
 			}
 		} else {
@@ -279,7 +277,7 @@ bool TryComposePrimitiveAggregatePayloadsThroughProjection(const vector<LogicalT
 				mark_blocker("payload-compose");
 				return false;
 			}
-			if (!SljitPrimitiveAggregatePayloadSupported(composed, aggregate, true, true)) {
+			if (!SljitPrimitiveAggregatePayloadSupported(composed, aggregate, true)) {
 				mark_blocker("payload-supported");
 				return false;
 			}

@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "sljit_group_key_runs.hpp"
 #include "sljit_native_runtime.hpp"
 #include "sljit_region_executable.hpp"
 #include "sljit_region_runtime_source.hpp"
@@ -128,35 +129,6 @@ struct SljitAggregatePayloadAdapterScratch {
 		perfect_hash_dictionary_groups.assign(group_count, SljitPerfectHashDictionaryGroupRuntime());
 	}
 
-	DataChunk &PrepareInputVectorGroups(Allocator &allocator,
-	                                    const vector<ExecutionRowPointerGroupKeySource> &sources) {
-		bool reuse_groups = input_vector_group_types.size() == sources.size();
-		if (reuse_groups) {
-			for (idx_t source_idx = 0; source_idx < sources.size(); source_idx++) {
-				if (input_vector_group_types[source_idx] != sources[source_idx].target_type) {
-					reuse_groups = false;
-					break;
-				}
-			}
-		}
-		if (!reuse_groups) {
-			input_vector_group_types.clear();
-			input_vector_group_types.reserve(sources.size());
-			for (auto &source : sources) {
-				input_vector_group_types.push_back(source.target_type);
-			}
-			if (!input_vector_groups) {
-				input_vector_groups = make_uniq<DataChunk>();
-			}
-			input_vector_groups->Destroy();
-			input_vector_groups->Initialize(allocator, input_vector_group_types);
-		} else {
-			D_ASSERT(input_vector_groups);
-			input_vector_groups->Reset();
-		}
-		return *input_vector_groups;
-	}
-
 	SljitSourceVectorScratch payload_sources;
 	SljitSourceVectorScratch group_sources;
 	vector<SljitPerfectHashDictionaryGroupCache> perfect_hash_dictionary_group_caches;
@@ -171,14 +143,11 @@ struct SljitAggregatePayloadAdapterScratch {
 	//! (SljitExecutableRunCarriedUpdate::key_expressions)
 	unique_ptr<DataChunk> perfect_hash_entry_keys;
 	vector<SljitExpressionAdapterScratch> perfect_hash_entry_key_scratch;
-	unique_ptr<DataChunk> input_vector_groups;
-	vector<LogicalType> input_vector_group_types;
+	SljitGroupKeyChunk input_vector_groups;
 	//! The group keys of the entries of the storage dictionary dictionary_group_keys_id, and the rows they resolve to
 	buffer_ptr<DictionaryEntry> dictionary_group_keys;
 	string dictionary_group_keys_id;
 	Vector dictionary_group_rows = Vector(LogicalType::POINTER);
-	//! The rows of a batch whose dictionary entry had no row yet
-	sel_t dictionary_deferred_rows[STANDARD_VECTOR_SIZE];
 	vector<int64_t *> aggregate_int64_values;
 	vector<hugeint_t *> aggregate_hugeint_values;
 	vector<double *> aggregate_double_values;

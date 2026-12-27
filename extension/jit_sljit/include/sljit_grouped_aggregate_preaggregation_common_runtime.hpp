@@ -328,26 +328,11 @@ static bool SljitPreaggregatedInputVectorGroupKeyCastReplayable(const ExecutionR
 	}
 }
 
-//! Whether the generated update preaggregates runs of a key of this shape: a single key stored as its source reads
-static bool SljitPendingPrimitiveRunKeyShapeSupported(const SljitExecutableRegionOp &op,
-                                                      const vector<ExecutionRowPointerGroupKeySource> &group_sources) {
-	auto &sink_info = op.AggregateUpdate().plan.sink_info;
-	return sink_info.groups.size() == 1 && group_sources.size() == 1 &&
-	       sink_info.groups[0].type.InternalType() == group_sources[0].target_physical_type;
-}
-
-//! Whether the generated update preaggregates runs of the group key: a single key whose cast the runs replay
-static bool SljitPendingPrimitiveRunsSupported(const SljitExecutableRegionOp &op,
-                                               const vector<ExecutionRowPointerGroupKeySource> &group_sources) {
-	return SljitPendingPrimitiveRunKeyShapeSupported(op, group_sources) &&
-	       SljitPreaggregatedInputVectorGroupKeyCastReplayable(group_sources[0]);
-}
-
-//! Whether the runs of the key tuple are found on the input: every key an input vector, whose bytes mark them. Such
-//! runs resolve their table states once each, whatever the update's aggregates
-static bool SljitGroupKeyRunsAddressable(const SljitExecutableRegionOp &op,
-                                         const vector<ExecutionRowPointerGroupKeySource> &group_sources) {
-	if (group_sources.empty() || group_sources.size() != op.AggregateUpdate().plan.sink_info.groups.size()) {
+//! Whether the generated update takes runs of these keys, whose bytes mark them: every key an input vector
+static bool SljitGroupKeyRunsSupported(const SljitExecutableRegionOp &op,
+                                       const vector<ExecutionRowPointerGroupKeySource> &group_sources) {
+	if (!op.AggregateUpdate().fused_payload_update.Function() || group_sources.empty() ||
+	    group_sources.size() != op.AggregateUpdate().plan.sink_info.groups.size()) {
 		return false;
 	}
 	for (auto &source : group_sources) {
@@ -358,54 +343,12 @@ static bool SljitGroupKeyRunsAddressable(const SljitExecutableRegionOp &op,
 	return true;
 }
 
-//! Whether the generated update preaggregates runs of a key tuple, or of a single key it does not key directly: its
-//! runs keyed by their ordinals
-static bool SljitGroupKeyTupleRunsSupported(const SljitExecutableRegionOp &op,
-                                            const vector<ExecutionRowPointerGroupKeySource> &group_sources) {
-	auto &run_update = op.AggregateUpdate().primitive_run_update;
-	return run_update.HasDeferredCodegen() && run_update.group_type == SLJIT_GROUP_KEY_RUN_ORDINAL_TYPE &&
-	       SljitGroupKeyRunsAddressable(op, group_sources);
-}
-
-//! Whether the fused generated update takes rows that resolve their states once per run of their keys
-static bool SljitGroupKeyRunsResolveOnce(const SljitExecutableRegionOp &op,
-                                         const vector<ExecutionRowPointerGroupKeySource> &group_sources) {
-	if (!op.AggregateUpdate().fused_payload_update.Function() || !SljitGroupKeyRunsAddressable(op, group_sources)) {
-		return false;
-	}
-	for (auto &source : group_sources) {
-		if (source.HasOutputTransform()) {
-			return false;
-		}
-	}
-	return true;
-}
-
-//! Whether the generated update wins on runs of keys of this shape: a single key it preaggregates, or keys whose runs
-//! it preaggregates or resolves once each
-static bool SljitPendingRunShapeSupported(const SljitExecutableRegionOp &op,
-                                          const vector<ExecutionRowPointerGroupKeySource> &group_sources) {
-	return SljitPendingPrimitiveRunKeyShapeSupported(op, group_sources) ||
-	       SljitGroupKeyTupleRunsSupported(op, group_sources) || SljitGroupKeyRunsResolveOnce(op, group_sources);
-}
-
 //! Whether the keys the generated update reads from the input repeat in runs it takes
 static bool SljitInputVectorGroupKeysHaveProfitableRuns(const SljitExecutableRegionOp &op, DataChunk &input,
                                                         const vector<ExecutionRowPointerGroupKeySource> &sources) {
 	vector<reference<Vector>> keys;
-	if (!SljitGroupKeyVectors(input, sources, keys)) {
-		return false;
-	}
-	if (!SljitGroupKeyTupleRunsSupported(op, sources) && !SljitGroupKeyRunsResolveOnce(op, sources)) {
-		// the runs of a single key it preaggregates hold no NULL, of the key or of what guards its value
-		SljitPreaggregatedInputVectorGroupKeySource group_source;
-		if (!SljitPendingPrimitiveRunsSupported(op, sources) ||
-		    !SljitPreparePreaggregatedInputVectorGroupKeySource(input, sources[0], group_source) ||
-		    !SljitPreaggregatedInputVectorGroupRowsAllValid(group_source)) {
-			return false;
-		}
-	}
-	return SljitVectorsRepeatInRuns(keys, input.size());
+	return SljitGroupKeyRunsSupported(op, sources) && SljitGroupKeyVectors(input, sources, keys) &&
+	       SljitVectorsRepeatInRuns(keys, input.size());
 }
 
 static hugeint_t SljitPreaggregatedPayloadAsHugeint(hugeint_t value) {

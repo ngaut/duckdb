@@ -22,16 +22,8 @@ struct SljitPrimitiveCountOneUpdateState {
 	const ExecutionPrimitiveAggregateUpdateLane *lane = nullptr;
 };
 
-static inline idx_t SljitSelectedGroupedStateAddressIndex(const sel_t *address_sel, const sel_t *execute_sel, idx_t idx,
-                                                          idx_t row_idx) {
-	if (address_sel) {
-		return address_sel[row_idx];
-	}
-	return execute_sel ? idx : row_idx;
-}
-
-static void ExecuteSljitPrimitiveCountOneUpdate(const uintptr_t *addresses, const sel_t *address_sel,
-                                                const sel_t *execute_sel, idx_t count, void *state_p) {
+static void ExecuteSljitPrimitiveCountOneUpdate(const uintptr_t *addresses, const sel_t *address_sel, idx_t count,
+                                                void *state_p) {
 	auto &state = *reinterpret_cast<SljitPrimitiveCountOneUpdateState *>(state_p);
 	if (!addresses || !state.lane || !state.lane->ready || !AggregatePrimitiveFacts(state.lane->kind).IsCount() ||
 	    state.lane->state_size == 0) {
@@ -46,10 +38,8 @@ static void ExecuteSljitPrimitiveCountOneUpdate(const uintptr_t *addresses, cons
 		}
 		return;
 	}
-	for (idx_t idx = 0; idx < count; idx++) {
-		const auto row_idx = execute_sel ? execute_sel[idx] : idx;
-		const auto address_idx = SljitSelectedGroupedStateAddressIndex(address_sel, execute_sel, idx, row_idx);
-		auto state_address = reinterpret_cast<data_ptr_t>(addresses[address_idx]);
+	for (idx_t row_idx = 0; row_idx < count; row_idx++) {
+		auto state_address = reinterpret_cast<data_ptr_t>(addresses[address_sel ? address_sel[row_idx] : row_idx]);
 		auto state_base = state_address + state.lane->state_offset;
 		auto count_ptr = reinterpret_cast<int64_t *>(state_base + state.lane->state_value_offset);
 		*count_ptr += 1;
@@ -61,7 +51,7 @@ static void ExecuteSljitPrimitiveCountOneTargetSpan(const ExecutionGroupedAggreg
 	if (!span.HasTargets()) {
 		return;
 	}
-	ExecuteSljitPrimitiveCountOneUpdate(span.addresses, span.address_sel, span.row_sel, span.count, &state);
+	ExecuteSljitPrimitiveCountOneUpdate(span.addresses, span.address_sel, span.count, &state);
 }
 
 static void ExecuteSljitPrimitiveCountOneTargetBatch(const ExecutionGroupedAggregateStateTargetBatch &targets,
@@ -178,42 +168,21 @@ SljitMakePreaggregatedPrimitiveUpdateState(const vector<const ExecutionPrimitive
 	return state;
 }
 
-static bool SljitPrepareGeneratedPreaggregatedPrimitiveSelection(const sel_t *execute_sel, idx_t count,
-                                                                 SljitPreaggregatedPrimitiveUpdateState &state) {
-	if (!execute_sel) {
-		if (count > state.native_input_capacity) {
-			return false;
-		}
-		return true;
-	}
-	for (idx_t idx = 0; idx < count; idx++) {
-		const auto row_idx = execute_sel[idx];
-		if (row_idx >= state.native_input_capacity) {
-			return false;
-		}
-	}
-	return true;
-}
-
 static bool ExecuteSljitGeneratedPreaggregatedPrimitiveUpdate(const uintptr_t *addresses, const sel_t *address_sel,
-                                                              const sel_t *execute_sel, idx_t count,
-                                                              bool initialize_states,
+                                                              idx_t count, bool initialize_states,
                                                               SljitPreaggregatedPrimitiveUpdateState &state) {
 	if ((count != 0 && !addresses) || !state.lanes || !state.runtime || !state.primitive_run_update ||
-	    state.native_lane_inputs.size() != state.lanes->size() ||
-	    !SljitPrepareGeneratedPreaggregatedPrimitiveSelection(execute_sel, count, state)) {
+	    state.native_lane_inputs.size() != state.lanes->size() || count > state.native_input_capacity) {
 		return false;
 	}
-	auto function = SljitEnsureExecutablePreaggregatedPrimitiveUpdate(*state.runtime, *state.primitive_run_update,
-	                                                                  *state.lanes, initialize_states,
-	                                                                  address_sel != nullptr, execute_sel != nullptr);
+	auto function = SljitEnsureExecutablePreaggregatedPrimitiveUpdate(
+	    *state.runtime, *state.primitive_run_update, *state.lanes, initialize_states, address_sel != nullptr);
 	if (!function) {
 		return false;
 	}
 	SljitNativePreaggregatedPrimitiveUpdateInput input;
 	input.addresses = addresses;
 	input.address_sel = address_sel;
-	input.execute_sel = execute_sel;
 	input.lane_inputs = state.native_lane_inputs.data();
 	input.count = count;
 	function(&input);
@@ -235,7 +204,7 @@ static inline void SljitInitializeCanonicalSumState(const ExecutionPrimitiveAggr
 
 template <class VALUE_TYPE>
 static bool ExecuteSljitSingleLaneCanonicalSumInitialization(const uintptr_t *addresses, const sel_t *address_sel,
-                                                             const sel_t *execute_sel, idx_t count,
+                                                             idx_t count,
                                                              const ExecutionPrimitiveAggregateUpdateLane &lane,
                                                              const vector<VALUE_TYPE> &values,
                                                              const vector<uint8_t> &value_is_set) {
@@ -245,7 +214,7 @@ static bool ExecuteSljitSingleLaneCanonicalSumInitialization(const uintptr_t *ad
 	}
 	uint64_t canonical_is_set_word = 0;
 	Store<bool>(true, reinterpret_cast<data_ptr_t>(&canonical_is_set_word));
-	if (!address_sel && !execute_sel) {
+	if (!address_sel) {
 		for (idx_t row_idx = 0; row_idx < count; row_idx++) {
 			D_ASSERT(row_idx < values.size());
 			D_ASSERT(row_idx < value_is_set.size());
@@ -255,12 +224,10 @@ static bool ExecuteSljitSingleLaneCanonicalSumInitialization(const uintptr_t *ad
 		}
 		return true;
 	}
-	for (idx_t idx = 0; idx < count; idx++) {
-		const auto row_idx = execute_sel ? execute_sel[idx] : idx;
+	for (idx_t row_idx = 0; row_idx < count; row_idx++) {
 		D_ASSERT(row_idx < values.size());
 		D_ASSERT(row_idx < value_is_set.size());
-		const auto address_idx = SljitSelectedGroupedStateAddressIndex(address_sel, execute_sel, idx, row_idx);
-		auto state_address = reinterpret_cast<data_ptr_t>(addresses[address_idx]);
+		auto state_address = reinterpret_cast<data_ptr_t>(addresses[address_sel ? address_sel[row_idx] : row_idx]);
 		const auto state_is_set_word = value_is_set[row_idx] != 0 ? canonical_is_set_word : 0;
 		SljitInitializeCanonicalSumState(lane, values[row_idx], state_is_set_word, state_address);
 	}
@@ -268,7 +235,7 @@ static bool ExecuteSljitSingleLaneCanonicalSumInitialization(const uintptr_t *ad
 }
 
 static bool ExecuteSljitSingleLanePreaggregatedPrimitiveUpdate(const uintptr_t *addresses, const sel_t *address_sel,
-                                                               const sel_t *execute_sel, idx_t count,
+                                                               idx_t count,
                                                                SljitPreaggregatedPrimitiveUpdateState &state,
                                                                bool initialize_states) {
 	auto &lanes = *state.lanes;
@@ -285,13 +252,13 @@ static bool ExecuteSljitSingleLanePreaggregatedPrimitiveUpdate(const uintptr_t *
 	if (initialize_states) {
 		switch (lane->kind) {
 		case AggregatePrimitiveUpdateKind::SUM_INT64:
-			if (ExecuteSljitSingleLaneCanonicalSumInitialization(addresses, address_sel, execute_sel, count, *lane,
+			if (ExecuteSljitSingleLaneCanonicalSumInitialization(addresses, address_sel, count, *lane,
 			                                                     payload.int64_values, payload.value_is_set)) {
 				return true;
 			}
 			break;
 		case AggregatePrimitiveUpdateKind::SUM_HUGEINT:
-			if (ExecuteSljitSingleLaneCanonicalSumInitialization(addresses, address_sel, execute_sel, count, *lane,
+			if (ExecuteSljitSingleLaneCanonicalSumInitialization(addresses, address_sel, count, *lane,
 			                                                     payload.hugeint_values, payload.value_is_set)) {
 				return true;
 			}
@@ -304,11 +271,9 @@ static bool ExecuteSljitSingleLanePreaggregatedPrimitiveUpdate(const uintptr_t *
 	case AggregatePrimitiveUpdateKind::COUNT_STAR:
 	case AggregatePrimitiveUpdateKind::COUNT: {
 		auto values = payload.int64_values.data();
-		for (idx_t idx = 0; idx < count; idx++) {
-			const auto row_idx = execute_sel ? execute_sel[idx] : idx;
+		for (idx_t row_idx = 0; row_idx < count; row_idx++) {
 			D_ASSERT(row_idx < payload.int64_values.size());
-			const auto address_idx = SljitSelectedGroupedStateAddressIndex(address_sel, execute_sel, idx, row_idx);
-			auto state_address = reinterpret_cast<data_ptr_t>(addresses[address_idx]);
+			auto state_address = reinterpret_cast<data_ptr_t>(addresses[address_sel ? address_sel[row_idx] : row_idx]);
 			if (initialize_states) {
 				ExecutionInitializeFreshPrimitiveAggregateState(state_address + lane->state_offset, *lane,
 				                                                values[row_idx]);
@@ -323,12 +288,10 @@ static bool ExecuteSljitSingleLanePreaggregatedPrimitiveUpdate(const uintptr_t *
 		auto state_is_set_offset = lane->state_offset + lane->state_is_set_offset;
 		auto values = payload.int64_values.data();
 		auto value_is_set = payload.value_is_set.data();
-		for (idx_t idx = 0; idx < count; idx++) {
-			const auto row_idx = execute_sel ? execute_sel[idx] : idx;
+		for (idx_t row_idx = 0; row_idx < count; row_idx++) {
 			D_ASSERT(row_idx < payload.int64_values.size());
 			D_ASSERT(row_idx < payload.value_is_set.size());
-			const auto address_idx = SljitSelectedGroupedStateAddressIndex(address_sel, execute_sel, idx, row_idx);
-			auto state_address = reinterpret_cast<data_ptr_t>(addresses[address_idx]);
+			auto state_address = reinterpret_cast<data_ptr_t>(addresses[address_sel ? address_sel[row_idx] : row_idx]);
 			auto state_base = state_address + lane->state_offset;
 			if (!value_is_set[row_idx]) {
 				if (initialize_states) {
@@ -351,12 +314,10 @@ static bool ExecuteSljitSingleLanePreaggregatedPrimitiveUpdate(const uintptr_t *
 		auto state_is_set_offset = lane->state_offset + lane->state_is_set_offset;
 		auto values = payload.hugeint_values.data();
 		auto value_is_set = payload.value_is_set.data();
-		for (idx_t idx = 0; idx < count; idx++) {
-			const auto row_idx = execute_sel ? execute_sel[idx] : idx;
+		for (idx_t row_idx = 0; row_idx < count; row_idx++) {
 			D_ASSERT(row_idx < payload.hugeint_values.size());
 			D_ASSERT(row_idx < payload.value_is_set.size());
-			const auto address_idx = SljitSelectedGroupedStateAddressIndex(address_sel, execute_sel, idx, row_idx);
-			auto state_address = reinterpret_cast<data_ptr_t>(addresses[address_idx]);
+			auto state_address = reinterpret_cast<data_ptr_t>(addresses[address_sel ? address_sel[row_idx] : row_idx]);
 			auto state_base = state_address + lane->state_offset;
 			if (!value_is_set[row_idx]) {
 				if (initialize_states) {
@@ -542,10 +503,8 @@ static bool ExecuteSljitCanonicalSharedAffineHugeintInitialization(
 }
 
 template <bool INITIALIZE_STATES>
-static bool
-ExecuteSljitSharedAffinePreaggregatedPrimitiveUpdateTemplated(const uintptr_t *addresses, const sel_t *address_sel,
-                                                              const sel_t *execute_sel, idx_t count,
-                                                              SljitPreaggregatedPrimitiveUpdateState &state) {
+static bool ExecuteSljitSharedAffinePreaggregatedPrimitiveUpdateTemplated(
+    const uintptr_t *addresses, const sel_t *address_sel, idx_t count, SljitPreaggregatedPrimitiveUpdateState &state) {
 	if (!state.affine) {
 		return false;
 	}
@@ -575,8 +534,7 @@ ExecuteSljitSharedAffinePreaggregatedPrimitiveUpdateTemplated(const uintptr_t *a
 		}
 	}
 	if constexpr (INITIALIZE_STATES) {
-		if (!address_sel && !execute_sel && state.shared_affine_canonical_states &&
-		    state.affine->lanes_form_arithmetic_progression) {
+		if (!address_sel && state.shared_affine_canonical_states && state.affine->lanes_form_arithmetic_progression) {
 			if (state.affine->primitive_kind == AggregatePrimitiveUpdateKind::SUM_INT64 &&
 			    ExecuteSljitCanonicalSharedAffineInt64Initialization(
 			        addresses, count, state, shared_int64_values, shared_value_is_wide, valid_counts, lane_count,
@@ -592,14 +550,12 @@ ExecuteSljitSharedAffinePreaggregatedPrimitiveUpdateTemplated(const uintptr_t *a
 			}
 		}
 	}
-	for (idx_t idx = 0; idx < count; idx++) {
-		const auto row_idx = execute_sel ? execute_sel[idx] : idx;
+	for (idx_t row_idx = 0; row_idx < count; row_idx++) {
 		if (row_idx >= shared_int64_values.size() || row_idx >= shared_hugeint_values.size() ||
 		    row_idx >= shared_value_is_wide.size() || row_idx >= valid_counts.size()) {
 			throw InternalException("SLJIT shared affine int64 grouped update row is out of range");
 		}
-		const auto address_idx = SljitSelectedGroupedStateAddressIndex(address_sel, execute_sel, idx, row_idx);
-		auto state_address = reinterpret_cast<data_ptr_t>(addresses[address_idx]);
+		auto state_address = reinterpret_cast<data_ptr_t>(addresses[address_sel ? address_sel[row_idx] : row_idx]);
 		const auto valid_count = valid_counts[row_idx];
 		if (valid_count == 0) {
 			if constexpr (INITIALIZE_STATES) {
@@ -714,41 +670,35 @@ ExecuteSljitSharedAffinePreaggregatedPrimitiveUpdateTemplated(const uintptr_t *a
 }
 
 static bool ExecuteSljitSharedAffinePreaggregatedPrimitiveUpdate(const uintptr_t *addresses, const sel_t *address_sel,
-                                                                 const sel_t *execute_sel, idx_t count,
+                                                                 idx_t count,
                                                                  SljitPreaggregatedPrimitiveUpdateState &state,
                                                                  bool initialize_states) {
 	return initialize_states
-	           ? ExecuteSljitSharedAffinePreaggregatedPrimitiveUpdateTemplated<true>(addresses, address_sel,
-	                                                                                 execute_sel, count, state)
-	           : ExecuteSljitSharedAffinePreaggregatedPrimitiveUpdateTemplated<false>(addresses, address_sel,
-	                                                                                  execute_sel, count, state);
+	           ? ExecuteSljitSharedAffinePreaggregatedPrimitiveUpdateTemplated<true>(addresses, address_sel, count,
+	                                                                                 state)
+	           : ExecuteSljitSharedAffinePreaggregatedPrimitiveUpdateTemplated<false>(addresses, address_sel, count,
+	                                                                                  state);
 }
 
 static void ExecuteSljitPreaggregatedPrimitiveUpdateInternal(const uintptr_t *addresses, const sel_t *address_sel,
-                                                             const sel_t *execute_sel, idx_t count,
-                                                             bool initialize_states, void *state_p) {
+                                                             idx_t count, bool initialize_states, void *state_p) {
 	auto &state = *reinterpret_cast<SljitPreaggregatedPrimitiveUpdateState *>(state_p);
 	if (!addresses || !state.lanes || !state.payloads || state.lanes->size() != state.payloads->size()) {
 		throw InternalException("SLJIT preaggregated primitive grouped update state is incomplete");
 	}
-	if (ExecuteSljitSharedAffinePreaggregatedPrimitiveUpdate(addresses, address_sel, execute_sel, count, state,
-	                                                         initialize_states)) {
+	if (ExecuteSljitSharedAffinePreaggregatedPrimitiveUpdate(addresses, address_sel, count, state, initialize_states)) {
 		return;
 	}
-	if (ExecuteSljitGeneratedPreaggregatedPrimitiveUpdate(addresses, address_sel, execute_sel, count, initialize_states,
-	                                                      state)) {
+	if (ExecuteSljitGeneratedPreaggregatedPrimitiveUpdate(addresses, address_sel, count, initialize_states, state)) {
 		return;
 	}
-	if (ExecuteSljitSingleLanePreaggregatedPrimitiveUpdate(addresses, address_sel, execute_sel, count, state,
-	                                                       initialize_states)) {
+	if (ExecuteSljitSingleLanePreaggregatedPrimitiveUpdate(addresses, address_sel, count, state, initialize_states)) {
 		return;
 	}
 	auto &lanes = *state.lanes;
 	auto &payloads = *state.payloads;
-	for (idx_t idx = 0; idx < count; idx++) {
-		const auto row_idx = execute_sel ? execute_sel[idx] : idx;
-		const auto address_idx = SljitSelectedGroupedStateAddressIndex(address_sel, execute_sel, idx, row_idx);
-		auto state_address = reinterpret_cast<data_ptr_t>(addresses[address_idx]);
+	for (idx_t row_idx = 0; row_idx < count; row_idx++) {
+		auto state_address = reinterpret_cast<data_ptr_t>(addresses[address_sel ? address_sel[row_idx] : row_idx]);
 		for (idx_t payload_idx = 0; payload_idx < lanes.size(); payload_idx++) {
 			auto lane = lanes[payload_idx];
 			if (!lane || !lane->ready || lane->state_size == 0) {
@@ -831,14 +781,14 @@ static void ExecuteSljitPreaggregatedPrimitiveUpdateInternal(const uintptr_t *ad
 	}
 }
 
-static void ExecuteSljitPreaggregatedPrimitiveUpdate(const uintptr_t *addresses, const sel_t *address_sel,
-                                                     const sel_t *execute_sel, idx_t count, void *state_p) {
-	ExecuteSljitPreaggregatedPrimitiveUpdateInternal(addresses, address_sel, execute_sel, count, false, state_p);
+static void ExecuteSljitPreaggregatedPrimitiveUpdate(const uintptr_t *addresses, const sel_t *address_sel, idx_t count,
+                                                     void *state_p) {
+	ExecuteSljitPreaggregatedPrimitiveUpdateInternal(addresses, address_sel, count, false, state_p);
 }
 
 static void ExecuteSljitPreaggregatedPrimitiveAddressUpdate(const uintptr_t *addresses, const sel_t *address_sel,
                                                             idx_t count, void *state_p) {
-	ExecuteSljitPreaggregatedPrimitiveUpdateInternal(addresses, address_sel, nullptr, count, true, state_p);
+	ExecuteSljitPreaggregatedPrimitiveUpdateInternal(addresses, address_sel, count, true, state_p);
 }
 
 static void ExecuteSljitPreaggregatedPrimitiveTargetSpan(const ExecutionGroupedAggregateStateTargetSpan &span,
@@ -846,7 +796,7 @@ static void ExecuteSljitPreaggregatedPrimitiveTargetSpan(const ExecutionGroupedA
 	if (!span.HasTargets()) {
 		return;
 	}
-	ExecuteSljitPreaggregatedPrimitiveUpdate(span.addresses, span.address_sel, span.row_sel, span.count, &state);
+	ExecuteSljitPreaggregatedPrimitiveUpdate(span.addresses, span.address_sel, span.count, &state);
 }
 
 static void ExecuteSljitPreaggregatedPrimitiveTargetBatch(const ExecutionGroupedAggregateStateTargetBatch &targets,

@@ -85,6 +85,9 @@ struct SljitNativeRegionExpressionPlan {
 	bool cannot_throw = false;
 	string ir;
 
+	bool ComputesTree() const {
+		return kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE;
+	}
 	SljitNativeRegionExpressionPlan Copy(bool copy_auxiliary_expression_tree = true, bool copy_ir = true) const;
 };
 

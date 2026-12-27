@@ -36,10 +36,7 @@ struct SljitNativeTailDelegationRuntimeState {
 		}
 		reference<DataChunk> pushed(chunk);
 		if (input.selection) {
-			selected.Ensure(runtime.GetAllocator(), chunk.GetTypes());
-			selected.chunk.Reset();
-			selected.chunk.Slice(chunk, *input.selection, input.count);
-			pushed = selected.chunk;
+			pushed = selected.Slice(chunk, *input.selection, input.count);
 		}
 		if (tail_op.Kind() == SljitNativeRegionOpKind::AGGREGATE_UPDATE &&
 		    tail_op.AggregateUpdate().distinct_group_domain_size != 0) {
@@ -67,7 +64,7 @@ struct SljitNativeTailDelegationRuntimeState {
 	}
 
 private:
-	SljitDataChunkBatch selected;
+	SljitSlicedChunk selected;
 };
 
 } // namespace duckdb

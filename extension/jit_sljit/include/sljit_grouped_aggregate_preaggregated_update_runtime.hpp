@@ -101,7 +101,7 @@ static bool TryExecutePreaggregatedGroupedPrimitiveAggregateUpdate(
 	auto updated = ExecuteSljitRegionRecordedOperation(
 	    runtime, op_idx, op.Kind(), "preaggregated_grouped_primitive_update", stage_start,
 	    [&](optional_ptr<ExecutionOperatorStageRecorder> recorder) {
-		    return grouped_state.state->TryUpdateGroupKeysWithSelectedStateAddresses(
+		    return grouped_state.state->TryUpdateGroupKeysWithStateAddresses(
 		        compact_groups, sink_info, ExecuteSljitPreaggregatedPrimitiveUpdate, &update_state, recorder);
 	    });
 	scratch.RecordDirectNewAggregateUpdateResult(op_idx, updated);

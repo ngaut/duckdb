@@ -8,19 +8,6 @@
 
 namespace duckdb {
 
-void EmitLoadGroupedAggregateStateAddress(struct sljit_compiler *compiler, sljit_s32 target_reg,
-                                          sljit_s32 logical_index_reg) {
-	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
-	               offsetof(SljitNativeVectorInput, aggregate_state_addresses));
-	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_S0),
-	               offsetof(SljitNativeVectorInput, aggregate_state_address_sel));
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R1, 0, SLJIT_S1, 0);
-	auto no_address_sel = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R2, 0, SLJIT_IMM, 0);
-	sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_R1, 0, SLJIT_MEM2(SLJIT_R2, logical_index_reg), 2);
-	sljit_set_label(no_address_sel, sljit_emit_label(compiler));
-	sljit_emit_op1(compiler, SLJIT_MOV_P, target_reg, 0, SLJIT_MEM2(SLJIT_R0, SLJIT_R1), 3);
-}
-
 void EmitSljitGroupedAggregateValuePointerImmediate(struct sljit_compiler *compiler, sljit_s32 base_reg,
                                                     idx_t state_offset, idx_t value_offset) {
 	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, base_reg, 0);
@@ -77,17 +64,6 @@ void EmitSljitGroupedAggregateAccumulateHugeintImmediate(struct sljit_compiler *
                                                          idx_t state_is_set_offset, sljit_s32 value_reg) {
 	EmitSljitGroupedAggregateAccumulateHugeintImmediateNoStateSet(compiler, base_reg, state_offset, value_offset,
 	                                                              value_reg);
-	EmitSljitGroupedAggregateSetStateIsSetImmediate(compiler, base_reg, state_offset, state_is_set_offset);
-}
-
-void EmitSljitGroupedAggregateAccumulateHugeintValueImmediate(struct sljit_compiler *compiler, sljit_s32 base_reg,
-                                                              idx_t state_offset, idx_t value_offset,
-                                                              idx_t state_is_set_offset, sljit_s32 lower_value_reg,
-                                                              sljit_s32 upper_value_reg) {
-	const auto offset = NumericCast<sljit_sw>(state_offset + value_offset);
-	EmitSljitAccumulateHugeintWords(compiler, base_reg, offset + NumericCast<sljit_sw>(offsetof(hugeint_t, lower)),
-	                                offset + NumericCast<sljit_sw>(offsetof(hugeint_t, upper)), lower_value_reg,
-	                                upper_value_reg);
 	EmitSljitGroupedAggregateSetStateIsSetImmediate(compiler, base_reg, state_offset, state_is_set_offset);
 }
 

@@ -75,14 +75,6 @@ static void EmitLoadSljitHugeintWords(struct sljit_compiler *compiler, sljit_s32
 	sljit_emit_op1(compiler, SLJIT_MOV, upper_target_reg, 0, SLJIT_MEM1(SLJIT_R4), offsetof(hugeint_t, upper));
 }
 
-void EmitLoadFusedAggregateHugeintData(struct sljit_compiler *compiler, sljit_sw source_data_array_offset,
-                                       idx_t lane_idx, sljit_s32 index_reg, sljit_s32 lower_target_reg,
-                                       sljit_s32 upper_target_reg) {
-	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0), source_data_array_offset);
-	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0), SljitPointerArrayOffset(lane_idx));
-	EmitLoadSljitHugeintWords(compiler, SLJIT_R0, index_reg, lower_target_reg, upper_target_reg);
-}
-
 void EmitLoadFusedAggregateDoubleData(struct sljit_compiler *compiler, sljit_sw source_data_array_offset,
                                       idx_t lane_idx, sljit_s32 index_reg, sljit_s32 target_freg) {
 	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0), source_data_array_offset);
@@ -158,84 +150,6 @@ bool SljitAggregateTypedPayloadPlanSupported(const SljitTypedExpressionTreePlan 
 	SljitNativeIntegerKind aggregate_payload_kind;
 	return descriptor.TryGetTypedIntegerKind(aggregate_payload_kind) &&
 	       payload_plan.result.kind == aggregate_payload_kind;
-}
-
-bool SljitFusedGroupedPrimitiveAggregatePayloadSupported(const SljitNativeRegionExpressionPlan &payload,
-                                                         const ExecutionRegionAggregateInput &aggregate,
-                                                         const ExecutionRegionAggregateContract &contract) {
-	if (aggregate.aggregate_index >= contract.grouped_state_offsets.size()) {
-		return false;
-	}
-	SljitAggregatePayloadDescriptor descriptor;
-	if (!SljitTryBindAggregatePayloadDescriptor(payload, aggregate, descriptor)) {
-		return false;
-	}
-	if (!descriptor.has_payload) {
-		return true;
-	}
-	return payload.kind == SljitNativeRegionExpressionKind::REFERENCE;
-}
-
-bool SljitFusedGroupedAggregatePayloadSupported(const SljitNativeRegionExpressionPlan &payload,
-                                                const ExecutionRegionAggregateInput &aggregate,
-                                                const ExecutionRegionAggregateContract &contract,
-                                                SljitAggregatePayloadDescriptor *bound_descriptor) {
-	if (aggregate.aggregate_index >= contract.grouped_state_offsets.size()) {
-		return false;
-	}
-	SljitAggregatePayloadDescriptor descriptor;
-	if (!SljitTryBindAggregatePayloadDescriptor(payload, aggregate, descriptor)) {
-		return false;
-	}
-	if (bound_descriptor) {
-		*bound_descriptor = descriptor;
-	}
-	if (!descriptor.has_payload) {
-		return true;
-	}
-	// a DOUBLE column's sum keeps the primitive reference paths, which also preaggregate group runs
-	if (descriptor.primitive_kind == AggregatePrimitiveUpdateKind::SUM_DOUBLE) {
-		return payload.kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE && payload.expression_tree;
-	}
-	if (descriptor.primitive_kind != AggregatePrimitiveUpdateKind::COUNT &&
-	    (!descriptor.IsMachineWord() || !AggregatePrimitiveFacts(descriptor.primitive_kind).IsIntegerSum())) {
-		return false;
-	}
-	return payload.kind == SljitNativeRegionExpressionKind::REFERENCE ||
-	       (payload.kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE &&
-	        payload.expression_tree != nullptr);
-}
-
-bool SljitPerfectHashAggregatePayloadSupported(const SljitNativeRegionExpressionPlan &payload,
-                                               const ExecutionRegionAggregateInput &aggregate,
-                                               const ExecutionRegionAggregateContract &contract) {
-	SljitAggregatePayloadDescriptor descriptor;
-	if (aggregate.aggregate_index >= contract.grouped_state_offsets.size() ||
-	    !SljitTryBindAggregatePayloadDescriptor(payload, aggregate, descriptor)) {
-		return false;
-	}
-	const bool reference = payload.kind == SljitNativeRegionExpressionKind::REFERENCE;
-	const bool typed_tree =
-	    payload.kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE && payload.expression_tree;
-	if (descriptor.IsDoubleWord()) {
-		// a tree yields one machine word
-		return reference;
-	}
-	switch (descriptor.primitive_kind) {
-	case AggregatePrimitiveUpdateKind::SUM_DOUBLE:
-		// a perfect hash's states take a DOUBLE column's sum in the typed kernel too: it has no group runs to
-		// preaggregate
-		return reference || typed_tree;
-	case AggregatePrimitiveUpdateKind::MIN:
-	case AggregatePrimitiveUpdateKind::MAX:
-	case AggregatePrimitiveUpdateKind::AVG_HUGEINT:
-	case AggregatePrimitiveUpdateKind::AVG_DOUBLE:
-		return reference || (typed_tree && descriptor.value_abi != SljitAggregatePayloadValueABI::DOUBLE &&
-		                     SljitAggregateTypedPayloadPlanSupported(
-		                         BuildSljitTypedExpressionTreePlan(*payload.expression_tree), descriptor));
-	default:
-		return SljitFusedGroupedAggregatePayloadSupported(payload, aggregate, contract);
-	}
 }
 
 } // namespace duckdb

@@ -12,7 +12,6 @@ set(JIT_SLJIT_EXTENSION_FILES
     sljit_aggregate_grouped_codegen.cpp
     sljit_aggregate_run_carried_codegen.cpp
     sljit_aggregate_grouped_primitive_codegen.cpp
-    sljit_aggregate_grouped_typed_codegen.cpp
     sljit_aggregate_perfect_hash_commit_codegen.cpp
     sljit_aggregate_perfect_hash_codegen.cpp
     sljit_aggregate_perfect_hash_group_codegen.cpp

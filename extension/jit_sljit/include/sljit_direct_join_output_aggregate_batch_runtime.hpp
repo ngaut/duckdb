@@ -142,8 +142,9 @@ static void SljitConsumeDirectInputVectorAggregateBatch(ExecutionRegionRuntime &
                                                         SljitRegionExecutionScratch &scratch,
                                                         DataChunk &aggregate_input) {
 	string failure;
-	if (!SljitDirectJoinOutputGroupedUpdate(strategy).Consume(
-	        runtime, scratch, aggregate_idx, aggregate_op, aggregate_input, strategy.grouped_update_sources, failure)) {
+	if (!SljitDirectJoinOutputGroupedUpdate(strategy).Consume(runtime, scratch, aggregate_idx, aggregate_op,
+	                                                          aggregate_input, nullptr, aggregate_input.size(),
+	                                                          strategy.grouped_update_sources, failure)) {
 		throw InternalException("SLJIT batched direct input-vector aggregate update failed: %s", failure.c_str());
 	}
 }

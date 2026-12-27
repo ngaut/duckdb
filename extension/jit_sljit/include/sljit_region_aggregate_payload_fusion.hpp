@@ -21,104 +21,27 @@
 
 namespace duckdb {
 
-//! perfect_hash_state: the grouped states are a generated-lookup perfect hash's, whose kernels take DOUBLE trees; a
-//! hash aggregate's DOUBLE sums keep the reference paths that preaggregate group runs
+//! Whether a kernel updates the aggregate with the payload (TryPlanSljitAggregatePayload), and gives the payload the
+//! integer kind that update reads
 static bool SljitPrimitiveAggregatePayloadSupported(SljitNativeRegionExpressionPlan &payload,
                                                     const ExecutionRegionAggregateInput &aggregate,
-                                                    bool grouped_state = false, bool perfect_hash_state = false) {
+                                                    bool grouped_state = false) {
 	SljitAggregatePayloadDescriptor descriptor;
-	if (!SljitTryBindAggregatePayloadDescriptor(payload, aggregate, descriptor)) {
+	if (!SljitTryBindAggregatePayloadDescriptor(payload, aggregate, descriptor) ||
+	    (!grouped_state && !AggregatePrimitiveFacts(descriptor.primitive_kind).IsAccumulation())) {
 		return false;
 	}
-	if (!descriptor.has_payload) {
-		return true;
-	}
-	if (descriptor.value_abi == SljitAggregatePayloadValueABI::VALIDITY_ONLY) {
-		// the kernels count the rows whose typed tree is not NULL
-		return payload.kind == SljitNativeRegionExpressionKind::REFERENCE ||
-		       (payload.kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE && payload.expression_tree &&
-		        BuildSljitTypedExpressionTreePlan(*payload.expression_tree).supported);
-	}
-	if (descriptor.primitive_kind == AggregatePrimitiveUpdateKind::SUM_DOUBLE) {
-		switch (payload.kind) {
-		case SljitNativeRegionExpressionKind::REFERENCE:
-			return true;
-		case SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE:
-			// the kernels add a DOUBLE tree's rows to each state in source order
-			return (!grouped_state || perfect_hash_state) && payload.expression_tree &&
-			       SljitAggregateTypedPayloadPlanSupported(BuildSljitTypedExpressionTreePlan(*payload.expression_tree),
-			                                               descriptor);
-		default:
-			return false;
+	if (descriptor.ReadsValue()) {
+		if (payload.kind != SljitNativeRegionExpressionKind::REFERENCE && payload.expression_tree) {
+			payload.kind = SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE;
 		}
-	}
-	if (descriptor.primitive_kind == AggregatePrimitiveUpdateKind::SUM_HUGEINT && descriptor.IsDoubleWord()) {
-		return payload.kind == SljitNativeRegionExpressionKind::REFERENCE;
-	}
-	// an update other than an accumulation (an extremum or an average) updates grouped states: a perfect hash's
-	// kernels take a column or a typed tree, a hash table's update a column, at the states its rows resolve (once per
-	// run of their keys); a DOUBLE column's reference loads the value's bits as a machine word
-	if (!AggregatePrimitiveFacts(descriptor.primitive_kind).IsAccumulation()) {
-		if (!grouped_state) {
-			return false;
-		}
-		if (!perfect_hash_state && payload.kind != SljitNativeRegionExpressionKind::REFERENCE) {
-			return false;
-		}
-		if (payload.kind == SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE) {
-			SljitNativeIntegerKind tree_kind;
-			if (descriptor.value_abi == SljitAggregatePayloadValueABI::DOUBLE || !payload.expression_tree ||
-			    !descriptor.TryGetTypedIntegerKind(tree_kind) ||
-			    !SljitAggregateTypedPayloadPlanSupported(BuildSljitTypedExpressionTreePlan(*payload.expression_tree),
-			                                             descriptor)) {
-				return false;
-			}
-			payload.integer_kind = tree_kind;
-			return true;
-		}
-		if (payload.kind != SljitNativeRegionExpressionKind::REFERENCE) {
-			return false;
-		}
-		if (descriptor.value_abi == SljitAggregatePayloadValueABI::DOUBLE) {
+		if (!descriptor.TryGetTypedIntegerKind(payload.integer_kind)) {
+			// a DOUBLE column's reference loads the value's bits as a machine word
 			payload.integer_kind = SljitNativeIntegerKind::INT64;
-			return true;
 		}
-		return descriptor.TryGetTypedIntegerKind(payload.integer_kind);
 	}
-	SljitNativeIntegerKind aggregate_payload_kind;
-	if (!descriptor.TryGetTypedIntegerKind(aggregate_payload_kind)) {
-		return false;
-	}
-	if (descriptor.primitive_kind == AggregatePrimitiveUpdateKind::SUM_HUGEINT) {
-		if (payload.kind == SljitNativeRegionExpressionKind::REFERENCE) {
-			payload.integer_kind = aggregate_payload_kind;
-			return true;
-		}
-		if (!payload.expression_tree) {
-			return false;
-		}
-		if (!SljitTypedExpressionTreeIsSupported(*payload.expression_tree) ||
-		    SljitTypedExpressionTreeIntegerKind(*payload.expression_tree) != aggregate_payload_kind) {
-			return false;
-		}
-		payload.kind = SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE;
-		payload.integer_kind = aggregate_payload_kind;
-		return true;
-	}
-	if (descriptor.primitive_kind != AggregatePrimitiveUpdateKind::SUM_INT64) {
-		return false;
-	}
-	switch (payload.kind) {
-	case SljitNativeRegionExpressionKind::REFERENCE:
-		payload.integer_kind = aggregate_payload_kind;
-		return true;
-	case SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE: {
-		return payload.expression_tree && SljitTypedExpressionTreeIsSupported(*payload.expression_tree) &&
-		       SljitTypedExpressionTreeIntegerKind(*payload.expression_tree) == aggregate_payload_kind;
-	}
-	default:
-		return false;
-	}
+	SljitTypedExpressionTreePlan payload_plan;
+	return TryPlanSljitAggregatePayload(payload, aggregate, payload_plan, descriptor);
 }
 
 static bool SljitAggregateUpdateUsesGeneratedPerfectHashLookup(const ExecutionRegionAggregateSinkInfo &sink) {
@@ -126,61 +49,14 @@ static bool SljitAggregateUpdateUsesGeneratedPerfectHashLookup(const ExecutionRe
 	       sink.contract.native_grouped_state_contract.status == ExecutionRegionStateContractStatus::READY;
 }
 
-static bool
-SljitGroupedStateAddressPrimitivePayloadsSupported(const ExecutionRegionAggregateSinkInfo &sink,
-                                                   const vector<SljitNativeRegionExpressionPlan> &payloads) {
-	if (payloads.empty() || payloads.size() != sink.aggregates.size()) {
-		return false;
-	}
-	for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
-		if (!SljitFusedGroupedPrimitiveAggregatePayloadSupported(payloads[payload_idx], sink.aggregates[payload_idx],
-		                                                         sink.contract)) {
-			return false;
-		}
-	}
-	return true;
-}
-
-static bool SljitGroupedStateAddressTypedPayloadsSupported(const ExecutionRegionAggregateSinkInfo &sink,
-                                                           const vector<SljitNativeRegionExpressionPlan> &payloads) {
-	auto &contract = sink.contract;
-	if (!contract.grouped_state_layout_ready || payloads.empty() || payloads.size() != sink.aggregates.size()) {
-		return false;
-	}
-	bool has_typed_payload = false;
-	for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
-		auto &aggregate = sink.aggregates[payload_idx];
-		auto &payload = payloads[payload_idx];
-		SljitAggregatePayloadDescriptor descriptor;
-		if (!SljitFusedGroupedAggregatePayloadSupported(payload, aggregate, contract, &descriptor)) {
-			return false;
-		}
-		if (descriptor.primitive_kind == AggregatePrimitiveUpdateKind::COUNT_STAR ||
-		    payload.kind == SljitNativeRegionExpressionKind::REFERENCE) {
-			continue;
-		}
-		if (payload.kind != SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE || !payload.expression_tree) {
-			return false;
-		}
-		auto payload_plan = BuildSljitTypedExpressionTreePlan(*payload.expression_tree);
-		if (!SljitAggregateTypedPayloadPlanSupported(payload_plan, descriptor)) {
-			return false;
-		}
-		has_typed_payload = true;
-	}
-	return has_typed_payload;
-}
-
+//! Whether one kernel updates the states DuckDB's hash table resolves with all payloads
 static bool SljitGroupedStateAddressPayloadsSupported(const ExecutionRegionAggregateSinkInfo &sink,
                                                       const vector<SljitNativeRegionExpressionPlan> &payloads) {
-	auto &contract = sink.contract;
-	if (sink.Kind() != ExecutionRegionSinkKind::HASH_AGGREGATE_UPDATE ||
-	    contract.native_grouped_state_contract.status != ExecutionRegionStateContractStatus::READY ||
-	    !contract.grouped_state_layout_ready) {
-		return false;
-	}
-	return SljitGroupedStateAddressPrimitivePayloadsSupported(sink, payloads) ||
-	       SljitGroupedStateAddressTypedPayloadsSupported(sink, payloads);
+	SljitFusedAggregateCodegenPlan codegen_plan;
+	return sink.Kind() == ExecutionRegionSinkKind::HASH_AGGREGATE_UPDATE &&
+	       sink.contract.native_grouped_state_contract.status == ExecutionRegionStateContractStatus::READY &&
+	       !payloads.empty() &&
+	       BuildSljitFusedAggregateCodegenPlan(payloads, sink.aggregates, sink.contract, codegen_plan);
 }
 
 static bool SljitPrimitiveAggregatePayloadsContainNonReference(const vector<SljitNativeRegionExpressionPlan> &payloads,
@@ -240,8 +116,7 @@ static bool TrySimplifySljitExpressionTreeReferencePayload(SljitNativeRegionExpr
 
 static bool TryNormalizeGroupedAggregatePayloads(vector<SljitNativeRegionExpressionPlan> &payloads,
                                                  const ExecutionRegionAggregateSinkInfo &sink, bool render_diagnostics,
-                                                 const char *reference_reason, const char *typed_reason,
-                                                 bool perfect_hash_state) {
+                                                 const char *reference_reason, const char *typed_reason) {
 	if (!SljitPrimitiveAggregatePayloadsContainNonReference(payloads, sink)) {
 		return true;
 	}
@@ -272,7 +147,7 @@ static bool TryNormalizeGroupedAggregatePayloads(vector<SljitNativeRegionExpress
 			return false;
 		}
 		const bool simplified_reference_payload = TrySimplifySljitExpressionTreeReferencePayload(typed_payload);
-		if (!SljitPrimitiveAggregatePayloadSupported(typed_payload, aggregate, true, perfect_hash_state)) {
+		if (!SljitPrimitiveAggregatePayloadSupported(typed_payload, aggregate, true)) {
 			return false;
 		}
 		if (render_diagnostics) {
@@ -292,14 +167,14 @@ static bool TryNormalizePerfectHashAggregatePayloads(vector<SljitNativeRegionExp
 		return true;
 	}
 	return TryNormalizeGroupedAggregatePayloads(payloads, sink, render_diagnostics, "perfect-hash-reference-payload",
-	                                            "perfect-hash-typed-payload", true);
+	                                            "perfect-hash-typed-payload");
 }
 
 static bool TryNormalizeGroupedTypedAggregatePayloads(vector<SljitNativeRegionExpressionPlan> &payloads,
                                                       const ExecutionRegionAggregateSinkInfo &sink,
                                                       bool render_diagnostics) {
 	return TryNormalizeGroupedAggregatePayloads(payloads, sink, render_diagnostics, "grouped-reference-payload",
-	                                            "grouped-typed-payload", false);
+	                                            "grouped-typed-payload");
 }
 
 //! A filtered aggregate's payload over the sink input: its CASE WHEN filter THEN child END
@@ -329,11 +204,10 @@ static bool TryBuildSljitAggregatePayloadThroughProjection(const vector<SljitNat
 	return true;
 }
 
-//! perfect_hash_state as for SljitPrimitiveAggregatePayloadSupported
 static bool TryBuildSljitPrimitiveReferencePayload(const vector<LogicalType> &input_types,
                                                    const ExecutionRegionAggregateInput &aggregate,
                                                    SljitNativeRegionExpressionPlan &payload, bool grouped_state,
-                                                   bool perfect_hash_state, bool render_diagnostics) {
+                                                   bool render_diagnostics) {
 	if (aggregate.primitive_update_kind == AggregatePrimitiveUpdateKind::COUNT_STAR) {
 		if (aggregate.child_count != 0) {
 			return false;
@@ -347,7 +221,7 @@ static bool TryBuildSljitPrimitiveReferencePayload(const vector<LogicalType> &in
 	}
 	if (aggregate.has_filter) {
 		return TryLowerSljitFilteredAggregatePayload(aggregate, payload, render_diagnostics) &&
-		       SljitPrimitiveAggregatePayloadSupported(payload, aggregate, grouped_state, perfect_hash_state);
+		       SljitPrimitiveAggregatePayloadSupported(payload, aggregate, grouped_state);
 	}
 	if (aggregate.child_count != 1 || aggregate.payload_index >= input_types.size()) {
 		return false;
@@ -358,7 +232,7 @@ static bool TryBuildSljitPrimitiveReferencePayload(const vector<LogicalType> &in
 	if (render_diagnostics) {
 		payload.ir = "primitive-reference";
 	}
-	return SljitPrimitiveAggregatePayloadSupported(payload, aggregate, grouped_state, perfect_hash_state);
+	return SljitPrimitiveAggregatePayloadSupported(payload, aggregate, grouped_state);
 }
 
 static bool SljitPerfectHashGroupLookupSupported(
@@ -379,14 +253,6 @@ static bool SljitPerfectHashGroupLookupSupported(
 	}
 
 	SljitFusedAggregateCodegenPlan codegen_plan;
-	if (!BuildSljitFusedAggregateCodegenPlan(payloads, sink.aggregates, codegen_plan)) {
-		return false;
-	}
-	for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
-		if (!SljitPerfectHashAggregatePayloadSupported(payloads[payload_idx], sink.aggregates[payload_idx], contract)) {
-			return false;
-		}
-	}
-	return true;
+	return BuildSljitFusedAggregateCodegenPlan(payloads, sink.aggregates, contract, codegen_plan);
 }
 } // namespace duckdb

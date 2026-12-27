@@ -2310,7 +2310,7 @@ TEST_CASE("JIT row-pointer grouped aggregate over compressed string keys without
 	RequireNativeContinuation(manager);
 }
 
-TEST_CASE("JIT two-join grouped aggregate hands its pipeline over", "[api][jit]") {
+TEST_CASE("JIT two-join grouped aggregate updates its states in generated code", "[api][jit]") {
 	DuckDB db;
 	Connection con(db);
 	auto &manager = ExecutionRegionManager::Get(*con.context);
@@ -2374,10 +2374,18 @@ TEST_CASE("JIT two-join grouped aggregate hands its pipeline over", "[api][jit]"
 	REQUIRE_NO_FAIL(*result);
 	RequireSameResultValues(*result, *reference);
 
-	RequireNativeContinuation(manager);
+	RequireJitEvent(
+	    manager,
+	    [](const ExecutionRegionEvent &event) {
+		    return EventPhase(event) == "runtime" &&
+		           StringUtil::Contains(EventJitRuntimePathCounts(event),
+		                                "aggregate_update.fused_payload_update_with_grouped_state_addresses=");
+	    },
+	    [](const ExecutionRegionEvent &event) { RequireGeneratedAggregateUpdateRuntimeOwnership(event); });
 }
 
-TEST_CASE("JIT two-join aggregate over a second-join projection chain hands its pipeline over", "[api][jit]") {
+TEST_CASE("JIT two-join aggregate over a second-join projection chain updates its states in generated code",
+          "[api][jit]") {
 	DuckDB db;
 	Connection con(db);
 	auto &manager = ExecutionRegionManager::Get(*con.context);
@@ -2433,7 +2441,14 @@ TEST_CASE("JIT two-join aggregate over a second-join projection chain hands its 
 	REQUIRE_NO_FAIL(*result);
 	RequireSameResultValues(*result, *reference);
 
-	RequireNativeContinuation(manager);
+	RequireJitEvent(
+	    manager,
+	    [](const ExecutionRegionEvent &event) {
+		    return EventPhase(event) == "runtime" &&
+		           StringUtil::Contains(EventJitRuntimePathCounts(event),
+		                                "aggregate_update.fused_payload_update_with_grouped_state_addresses=");
+	    },
+	    [](const ExecutionRegionEvent &event) { RequireGeneratedAggregateUpdateRuntimeOwnership(event); });
 }
 
 TEST_CASE("JIT multi-join aggregate over build-side keys without runs hands its pipeline over", "[api][jit]") {

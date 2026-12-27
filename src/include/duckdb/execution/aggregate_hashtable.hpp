@@ -309,13 +309,19 @@ private:
 		Vector hashes;
 		Vector unique_group_pointers;
 		SelectionVector unique_entries;
-		unique_ptr<Vector> dictionary_addresses;
+		//! the group row of each dictionary entry, as a dictionary the rows' addresses can refer to
+		buffer_ptr<DictionaryEntry> dictionary_addresses;
 		unsafe_unique_array<bool> found_entry;
 		idx_t capacity = 0;
 
-		//! Cumulative count of dict slots added to found_entry under the current id; the
-		//! unique-entries walk is skipped once it reaches dict_size.
-		idx_t resolved_count = 0;
+		//! The entries [resolved_begin, resolved_end) of the current dictionary all have groups: a batch whose rows
+		//! reference no other entry has no new ones to walk for. Storage dictionaries number their entries as they
+		//! first appear, after a NULL entry 0 that a column without NULLs never references.
+		idx_t resolved_begin = 0;
+		idx_t resolved_end = 0;
+
+		bool ResolvesRows(const SelectionVector &offsets, idx_t count, idx_t dict_size) const;
+		void ExtendResolved(idx_t dict_size);
 
 		//! For the clustered-aggregate fast path: track whether every state pointer added to this
 		//! dictionary shares the same high (64 - SLOT_GID_BITS) bits. The clustered path stores only

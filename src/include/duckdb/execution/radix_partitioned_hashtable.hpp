@@ -54,11 +54,11 @@ public:
 	                      optional_ptr<ExecutionOperatorStageRecorder> recorder = nullptr) const;
 	bool ReserveGroups(ExecutionContext &context, OperatorSinkInput &input, idx_t group_count,
 	                   optional_ptr<ExecutionOperatorStageRecorder> recorder = nullptr) const;
-	bool TryUpdateGroupKeysWithSelectedStateAddresses(
-	    ExecutionContext &context, DataChunk &groups, OperatorSinkInput &input,
-	    const ExecutionRegionAggregateSinkInfo &sink_info,
-	    ExecutionGroupedAggregateStateSelectedAddressUpdateFunction update_function, void *update_state,
-	    optional_ptr<ExecutionOperatorStageRecorder> recorder = nullptr) const;
+	bool TryUpdateGroupKeysWithStateAddresses(ExecutionContext &context, DataChunk &groups, OperatorSinkInput &input,
+	                                          const ExecutionRegionAggregateSinkInfo &sink_info,
+	                                          ExecutionGroupedAggregateStateAddressUpdateFunction update_function,
+	                                          void *update_state,
+	                                          optional_ptr<ExecutionOperatorStageRecorder> recorder = nullptr) const;
 	bool TryFindOrCreateRowPointerGroupStateTargets(
 	    ExecutionContext &context, DataChunk &payload_input, Vector &row_pointers, idx_t count,
 	    OperatorSinkInput &input, const vector<ExecutionRowPointerGroupKeySource> &group_sources,

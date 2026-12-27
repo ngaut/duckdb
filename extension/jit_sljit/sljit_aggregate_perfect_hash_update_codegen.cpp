@@ -10,6 +10,8 @@
 
 #include "sljitLir.h"
 
+#include <algorithm>
+
 namespace duckdb {
 
 //! The registers of a perfect-hash update whose rows carry each run of a group's states (SljitRunCarriedLane): its
@@ -32,7 +34,7 @@ struct SljitPerfectHashRunCarriedPlan {
 	}
 };
 
-//! The run loop's key and saved registers: S3 to S6 (EmitSljitRunCarriedRows), the run's group index in S5
+//! The run loop's saved registers: S4 to S6 (EmitSljitRunCarriedRows), and the run's group index in S3
 static constexpr sljit_s32 SLJIT_PERFECT_HASH_RUN_SAVED_REGISTERS = 7;
 
 static SljitPerfectHashRunCarriedPlan
@@ -42,7 +44,9 @@ PlanSljitPerfectHashRunCarriedRows(const ExecutionExpressionIR *predicate, const
 	SljitPerfectHashRunCarriedPlan result;
 	// the kernel enters with the saved registers of both its loops
 	result.saved_count = MaxValue<sljit_s32>(plan.saved_register_count, SLJIT_PERFECT_HASH_RUN_SAVED_REGISTERS);
-	if (predicate || payloads.empty()) {
+	if (predicate || payloads.empty() ||
+	    std::any_of(payloads.begin(), payloads.end(),
+	                [](const SljitNativeRegionExpressionPlan &payload) { return payload.ComputesTree(); })) {
 		return result;
 	}
 	for (auto &group : plan.group_plans) {
@@ -146,7 +150,7 @@ static sljit_jump *EmitSljitPerfectHashRunCarriedRows(struct sljit_compiler *com
 	};
 	// a run's group, in range, is an output group whose states the run sets
 	auto emit_state = [&]() {
-		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S4, 0, SLJIT_S5, 0);
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S4, 0, SLJIT_S3, 0);
 		group_out_of_range.push_back(sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, SLJIT_S4, 0, SLJIT_IMM,
 		                                            NumericCast<sljit_sw>(plan.perfect_hash_group_count)));
 		EmitSljitPerfectHashSetOutputGroup(compiler, SLJIT_S4, SljitPerfectHashTableRegisters());
@@ -177,7 +181,7 @@ static sljit_jump *EmitSljitPerfectHashRunCarriedRows(struct sljit_compiler *com
 					sljit_set_label(nullable_rows, sljit_emit_label(compiler));
 				}
 				EmitSljitRunCarriedRows(compiler, payloads, descriptors, run_plan.lanes, run_plan.lane_sources, shape,
-				                        SLJIT_S5, -1, emit_key, emit_state);
+				                        SLJIT_S3, -1, emit_key, emit_state);
 				sljit_emit_return_void(compiler);
 			}
 		}

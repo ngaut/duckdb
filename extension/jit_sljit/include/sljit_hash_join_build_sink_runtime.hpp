@@ -28,11 +28,7 @@ struct SljitHashJoinBuildSinkRuntimeState {
 		if (!TryBindSelectedHashJoinBuildInput(runtime, ops, scratch, sink_op, primitive, input, sink_input)) {
 			if (input.selection) {
 				auto &source = SljitBindRuntimeBatchInput(input, "SLJIT selected hash join build sink primitive");
-				selected_source_input.Ensure(runtime.GetAllocator(), source.GetTypes());
-				auto &selected = selected_source_input.chunk;
-				selected.Reset();
-				selected.Slice(source, *input.selection, input.count);
-				sink_input = &selected;
+				sink_input = &selected_source_input.Slice(source, *input.selection, input.count);
 				RecordSljitRegionRuntimePath(runtime, sink_op.Kind(), "selected_source_view", sink_input->size());
 			} else {
 				sink_input = &SljitBindMaterializedRuntimeBatchInput(input, "SLJIT hash join build sink primitive");
@@ -52,7 +48,7 @@ struct SljitHashJoinBuildSinkRuntimeState {
 	}
 
 private:
-	SljitDataChunkBatch selected_source_input;
+	SljitSlicedChunk selected_source_input;
 
 	bool TryBindSelectedHashJoinBuildInput(ExecutionRegionRuntime &runtime, vector<SljitExecutableRegionOp> &ops,
 	                                       SljitRegionExecutionScratch &scratch, SljitExecutableRegionOp &sink_op,

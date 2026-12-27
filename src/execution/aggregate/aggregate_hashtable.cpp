@@ -1018,6 +1018,33 @@ GroupedAggregateHashTable::AggregateCompressedGroupState::AggregateCompressedGro
     : hashes(LogicalType::HASH), unique_group_pointers(LogicalType::POINTER), unique_entries(STANDARD_VECTOR_SIZE) {
 }
 
+bool GroupedAggregateHashTable::AggregateCompressedGroupState::ResolvesRows(const SelectionVector &offsets, idx_t count,
+                                                                            idx_t dict_size) const {
+	if (resolved_begin == 0 && resolved_end == dict_size) {
+		return true;
+	}
+	if (!offsets.IsSet()) {
+		return false;
+	}
+	const auto entries = offsets.data();
+	const auto begin = UnsafeNumericCast<sel_t>(resolved_begin);
+	const auto resolved = UnsafeNumericCast<sel_t>(resolved_end - resolved_begin);
+	// no early exit: the loop vectorizes
+	sel_t unresolved = 0;
+	for (idx_t i = 0; i < count; i++) {
+		unresolved |= sel_t(entries[i] - begin) >= resolved;
+	}
+	return !unresolved;
+}
+
+void GroupedAggregateHashTable::AggregateCompressedGroupState::ExtendResolved(idx_t dict_size) {
+	resolved_begin = found_entry[0] ? 0 : 1;
+	resolved_end = MaxValue(resolved_end, resolved_begin);
+	while (resolved_end < dict_size && found_entry[resolved_end]) {
+		resolved_end++;
+	}
+}
+
 bool GroupedAggregateHashTable::CachesDictionaryGroupsPerEntry(idx_t dictionary_size) {
 	static constexpr idx_t MAX_DICTIONARY_SIZE_THRESHOLD = 20000;
 	return dictionary_size < MAX_DICTIONARY_SIZE_THRESHOLD;
@@ -1061,16 +1088,15 @@ optional_idx GroupedAggregateHashTable::TryResolveDictionaryGroups(DataChunk &gr
 	if (new_dictionary) {
 		// new dictionary - initialize the index state
 		if (dict_size > compressed_group_state.capacity) {
-			compressed_group_state.dictionary_addresses = make_uniq<Vector>(LogicalType::POINTER, dict_size);
+			compressed_group_state.dictionary_addresses =
+			    DictionaryVector::CreateReusableDictionary(LogicalType::POINTER, dict_size);
 			compressed_group_state.found_entry = make_unsafe_uniq_array<bool>(dict_size);
 			compressed_group_state.capacity = dict_size;
 		}
 		memset(compressed_group_state.found_entry.get(), 0, dict_size * sizeof(bool));
-		// an entry not resolved yet has a null address
-		memset(FlatVector::GetDataMutable<uintptr_t>(*compressed_group_state.dictionary_addresses), 0,
-		       dict_size * sizeof(uintptr_t));
 		compressed_group_state.dictionary_id = dictionary_id;
-		compressed_group_state.resolved_count = 0;
+		compressed_group_state.resolved_begin = 0;
+		compressed_group_state.resolved_end = 0;
 		compressed_group_state.address_high_bits = ~uint64_t(0);
 		compressed_group_state.address_high_bits_uniform =
 		    (sizeof(uintptr_t) == sizeof(uint64_t)); // only relevant on 64-bits systems
@@ -1086,16 +1112,14 @@ optional_idx GroupedAggregateHashTable::TryResolveDictionaryGroups(DataChunk &gr
 	const auto row_count = groups.size();
 	// for each of the dictionary entries - check if we have already done a look-up into the hash table
 	// if we have, we can just use the cached group pointers
-	// once every dict slot has been seen the walk would produce no new entries - skip it
-	const bool skip_unresolved = mode == GroupRowAddresses::PER_RESOLVED_DISTINCT_VALUE && !new_dictionary;
-	if (compressed_group_state.resolved_count < dict_size && !skip_unresolved) {
+	if (!compressed_group_state.ResolvesRows(offsets, row_count, dict_size)) {
 		for (idx_t i = 0; i < row_count; i++) {
 			auto dict_idx = offsets.get_index(i);
 			unique_entries.set_index(unique_count, dict_idx);
 			unique_count += !found_entry[dict_idx];
 			found_entry[dict_idx] = true;
 		}
-		compressed_group_state.resolved_count += unique_count;
+		compressed_group_state.ExtendResolved(dict_size);
 	}
 	auto &unique_group_pointers = compressed_group_state.unique_group_pointers;
 	idx_t new_group_count = 0;
@@ -1118,7 +1142,7 @@ optional_idx GroupedAggregateHashTable::TryResolveDictionaryGroups(DataChunk &gr
 	// set the addresses that we found for each of the unique groups in the main addresses vector
 	auto new_dict_addresses = FlatVector::GetData<uintptr_t>(unique_group_pointers);
 	// for each of the new groups, add them to the global (cached) list of addresses for the dictionary
-	auto &dictionary_addresses = *compressed_group_state.dictionary_addresses;
+	auto &dictionary_addresses = compressed_group_state.dictionary_addresses->data;
 	auto dict_addresses = FlatVector::ScatterWriter<uintptr_t>(dictionary_addresses);
 	for (idx_t i = 0; i < unique_count; i++) {
 		auto dict_idx = unique_entries.get_index(i);
@@ -1128,7 +1152,7 @@ optional_idx GroupedAggregateHashTable::TryResolveDictionaryGroups(DataChunk &gr
 		D_ASSERT(address_offset == 0);
 		// the cached addresses keep the capacity of the largest dictionary seen; this dictionary uses its first entries
 		FlatVector::SetSize(dictionary_addresses, dict_size);
-		addresses_out.Dictionary(dictionary_addresses, dict_size, offsets, groups.size());
+		addresses_out.Dictionary(compressed_group_state.dictionary_addresses, offsets, groups.size());
 		return new_group_count;
 	}
 	// now set up the addresses for the aggregates
@@ -2943,7 +2967,7 @@ bool GroupedAggregateHashTable::TryFindOrCreateRowPointerGroupStateTargets(
 	auto lookup_start = AggregateTraceStart(recorder);
 	FindOrCreateGroupRows(state.descriptor_group_chunk, state.addresses);
 	RecordAggregateTraceStage(recorder, "find_or_create_descriptor_keys.lookup_addresses", lookup_start);
-	targets.InputOrder().Set(FlatVector::GetData<uintptr_t>(state.addresses), nullptr, count);
+	targets.InputOrder().Set(FlatVector::GetData<uintptr_t>(state.addresses), count);
 	return true;
 }
 
@@ -2970,7 +2994,7 @@ bool GroupedAggregateHashTable::TryFindOrCreateInputVectorGroupStateTargets(
 	auto lookup_start = AggregateTraceStart(recorder);
 	FindOrCreateGroupRows(*groups, state.addresses);
 	RecordAggregateTraceStage(recorder, "find_or_create_input_vector.lookup_addresses", lookup_start);
-	targets.InputOrder().Set(FlatVector::GetData<uintptr_t>(state.addresses), nullptr, count);
+	targets.InputOrder().Set(FlatVector::GetData<uintptr_t>(state.addresses), count);
 	return true;
 }
 

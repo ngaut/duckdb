@@ -185,6 +185,26 @@ void SljitSourceVectorScratch::SetValidityOnly(const vector<bool> &sources) {
 	}
 }
 
+bool SljitSourceVectorScratch::OftenNull(idx_t count) const {
+	static constexpr idx_t SAMPLE_ROWS = 64;
+	const auto sample = MinValue<idx_t>(count, SAMPLE_ROWS);
+	for (idx_t source_idx = 0; source_idx < validity.size(); source_idx++) {
+		if (!validity[source_idx]) {
+			continue;
+		}
+		idx_t valid = 0;
+		for (idx_t idx = 0; idx < sample; idx++) {
+			const auto row = selections[source_idx] ? selections[source_idx][idx] : idx;
+			valid += ValidityMask::RowIsValid(validity[source_idx][row / ValidityMask::BITS_PER_VALUE],
+			                                  row % ValidityMask::BITS_PER_VALUE);
+		}
+		if (MinValue<idx_t>(valid, sample - valid) * 4 >= sample) {
+			return true;
+		}
+	}
+	return false;
+}
+
 idx_t SljitSourceVectorScratch::Count() const {
 	return data.size();
 }
@@ -322,30 +342,6 @@ void SljitSourceVectorScratch::PrepareTypedExpressionSource(DataChunk &input, id
 	auto &format = PrepareFormat(input, input_index, source_idx, out_of_range_error);
 	// a typed expression reads each source's values in place, whatever their type
 	SetData(source_idx, format.data);
-	FinishSource(source_idx, execute_sel, count, source_known_not_null);
-}
-
-void SljitSourceVectorScratch::PrepareIntegerSource(DataChunk &input, idx_t input_index, idx_t source_idx,
-                                                    SljitNativeIntegerKind integer_kind,
-                                                    const SelectionVector *execute_sel, idx_t count,
-                                                    const char *out_of_range_error, bool source_known_not_null) {
-	if (input_index < input.ColumnCount() && input.data[input_index].GetVectorType() == VectorType::FLAT_VECTOR &&
-	    PrepareFlatSource(input, input_index, source_idx, FlatVector::GetData(input.data[input_index]), count,
-	                      out_of_range_error, source_known_not_null, execute_sel)) {
-		return;
-	}
-	if (input_index < input.ColumnCount() && input.data[input_index].GetVectorType() == VectorType::DICTIONARY_VECTOR &&
-	    PrepareDictionarySource(input, input_index, source_idx, nullptr, count, out_of_range_error,
-	                            source_known_not_null, execute_sel)) {
-		return;
-	}
-	if (input_index < input.ColumnCount() && input.data[input_index].GetVectorType() == VectorType::CONSTANT_VECTOR &&
-	    PrepareConstantSource(input, input_index, source_idx, nullptr, count, out_of_range_error,
-	                          source_known_not_null)) {
-		return;
-	}
-	auto &format = PrepareFormat(input, input_index, source_idx, out_of_range_error);
-	SetData(source_idx, NativeIntegerSourceData(format, integer_kind));
 	FinishSource(source_idx, execute_sel, count, source_known_not_null);
 }
 

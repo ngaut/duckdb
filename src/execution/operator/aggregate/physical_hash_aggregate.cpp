@@ -413,15 +413,16 @@ public:
 		return single_grouping.grouping.table_data.ReserveGroups(context, single_grouping.input, group_count, recorder);
 	}
 
-	bool TryUpdateGroupKeysWithSelectedStateAddresses(
-	    DataChunk &groups, const ExecutionRegionAggregateSinkInfo &sink_info,
-	    ExecutionGroupedAggregateStateSelectedAddressUpdateFunction update_function, void *update_state,
-	    optional_ptr<ExecutionOperatorStageRecorder> recorder = nullptr) override {
+	bool
+	TryUpdateGroupKeysWithStateAddresses(DataChunk &groups, const ExecutionRegionAggregateSinkInfo &sink_info,
+	                                     ExecutionGroupedAggregateStateAddressUpdateFunction update_function,
+	                                     void *update_state,
+	                                     optional_ptr<ExecutionOperatorStageRecorder> recorder = nullptr) override {
 		if (!CanUseSingleGroupingState()) {
 			return false;
 		}
 		auto single_grouping = GetSingleGroupingSinkState();
-		return single_grouping.grouping.table_data.TryUpdateGroupKeysWithSelectedStateAddresses(
+		return single_grouping.grouping.table_data.TryUpdateGroupKeysWithStateAddresses(
 		    context, groups, single_grouping.input, sink_info, update_function, update_state, recorder);
 	}
 

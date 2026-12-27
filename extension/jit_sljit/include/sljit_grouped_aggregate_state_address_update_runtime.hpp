@@ -29,13 +29,10 @@ struct SljitGroupedStateAddressUpdateState {
 	SljitAggregatePayloadAdapterScratch *adapter_scratch = nullptr;
 	optional_ptr<const vector<idx_t>> input_source_indices_override;
 	optional_ptr<const vector<bool>> input_source_not_null_override;
-	//! Where the update appends the rows whose state address is null, when some may be; how many it appended
-	sel_t *deferred_rows = nullptr;
-	idx_t deferred_row_count = 0;
-	//! SljitNativeVectorInput::keys_repeat
-	bool keys_repeat = false;
-	//! SljitNativeVectorInput::aggregate_state_address_runs
-	bool state_address_runs = false;
+	//! SljitExecutableAggregateUpdate::fused_payload_update_walks_runs
+	bool walks_runs = false;
+	//! the runs of the batch's keys, where the addresses are the runs'
+	optional_ptr<SljitGroupKeyRuns> runs;
 };
 
 static SljitGroupedStateAddressUpdateState
@@ -49,6 +46,7 @@ SljitBuildGroupedStateAddressUpdateState(SljitExecutableRegionOp &op, DataChunk 
 	SljitGroupedStateAddressUpdateState update_state;
 	update_state.payloads = &aggregate_update.payloads;
 	update_state.function = aggregate_update.fused_payload_update.Function();
+	update_state.walks_runs = aggregate_update.fused_payload_update_walks_runs;
 	update_state.contract = &aggregate_update.plan.sink_info.contract;
 	update_state.payload_descriptors = &aggregate_update.payload_descriptors;
 	update_state.payload_source_layout = aggregate_update.payload_source_layout;
@@ -64,23 +62,20 @@ SljitBuildGroupedStateAddressUpdateState(SljitExecutableRegionOp &op, DataChunk 
 	return update_state;
 }
 
-static void SljitExecuteGroupedSelectedStateAddressUpdate(const uintptr_t *addresses, const sel_t *address_sel,
-                                                          const sel_t *execute_sel, idx_t count, void *state_p) {
-	auto &state = *reinterpret_cast<SljitGroupedStateAddressUpdateState *>(state_p);
+static void SljitExecuteGroupedStateAddressUpdate(const uintptr_t *addresses, const sel_t *address_sel, idx_t count,
+                                                  SljitGroupedStateAddressUpdateState &state) {
 	if (!state.payloads || !state.function || !state.contract || !state.payload_descriptors ||
 	    !state.combined_payload_source_indices || !state.combined_payload_source_not_null ||
 	    !state.combined_payload_source_facts || !state.lanes || !state.reduction_lanes || !state.input ||
 	    !state.adapter_scratch) {
-		throw InternalException("SLJIT grouped selected state-address callback is incomplete");
+		throw InternalException("SLJIT grouped state-address update is incomplete");
 	}
-	SelectionVector execute_selection(const_cast<sel_t *>(execute_sel), execute_sel ? count : 0);
-	SljitExecuteFusedGroupedPrimitiveAggregatePayloadUpdate(
+	SljitExecuteGroupedAggregatePayloadUpdate(
 	    *state.payloads, state.function, *state.contract, *state.payload_descriptors, state.payload_source_layout,
 	    *state.combined_payload_source_indices, *state.combined_payload_source_not_null,
-	    *state.combined_payload_source_facts, *state.reduction_lanes, *state.input, addresses, address_sel,
-	    execute_sel ? &execute_selection : nullptr, count, *state.adapter_scratch, state.input_source_indices_override,
-	    state.input_source_not_null_override, state.deferred_rows, &state.deferred_row_count, state.keys_repeat,
-	    state.state_address_runs);
+	    *state.combined_payload_source_facts, *state.reduction_lanes, *state.input, addresses, address_sel, count,
+	    *state.adapter_scratch, state.runs, state.walks_runs, state.input_source_indices_override,
+	    state.input_source_not_null_override);
 }
 
 static void SljitExecuteGroupedStateTargetSpan(const ExecutionGroupedAggregateStateTargetSpan &span,
@@ -88,7 +83,7 @@ static void SljitExecuteGroupedStateTargetSpan(const ExecutionGroupedAggregateSt
 	if (!span.HasTargets()) {
 		return;
 	}
-	SljitExecuteGroupedSelectedStateAddressUpdate(span.addresses, span.address_sel, span.row_sel, span.count, &state);
+	SljitExecuteGroupedStateAddressUpdate(span.addresses, span.address_sel, span.count, state);
 }
 
 static void SljitExecuteGroupedStateTargetBatch(const ExecutionGroupedAggregateStateTargetBatch &targets,

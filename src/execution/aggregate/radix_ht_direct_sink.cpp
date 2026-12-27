@@ -31,13 +31,6 @@ RadixValidateStateAddressCallbackUpdate(const ExecutionRegionAggregateSinkInfo &
 	       sink_info.contract.grouped_state_layout_ready;
 }
 
-static bool
-RadixValidateStateAddressCallbackUpdate(const ExecutionRegionAggregateSinkInfo &sink_info,
-                                        ExecutionGroupedAggregateStateSelectedAddressUpdateFunction update_function) {
-	return update_function && sink_info.Kind() == ExecutionRegionSinkKind::HASH_AGGREGATE_UPDATE &&
-	       sink_info.contract.grouped_state_layout_ready;
-}
-
 static bool RadixValidateStateTargetLookup(const ExecutionRegionAggregateSinkInfo &sink_info) {
 	return sink_info.Kind() == ExecutionRegionSinkKind::HASH_AGGREGATE_UPDATE &&
 	       sink_info.contract.grouped_state_layout_ready;
@@ -174,17 +167,17 @@ bool RadixPartitionedHashTable::ReserveGroups(ExecutionContext &context, Operato
 	return true;
 }
 
-bool RadixPartitionedHashTable::TryUpdateGroupKeysWithSelectedStateAddresses(
+bool RadixPartitionedHashTable::TryUpdateGroupKeysWithStateAddresses(
     ExecutionContext &context, DataChunk &groups, OperatorSinkInput &input,
     const ExecutionRegionAggregateSinkInfo &sink_info,
-    ExecutionGroupedAggregateStateSelectedAddressUpdateFunction update_function, void *update_state,
+    ExecutionGroupedAggregateStateAddressUpdateFunction update_function, void *update_state,
     optional_ptr<ExecutionOperatorStageRecorder> recorder) const {
 	if (!RadixValidateStateAddressCallbackUpdate(sink_info, update_function)) {
 		return false;
 	}
 
-	RadixSinkEntryScope scope(context, input, recorder, "direct_group_keys_selected_state.prepare_sink_state",
-	                          "direct_group_keys_selected_state.finish_sink_state");
+	RadixSinkEntryScope scope(context, input, recorder, "direct_group_keys_state.prepare_sink_state",
+	                          "direct_group_keys_state.finish_sink_state");
 	auto &ht = scope.HT();
 	auto &lstate = scope.LState();
 
@@ -192,8 +185,8 @@ bool RadixPartitionedHashTable::TryUpdateGroupKeysWithSelectedStateAddresses(
 	auto &addresses = lstate.existing_group_addresses;
 	ht.FindOrCreateGroupRows(groups, addresses, nullptr);
 	addresses.Flatten();
-	update_function(RadixStateAddressSpan(addresses), nullptr, nullptr, groups.size(), update_state);
-	RecordRadixTraceStage(recorder, "direct_group_keys_selected_state.append_update", append_start);
+	update_function(RadixStateAddressSpan(addresses), nullptr, groups.size(), update_state);
+	RecordRadixTraceStage(recorder, "direct_group_keys_state.append_update", append_start);
 	scope.Govern();
 	return true;
 }

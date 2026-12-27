@@ -30,10 +30,7 @@ enum class GroupRowAddresses : uint8_t {
 	PER_GROUP,
 	//! constant or dictionary groups keep one row address per distinct value, which each group reaches through the
 	//! addresses' vector format
-	PER_DISTINCT_VALUE,
-	//! PER_DISTINCT_VALUE, except that dictionary groups of the dictionary the table resolved last do not look for
-	//! entries it has not resolved yet: the addresses of those entries are null
-	PER_RESOLVED_DISTINCT_VALUE
+	PER_DISTINCT_VALUE
 };
 
 enum class ExecutionRowPointerGroupKeyCastKind : uint8_t {
@@ -97,19 +94,16 @@ struct ExecutionRowPointerGroupKeySource {
 struct ExecutionGroupedAggregateStateTargetSpan {
 	const uintptr_t *addresses = nullptr;
 	const sel_t *address_sel = nullptr;
-	const sel_t *row_sel = nullptr;
 	idx_t count = 0;
 
 	bool HasTargets() const {
 		return count > 0;
 	}
 
-	void Set(const uintptr_t *addresses_p, const sel_t *row_sel_p, idx_t count_p,
-	         const sel_t *address_sel_p = nullptr) {
+	void Set(const uintptr_t *addresses_p, idx_t count_p, const sel_t *address_sel_p = nullptr) {
 		D_ASSERT(addresses_p || count_p == 0);
 		addresses = addresses_p;
 		address_sel = address_sel_p;
-		row_sel = row_sel_p;
 		count = count_p;
 	}
 };
@@ -131,14 +125,10 @@ struct ExecutionGroupedAggregateStateTargetBatch {
 	}
 };
 
-// Updates the states of new groups, which are only created this way for trivially destructible aggregate layouts. The
-// callback must fully initialize every aggregate state before applying its update.
+// Updates the state each row's address names. States of new groups that the table appends without initializing them, as
+// it does only for trivially destructible aggregate layouts, are the callback's to initialize first.
 typedef void (*ExecutionGroupedAggregateStateAddressUpdateFunction)(const uintptr_t *addresses,
                                                                     const sel_t *address_sel, idx_t count, void *state);
-typedef void (*ExecutionGroupedAggregateStateSelectedAddressUpdateFunction)(const uintptr_t *addresses,
-                                                                            const sel_t *address_sel,
-                                                                            const sel_t *execute_sel, idx_t count,
-                                                                            void *state);
 
 DUCKDB_API bool
 ExecutionRowPointerGroupKeySourcesAreRowPointerFields(const vector<ExecutionRowPointerGroupKeySource> &group_sources);
