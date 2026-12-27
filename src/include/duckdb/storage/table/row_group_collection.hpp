@@ -112,6 +112,8 @@ public:
 	void AppendRowGroup(SegmentLock &l, idx_t start_row);
 	//! Get the nth row-group, negative numbers start from the back (so -1 is the last row group, etc)
 	optional_ptr<RowGroup> GetRowGroup(int64_t index);
+	//! The compression of the column's whole first row group, or COMPRESSION_AUTO when it has none or several
+	CompressionType GetFirstRowGroupCompression(idx_t storage_column);
 	//! Overrides a row group - should only be used if you know what you're doing (will likely be removed in the future)
 	void SetRowGroup(int64_t index, shared_ptr<RowGroup> new_row_group);
 	void Verify();

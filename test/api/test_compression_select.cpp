@@ -669,3 +669,34 @@ TEST_CASE("Constant selection preserves the surrounding flat result", "[storage]
 		}
 	}
 }
+
+TEST_CASE("A checkpointed column knows its compression before the database is reopened", "[storage][compression]") {
+	auto path = TestCreatePath("checkpoint_column_compression.db");
+	DeleteDatabase(path);
+	for (auto reopened : {false, true}) {
+		DuckDB db(path);
+		Connection con(db);
+		if (!reopened) {
+			REQUIRE_NO_FAIL(con.Query("SET force_compression='bitpacking'"));
+			REQUIRE_NO_FAIL(con.Query("CREATE TABLE packed AS SELECT hash(i) % 1000 AS v FROM range(300000) t(i)"));
+			REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+			REQUIRE_NO_FAIL(con.Query("SET force_compression='rle'"));
+			REQUIRE_NO_FAIL(con.Query("CREATE TABLE runs AS SELECT i // 1000 AS v FROM range(300000) t(i)"));
+			REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+			REQUIRE_NO_FAIL(con.Query("CREATE TABLE same AS SELECT 7 AS v FROM range(300000) t(i)"));
+			REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
+		}
+		con.BeginTransaction();
+		auto compression = [&](const char *name) {
+			auto &table = Catalog::GetEntry<TableCatalogEntry>(
+			                  *con.context, QualifiedName(INVALID_CATALOG, DEFAULT_SCHEMA, Identifier(name)))
+			                  .Cast<DuckTableEntry>();
+			return table.GetStorage().GetRowGroupCollection()->GetFirstRowGroupCompression(0);
+		};
+		REQUIRE(compression("packed") == CompressionType::COMPRESSION_BITPACKING);
+		REQUIRE(compression("runs") == CompressionType::COMPRESSION_RLE);
+		REQUIRE(compression("same") == CompressionType::COMPRESSION_CONSTANT);
+		con.Commit();
+	}
+	DeleteDatabase(path);
+}

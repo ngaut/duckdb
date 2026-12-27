@@ -290,6 +290,15 @@ optional_ptr<RowGroup> RowGroupCollection::GetRowGroup(int64_t index) {
 	return result->GetNode();
 }
 
+CompressionType RowGroupCollection::GetFirstRowGroupCompression(idx_t storage_column) {
+	auto row_group = GetRowGroup(0);
+	if (!row_group) {
+		return CompressionType::COMPRESSION_AUTO;
+	}
+	auto function = row_group->GetRawColumnData(storage_column).GetCompressionFunction();
+	return function ? function->type : CompressionType::COMPRESSION_AUTO;
+}
+
 idx_t RowGroupCollection::GetSegmentCount() {
 	auto row_groups = GetRowGroups();
 	return row_groups->GetSegmentCount();

@@ -225,6 +225,9 @@ public:
 	virtual bool IsPersistent();
 	vector<DataPointer> GetDataPointers();
 
+	//! Appends a segment and keeps track of the compression the column's segments share
+	void AppendSegment(SegmentLock &l, unique_ptr<ColumnSegment> segment);
+
 	virtual PersistentColumnData Serialize();
 	void InitializeColumn(PersistentColumnData &column_data);
 	virtual void InitializeColumn(PersistentColumnData &column_data, BaseStatistics &target_stats);
@@ -252,7 +255,6 @@ protected:
 	//! Append a transient segment
 	void AppendTransientSegment(SegmentLock &l, optional_ptr<SuballocationBlock> transient,
 	                            optional_ptr<ColumnSegment> prev_segment);
-	void AppendSegment(SegmentLock &l, unique_ptr<ColumnSegment> segment);
 
 	void BeginScanVectorInternal(ColumnScanState &state);
 	//! Scans a base vector from the column
