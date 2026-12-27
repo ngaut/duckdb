@@ -1025,11 +1025,17 @@ static void SljitHashJoinDecideRows(const SljitNativeHashJoinProbePlan &plan,
 			}
 		}
 	}
-	SljitHashJoinOutcomeWriter<MODE> writer(input);
-	for (idx_t idx = 0; idx < count; idx++) {
-		writer.Write(begin + idx, outcomes[idx]);
+	if constexpr (MODE == SljitHashJoinMarkSelectionMode::NONE) {
+		std::copy_n(outcomes, count, input.match_sel + begin);
+		input.selected_count += count;
+	} else {
+		constexpr bool SELECTS_MATCHES = MODE == SljitHashJoinMarkSelectionMode::MATCHES;
+		const array_ptr<sel_t> selected(input.match_sel + input.selected_count, count);
+		const auto true_count = SELECTS_MATCHES
+		                            ? SelectionVector::SelectFromBoolean(outcomes, nullptr, count, selected, {}, begin)
+		                            : SelectionVector::SelectFromBoolean(outcomes, nullptr, count, {}, selected, begin);
+		input.selected_count += SELECTS_MATCHES ? true_count : count - true_count;
 	}
-	input.selected_count = writer.selected_count;
 }
 
 //===--------------------------------------------------------------------===//
