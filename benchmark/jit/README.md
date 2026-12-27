@@ -341,7 +341,8 @@ and kept only when that flags it too: a change shows in both screens, and what t
 repeat. The rounds run alone.
 
 `--apply` writes those thresholds to `workloads.py`: a ceiling falls to 5% above the new build's highest JIT instruction
-count and a floor rises to 90% of its lowest speedup. A floor falls only where the native engine took fewer cycles in
+count, only where that is below the baseline's lowest (a query on many threads can have two counts, and rounds in which
+both builds saw the lower one say nothing of the higher), and a floor rises to 90% of its lowest speedup. A floor falls only where the native engine took fewer cycles in
 every round, by at least 5% at the median: the speedup then drops without the JIT doing worse. It never falls below 1.0:
 a workload the faster native engine wins is the JIT's to win back. A ceiling rises only where the
 new build exceeds it in every round and the JIT's cycles stay within 5% of the baseline's, or rose within 5% of as much as the native engine's: code both engines

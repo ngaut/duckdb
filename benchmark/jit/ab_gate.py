@@ -15,7 +15,8 @@
 #
 # --apply moves the thresholds in workloads.py to the rounds, and implies --fixtures-per-build: the gate that enforces
 # them reads what the gated build writes. A ceiling falls to 5% above the new build's highest JIT
-# instruction count; a floor rises to 90% of its lowest speedup. A floor falls to that only where the native engine
+# instruction count, only where that is below the base build's lowest: a query on many threads can have two counts, and
+# rounds in which both builds saw the lower one say nothing of the higher. A floor rises to 90% of its lowest speedup. A floor falls to that only where the native engine
 # got faster in every round (median at least 5% fewer cycles), which lowers the speedup without the JIT doing worse, and
 # never below 1.0: a workload the faster native engine wins is the JIT's to win back. A ceiling the new build exceeds
 # in every round rises only where the JIT's cycles moved no worse than shared code explains: at the median they are within 5% of the
@@ -45,6 +46,8 @@ from performance_gate import (
 from workloads import PERFORMANCE_GATES
 
 WORKLOADS_FILE = Path(__file__).resolve().parent / "workloads.py"
+# A smaller change in a workload's instruction count is noise
+INSTRUCTION_TOLERANCE = 0.02
 # The query threads the screen keeps busy
 SCREEN_THREADS = 8
 
@@ -112,8 +115,10 @@ def thresholds(comparison: Comparison) -> tuple[float, int]:
         s["auto_cycles"] for s in comparison.base
     )
     lowest = min(summary["auto_instructions"] for summary in comparison.new)
-    if lowest <= ceiling or jit_change > 1.05 * max(1.0, native_change):
-        new_ceiling = min(ceiling, new_ceiling)
+    fewer_instructions = highest < (1 - INSTRUCTION_TOLERANCE) * min(s["auto_instructions"] for s in comparison.base)
+    costs_more = lowest > ceiling and jit_change <= 1.05 * max(1.0, native_change)
+    if new_ceiling < ceiling and not fewer_instructions or new_ceiling > ceiling and not costs_more:
+        new_ceiling = ceiling
     return new_floor, new_ceiling
 
 
@@ -172,7 +177,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--workloads", nargs="+", help="compare only these workloads, without screening")
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--repeats", type=int, default=5, help="counted samples per policy in a round")
-    parser.add_argument("--instruction-tolerance", type=float, default=0.02)
+    parser.add_argument("--instruction-tolerance", type=float, default=INSTRUCTION_TOLERANCE)
     parser.add_argument("--cycle-tolerance", type=float, default=0.15)
     parser.add_argument("--fixtures-per-build", action="store_true")
     parser.add_argument("--fixture-cache", type=Path, default=default_fixture_cache())

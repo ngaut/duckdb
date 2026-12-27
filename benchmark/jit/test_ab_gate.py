@@ -86,8 +86,17 @@ class ThresholdsTest(unittest.TestCase):
         self.assertEqual(thresholds(comparison(1.5, 600, lower, lower))[0], 1.5)
 
     def test_a_ceiling_falls_to_five_percent_above_the_highest_count_in_tenths_of_millions(self) -> None:
+        base = [summary(auto_instructions=80_000_000), summary(auto_instructions=60_000_000)]
         rounds = [summary(auto_instructions=40_000_000), summary(auto_instructions=39_000_000)]
-        self.assertEqual(thresholds(comparison(1.0, 90_000_000, rounds, rounds))[1], 42_000_000)
+        self.assertEqual(thresholds(comparison(1.0, 90_000_000, base, rounds))[1], 42_000_000)
+
+    def test_a_ceiling_falls_only_where_the_new_build_runs_fewer_instructions_in_every_round(self) -> None:
+        # a workload whose count has two modes: rounds that all saw the lower one say nothing of the higher
+        low_mode = [summary(auto_instructions=count) for count in (40_000_000, 40_010_000, 40_020_000)]
+        same = [summary(auto_instructions=count) for count in (39_990_000, 39_980_000, 39_970_000)]
+        self.assertEqual(thresholds(comparison(1.0, 44_000_000, low_mode, same))[1], 44_000_000)
+        both_modes = [summary(auto_instructions=count) for count in (44_000_000, 40_000_000, 44_000_000)]
+        self.assertEqual(thresholds(comparison(1.0, 47_000_000, both_modes, same))[1], 47_000_000)
 
     def test_a_floor_falls_only_where_the_native_engine_got_faster_in_every_round(self) -> None:
         base = [summary(off_cycles=100, speedup=2.0) for _ in range(3)]
@@ -142,7 +151,7 @@ class ApplyTest(unittest.TestCase):
         comparisons = []
         for suite, name in (("generic", "g"), ("encodings", "e"), ("tpch", "q01")):
             item = Comparison(suite, 1, {"name": name, "floor": {1: 1.0, 4: 1.0}, "ceiling": {1: 900_000, 4: 900_000}})
-            item.base = item.new = rounds
+            item.base, item.new = [summary(auto_instructions=800_000)], rounds
             comparisons.append(item)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "workloads.py"
