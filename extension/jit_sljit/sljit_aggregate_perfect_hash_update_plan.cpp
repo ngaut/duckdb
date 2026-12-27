@@ -409,8 +409,9 @@ bool TryBuildSljitPerfectHashFusedUpdatePlan(
 		result.compact_selection_offset = AlignValue<sljit_sw, 16>(result.local_size + 5 * sizeof(sljit_sw));
 		result.local_size =
 		    result.compact_selection_offset + NumericCast<sljit_sw>(STANDARD_VECTOR_SIZE * sizeof(sel_t));
-		// four lanes a group: a group of two 64-bit lanes compacts at about the cost of the rows' branches
-		auto compact_simd_plan = TryPlanSljitTypedExpressionTreeSimd(*predicate);
+		// four lanes a group: a group of two 64-bit lanes compacts at about the cost of the rows' branches, so 64-bit
+		// comparisons narrow their masks
+		auto compact_simd_plan = TryPlanSljitTypedExpressionTreeSimd(*predicate, 2, false, true);
 		if (compact_simd_plan.supported && compact_simd_plan.lanes == 4) {
 			const auto vector_register_count = NumericCast<sljit_s32>(
 			    SljitTypedExpressionTreeSimdMaskRegisterCount(compact_simd_plan) + SLJIT_SIMD_COMPACT_VECTOR_REGISTERS);

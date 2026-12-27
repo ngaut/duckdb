@@ -85,7 +85,8 @@ endloop
 
 endloop
 
-# the update takes the filter in its loop, whose kept rows it marks: at random it compacts them first, in runs it branches
+# the update takes the filter in its loop, whose kept rows it marks: at random it compacts them first, four 64-bit
+# comparisons a group, in runs it branches
 statement ok
 SET threads=1
 
@@ -98,7 +99,8 @@ SET jit_trace_runtime=true
 statement ok
 CREATE MACRO loops() AS TABLE
 SELECT bool_or(jit_runtime_path_counts LIKE '%filtered_perfect_hash_update%') AS filtered,
-       bool_or(jit_runtime_path_counts LIKE '%loop.perfect_hash.%guarded%') AS compacted
+       bool_or(jit_runtime_path_counts LIKE '%loop.perfect_hash.%guarded%'
+               AND jit_runtime_path_counts LIKE '%loop.perfect_hash.packed.compact%') AS compacted
 FROM duckdb_jit_events() WHERE phase = 'runtime'
 
 foreach filter b>=500 b<800
@@ -159,3 +161,31 @@ SELECT bool_or(jit_runtime_path_counts LIKE '%loop.perfect_hash.%branching%'), c
 WHERE phase = 'runtime' GROUP BY compacted
 ----
 true	false
+
+# a remainder has no packed lanes: its rows compact one by one, or branch, by the same outcomes
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT DISTINCT d FROM n WHERE b % 1000 >= 500
+
+query II
+SELECT bool_or(jit_runtime_path_counts LIKE '%loop.perfect_hash.%guarded%'),
+       bool_or(jit_runtime_path_counts LIKE '%loop.perfect_hash.%branching%')
+FROM duckdb_jit_events() WHERE phase = 'runtime'
+----
+true	false
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT g, sum(fifty), sum(g) FROM periodic WHERE fifty % 50 >= 10 GROUP BY g
+
+query II
+SELECT bool_or(jit_runtime_path_counts LIKE '%loop.perfect_hash.%guarded%'),
+       bool_or(jit_runtime_path_counts LIKE '%loop.perfect_hash.%branching%')
+FROM duckdb_jit_events() WHERE phase = 'runtime'
+----
+false	true

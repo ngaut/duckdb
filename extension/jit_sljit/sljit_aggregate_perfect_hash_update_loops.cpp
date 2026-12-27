@@ -74,14 +74,16 @@ static void EmitSljitPerfectHashRowUpdate(const SljitPerfectHashFusedUpdateEmitC
 struct SljitOutcomeRule {
 	sljit_sw rare_in;
 	sljit_sw lags;
+	//! how many rows more a kept row counts: the rows without the branches cost more the more of them are kept
+	sljit_sw kept_weight;
 };
 //! A row without the branches costs about as much as branches on an outcome that changes every fourteenth row, one with
 //! a guarded extremum on one that changes every eighth
-static constexpr SljitOutcomeRule SLJIT_ROW_OUTCOME_RULE {14, 16};
-static constexpr SljitOutcomeRule SLJIT_EXTREMUM_OUTCOME_RULE {8, 8};
-//! Lane groups that compact packed cost less than a mispredicted branch in 32 rows: they branch only on an outcome that
-//! repeats throughout the sample, with a period that a branch predictor learns
-static constexpr SljitOutcomeRule SLJIT_PACKED_OUTCOME_RULE {32, 12};
+static constexpr SljitOutcomeRule SLJIT_ROW_OUTCOME_RULE {14, 16, 0};
+static constexpr SljitOutcomeRule SLJIT_EXTREMUM_OUTCOME_RULE {8, 8, 0};
+//! Lane groups that compact packed cost less, and the walk over the rows they keep adds to it: a sample that keeps few
+//! rows branches only on an outcome that repeats throughout, one that keeps most of them past two differences too
+static constexpr SljitOutcomeRule SLJIT_PACKED_OUTCOME_RULE {44, 12, 3};
 static_assert(SLJIT_PREDICATE_SAMPLE_ROWS <= 32, "the outcome sample's bit counts cover 32 bits");
 
 static void EmitSljitOutcomeSampleInit(struct sljit_compiler *compiler, sljit_sw offset) {
@@ -135,6 +137,12 @@ static sljit_jump *EmitSljitOutcomeSamplePredictsJump(struct sljit_compiler *com
 		sljit_emit_select(compiler, SLJIT_LESS | SLJIT_COMPARE_SELECT, SLJIT_R4, SLJIT_R1, 0, SLJIT_R4);
 	}
 	sljit_emit_op2(compiler, SLJIT_MUL, SLJIT_R4, 0, SLJIT_R4, 0, SLJIT_IMM, rule.rare_in);
+	if (rule.kept_weight > 0) {
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_SP), offset);
+		EmitSljitBitCount32(compiler);
+		sljit_emit_op2(compiler, SLJIT_MUL, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_IMM, rule.kept_weight);
+		sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_R1, 0);
+	}
 	sljit_emit_op2(compiler, SLJIT_MUL, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_IMM, SCALE);
 	return sljit_emit_cmp(compiler, SLJIT_LESS, SLJIT_R4, 0, SLJIT_R0, 0);
 }

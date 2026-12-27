@@ -26,15 +26,18 @@ statement ok
 SET jit_event_log_size=1000
 
 # a temporary table keeps its columns flat. d and b are random, in lanes of 32 and 64 bits; run and wide_run hold a value
-# for 37 rows, so blocks of groups pass whole, fail whole and disagree; nd and nb hold NULLs
+# for 37 rows, so blocks of groups pass whole, fail whole and disagree; nd and nb hold NULLs; the values of far differ in
+# their upper halves, which 64-bit lanes compare before their masks narrow to the 32-bit lanes of the row numbers
 statement ok
 CREATE TEMP TABLE flat_rows AS
 SELECT i AS id, (hash(i) % 50)::INTEGER AS d, (hash(i * 3) % 1000)::BIGINT AS b, (i // 37 % 3)::INTEGER AS run,
        (i // 37 % 6)::BIGINT AS wide_run, CASE WHEN hash(i * 13) % 4 > 0 THEN d END AS nd,
-       CASE WHEN hash(i * 11) % 3 > 0 THEN b END AS nb
+       CASE WHEN hash(i * 11) % 3 > 0 THEN b END AS nb,
+       ((hash(i * 17) % 5)::BIGINT - 2) * 4294967296 + (hash(i * 19) % 3)::BIGINT AS far,
+       ((hash(i * 23) % 1000) / 7.0)::DOUBLE AS x
 FROM range(100003) r(i)
 
-foreach predicate d<10 d<>7 (d<10)OR(d>40) (b<500)OR(b>900) run=1 run<>1 (run=1)OR(run=2) (wide_run=1)OR(wide_run=4) (wide_run>1)AND(wide_run<5) nd<10 (nb<500)AND(nb>20)
+foreach predicate b<500 far<0 far>=4294967297 far<>1 (far>0)AND(d<30) d<10 d<>7 (d<10)OR(d>40) (b<500)OR(b>900) run=1 run<>1 (run=1)OR(run=2) (wide_run=1)OR(wide_run=4) (wide_run>1)AND(wide_run<5) nd<10 (nb<500)AND(nb>20)
 
 statement ok
 SET jit_policy='generated'
@@ -62,8 +65,8 @@ true	0
 
 endloop
 
-# a lone comparison of 64-bit values and one of floating point values run faster row by row
-foreach predicate b<500 b::DOUBLE<500
+# comparisons of floating point values run faster row by row
+foreach predicate x<70 (x<70)AND(d<30)
 
 statement ok
 SET jit_policy='generated'

@@ -61,7 +61,8 @@ bool SljitSimd128Op2Supported(sljit_s32 elem_type, sljit_s32 operation);
 //! unanchored_scale: the lane width of a mask that compares no value, such as a BOOLEAN column alone
 //! string_headers: whether the caller's packed loops take string matches that a string_t alone decides. They read the
 //! strings of a flat batch, which brings no dictionary results for them (SljitNativeVectorInput::string_matches)
-//! narrow_masks: whether a predicate of 64-bit comparisons alone runs in 32-bit lanes too, as the caller's values do
+//! narrow_masks: whether a predicate of 64-bit comparisons alone runs in 32-bit lanes too where the target narrows
+//! masks: the lanes of the caller's values, or of the row numbers a loop compacts, four to a group instead of two
 SljitTypedExpressionTreeSimdPlan TryPlanSljitTypedExpressionTreeSimd(const ExecutionExpressionIR &root,
                                                                      sljit_s32 unanchored_scale = 2,
                                                                      bool string_headers = false,

@@ -195,13 +195,10 @@ static bool SljitCompareSelectTakesRemainder(const SljitCompareSelectPlan &plan)
 	return false;
 }
 
-//! Whether the scalar loop decides the flat rows although a packed loop could. On ARM64 a lone 64-bit comparison does
-//! not pay for the packed loop's lane mask and compaction, which take two rows at a time, and floating point
-//! comparisons run faster scalar. Rows an execute selection names have no packed loop: the scalar loop decides them on
-//! every target
+//! Whether the scalar loop decides the flat rows although a packed loop could: on ARM64 floating point comparisons run
+//! faster scalar. Rows an execute selection names have no packed loop: the scalar loop decides them on every target
 static bool SljitCompareSelectBeatsPacked(const SljitCompareSelectPlan &plan) {
-	const bool lone_wide_comparison = plan.leaves.size() == 1 && !(plan.leaves[0].compare_type & SLJIT_32);
-	return GetSljitTargetCapabilities().IsArm64() && (lone_wide_comparison || plan.FloatLeafCount() > 0);
+	return GetSljitTargetCapabilities().IsArm64() && plan.FloatLeafCount() > 0;
 }
 
 //! The registers the compare select keeps: the AND of a row's comparisons, the execute selection, then each column's
@@ -736,7 +733,7 @@ static SljitTreeSelectStrategy PlanSljitTreeSelectStrategy(const ExecutionExpres
 	result.compare = TryPlanSljitCompareSelect(root, result.compare_plan) &&
 	                 TryPlanSljitCompareSelectRegisters(frame, result.compare_plan, result.compare_registers);
 	// a flat batch with NULLs runs packed whatever loop one without NULLs takes
-	result.simd_plan = TryPlanSljitTypedExpressionTreeSimd(root);
+	result.simd_plan = TryPlanSljitTypedExpressionTreeSimd(root, 2, false, true);
 	result.flat_compare =
 	    result.compare && (!result.simd_plan.supported || SljitCompareSelectBeatsPacked(result.compare_plan));
 	if (!result.simd_plan.supported && !result.flat_compare &&

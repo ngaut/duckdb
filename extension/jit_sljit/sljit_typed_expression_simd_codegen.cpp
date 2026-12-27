@@ -697,9 +697,11 @@ SljitTypedExpressionTreeSimdPlan TryPlanSljitTypedExpressionTreeSimd(const Execu
 	if (!CheckSljitSimdEligibleMask(root, facts, string_headers)) {
 		return plan;
 	}
-	const bool mixed = facts.has_scale64 && (facts.has_scale32 || narrow_masks);
-	if (mixed && !GetSljitTargetCapabilities().IsArm64()) {
-		return plan; // 64->32 mask narrowing (UZP1) is emitted as a raw ARM64 instruction
+	// 64->32 mask narrowing (UZP1) is emitted as a raw ARM64 instruction
+	const bool narrows = GetSljitTargetCapabilities().IsArm64();
+	const bool mixed = facts.has_scale64 && (facts.has_scale32 || (narrow_masks && narrows));
+	if (mixed && !narrows) {
+		return plan;
 	}
 	// Register budget: persistent registers (constants + all-ones) plus peak live
 	// temporaries plus one accumulator and the select loop's block folds must fit
