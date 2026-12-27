@@ -9,6 +9,10 @@
 
 load {TEST_DIR}/jit_dictionary_residual_filter.db
 
+# the kernels under test run the scan's filters, however few rows these keep
+statement ok
+SET jit_filter_placement='generated'
+
 statement ok
 LOAD jit_sljit
 

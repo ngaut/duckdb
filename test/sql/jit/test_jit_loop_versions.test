@@ -8,6 +8,10 @@
 
 require jit_sljit
 
+# the kernels under test run the scan's filters, however few rows these keep
+statement ok
+SET jit_filter_placement='generated'
+
 statement ok
 SET threads=1
 
@@ -135,7 +139,7 @@ SELECT id FROM flat_rows WHERE nd < 10
 
 query I
 SELECT count(*) > 0 FROM duckdb_jit_events()
-WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.select.flat_nullable.branching=%'
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.select.packed.select.nullable=%'
 ----
 true
 
@@ -155,7 +159,22 @@ WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.ungrouped.flat_n
 ----
 true
 
-# a payload with NULLs under a packed predicate: rows kept at random update by the outcome, rows kept rarely lane by lane
+# columns of both lane widths under a packed predicate, with and without NULLs: four lanes at a time, the masks of the
+# 64-bit comparisons narrowed
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+query I
+SELECT sum(d) FROM flat_rows WHERE b BETWEEN 200 AND 700
+----
+1223869
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.ungrouped.packed.aggregate=%'
+----
+true
+
 statement ok
 SELECT * FROM duckdb_jit_clear_events()
 
@@ -163,6 +182,21 @@ query I
 SELECT sum(nd) FROM flat_rows WHERE b BETWEEN 200 AND 700
 ----
 920243
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.ungrouped.packed.aggregate.nullable=%'
+----
+true
+
+# a computed payload with NULLs under a packed predicate: rows kept at random update by the outcome, rows kept rarely lane by lane
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+query I
+SELECT sum(nd & 7) FROM flat_rows WHERE b BETWEEN 200 AND 700
+----
+126651
 
 query I
 SELECT count(*) > 0 FROM duckdb_jit_events()
@@ -175,9 +209,9 @@ statement ok
 SELECT * FROM duckdb_jit_clear_events()
 
 query I
-SELECT sum(nd) FROM flat_rows WHERE b BETWEEN 200 AND 203
+SELECT sum(nd & 7) FROM flat_rows WHERE b BETWEEN 200 AND 203
 ----
-8024
+1032
 
 query I
 SELECT count(*) > 0 FROM duckdb_jit_events()

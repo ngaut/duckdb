@@ -1308,22 +1308,24 @@ SourceResultType PipelineExecutor::FetchFromCompiledSourceContract(SupportsSourc
                                                                    ExecutionRegionSourceContractMetrics *metrics,
                                                                    optional_ptr<DataChunk> source_chunk,
                                                                    FETCH &&fetch) {
-	auto region_plan = pipeline.GetExecutionRegionPlan();
-	if (!region_plan || !region_plan->RequiresSourceContract()) {
-		throw InternalException("execution region source contract fetch requires a selected source contract");
-	}
-	if (!((*pipeline.source).*supports_contract)(region_plan->OpenRequest())) {
-		throw InternalException(
-		    "execution region source contract fetch selected for a source without source contract support");
-	}
-
 	if (source_cursor_state == SourceCursorState::VECTORIZED) {
 		throw InternalException("compiled source contract fetch after the vectorized source fetched");
+	}
+	if (source_cursor_state != SourceCursorState::COMPILED_CONTRACT) {
+		// the first fetch claims the source: what the source supports does not change while it is read
+		auto region_plan = pipeline.GetExecutionRegionPlan();
+		if (!region_plan || !region_plan->RequiresSourceContract()) {
+			throw InternalException("execution region source contract fetch requires a selected source contract");
+		}
+		if (!((*pipeline.source).*supports_contract)(region_plan->OpenRequest())) {
+			throw InternalException(
+			    "execution region source contract fetch selected for a source without source contract support");
+		}
+		source_cursor_state = SourceCursorState::COMPILED_CONTRACT;
 	}
 	D_ASSERT(!pipeline.IsExternalInput());
 	D_ASSERT(global_source_state);
 	D_ASSERT(local_source_state);
-	source_cursor_state = SourceCursorState::COMPILED_CONTRACT;
 	// the previous chunk has been pushed through the pipeline
 	SampleProgress();
 	auto stage_start = metrics ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();

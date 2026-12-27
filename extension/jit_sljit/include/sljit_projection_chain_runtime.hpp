@@ -58,22 +58,6 @@ static bool SljitResolveBoundProjectionChain(vector<SljitExecutableRegionOp> &op
 	return false;
 }
 
-template <class EXECUTE_OUTPUT_BATCH>
-static bool SljitAppendProjectionChainOutputBatch(ExecutionRegionRuntime &runtime, DataChunk &batch, DataChunk &output,
-                                                  idx_t trace_projection_idx,
-                                                  const SljitExecutableRegionOp &trace_projection_op,
-                                                  EXECUTE_OUTPUT_BATCH &&execute_output_batch) {
-	if (output.size() == 0) {
-		return false;
-	}
-	auto flush_output_batch = [&]() -> bool {
-		return SljitFlushDataChunkBatch(batch, execute_output_batch);
-	};
-	return SljitAppendChunkToInitializedBatch(runtime, batch, output, trace_projection_idx,
-	                                          optional_ptr<const SljitExecutableRegionOp>(&trace_projection_op),
-	                                          "projection_buffer_append", flush_output_batch, execute_output_batch);
-}
-
 static bool SljitProjectionHasVariableWidthOutput(const SljitExecutableRegionOp &projection_op) {
 	if (projection_op.Kind() != SljitNativeRegionOpKind::PROJECTION) {
 		return false;
@@ -156,9 +140,14 @@ static bool SljitExecuteProjectionChainPrimitiveSequential(
 		return execute_output_batch(*final_output);
 	}
 	projection_chain_batch.Ensure(runtime.GetAllocator(), ops[primitive.final_projection_idx].output_types);
-	return SljitAppendProjectionChainOutputBatch(runtime, projection_chain_batch.chunk, *final_output,
-	                                             primitive.final_projection_idx, ops[primitive.final_projection_idx],
-	                                             execute_output_batch);
+	auto flush_output_batch = [&]() -> bool {
+		return SljitFlushDataChunkBatch(projection_chain_batch.chunk, execute_output_batch);
+	};
+	return SljitAppendChunkToInitializedBatch(
+	    runtime, projection_chain_batch.chunk, *final_output, SljitMinPassthroughRows(ops),
+	    primitive.final_projection_idx,
+	    optional_ptr<const SljitExecutableRegionOp>(&ops[primitive.final_projection_idx]), "projection_buffer_append",
+	    flush_output_batch, execute_output_batch);
 }
 
 template <class EXECUTE_OUTPUT_BATCH>

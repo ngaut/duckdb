@@ -64,13 +64,23 @@ struct SignedNumericRangeFilterData {
 	int64_t lower = 0;
 	int64_t upper = 0;
 
-	//! A non-empty range as an offset window: v is inside when uint64_t(int64_t(v)) - OffsetBase() <= OffsetSpan(),
-	//! one compare and no branch on which bounds exist
-	uint64_t OffsetBase() const {
-		return has_lower ? static_cast<uint64_t>(lower) : uint64_t(1) << 63;
-	}
-	uint64_t OffsetSpan() const {
-		return (has_upper ? static_cast<uint64_t>(upper) : (uint64_t(1) << 63) - 1) - OffsetBase();
+	//! A non-empty range as an offset window over the values of a type: v is inside when
+	//! make_unsigned(v) - base <= span, one compare in the type's width and no branch on which bounds exist. Returns
+	//! false when the range holds no value of the type
+	template <class T>
+	bool TryGetOffsetWindow(typename std::make_unsigned<T>::type &base,
+	                        typename std::make_unsigned<T>::type &span) const {
+		using UNSIGNED = typename std::make_unsigned<T>::type;
+		const int64_t type_min = NumericLimits<T>::Minimum();
+		const int64_t type_max = NumericLimits<T>::Maximum();
+		const auto first = has_lower ? MaxValue(lower, type_min) : type_min;
+		const auto last = has_upper ? MinValue(upper, type_max) : type_max;
+		if (first > last) {
+			return false;
+		}
+		base = static_cast<UNSIGNED>(first);
+		span = static_cast<UNSIGNED>(static_cast<UNSIGNED>(last) - base);
+		return true;
 	}
 };
 

@@ -255,6 +255,16 @@ the operators, or that no generated code runs any more, until the change that
 fixed it removes it. A
 new kernel or a new way to run a query gets its shapes in the matrix with it.
 
+`jit_search.py` looks for the shapes the matrix lacks. It combines filters,
+group keys, aggregates and a join at random, reduces each query that runs
+slower than DuckDB's operators to the smallest one that still does, and lists
+those with what production makes of them. It is no gate: a loss it finds goes
+into the matrix with its fix.
+
+```sh
+python3 benchmark/jit/jit_search.py --seed 7 --seconds 300 --threads 4
+```
+
 ## Working on one query
 
 ```sh
@@ -298,6 +308,16 @@ All three default to the coverage matrix's database
   every row. A test of a generated path and a measurement of generated code
   set this one policy;
 - `off`: DuckDB's operators alone.
+
+`jit_filter_placement` selects which side of a compiled region tests the scan's constant filters. A filter's rows
+cost less in storage when it keeps few of them, and in generated code when it keeps many or the update runs packed:
+
+- `auto`: storage tests filters expected to keep at most a third of the rows, and those it answers from its compressed
+  form or a column's validity; generated code tests the rest. A perfect-hash aggregate tests the filter inside its
+  update loop, so its share is under an eighth, or three fifths where every group key is stored run-length encoded, whose runs
+  the update carries only behind storage. An ungrouped update that runs packed takes every filter;
+- `generated`: generated code tests every filter it can lower. A test of a generated filter loop sets it;
+- `storage`: the scan tests every filter.
 
 ## Comparing two builds
 

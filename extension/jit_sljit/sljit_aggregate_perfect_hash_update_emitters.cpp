@@ -63,6 +63,13 @@ EmitSljitPerfectHashPredicateSkipJumps(const SljitPerfectHashFusedUpdateEmitCont
 	auto row =
 	    EmitSljitPerfectHashTreeRowAccess(context, fast_path, all_valid, no_source_selection, predicate_data_hoists);
 	idx_t spill_index = 0;
+	if (row.nullable && SljitTypedExpressionTreeAcceptsWithoutBranch(*context.predicate)) {
+		// one branch on the outcome: a branch of its own on each source's NULLs mispredicts where they come in no
+		// order, however rarely the outcome changes, which is what the loops sample
+		EmitSljitTypedExpressionTreeAcceptReg(context.compiler, {*context.predicate}, spill_index, context.overflows,
+		                                      row);
+		return {sljit_emit_cmp(context.compiler, SLJIT_EQUAL, SLJIT_R2, 0, SLJIT_IMM, 0)};
+	}
 	return EmitSljitTypedExpressionTreeJumps(context.compiler, *context.predicate, false, spill_index,
 	                                         context.overflows, row);
 }

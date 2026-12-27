@@ -32,17 +32,21 @@ struct SljitTypedExpressionTreeSimdPlan {
 	idx_t scalar_operation_count = 0; // comparisons, arithmetic, and conjunction combines
 	idx_t max_live_temps = 0;         // peak simultaneous vector temporaries (register pressure)
 	bool needs_all_ones = false;
+	//! a test reads a column's validity (IS [NOT] NULL)
+	bool reads_validity = false;
 	bool root_is_conjunction = false;
 	bool has_or = false;
-	// The predicate mixes 32-bit and 64-bit comparisons: the loop runs 4 lanes at
-	// 32-bit width and 64-bit comparison masks are evaluated per half and narrowed.
+	// The predicate compares 64-bit values and the loop runs 4 lanes at 32-bit width, for its
+	// 32-bit comparisons or the caller's values: 64-bit comparison masks are evaluated per half
+	// and narrowed.
 	bool mixed_width = false;
 	// AND-only tree: a row with any NULL referenced source cannot pass (SQL
 	// three-valued logic), so the packed loops may run on nullable flat data by
 	// ANDing a lane-expanded validity mask into the predicate mask. OR trees are
 	// excluded (NULL OR TRUE is TRUE).
 	bool nullable_capable = false;
-	// Distinct source indices referenced by the predicate (validity mask inputs).
+	// Distinct source indices whose NULL makes a test of the predicate NULL (validity mask
+	// inputs): not the columns IS [NOT] NULL reads.
 	vector<idx_t> source_refs;
 };
 
@@ -57,9 +61,11 @@ bool SljitSimd128Op2Supported(sljit_s32 elem_type, sljit_s32 operation);
 //! unanchored_scale: the lane width of a mask that compares no value, such as a BOOLEAN column alone
 //! string_headers: whether the caller's packed loops take string matches that a string_t alone decides. They read the
 //! strings of a flat batch, which brings no dictionary results for them (SljitNativeVectorInput::string_matches)
+//! narrow_masks: whether a predicate of 64-bit comparisons alone runs in 32-bit lanes too, as the caller's values do
 SljitTypedExpressionTreeSimdPlan TryPlanSljitTypedExpressionTreeSimd(const ExecutionExpressionIR &root,
                                                                      sljit_s32 unanchored_scale = 2,
-                                                                     bool string_headers = false);
+                                                                     bool string_headers = false,
+                                                                     bool narrow_masks = false);
 
 // Hybrid loops vectorize only the predicate and retain scalar terminal work. This
 // cost contract rejects predicates whose saved scalar operations cannot amortize
@@ -89,11 +95,10 @@ unique_ptr<ExecutionExpressionIR> CopySljitConjunctionRange(const ExecutionExpre
 // all-valid fast path context (S1 = flat row base = 0 on entry, S2 = count,
 // S5 = source_data_array). Uses S3/S4 as a packed-loop-local output cursor,
 // advances S1 to the last full lane group, and writes selected_count back before
-// the caller's scalar fast loop handles the < lanes tail. `mask_offset` is a
-// 16-byte, 16-aligned scratch slot in the local frame.
+// the caller's scalar fast loop handles the < lanes tail.
 void EmitSljitTypedExpressionTreeSimdSelectLoop(struct sljit_compiler *compiler, SljitLoopKernel kernel,
                                                 const ExecutionExpressionIR &root,
-                                                const SljitTypedExpressionTreeSimdPlan &plan, sljit_sw mask_offset,
+                                                const SljitTypedExpressionTreeSimdPlan &plan,
                                                 const vector<idx_t> *validity_refs = nullptr);
 
 // Emits the packed-lane loop of a boolean projection: each lane group's mask becomes 0/1 result bytes. Assumes the
@@ -167,8 +172,9 @@ struct SljitSimdCompactTables {
 	uint8_t counts[16];
 };
 const SljitSimdCompactTables &GetSljitSimdCompactTables();
-//! The vector registers EmitSljitTypedExpressionTreeSimdCompactLoop needs beyond the predicate's
-static constexpr sljit_s32 SLJIT_SIMD_COMPACT_VECTOR_REGISTERS = 2;
+//! The vector registers EmitSljitTypedExpressionTreeSimdCompactLoop needs beyond the predicate's: the offsets, the
+//! group's row and, over rows with NULLs, the lane bits and the valid lanes
+static constexpr sljit_s32 SLJIT_SIMD_COMPACT_VECTOR_REGISTERS = 4;
 //! The lane groups the select loop's uniform blocks take at once, and the vector registers they fold their masks in
 static constexpr sljit_s32 SLJIT_SIMD_UNIFORM_BLOCK_GROUPS = 4;
 static constexpr sljit_s32 SLJIT_SIMD_UNIFORM_BLOCK_VECTOR_REGISTERS = 2;
@@ -184,13 +190,15 @@ static constexpr sljit_sw SLJIT_SIMD_COMPACT_CLUSTERED_CHANGES = 2;
 // group classification and per-lane branches mispredict on most groups that hold a match; on clustered rows they
 // predict well and skip empty groups for free. With sample_end_offset >= 0 the loop runs at most
 // SLJIT_SIMD_COMPACT_SAMPLE_GROUPS groups and leaves in R4 the changes they showed
-// (SLJIT_SIMD_COMPACT_CLUSTERED_CHANGES; the stack word there is scratch). Assumes flat, all-valid rows and an output
-// selection with room for the input's rows; advances S1 past the groups it ran.
+// (SLJIT_SIMD_COMPACT_CLUSTERED_CHANGES; the stack word there is scratch). Assumes flat rows, all valid
+// unless nullable: the predicate, an AND that a NULL decides FALSE (nullable_capable), then keeps no row with a NULL
+// source. The output selection has room for
+// the input's rows; advances S1 past the groups it ran.
 void EmitSljitTypedExpressionTreeSimdCompactLoop(struct sljit_compiler *compiler, SljitLoopKernel kernel,
                                                  const ExecutionExpressionIR &predicate,
                                                  const SljitTypedExpressionTreeSimdPlan &plan,
                                                  sljit_s32 output_selection, sljit_s32 count, SljitOperand tables,
-                                                 sljit_sw sample_end_offset = -1);
+                                                 sljit_sw sample_end_offset = -1, bool nullable = false);
 
 // Emits the hybrid packed-mask filter loop: the predicate mask for `lanes` rows is
 // computed with packed SIMD, then `emit_matching_row` is invoked once per lane to
@@ -201,9 +209,8 @@ void EmitSljitTypedExpressionTreeSimdCompactLoop(struct sljit_compiler *compiler
 // directly; mixed groups test a compact scalar mask without recomputing the
 // predicate, so rejected lanes do not pay scalar predicate or payload work.
 // Assumes the flat all-valid context; advances S1 to the last full lane group,
-// and the caller's scalar fast loop handles the tail. `mask_offset` is a 24-byte,
-// 16-aligned scratch block: the first 16 bytes retain nullable lane bits and the
-// final word holds the mixed mask.
+// and the caller's scalar fast loop handles the tail. `mask_offset` is a stack
+// word that holds the mixed mask.
 void EmitSljitTypedExpressionTreeSimdHybridFilterLoop(
     struct sljit_compiler *compiler, SljitLoopKernel kernel, const ExecutionExpressionIR &predicate,
     const SljitTypedExpressionTreeSimdPlan &plan, sljit_sw mask_offset, const std::function<void()> &emit_matching_row,

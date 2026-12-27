@@ -1356,7 +1356,10 @@ bool SljitTypedExpressionTreeEvaluatesAnyBits(const ExecutionExpressionIR &node)
 
 bool SljitTypedExpressionTreeNullDecidesFalse(const ExecutionExpressionIR &predicate) {
 	if (predicate.kind != ExecutionExpressionIRKind::CONJUNCTION) {
-		return SljitTypedExpressionTreeIsNullStrict(predicate);
+		// a NULL column is FALSE for IS NOT NULL by itself
+		return SljitTypedExpressionTreeIsNullStrict(predicate) ||
+		       (predicate.unary_op == ExecutionExpressionUnaryOp::IS_NOT_NULL &&
+		        predicate.left->kind == ExecutionExpressionIRKind::REFERENCE);
 	}
 	for (auto &child : predicate.children) {
 		if (!SljitTypedExpressionTreeNullDecidesFalse(*child)) {

@@ -23,6 +23,8 @@ struct PrefixRangeLookupData {
 	uint64_t span = 0;
 	//! Bucket offset bits per bitmap bit; 0 makes the bitmap exact (one bit per key)
 	idx_t shift = 0;
+	//! Whether every bucket is set: the keys from the smallest to the largest one all pass
+	bool dense = false;
 	//! One bit per bucket; only the buckets up to the last one may be read
 	const uint64_t *bitmap = nullptr;
 

@@ -13,6 +13,10 @@
 
 namespace duckdb {
 
+//! Whether the kernel of an ungrouped aggregate that takes the filter updates every aggregate in packed lanes
+//! (SljitUngroupedUpdateRunsPacked), read from the plan before anything is compiled
+bool SljitUngroupedRegionRunsPacked(const SljitNativeRegionExpressionPlan &filter,
+                                    const SljitNativeAggregateUpdatePlan &aggregate);
 bool SljitTryBuildFilteredAggregateUpdate(SljitExecutableRegionOp &filter_op, SljitExecutableRegionOp &aggregate_op,
                                           string &error, const vector<bool> &input_not_null,
                                           const vector<Value> &input_min_values, const vector<Value> &input_max_values);

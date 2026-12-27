@@ -29,6 +29,7 @@ public:
 	static idx_t EventLogSize(DatabaseInstance &db);
 	static string RequestedBackend(ClientContext &context);
 	static ExecutionRegionPolicyMode Policy(ClientContext &context);
+	static ExecutionRegionFilterPlacement FilterPlacement(ClientContext &context);
 };
 
 //! The execution-region settings one query plans its pipelines with. Settings do not change while a query executes,

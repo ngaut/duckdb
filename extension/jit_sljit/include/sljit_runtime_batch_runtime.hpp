@@ -145,9 +145,21 @@ static bool SljitChunkCarriesGlobalDictionary(const DataChunk &chunk) {
 	return false;
 }
 
+//! The fewest rows of a chunk, of the source or of a step's output, that the region's next step takes uncopied. An
+//! ungrouped aggregate, generated or DuckDB's own, costs about as much per call as copying a few hundred rows; any
+//! other sink pays a cost per call that batching saves up to half a vector
+static idx_t SljitMinPassthroughRows(const vector<SljitExecutableRegionOp> &ops) {
+	if (!ops.empty() && ops.back().Kind() == SljitNativeRegionOpKind::AGGREGATE_UPDATE &&
+	    ops.back().AggregateUpdate().plan.sink_info.Kind() == ExecutionRegionSinkKind::UNGROUPED_AGGREGATE_UPDATE) {
+		return STANDARD_VECTOR_SIZE / 4;
+	}
+	return ExecutionChunkCoalescer::MIN_PASSTHROUGH_ROWS;
+}
+
 template <class FLUSH_BATCH, class EXECUTE_BATCH>
 static bool SljitAppendChunkToInitializedBatch(ExecutionRegionRuntime &runtime, DataChunk &batch, DataChunk &chunk,
-                                               idx_t trace_op_idx, optional_ptr<const SljitExecutableRegionOp> trace_op,
+                                               idx_t min_passthrough_rows, idx_t trace_op_idx,
+                                               optional_ptr<const SljitExecutableRegionOp> trace_op,
                                                const char *append_phase, FLUSH_BATCH flush_batch,
                                                EXECUTE_BATCH execute_batch) {
 	if (chunk.size() == 0) {
@@ -165,7 +177,7 @@ static bool SljitAppendChunkToInitializedBatch(ExecutionRegionRuntime &runtime, 
 			return true;
 		}
 	}
-	if (chunk.size() >= ExecutionChunkCoalescer::MIN_PASSTHROUGH_ROWS && batch.size() == 0) {
+	if (chunk.size() >= min_passthrough_rows && batch.size() == 0) {
 		return execute_batch(chunk);
 	}
 	const bool trace_append = trace_op && append_phase;
@@ -173,9 +185,7 @@ static bool SljitAppendChunkToInitializedBatch(ExecutionRegionRuntime &runtime, 
 	if (trace_append) {
 		append_stage_start = SljitRegionStageStart(runtime);
 	}
-	if (!SljitTryFastAppendFixedAllValid(batch, chunk)) {
-		batch.Append(chunk);
-	}
+	ExecutionChunkCoalescer::Append(batch, chunk);
 	if (trace_append) {
 		RecordSljitRegionStageRuntime(runtime, trace_op_idx, trace_op->Kind(), append_phase, append_stage_start);
 	}
@@ -198,47 +208,5 @@ static bool SljitFlushDataChunkBatch(DataChunk &batch, EXECUTE_BATCH execute_bat
 	batch.Reset();
 	return false;
 }
-
-struct SljitRuntimeChunkBatch {
-	explicit SljitRuntimeChunkBatch(ExecutionRegionRuntime &runtime_p) : runtime(runtime_p) {
-	}
-
-	SljitRuntimeChunkBatch(ExecutionRegionRuntime &runtime_p, idx_t trace_op_idx_p,
-	                       optional_ptr<const SljitExecutableRegionOp> trace_op_p, const char *append_phase_p)
-	    : runtime(runtime_p), trace_op_idx(trace_op_idx_p), trace_op(trace_op_p), append_phase(append_phase_p) {
-	}
-
-	template <class EXECUTE_BATCH>
-	bool Flush(EXECUTE_BATCH execute_batch) {
-		if (batch.Empty()) {
-			return false;
-		}
-		return SljitFlushDataChunkBatch(batch.chunk, execute_batch);
-	}
-
-	template <class EXECUTE_BATCH>
-	bool Append(DataChunk &chunk, const vector<LogicalType> &batch_types, EXECUTE_BATCH execute_batch) {
-		if (chunk.size() == 0) {
-			return false;
-		}
-		batch.Ensure(runtime.GetAllocator(), batch_types);
-		auto flush_batch = [&]() {
-			return Flush(execute_batch);
-		};
-		return SljitAppendChunkToInitializedBatch(runtime, batch.chunk, chunk, trace_op_idx, trace_op, append_phase,
-		                                          flush_batch, execute_batch);
-	}
-
-	SljitDataChunkBatch &Batch() {
-		return batch;
-	}
-
-private:
-	ExecutionRegionRuntime &runtime;
-	SljitDataChunkBatch batch;
-	idx_t trace_op_idx = 0;
-	optional_ptr<const SljitExecutableRegionOp> trace_op;
-	const char *append_phase = nullptr;
-};
 
 } // namespace duckdb

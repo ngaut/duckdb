@@ -1705,6 +1705,18 @@
         "index": 200
     },
     {
+        "name": "jit_filter_placement",
+        "description": "Where a compiled pipeline tests its scan's constant filters: auto weighs what each side costs, generated tests every filter a backend lowers in generated code, storage leaves them to the scan",
+        "section": "jit",
+        "type": "VARCHAR",
+        "default_scope": "local",
+        "default_value": "auto",
+        "on_callbacks": [
+            "set"
+        ],
+        "index": 206
+    },
+    {
         "name": "jit_measure_native_legs",
         "description": "Whether a compiled pipeline whose sink takes chunks from DuckDB's operators too measures both on its first chunks and keeps the faster",
         "section": "jit",

@@ -1269,6 +1269,18 @@ void JitBackendSetting::OnSet(SettingCallbackInfo &info, Value &input) {
 }
 
 //===----------------------------------------------------------------------===//
+// Execution Region Filter Placement
+//===----------------------------------------------------------------------===//
+void JitFilterPlacementSetting::OnSet(SettingCallbackInfo &info, Value &input) {
+	auto placement = StringUtil::Lower(input.ToString());
+	if (placement == "auto" || placement == "generated" || placement == "storage") {
+		input = Value(placement);
+		return;
+	}
+	throw InvalidInputException("Execution region filter placement must be one of auto, generated or storage");
+}
+
+//===----------------------------------------------------------------------===//
 // Execution Region Policy
 //===----------------------------------------------------------------------===//
 void JitPolicySetting::OnSet(SettingCallbackInfo &info, Value &input) {

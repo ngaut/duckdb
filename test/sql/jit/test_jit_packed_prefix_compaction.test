@@ -10,6 +10,10 @@
 
 load {TEST_DIR}/jit_packed_prefix_compaction.db
 
+# the kernels under test run the scan's filters, however few rows these keep
+statement ok
+SET jit_filter_placement='generated'
+
 statement ok
 LOAD jit_sljit
 
@@ -107,6 +111,6 @@ SELECT hs, count(*), sum(id) FROM rnd_flat WHERE b >= 100 AND b < 700 AND b + id
 
 query I
 SELECT count(*) FROM duckdb_jit_events()
-WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%selection.partial_simd=%'
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.select.packed.compact=%'
 ----
 4

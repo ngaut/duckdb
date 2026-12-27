@@ -1906,6 +1906,28 @@ static vector<bool> BuildExecutionContractTableScanCompressedColumns(const Physi
 	return result;
 }
 
+//! Only where a filter of the scan has to be placed: the answer loads the first row group's columns
+static vector<bool> BuildExecutionContractTableScanRunColumns(const PhysicalTableScan &scan) {
+	vector<bool> result(scan.column_ids.size(), false);
+	if (!scan.table_filters || !GetExecutionSourceContractCapability(scan).uses_storage_scan) {
+		return result;
+	}
+	auto &table = scan.bind_data->Cast<TableScanBindData>().table;
+	auto row_groups = table.GetStorage().GetRowGroupCollection();
+	for (idx_t column_idx = 0; column_idx < scan.column_ids.size(); column_idx++) {
+		auto &column_id = scan.column_ids[column_idx];
+		if (!column_id.HasPrimaryIndex() || column_id.IsVirtualColumn() || column_id.HasChildren()) {
+			continue;
+		}
+		auto &column = table.GetColumn(LogicalIndex(column_id.GetPrimaryIndex()));
+		if (!column.Generated()) {
+			result[column_idx] =
+			    row_groups->GetFirstRowGroupCompression(column.StorageOid()) == CompressionType::COMPRESSION_RLE;
+		}
+	}
+	return result;
+}
+
 static ExecutionRegionTableScanContract BuildExecutionContractTableScanContract(const PhysicalTableScan &scan) {
 	ExecutionRegionTableScanContract result;
 	result.present = true;
@@ -1926,6 +1948,7 @@ static ExecutionRegionTableScanContract BuildExecutionContractTableScanContract(
 		}
 	}
 	result.compressed_columns = BuildExecutionContractTableScanCompressedColumns(scan);
+	result.run_columns = BuildExecutionContractTableScanRunColumns(scan);
 	if (GetExecutionSourceContractCapability(scan).uses_storage_scan) {
 		result.row_group_size = scan.bind_data->Cast<TableScanBindData>().table.GetStorage().GetRowGroupSize();
 	}

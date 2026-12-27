@@ -815,8 +815,6 @@ public:
 	//! Whether a lookup filter's last vector matched at least one row in 32: the next one emits a block's matching rows
 	//! without a branch per row, which then mispredicts on the blocks that mix matches and misses
 	bool lookup_emits_blocks = false;
-	//! Whether the range filter's last vector matched at a rate a branch on the match mispredicts at
-	bool filter_select_branchless = false;
 	//! Scratch space for dense selections, which scan the whole range before gathering the selected rows.
 	unsafe_unique_array<T> select_buffer;
 	idx_t select_buffer_capacity = 0;
@@ -1571,176 +1569,6 @@ void BitpackingSelect(ColumnSegment &segment, ColumnScanState &state, idx_t vect
 	}
 }
 
-template <class T>
-struct BitpackingSignedNumericComparable {
-	static constexpr bool SUPPORTED =
-	    std::is_integral<T>::value && std::is_signed<T>::value && sizeof(T) <= sizeof(int64_t);
-
-	static int64_t Convert(const T &value) {
-		return static_cast<int64_t>(value);
-	}
-};
-
-template <>
-struct BitpackingSignedNumericComparable<hugeint_t> {
-	static constexpr bool SUPPORTED = false;
-
-	static int64_t Convert(const hugeint_t &value) {
-		return 0;
-	}
-};
-
-template <>
-struct BitpackingSignedNumericComparable<uhugeint_t> {
-	static constexpr bool SUPPORTED = false;
-
-	static int64_t Convert(const uhugeint_t &value) {
-		return 0;
-	}
-};
-
-template <class T>
-//! The bounds combine bitwise, so a value takes no branch on where it falls
-static inline bool BitpackingSignedNumericRangeMatch(const SignedNumericRangeFilterData &range, const T &value) {
-	const auto comparable = BitpackingSignedNumericComparable<T>::Convert(value);
-	return (!range.has_lower | (comparable >= range.lower)) & (!range.has_upper | (comparable <= range.upper));
-}
-
-//! Selects the rows of a decode unit whose values fall in the range. After a vector that matched between a sixteenth
-//! and fifteen sixteenths of its rows, where a branch on the match mispredicts, every row writes its value and its
-//! index at the next selection slot and only a match advances the count: rows the selection leaves out are never read,
-//! and the slot written lies within the rows seen so far. After a rarer or surer match rate the branch predicts, and
-//! only matches are written
-template <class T, class VALUE_AT>
-static idx_t BitpackingSelectRangeMatches(BitpackingScanState<T> &scan_state, const SignedNumericRangeFilterData &range,
-                                          T *result_data, SelectionVector &result_sel, idx_t result_count,
-                                          const SelectionVector &sel, idx_t selected_idx, idx_t selected_end,
-                                          const VALUE_AT &value_at) {
-	if (scan_state.filter_select_branchless) {
-		for (idx_t i = selected_idx; i < selected_end; i++) {
-			const auto row_idx = sel.get_index(i);
-			const auto value = value_at(row_idx);
-			result_data[row_idx] = value;
-			result_sel.set_index(result_count, row_idx);
-			result_count += BitpackingSignedNumericRangeMatch(range, value);
-		}
-	} else {
-		for (idx_t i = selected_idx; i < selected_end; i++) {
-			const auto row_idx = sel.get_index(i);
-			const auto value = value_at(row_idx);
-			if (BitpackingSignedNumericRangeMatch(range, value)) {
-				result_data[row_idx] = value;
-				result_sel.set_index(result_count++, row_idx);
-			}
-		}
-	}
-	return result_count;
-}
-
-template <class T, class T_U = typename MakeUnsigned<T>::type>
-static idx_t BitpackingSignedNumericRangeFilterConstantDelta(BitpackingScanState<T> &scan_state,
-                                                             const BitpackingGroup<T> &group,
-                                                             const SignedNumericRangeFilterData &range, T *result_data,
-                                                             SelectionVector &result_sel, idx_t result_count,
-                                                             const SelectionVector &sel, idx_t selected_idx,
-                                                             idx_t selected_end, idx_t scanned) {
-	const auto base_offset = group.offset;
-	return BitpackingSelectRangeMatches(
-	    scan_state, range, result_data, result_sel, result_count, sel, selected_idx, selected_end,
-	    [&](idx_t row_idx) { return BitpackingConstantDeltaValue<T, T_U>(group, base_offset + row_idx - scanned); });
-}
-
-template <class T>
-static bool TryBitpackingSignedNumericRangeFilter(ColumnSegment &segment, ColumnScanState &state, idx_t vector_count,
-                                                  Vector &result, SelectionVector &sel, idx_t &sel_count,
-                                                  const SignedNumericRangeFilterData &range) {
-	if (!BitpackingSignedNumericComparable<T>::SUPPORTED ||
-	    !IsSignedNumericRangePhysicalType(result.GetType().InternalType())) {
-		return false;
-	}
-	if (!SelectionVectorIsOrdered(sel, sel_count)) {
-		return false;
-	}
-
-	auto &scan_state = state.scan_state->Cast<BitpackingScanState<T>>();
-	if (range.empty) {
-		scan_state.Skip(vector_count);
-		sel_count = 0;
-		FlatVector::SetSize(result, count_t(vector_count));
-		return true;
-	}
-
-	auto result_data = FlatVector::GetDataMutable<T>(result);
-	result.SetVectorType(VectorType::FLAT_VECTOR);
-
-	auto &result_sel = BitpackingFilterSelection(scan_state, sel_count);
-	idx_t result_count = 0;
-	idx_t selected_idx = 0;
-	idx_t scanned = 0;
-	while (scanned < vector_count) {
-		if (selected_idx == sel_count) {
-			scan_state.Skip(vector_count - scanned);
-			break;
-		}
-		const auto next_selected = sel.get_index(selected_idx);
-		D_ASSERT(next_selected >= scanned);
-		if (next_selected > scanned) {
-			const auto skip_count = next_selected - scanned;
-			scan_state.Skip(skip_count);
-			scanned += skip_count;
-			continue;
-		}
-
-		auto &group = scan_state.GetScanGroup();
-		if (group.metadata.mode == BitpackingMode::CONSTANT) {
-			const auto unit_remaining = MinValue<idx_t>(vector_count - scanned, group.Remaining());
-			const auto selected_end = BitpackingSelectedRunEnd(sel, sel_count, selected_idx, scanned, unit_remaining);
-			const auto to_scan = sel.get_index(selected_end - 1) - scanned + 1;
-			if (BitpackingSignedNumericRangeMatch(range, group.constant)) {
-				for (idx_t i = selected_idx; i < selected_end; i++) {
-					const auto row_idx = sel.get_index(i);
-					result_data[row_idx] = group.constant;
-					result_sel.set_index(result_count++, row_idx);
-				}
-			}
-			group.Advance(to_scan);
-			scanned += to_scan;
-			selected_idx = selected_end;
-			continue;
-		}
-		if (group.metadata.mode == BitpackingMode::CONSTANT_DELTA) {
-			const auto unit_remaining = MinValue<idx_t>(vector_count - scanned, group.Remaining());
-			const auto selected_end = BitpackingSelectedRunEnd(sel, sel_count, selected_idx, scanned, unit_remaining);
-			const auto to_scan = sel.get_index(selected_end - 1) - scanned + 1;
-			result_count = BitpackingSignedNumericRangeFilterConstantDelta<T>(scan_state, group, range, result_data,
-			                                                                  result_sel, result_count, sel,
-			                                                                  selected_idx, selected_end, scanned);
-			group.Advance(to_scan);
-			scanned += to_scan;
-			selected_idx = selected_end;
-			continue;
-		}
-
-		D_ASSERT(group.metadata.mode == BitpackingMode::FOR || group.metadata.mode == BitpackingMode::DELTA_FOR);
-		const auto unit_remaining = BitpackingDecodeUnitRemaining<T>(group, vector_count - scanned);
-		const auto selected_end = BitpackingSelectedRunEnd(sel, sel_count, selected_idx, scanned, unit_remaining);
-		const auto to_scan = sel.get_index(selected_end - 1) - scanned + 1;
-		const auto values = BitpackingDecodeValues<T>(scan_state, group, to_scan);
-		result_count =
-		    BitpackingSelectRangeMatches(scan_state, range, result_data, result_sel, result_count, sel, selected_idx,
-		                                 selected_end, [&](idx_t row_idx) { return values[row_idx - scanned]; });
-		group.Advance(to_scan);
-		scanned += to_scan;
-		selected_idx = selected_end;
-	}
-	scan_state.FinishIfExhausted();
-	scan_state.filter_select_branchless = result_count * 16 >= sel_count && result_count * 16 <= sel_count * 15;
-	sel.Initialize(result_sel);
-	sel_count = result_count;
-	FlatVector::SetSize(result, count_t(vector_count));
-	return true;
-}
-
 //! Rows a lookup filter matches per block of decoded values; bit 0 of each block match word is the row's match
 static constexpr idx_t BITPACKING_LOOKUP_BLOCK = 8;
 
@@ -1863,6 +1691,40 @@ struct BitpackingPrefixRangeMatcher {
 	}
 
 	const PrefixRangeLookupData lookup;
+};
+
+//! The values of a signed range, which lies inside the domain of T
+template <class T>
+struct BitpackingSignedRangeMatcher {
+	using T_U = typename MakeUnsigned<T>::type;
+
+	explicit BitpackingSignedRangeMatcher(const SignedNumericRangeFilterData &range)
+	    : lower(range.has_lower ? static_cast<T>(range.lower) : NumericLimits<T>::Minimum()),
+	      span(static_cast<T_U>(
+	          static_cast<T_U>(range.has_upper ? static_cast<T>(range.upper) : NumericLimits<T>::Maximum()) -
+	          static_cast<T_U>(lower))) {
+	}
+
+	DUCKDB_FORCE_INLINE bool operator()(const T &value) const {
+		return static_cast<T_U>(static_cast<T_U>(value) - static_cast<T_U>(lower)) <= span;
+	}
+
+	DUCKDB_FORCE_INLINE bool KeysCluster(const T *, idx_t) const {
+		return false;
+	}
+
+	DUCKDB_FORCE_INLINE void MatchBlock(const T *values, uint64_t (&match)[BITPACKING_LOOKUP_BLOCK], bool) const {
+		for (idx_t k = 0; k < BITPACKING_LOOKUP_BLOCK; k++) {
+			match[k] = (*this)(values[k]);
+		}
+	}
+
+	bool TrySelectConstantDeltaDense(const BitpackingGroup<T> &, T *, SelectionVector &, idx_t &, idx_t, idx_t) const {
+		return false;
+	}
+
+	const T lower;
+	const T_U span;
 };
 
 template <class T, class MATCHER, class T_U = typename MakeUnsigned<T>::type>
@@ -2081,11 +1943,10 @@ static bool TryBitpackingLookupFilterAs(ColumnSegment &segment, ColumnScanState 
 		const auto values = BitpackingDecodeValues<T>(scan_state, group, to_scan);
 		for (idx_t i = selected_idx; i < selected_end; i++) {
 			const auto row_idx = sel.get_index(i);
-			auto value = values[row_idx - scanned];
-			if (matches(value)) {
-				result_data[row_idx] = value;
-				result_rows[result_count++] = UnsafeNumericCast<sel_t>(row_idx);
-			}
+			const auto value = values[row_idx - scanned];
+			result_data[row_idx] = value;
+			result_rows[result_count] = UnsafeNumericCast<sel_t>(row_idx);
+			result_count += matches(value);
 		}
 		group.Advance(to_scan);
 		scanned += to_scan;
@@ -2109,6 +1970,28 @@ static bool TryBitpackingLookupFilter(ColumnSegment &segment, ColumnScanState &s
 		return TryBitpackingLookupFilterAs<T, true>(segment, state, vector_count, result, sel, sel_count, matches);
 	}
 	return TryBitpackingLookupFilterAs<T, false>(segment, state, vector_count, result, sel, sel_count, matches);
+}
+
+template <class T>
+static bool TryBitpackingSignedNumericRangeFilter(ColumnSegment &segment, ColumnScanState &state, idx_t vector_count,
+                                                  Vector &result, SelectionVector &sel, idx_t &sel_count,
+                                                  const SignedNumericRangeFilterData &range) {
+	if constexpr (!std::is_integral<T>::value || !std::is_signed<T>::value) {
+		return false;
+	} else {
+		if (!IsSignedNumericRangePhysicalType(result.GetType().InternalType()) ||
+		    !SelectionVectorIsOrdered(sel, sel_count)) {
+			return false;
+		}
+		if (range.empty) {
+			state.scan_state->Cast<BitpackingScanState<T>>().Skip(vector_count);
+			sel_count = 0;
+			FlatVector::SetSize(result, count_t(vector_count));
+			return true;
+		}
+		const BitpackingSignedRangeMatcher<T> matches(range);
+		return TryBitpackingLookupFilter<T>(segment, state, vector_count, result, sel, sel_count, matches);
+	}
 }
 
 template <class T>

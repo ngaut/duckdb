@@ -11,11 +11,13 @@
 #include "sljit_dense_group_domain.hpp"
 #include "sljit_executable_stats.hpp"
 #include "sljit_region_plan_internal.hpp"
+#include "sljit_executable_aggregate_codegen.hpp"
 #include "sljit_native_util.hpp"
 #include "sljit_projection_source_runtime.hpp"
 #include "sljit_typed_expression_plan.hpp"
 
 #include "duckdb/common/constants.hpp"
+#include "duckdb/execution/execution_region_settings.hpp"
 
 namespace duckdb {
 
@@ -582,9 +584,22 @@ static bool SljitPayloadDecodesSourceStrings(const SljitNativeRegionExpressionPl
 	                                       });
 }
 
+//! Whether an ungrouped aggregate's update that takes the source's filter in its loop runs packed: lanes match the
+//! strings of a flat vector, which compressed storage does not return
+static bool SljitUpdatePacksSourceFilter(const SljitNativeRegionExpressionPlan &filter,
+                                         const SljitNativeAggregateUpdatePlan &aggregate,
+                                         const ExecutionRegionTableScanContract &contract) {
+	const auto &types = contract.source_contract_input_types;
+	const auto &columns = filter.expression_tree_source_indices;
+	const bool reads_compressed_strings = std::any_of(columns.begin(), columns.end(), [&](idx_t column) {
+		return contract.CompressesColumn(column) && types[column].InternalType() == PhysicalType::VARCHAR;
+	});
+	return !reads_compressed_strings && SljitUngroupedRegionRunsPacked(filter, aggregate);
+}
+
 //! Places the filter right before the region's aggregate (SljitFilterPlacement): in the kernel of an aggregate whose
 //! update is generated from payloads that read no 128-bit column and, behind the source's own filter, no strings the
-//! scan has to decode, unless the filter stays a selection
+//! scan has to decode, unless the filter stays a selection, which a packed update beats
 static void PlaceSljitRegionFilters(SljitNativeRegionPlan &region, const ExecutionRegionIR &region_ir) {
 	auto &ops = region.ops;
 	if (ops.size() < 2 || ops.back().Kind() != SljitNativeRegionOpKind::AGGREGATE_UPDATE ||
@@ -595,8 +610,11 @@ static void PlaceSljitRegionFilters(SljitNativeRegionPlan &region, const Executi
 	const bool is_source_filter = ops.size() == 2 && region_ir.nodes[0].source;
 	auto &aggregate = ops.back().AggregateUpdate();
 	auto &aggregates = aggregate.sink_info.aggregates;
-	if (!filter_op.Filter().expression_tree || !aggregate.generated_update || aggregate.payloads.empty() ||
-	    aggregate.payloads.size() != aggregates.size() || SljitFilterStaysSelection(region, filter_op.Filter())) {
+	if (!filter_op.Filter().expression_tree || !aggregate.generated_update ||
+	    aggregate.payloads.size() != aggregates.size() ||
+	    (SljitFilterStaysSelection(region, filter_op.Filter()) &&
+	     !(is_source_filter && SljitUpdatePacksSourceFilter(filter_op.Filter(), aggregate,
+	                                                        region_ir.nodes[0].source->table_scan_contract)))) {
 		return;
 	}
 	for (idx_t aggregate_idx = 0; aggregate_idx < aggregates.size(); aggregate_idx++) {
@@ -773,9 +791,21 @@ static bool SljitJoinBuildOutputsAreRead(const SljitNativeRegionPlan &region, id
 	                 true) != read.end();
 }
 
-ExecutionRegionLoweringPlan BuildSljitRegionPlan(const ExecutionRegionIR &region_ir,
-                                                 const ExecutionRegionCandidate &candidate, bool render_diagnostics,
-                                                 optional_ptr<ClientContext> context) {
+//! Whether the region is an ungrouped aggregate's packed update that takes the source's filter in its loop
+static bool SljitRegionPacksSourceFilter(const SljitNativeRegionPlan &region, const ExecutionRegionIR &region_ir) {
+	if (region.ops.size() != 2 || region.ops[0].Kind() != SljitNativeRegionOpKind::FILTER ||
+	    region.ops[0].filter_placement != SljitFilterPlacement::AGGREGATE_KERNEL) {
+		return false;
+	}
+	return SljitUpdatePacksSourceFilter(region.ops[0].Filter(), region.ops[1].AggregateUpdate(),
+	                                    region_ir.nodes[0].source->table_scan_contract);
+}
+
+static optional<ExecutionRegionLoweringPlan> TryBuildSljitRegionPlan(const ExecutionRegionIR &region_ir,
+                                                                     const ExecutionRegionCandidate &candidate,
+                                                                     SljitSourceFilterSite filter_site,
+                                                                     bool render_diagnostics,
+                                                                     optional_ptr<ClientContext> context) {
 	ExecutionRegionLoweringPlan lowering_plan;
 	lowering_plan.SetRecordDetailedNodes(render_diagnostics);
 	lowering_plan.SetCompiledExecutionMode(ExecutionRegionExecutionMode::UNSUPPORTED);
@@ -787,7 +817,8 @@ ExecutionRegionLoweringPlan BuildSljitRegionPlan(const ExecutionRegionIR &region
 	for (idx_t node_idx = 0; node_idx < region_ir.nodes.size(); node_idx++) {
 		auto &node = region_ir.nodes[node_idx];
 		if (node.kind == ExecutionRegionNodeKind::SOURCE) {
-			auto node_plan = PlanSljitSourceNode(node, candidate.traits.sink_kind, context, render_diagnostics);
+			auto node_plan =
+			    PlanSljitSourceNode(node, candidate.traits.sink_kind, filter_site, context, render_diagnostics);
 			AddSljitLoweredNode(lowering_plan, node, node_plan);
 			if (node_plan.kind == ExecutionRegionLoweringKind::NATIVE) {
 				SelectSljitSourceStages(candidate, node_idx, *node.source, node_plan.source_contract, lowering_plan);
@@ -845,7 +876,11 @@ ExecutionRegionLoweringPlan BuildSljitRegionPlan(const ExecutionRegionIR &region
 		SelectSljitNodeStages(candidate, node_idx, lowering_plan);
 		cursor.AcceptOperator(node, node_plan);
 	}
-	if (cursor.CanFuse() && !native_region.ops.empty()) {
+	const bool fuses = cursor.CanFuse() && !native_region.ops.empty();
+	if (!fuses && filter_site == SljitSourceFilterSite::PACKED_UPDATE) {
+		return nullopt;
+	}
+	if (fuses) {
 		for (idx_t op_idx = 0; op_idx < native_region.ops.size(); op_idx++) {
 			auto &op = native_region.ops[op_idx];
 			if (op.Kind() == SljitNativeRegionOpKind::HASH_JOIN_PROBE) {
@@ -860,6 +895,10 @@ ExecutionRegionLoweringPlan BuildSljitRegionPlan(const ExecutionRegionIR &region
 		ApplySljitAggregateUpdateInputEstimate(native_region.ops, candidate.estimated_cardinality);
 		ElideSljitNativeRegionStatsProvenChecks(native_region);
 		PlaceSljitRegionFilters(native_region, region_ir);
+		if (filter_site == SljitSourceFilterSite::PACKED_UPDATE &&
+		    !SljitRegionPacksSourceFilter(native_region, region_ir)) {
+			return nullopt;
+		}
 		if (candidate.estimated_cardinality < SLJIT_FLAT_NULLABLE_FAST_PATH_MIN_CARDINALITY) {
 			DisableSljitRegionFlatNullableFastPath(native_region);
 		}
@@ -905,6 +944,30 @@ ExecutionRegionLoweringPlan BuildSljitRegionPlan(const ExecutionRegionIR &region
 		}
 	}
 	return lowering_plan;
+}
+
+ExecutionRegionLoweringPlan BuildSljitRegionPlan(const ExecutionRegionIR &region_ir,
+                                                 const ExecutionRegionCandidate &candidate, bool render_diagnostics,
+                                                 optional_ptr<ClientContext> context) {
+	const auto placement =
+	    context ? ExecutionRegionSettings::FilterPlacement(*context) : ExecutionRegionFilterPlacement::AUTO;
+	if (placement != ExecutionRegionFilterPlacement::AUTO) {
+		const auto site = placement == ExecutionRegionFilterPlacement::GENERATED ? SljitSourceFilterSite::GENERATED
+		                                                                         : SljitSourceFilterSite::STORAGE;
+		auto plan = TryBuildSljitRegionPlan(region_ir, candidate, site, render_diagnostics, context);
+		return std::move(*plan);
+	}
+	const bool selective = SljitStorageFiltersPay(region_ir, candidate.traits.sink_kind);
+	if (selective && candidate.traits.sink_kind == ExecutionRegionSinkKind::UNGROUPED_AGGREGATE_UPDATE) {
+		auto packed = TryBuildSljitRegionPlan(region_ir, candidate, SljitSourceFilterSite::PACKED_UPDATE,
+		                                      render_diagnostics, context);
+		if (packed) {
+			return std::move(*packed);
+		}
+	}
+	const auto filter_site = selective ? SljitSourceFilterSite::STORAGE : SljitSourceFilterSite::BY_COLUMN;
+	auto plan = TryBuildSljitRegionPlan(region_ir, candidate, filter_site, render_diagnostics, context);
+	return std::move(*plan);
 }
 
 } // namespace duckdb

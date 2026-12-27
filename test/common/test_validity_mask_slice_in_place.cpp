@@ -120,6 +120,38 @@ TEST_CASE("ValidityArray packs boolean lanes in order and clears tail padding", 
 	REQUIRE(packed.CannotHaveNull());
 }
 
+TEST_CASE("CopySel through a selection matches a per-row copy at any offsets", "[validity]") {
+	constexpr idx_t MASK_ROWS = 4 * ValidityMask::BITS_PER_VALUE + 9;
+	std::mt19937_64 rng(42);
+	SelectionVector selection(MASK_ROWS);
+	for (idx_t i = 0; i < MASK_ROWS; i++) {
+		selection.set_index(i, rng() % MASK_ROWS);
+	}
+	const ValidityMask sources[] = {ValidityMask(MASK_ROWS), MakeMask(MASK_ROWS, rng, 0), MakeMask(MASK_ROWS, rng, 4)};
+	const ValidityMask targets[] = {ValidityMask(MASK_ROWS), MakeMask(MASK_ROWS, rng, 4)};
+	for (auto &source : sources) {
+		for (auto &initial : targets) {
+			for (idx_t source_offset : {0, 3, 64}) {
+				for (idx_t target_offset : {0, 1, 63, 64, 70}) {
+					for (idx_t count : {0, 1, 2, 63, 64, 65, 130, 195}) {
+						ValidityMask target(initial, MASK_ROWS);
+						target.CopySel(source, selection, source_offset, target_offset, count);
+						bool matches = true;
+						for (idx_t i = 0; i < MASK_ROWS; i++) {
+							const bool copied = i >= target_offset && i < target_offset + count;
+							const bool expected =
+							    copied ? source.RowIsValid(selection.get_index(source_offset + i - target_offset))
+							           : initial.RowIsValid(i);
+							matches = matches && target.RowIsValid(i) == expected;
+						}
+						REQUIRE(matches);
+					}
+				}
+			}
+		}
+	}
+}
+
 TEST_CASE("Unaligned identity CopySel preserves a lazy destination and surrounding rows", "[validity]") {
 	ValidityMask source(192), target(192);
 	source.SetInvalid(0);

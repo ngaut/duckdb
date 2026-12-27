@@ -536,3 +536,46 @@ TEST_CASE("Dense numeric prefix filters prune only contained non-NULL ranges", "
 		REQUIRE(PrefixRangeScalarFun::FilterPrune(input) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
 	}
 }
+
+template <class T>
+static void TestOffsetWindow(const vector<int64_t> &bounds, const vector<T> &values) {
+	for (auto lower : bounds) {
+		for (auto upper : bounds) {
+			for (idx_t given = 0; given < 4; given++) {
+				SignedNumericRangeFilterData range;
+				range.has_lower = given & 1;
+				range.has_upper = given & 2;
+				range.lower = lower;
+				range.upper = upper;
+				typename std::make_unsigned<T>::type base = 0;
+				typename std::make_unsigned<T>::type span = 0;
+				const bool holds_values = range.TryGetOffsetWindow<T>(base, span);
+				for (auto value : values) {
+					const bool expected = (!range.has_lower || value >= lower) && (!range.has_upper || value <= upper);
+					const auto offset = static_cast<typename std::make_unsigned<T>::type>(value) - base;
+					const bool inside =
+					    holds_values && static_cast<typename std::make_unsigned<T>::type>(offset) <= span;
+					if (inside != expected) {
+						FAIL("value " << int64_t(value) << " in [" << lower << ", " << upper << "] given " << given);
+					}
+				}
+			}
+		}
+	}
+}
+
+TEST_CASE("A numeric range is one unsigned comparison in the width of the values", "[filter]") {
+	const vector<int64_t> bounds {
+	    NumericLimits<int64_t>::Minimum(), -40000, -32768, -129, -128, -127, -1, 0, 1, 7, 127, 128, 32767, 32768, 40000,
+	    NumericLimits<int64_t>::Maximum()};
+	vector<int8_t> bytes;
+	for (int32_t value = -128; value <= 127; value++) {
+		bytes.push_back(static_cast<int8_t>(value));
+	}
+	TestOffsetWindow<int8_t>(bounds, bytes);
+	TestOffsetWindow<int16_t>(bounds, {-32768, -32767, -129, -128, -1, 0, 1, 127, 128, 32766, 32767});
+	TestOffsetWindow<int32_t>(bounds, {NumericLimits<int32_t>::Minimum(), -40001, -40000, -1, 0, 7, 8, 40000, 40001,
+	                                   NumericLimits<int32_t>::Maximum()});
+	TestOffsetWindow<int64_t>(
+	    bounds, {NumericLimits<int64_t>::Minimum(), -40001, -1, 0, 8, 32768, 40001, NumericLimits<int64_t>::Maximum()});
+}

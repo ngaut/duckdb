@@ -65,6 +65,15 @@ SELECT sum(f.id), count(*) FROM facts f JOIN dim d ON f.k = d.k WHERE d.k <> 77
 query II nosort changing_selectivity
 SELECT sum(f.id), count(*) FROM facts f JOIN dim d ON f.changing = d.k WHERE d.k < 499
 
+query II nosort changing_selectivity_with_a_gap
+SELECT sum(f.id), count(*) FROM facts f JOIN dim d ON f.changing = d.k WHERE d.k < 499 AND d.k <> 77
+
+query III nosort native_sink
+SELECT sum(f.nullable), max(f.id), min(f.narrow) FROM facts f JOIN dim d ON f.changing = d.k WHERE d.k < 499
+
+query II nosort native_string_sink
+SELECT max(f.id), max('v' || f.id) FROM facts f JOIN dim d ON f.changing = d.k WHERE d.k < 499
+
 query II nosort null_keys
 SELECT sum(f.id), count(*) FROM facts f JOIN dim d ON f.nullable = d.k
 
@@ -194,6 +203,20 @@ SELECT bool_or(jit_runtime_path_counts LIKE '%hash_join_probe.answered_by_source
 FROM duckdb_jit_events() WHERE phase = 'runtime'
 ----
 true	true
+
+# every value from the smallest to the largest build key is one: the filter is a range test, worth three rows in ten
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT sum(f.id) FROM facts f JOIN dim d ON f.k = d.k WHERE d.k < 700
+
+query II
+SELECT bool_or(jit_runtime_path_counts LIKE '%hash_join_probe.answered_by_source_filter%'),
+       bool_or(jit_runtime_path_counts LIKE '%hash_join_probe.perfect_probe.generated%')
+FROM duckdb_jit_events() WHERE phase = 'runtime'
+----
+true	false
 
 # the build output is read
 statement ok

@@ -29,6 +29,7 @@ TEST_CASE("JIT auto compiles decimal projection chains through fused regions", "
 	auto &manager = ExecutionRegionManager::Get(*con.context);
 
 	ConfigureSljitForCoverage(con, true, true, 10000);
+	REQUIRE_NO_FAIL(con.Query("SET jit_filter_placement='generated'"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_decimal_projection_chain AS "
 	                          "SELECT i, CAST(i AS DECIMAL(15,2)) AS d FROM range(10000) t(i)"));
 

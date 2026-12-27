@@ -10,6 +10,10 @@
 
 require jit_sljit
 
+# the kernels under test run the scan's filters, however few rows these keep
+statement ok
+SET jit_filter_placement='generated'
+
 statement ok
 SET jit_measure_native_legs=false
 

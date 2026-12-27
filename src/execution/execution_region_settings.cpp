@@ -73,6 +73,20 @@ ExecutionRegionPolicyMode ExecutionRegionSettings::Policy(ClientContext &context
 	throw InvalidInputException("Invalid execution region policy \"%s\"", policy);
 }
 
+ExecutionRegionFilterPlacement ExecutionRegionSettings::FilterPlacement(ClientContext &context) {
+	auto placement = Settings::Get<JitFilterPlacementSetting>(context);
+	if (StringUtil::CIEquals(placement, "auto")) {
+		return ExecutionRegionFilterPlacement::AUTO;
+	}
+	if (StringUtil::CIEquals(placement, "generated")) {
+		return ExecutionRegionFilterPlacement::GENERATED;
+	}
+	if (StringUtil::CIEquals(placement, "storage")) {
+		return ExecutionRegionFilterPlacement::STORAGE;
+	}
+	throw InvalidInputException("Invalid execution region filter placement \"%s\"", placement);
+}
+
 ExecutionRegionQuerySettings ExecutionRegionQuerySettings::Read(ClientContext &context) {
 	ExecutionRegionQuerySettings result;
 	result.enabled = ExecutionRegionSettings::Enabled(context);

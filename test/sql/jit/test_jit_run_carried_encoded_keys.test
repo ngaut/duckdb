@@ -9,6 +9,10 @@
 
 load {TEST_DIR}/jit_run_carried_encoded_keys.db
 
+# the filtered update under test runs the scan's filter
+statement ok
+SET jit_filter_placement='generated'
+
 statement ok
 LOAD jit_sljit
 

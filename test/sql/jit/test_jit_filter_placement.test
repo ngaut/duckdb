@@ -1,0 +1,411 @@
+# name: test/sql/jit/test_jit_filter_placement.test
+# description: The scan tests filters that keep few rows for the aggregate behind them, unless an ungrouped one takes them in its packed update
+# group: [jit]
+
+require jit_sljit
+
+load {TEST_DIR}/jit_filter_placement.db
+
+statement error
+SET jit_filter_placement='elsewhere'
+----
+filter placement must be one of auto, generated or storage
+
+statement ok
+SET threads=1
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_event_log_size=100000
+
+statement ok
+SET jit_trace_decisions=true
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+# r and b are random, day runs over a thousand days, nr holds NULLs in no order, six and twelve hold as
+# many values and dec six decimals; the key g changes
+# with every row, the key runs comes in runs, and the keys h are too far apart for a perfect hash table; storage returns
+# the strings s as a dictionary and the strings flat as they are
+statement ok
+CREATE TABLE facts AS
+SELECT i::BIGINT AS id, (hash(i) % 1000)::INTEGER AS r, (hash(i * 3) % 1000)::BIGINT AS b, (i % 50)::INTEGER AS g,
+       (hash(i * 7) % 40000)::BIGINT AS k, DATE '2020-01-01' + (hash(i * 5) % 1000)::INTEGER AS day,
+       CASE WHEN hash(i * 11) % 3 > 0 THEN (hash(i) % 1000)::INTEGER END AS nr, (hash(i * 13) % 6)::INTEGER AS six,
+       (hash(i * 19) % 12)::INTEGER AS twelve, (hash(i * 23) % 6)::DECIMAL(15,2) AS dec,
+       (i // 8000)::INTEGER AS runs, (hash(i * 7) % 400)::BIGINT * 1000000007 AS h,
+       ['MAIL', 'SHIP', 'RAIL', 'AIR'][1 + (hash(i * 17) % 4)::INTEGER] AS s
+FROM range(400000) t(i)
+
+statement ok
+CREATE TABLE flat_facts (id BIGINT, r INTEGER, flat VARCHAR USING COMPRESSION uncompressed)
+
+statement ok
+INSERT INTO flat_facts SELECT id, r, s FROM facts
+
+statement ok
+CHECKPOINT
+
+query I
+SELECT DISTINCT compression FROM pragma_storage_info('facts') WHERE column_name = 'runs' AND segment_type = 'INTEGER'
+----
+RLE
+
+statement ok
+CREATE MACRO generates_filter() AS TABLE
+SELECT bool_or(reason LIKE '%source-strategy=generated-source-filter%') FROM duckdb_jit_events() WHERE phase = 'compile'
+
+# a perfect-hash aggregate takes the filter in its update loop: the scan keeps one that keeps less than an
+# eighth
+foreach range r<80 r=7 r>=930 day<'2020-03-01' nr<80 twelve<=0 twelve>=11 twelve<1 twelve>10
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT g, sum(id), count(*) FROM facts WHERE {range} GROUP BY g
+
+query I
+FROM generates_filter()
+----
+false
+
+endloop
+
+# (a comparison keeps the constant's own share of a column of few values or not)
+foreach range r<150 r<600 r<>7 r>=200 day<'2020-08-01' nr<300 six<=0 six>=5 six<1 six>4 dec<=0 dec>=5
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT g, sum(id), count(*) FROM facts WHERE {range} GROUP BY g
+
+query I
+FROM generates_filter()
+----
+true
+
+endloop
+
+# behind the scan, keys that come in runs update a run at a time: the scan keeps a filter that keeps three fifths
+foreach key runs runs+1
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT {key}, sum(id), count(*) FROM facts WHERE r < 550 GROUP BY ALL
+
+query I
+FROM generates_filter()
+----
+false
+
+endloop
+
+foreach key runs runs+1
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT {key}, sum(id), count(*) FROM facts WHERE r < 700 GROUP BY ALL
+
+query I
+FROM generates_filter()
+----
+true
+
+endloop
+
+# every key has to come in runs
+foreach key runs,g g
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT {key}, sum(id), count(*) FROM facts WHERE r < 550 GROUP BY ALL
+
+query I
+FROM generates_filter()
+----
+true
+
+endloop
+
+# filters of two columns keep a share each
+foreach key runs
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT {key}, sum(id), count(*) FROM facts WHERE r < 700 AND b < 700 GROUP BY ALL
+
+query I
+FROM generates_filter()
+----
+false
+
+endloop
+
+foreach key g
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT {key}, sum(id), count(*) FROM facts WHERE r < 300 AND b < 300 GROUP BY ALL
+
+query I
+FROM generates_filter()
+----
+false
+
+endloop
+
+# a hash aggregate's keys are looked up behind the filter: the scan keeps one that keeps a third or fewer
+foreach range r<300 r=7 r>=700
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT h, sum(id), count(*) FROM facts WHERE {range} GROUP BY h
+
+query I
+FROM generates_filter()
+----
+false
+
+endloop
+
+foreach range r<500 r>=300
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT h, sum(id), count(*) FROM facts WHERE {range} GROUP BY h
+
+query I
+FROM generates_filter()
+----
+true
+
+endloop
+
+# an ungrouped aggregate whose whole update runs packed takes the filter whatever it keeps, over lanes of one width or
+# both
+foreach payload sum(id) sum(r) count(*),sum(id),sum(r)
+
+foreach range r<30 b<30 nr<30 day<'2020-02-01'
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT {payload} FROM facts WHERE {range}
+
+query I
+FROM generates_filter()
+----
+true
+
+endloop
+
+endloop
+
+# one that updates row by row does not
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT sum(id % 7), sum(b * 3 + r) FROM facts WHERE r < 30
+
+query I
+FROM generates_filter()
+----
+false
+
+# lanes match the strings of a flat vector, behind a range of either form, and not those of a dictionary
+statement ok
+SET jit_trace_runtime=true
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT count(*), sum(id) FROM flat_facts WHERE r >= 10 AND r < 900 AND flat IN ('MAIL', 'SHIP')
+
+query I
+SELECT coalesce(bool_or(jit_runtime_path_counts LIKE '%loop.ungrouped.packed.aggregate%'), false)
+FROM duckdb_jit_events() WHERE phase = 'runtime'
+----
+true
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT count(*), sum(id) FROM facts WHERE r >= 10 AND r < 900 AND s IN ('MAIL', 'SHIP')
+
+query I
+SELECT coalesce(bool_or(jit_runtime_path_counts LIKE '%loop.ungrouped.packed.aggregate%'), false)
+FROM duckdb_jit_events() WHERE phase = 'runtime'
+----
+false
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT count(*), sum(id) FROM flat_facts WHERE r >= 10 AND r < 900 AND flat LIKE 'MA%'
+
+query I
+SELECT coalesce(bool_or(jit_runtime_path_counts LIKE '%loop.ungrouped.packed.aggregate%'), false)
+FROM duckdb_jit_events() WHERE phase = 'runtime'
+----
+true
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT count(*), sum(id) FROM facts WHERE r >= 10 AND r < 900 AND s LIKE 'MA%'
+
+query I
+SELECT coalesce(bool_or(jit_runtime_path_counts LIKE '%loop.ungrouped.packed.aggregate%'), false)
+FROM duckdb_jit_events() WHERE phase = 'runtime'
+----
+false
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT count(*), sum(id) FROM flat_facts WHERE r < 30 AND flat IN ('MAIL', 'SHIP')
+
+query I
+SELECT coalesce(bool_or(jit_runtime_path_counts LIKE '%loop.ungrouped.packed.aggregate%'), false)
+FROM duckdb_jit_events() WHERE phase = 'runtime'
+----
+true
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT count(*), sum(id) FROM facts WHERE r < 30 AND s IN ('MAIL', 'SHIP')
+
+query I
+SELECT coalesce(bool_or(jit_runtime_path_counts LIKE '%loop.ungrouped.packed.aggregate%'), false)
+FROM duckdb_jit_events() WHERE phase = 'runtime'
+----
+false
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT count(*), sum(id) FROM flat_facts WHERE r < 30 AND flat LIKE 'MA%'
+
+query I
+SELECT coalesce(bool_or(jit_runtime_path_counts LIKE '%loop.ungrouped.packed.aggregate%'), false)
+FROM duckdb_jit_events() WHERE phase = 'runtime'
+----
+true
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT count(*), sum(id) FROM facts WHERE r < 30 AND s LIKE 'MA%'
+
+query I
+SELECT coalesce(bool_or(jit_runtime_path_counts LIKE '%loop.ungrouped.packed.aggregate%'), false)
+FROM duckdb_jit_events() WHERE phase = 'runtime'
+----
+false
+
+statement ok
+SET jit_trace_runtime=false
+
+# the setting names the side, and every side returns the same rows
+statement ok
+SET jit_filter_placement='storage'
+
+foreach range r<30 r<900
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT g, sum(id), count(*) FROM facts WHERE {range} GROUP BY g
+
+query I
+FROM generates_filter()
+----
+false
+
+endloop
+
+statement ok
+SET jit_filter_placement='generated'
+
+foreach range r<30 r<900
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT g, sum(id), count(*) FROM facts WHERE {range} GROUP BY g
+
+query I
+FROM generates_filter()
+----
+true
+
+endloop
+
+foreach placement off auto storage generated
+
+onlyif placement=off
+statement ok
+SET jit_policy='off'
+
+skipif placement=off
+statement ok
+SET jit_policy='generated'
+
+skipif placement=off
+statement ok
+SET jit_filter_placement='{placement}'
+
+query IIII rowsort selective_groups
+SELECT g, sum(id), count(*), sum(nr) FROM facts WHERE r < 100 AND b >= 300 GROUP BY g
+
+query IIII rowsort broad_groups
+SELECT g, sum(id), count(*), sum(nr) FROM facts WHERE nr >= 100 AND day < '2022-01-01' GROUP BY g
+
+query III nosort selective_sums
+SELECT sum(id), sum(r), count(nr) FROM facts WHERE b < 40
+
+query III rowsort run_groups
+SELECT runs, sum(id), count(*) FROM facts WHERE r < 400 GROUP BY runs
+
+query II nosort flat_strings
+SELECT count(*), sum(id) FROM flat_facts WHERE r >= 10 AND r < 900 AND flat IN ('MAIL', 'SHIP')
+
+query III rowsort many_groups
+SELECT k, sum(id), count(*) FROM facts WHERE nr < 50 GROUP BY k
+
+endloop

@@ -192,7 +192,7 @@ bool SljitFullPipelineRecipeSequenceBuilder::TryMakeGeneratedSinkStep(idx_t op_i
 	return true;
 }
 
-// References, constants and casts of them cost nothing to fuse into the aggregate input.
+//! References, constants and casts of them cost nothing to fuse into the aggregate input
 static bool SljitExpressionIsReferenceLike(const ExecutionExpressionIR &node) {
 	if (node.kind == ExecutionExpressionIRKind::REFERENCE || node.kind == ExecutionExpressionIRKind::CONSTANT) {
 		return true;
@@ -203,6 +203,10 @@ static bool SljitExpressionIsReferenceLike(const ExecutionExpressionIR &node) {
 
 static bool SljitExpressionsAreReferenceLike(const vector<SljitExecutableRegionExpression> &expressions) {
 	for (auto &expression : expressions) {
+		// a compressed string column is a group key, which the update compresses itself, a dictionary's once per entry
+		if (expression.plan.kind == SljitNativeRegionExpressionKind::STRING_COMPRESS) {
+			continue;
+		}
 		auto tree = CopySljitExpressionPlanAsInputTree(expression.plan);
 		if (!tree || !SljitExpressionIsReferenceLike(*tree)) {
 			return false;

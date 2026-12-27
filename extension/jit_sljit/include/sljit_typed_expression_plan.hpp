@@ -310,9 +310,9 @@ bool SljitTypedExpressionTreeProjectionFuses(const ExecutionExpressionIR &root);
 //! no string through a pointer and neither divides integers nor checks for overflow, so it never faults or raises an
 //! error
 bool SljitTypedExpressionTreeEvaluatesAnyBits(const ExecutionExpressionIR &node);
-//! The predicate's leaves are null-strict and meet only at AND and OR, which are monotone: a leaf with a NULL source
-//! can be decided as FALSE without changing which rows the predicate accepts (a NULL that a TRUE row reads is outvoted
-//! for every value it could take)
+//! The predicate's leaves are null-strict or test a column for IS NOT NULL, and meet only at AND and OR, which are
+//! monotone: a leaf with a NULL source can be decided as FALSE without changing which rows the predicate accepts (a
+//! NULL that a TRUE row reads is outvoted for every value it could take)
 bool SljitTypedExpressionTreeNullDecidesFalse(const ExecutionExpressionIR &predicate);
 SljitNativeIntegerCompareOp SljitTypedExpressionTreeCompareOp(ExecutionExpressionBinaryOp op);
 idx_t CountSljitTypedExpressionTreeNodes(const ExecutionExpressionIR &node);

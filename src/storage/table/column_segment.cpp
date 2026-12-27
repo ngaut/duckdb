@@ -450,9 +450,8 @@ static idx_t TemplatedNullSelection(UnifiedVectorFormat &vdata, SelectionVector 
 		for (idx_t i = 0; i < approved_tuple_count; i++) {
 			auto idx = sel.get_index(i);
 			auto vector_idx = vdata.sel->get_index(idx);
-			if (mask.RowIsValid(vector_idx) != IS_NULL) {
-				result_sel.set_index(result_count++, idx);
-			}
+			result_sel.set_index(result_count, idx);
+			result_count += mask.RowIsValidUnsafe(vector_idx) != IS_NULL;
 		}
 		sel.Initialize(result_sel);
 		approved_tuple_count = result_count;
@@ -514,18 +513,17 @@ static idx_t TemplatedSignedNumericRangeSelection(const UnifiedVectorFormat &vda
                                                   const int64_t upper) {
 	auto &mask = vdata.validity;
 	const auto vec = UnifiedVectorFormat::GetData<const T>(vdata);
-	const auto lower_value = static_cast<T>(lower);
-	const auto upper_value = static_cast<T>(upper);
+	const auto lower_value = has_lower ? static_cast<T>(lower) : std::numeric_limits<T>::min();
+	const auto upper_value = has_upper ? static_cast<T>(upper) : std::numeric_limits<T>::max();
+	// the outcome advances the selection without a branch, which a range over keys in no order would mispredict
 	idx_t result_count = 0;
 	for (idx_t i = 0; i < approved_tuple_count; i++) {
 		const auto idx = sel.get_index(i);
 		const auto vector_idx = vdata.sel->get_index(idx);
 		const auto value = vec[vector_idx];
-		const bool comparison_result = (!HAS_NULL || mask.RowIsValidUnsafe(vector_idx)) &&
-		                               (!has_lower || value >= lower_value) && (!has_upper || value <= upper_value);
-		if (comparison_result) {
-			result_sel.set_index(result_count++, idx);
-		}
+		const bool is_valid = !HAS_NULL || mask.RowIsValidUnsafe(vector_idx);
+		result_sel.set_index(result_count, idx);
+		result_count += is_valid & (value >= lower_value) & (value <= upper_value);
 	}
 	return result_count;
 }

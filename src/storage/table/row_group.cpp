@@ -1038,14 +1038,20 @@ struct ProbedRows {
 
 //! Narrow the rows to whole 64-row blocks, counted from rows.begin, that hold a value in the range
 template <class T>
-static ProbedRows RowsInRange(const Vector &vector, ProbedRows rows, uint64_t base, uint64_t span) {
+static ProbedRows RowsInRange(const Vector &vector, ProbedRows rows, const SignedNumericRangeFilterData &range) {
+	using UNSIGNED = typename std::make_unsigned<T>::type;
+	UNSIGNED base;
+	UNSIGNED span;
+	if (!range.TryGetOffsetWindow<T>(base, span)) {
+		return {rows.end, rows.end};
+	}
 	static constexpr idx_t BLOCK_SIZE = 64;
 	const auto data = FlatVector::GetData<T>(vector);
 	auto block_holds_row = [&](idx_t start) {
 		const auto end = MinValue<idx_t>(start + BLOCK_SIZE, rows.end);
 		bool any = false;
 		for (idx_t i = start; i < end; i++) {
-			any |= static_cast<uint64_t>(static_cast<int64_t>(data[i])) - base <= span;
+			any |= static_cast<UNSIGNED>(static_cast<UNSIGNED>(data[i]) - base) <= span;
 		}
 		return any;
 	};
@@ -1083,21 +1089,19 @@ static ProbedRows RowsMayPassFilter(const ScanFilter &filter, const Vector &vect
 	// a constant vector's one value decides all of its rows
 	const bool constant = vector_type == VectorType::CONSTANT_VECTOR;
 	const ProbedRows probed = constant ? ProbedRows {0, 1} : rows;
-	const auto base = range.OffsetBase();
-	const auto span = range.OffsetSpan();
 	ProbedRows result;
 	switch (vector.GetType().InternalType()) {
 	case PhysicalType::INT8:
-		result = RowsInRange<int8_t>(vector, probed, base, span);
+		result = RowsInRange<int8_t>(vector, probed, range);
 		break;
 	case PhysicalType::INT16:
-		result = RowsInRange<int16_t>(vector, probed, base, span);
+		result = RowsInRange<int16_t>(vector, probed, range);
 		break;
 	case PhysicalType::INT32:
-		result = RowsInRange<int32_t>(vector, probed, base, span);
+		result = RowsInRange<int32_t>(vector, probed, range);
 		break;
 	case PhysicalType::INT64:
-		result = RowsInRange<int64_t>(vector, probed, base, span);
+		result = RowsInRange<int64_t>(vector, probed, range);
 		break;
 	default:
 		return rows;

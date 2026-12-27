@@ -323,7 +323,8 @@ TEST_CASE("Empty mandatory masks preserve feedback from preceding optional filte
 	GetThresholdAndVectorsToCheck(SelectivityOptionalFilterType::MIN_MAX, threshold, vectors);
 	auto lower =
 	    ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_GREATERTHANOREQUALTO, Value::BIGINT(2700));
-	auto mandatory = ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_LESSTHAN, Value::BIGINT(0));
+	// no range: a mandatory range would take the optional one into its comparison
+	auto mandatory = ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_NOTEQUAL, Value::BIGINT(3000));
 	ExpressionFilter filter(make_uniq<BoundConjunctionExpression>(
 	    ExpressionType::CONJUNCTION_AND,
 	    CreateSelectivityOptionalFilterExpression(lower->expr->Copy(), LogicalType::BIGINT, threshold, vectors),
@@ -734,10 +735,13 @@ TEST_CASE("Dense optional selection bypass preserves mandatory filters in either
 			ColumnSegment::FilterSelection(expected, input, *oracle, STANDARD_VECTOR_SIZE, expected_count);
 			const auto rejected = mandatory_first && batch < vectors ? 2 : 1;
 			REQUIRE(count == STANDARD_VECTOR_SIZE - rejected);
-			REQUIRE(count == expected_count);
+			// over the values the mandatory range takes the optional one into its comparison
+			REQUIRE(expected_count == STANDARD_VECTOR_SIZE - 2);
 			for (idx_t row = 0; row < count; row++) {
-				REQUIRE(selected.get_index(row) == expected.get_index(row));
-				REQUIRE(selected.get_index(row) != 0);
+				REQUIRE(selected.get_index(row) == row + rejected);
+			}
+			for (idx_t row = 0; row < expected_count; row++) {
+				REQUIRE(expected.get_index(row) == row + 2);
 			}
 		}
 	}

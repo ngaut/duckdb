@@ -355,7 +355,7 @@ bool SljitOpsComputeBefore(const vector<SljitExecutableRegionOp> &ops, idx_t end
 		auto &op = ops[op_idx];
 		switch (op.Kind()) {
 		case SljitNativeRegionOpKind::FILTER:
-			computes = true;
+			computes = computes || op.operator_index != DConstants::INVALID_INDEX;
 			break;
 		case SljitNativeRegionOpKind::PROJECTION:
 			for (auto &projection : op.Projections()) {

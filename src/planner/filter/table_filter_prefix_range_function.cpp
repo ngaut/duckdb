@@ -619,6 +619,7 @@ public:
 		result.min = WidenIntegralBits(static_cast<T>(bitmap.Min()));
 		result.span = static_cast<uint64_t>(bitmap.Span());
 		result.shift = bitmap.Shift();
+		result.dense = bitmap.IsDense();
 		result.bitmap = bitmap.BitmapData();
 		return true;
 	}

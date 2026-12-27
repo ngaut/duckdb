@@ -1,0 +1,84 @@
+# name: test/sql/jit/test_jit_packed_select.test
+# description: The packed select loop keeps the rows DuckDB keeps, in their order, at random and in runs
+# group: [jit]
+
+require jit_sljit
+
+statement ok
+SET threads=1
+
+statement ok
+SET jit_filter_placement='generated'
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+SET jit_trace_runtime=true
+
+statement ok
+SET jit_event_log_size=1000
+
+# a temporary table keeps its columns flat. d and b are random, in lanes of 32 and 64 bits; run and wide_run hold a value
+# for 37 rows, so blocks of groups pass whole, fail whole and disagree; nd and nb hold NULLs
+statement ok
+CREATE TEMP TABLE flat_rows AS
+SELECT i AS id, (hash(i) % 50)::INTEGER AS d, (hash(i * 3) % 1000)::BIGINT AS b, (i // 37 % 3)::INTEGER AS run,
+       (i // 37 % 6)::BIGINT AS wide_run, CASE WHEN hash(i * 13) % 4 > 0 THEN d END AS nd,
+       CASE WHEN hash(i * 11) % 3 > 0 THEN b END AS nb
+FROM range(100003) r(i)
+
+foreach predicate d<10 d<>7 (d<10)OR(d>40) (b<500)OR(b>900) run=1 run<>1 (run=1)OR(run=2) (wide_run=1)OR(wide_run=4) (wide_run>1)AND(wide_run<5) nd<10 (nb<500)AND(nb>20)
+
+statement ok
+SET jit_policy='generated'
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+CREATE OR REPLACE TEMP TABLE generated_rows AS SELECT id FROM flat_rows WHERE {predicate}
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.select.packed.select%'
+----
+true
+
+statement ok
+SET jit_policy='off'
+
+query II
+SELECT count(*) > 0, count(*) FILTER (generated_rows.id IS DISTINCT FROM native_rows.id)
+FROM generated_rows POSITIONAL JOIN (SELECT id FROM flat_rows WHERE {predicate}) native_rows
+----
+true	0
+
+endloop
+
+# a lone comparison of 64-bit values and one of floating point values run faster row by row
+foreach predicate b<500 b::DOUBLE<500
+
+statement ok
+SET jit_policy='generated'
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT id FROM flat_rows WHERE {predicate}
+
+query II
+SELECT count(*) FILTER (jit_runtime_path_counts LIKE '%filter.selection.scalar%') > 0,
+       count(*) FILTER (jit_runtime_path_counts LIKE '%loop.select.packed.select%')
+FROM duckdb_jit_events() WHERE phase = 'runtime'
+----
+true	0
+
+endloop

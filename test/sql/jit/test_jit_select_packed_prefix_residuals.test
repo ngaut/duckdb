@@ -11,6 +11,10 @@ require jit_sljit
 
 load {TEST_DIR}/jit_select_packed_prefix_residuals.db
 
+# the kernels under test run the scan's filters, which it would test itself for a stored string column
+statement ok
+SET jit_filter_placement='generated'
+
 statement ok
 SET jit_measure_native_legs=false
 

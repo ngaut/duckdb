@@ -195,13 +195,13 @@ static bool SljitCompareSelectTakesRemainder(const SljitCompareSelectPlan &plan)
 	return false;
 }
 
-//! ARM64 has no cheap integer movemask, so its packed compare + mask reduction loses to a branchless scalar loop for
-//! a single comparison, and floating point comparisons have no packed form here at all. An AND of integer comparisons
-//! keeps the packed loop. A remainder has no packed form either; the flat loop decides it on every target. Rows an
-//! execute selection names have no packed loop, so the scalar loop decides them on every target
-static bool SljitCompareSelectDecidesFlatRows(const SljitCompareSelectPlan &plan) {
-	return SljitCompareSelectTakesRemainder(plan) ||
-	       (GetSljitTargetCapabilities().IsArm64() && (plan.leaves.size() == 1 || plan.FloatLeafCount() > 0));
+//! Whether the scalar loop decides the flat rows although a packed loop could. On ARM64 a lone 64-bit comparison does
+//! not pay for the packed loop's lane mask and compaction, which take two rows at a time, and floating point
+//! comparisons run faster scalar. Rows an execute selection names have no packed loop: the scalar loop decides them on
+//! every target
+static bool SljitCompareSelectBeatsPacked(const SljitCompareSelectPlan &plan) {
+	const bool lone_wide_comparison = plan.leaves.size() == 1 && !(plan.leaves[0].compare_type & SLJIT_32);
+	return GetSljitTargetCapabilities().IsArm64() && (lone_wide_comparison || plan.FloatLeafCount() > 0);
 }
 
 //! The registers the compare select keeps: the AND of a row's comparisons, the execute selection, then each column's
@@ -449,7 +449,7 @@ struct SljitSelectPackedPrefix {
 	idx_t pass_slot = DConstants::INVALID_INDEX;
 	sljit_s32 pass_table = 0;
 	sljit_s32 dictionary_selection = 0;
-	//! stack words: the hybrid loop's mask block, the sample's scratch word, the sampled changes, the next row the
+	//! stack words: the hybrid loop's mixed mask, the sample's scratch word, the sampled changes, the next row the
 	//! packed loops take, a residual pass's rows [start, end), the compaction tables and the residual's running AND
 	sljit_sw mask = 0;
 	sljit_sw sample = 0;
@@ -486,8 +486,8 @@ static bool TryPlanSljitSelectPackedPrefix(const ExecutionExpressionIR &root, Sl
 		}
 	}
 	const auto word = NumericCast<sljit_sw>(sizeof(sljit_sw));
-	prefix.mask = AlignValue<sljit_sw, 16>(local_size);
-	prefix.sample = prefix.mask + 32;
+	prefix.mask = local_size;
+	prefix.sample = prefix.mask + word;
 	prefix.changes = prefix.sample + word;
 	prefix.next_row = prefix.changes + word;
 	prefix.start = prefix.next_row + word;
@@ -716,7 +716,7 @@ static vector<sljit_jump *> EmitSljitSelectPackedPrefix(struct sljit_compiler *c
 
 //! How the select decides a batch's rows beyond its row loops: an AND of comparisons decides rows without a branch
 //! (those an execute selection names on every target, and a flat batch's where no packed loop beats it); a tree that
-//! packs whole runs a packed loop over a flat batch without NULLs; an AND whose leading children pack runs them as a
+//! packs whole runs a packed loop over a flat batch; an AND whose leading children pack runs them as a
 //! packed prefix
 struct SljitTreeSelectStrategy {
 	SljitCompareSelectPlan compare_plan;
@@ -735,12 +735,12 @@ static SljitTreeSelectStrategy PlanSljitTreeSelectStrategy(const ExecutionExpres
 	}
 	result.compare = TryPlanSljitCompareSelect(root, result.compare_plan) &&
 	                 TryPlanSljitCompareSelectRegisters(frame, result.compare_plan, result.compare_registers);
-	result.flat_compare = result.compare && SljitCompareSelectDecidesFlatRows(result.compare_plan);
-	if (result.flat_compare) {
-		return result;
-	}
+	// a flat batch with NULLs runs packed whatever loop one without NULLs takes
 	result.simd_plan = TryPlanSljitTypedExpressionTreeSimd(root);
-	if (!result.simd_plan.supported && GetSljitNativeVectorRegisterLayout().HasOptionalInvariant()) {
+	result.flat_compare =
+	    result.compare && (!result.simd_plan.supported || SljitCompareSelectBeatsPacked(result.compare_plan));
+	if (!result.simd_plan.supported && !result.flat_compare &&
+	    GetSljitNativeVectorRegisterLayout().HasOptionalInvariant()) {
 		TryPlanSljitSelectPackedPrefix(root, frame, local_size, result.prefix);
 	}
 	return result;
@@ -796,7 +796,6 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeTypedExpressionTreeSelect(
 	SljitSelectOutput output;
 	output.count_reg = frame.AllocateRegister();
 	output.selection_reg = frame.AllocateRegister();
-	sljit_sw simd_mask_offset = 0;
 	sljit_s32 simd_scratches = 5;
 	if (prefix.plan.supported) {
 		const auto &prefix_simd = prefix.plan.simd;
@@ -805,8 +804,6 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeTypedExpressionTreeSelect(
 		simd_scratches = 5 | SLJIT_ENTER_VECTOR(NumericCast<sljit_s32>(vector_regs));
 	}
 	if (simd_plan.supported) {
-		simd_mask_offset = (local_size + 15) & ~sljit_sw(15);
-		local_size = simd_mask_offset + 16;
 		// Vector registers used: constants + all-ones + lane bits + validity nibble
 		// + peak live temporaries.
 		auto vector_regs = SljitTypedExpressionTreeSimdMaskRegisterCount(simd_plan) +
@@ -873,14 +870,13 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeTypedExpressionTreeSelect(
 		if (shape == SljitRowShape::FLAT_NULLABLE && simd_plan.supported && simd_plan.nullable_capable) {
 			// the packed loop ANDs a lane-expanded validity mask in: an AND of comparisons rejects a row with a NULL
 			EmitSljitTypedExpressionTreeSimdSelectLoop(compiler, SljitLoopKernel::SELECT, root, simd_plan,
-			                                           simd_mask_offset, &simd_plan.source_refs);
+			                                           &simd_plan.source_refs);
 			exits = run_rows([&]() { return loops.EmitSourcesCheckedLoop(simd_plan.source_refs); });
 			return true;
 		}
 		if (shape == SljitRowShape::FLAT_VALID && simd_plan.supported) {
 			// full lane groups packed, S1 left at the first row of the scalar remainder
-			EmitSljitTypedExpressionTreeSimdSelectLoop(compiler, SljitLoopKernel::SELECT, root, simd_plan,
-			                                           simd_mask_offset);
+			EmitSljitTypedExpressionTreeSimdSelectLoop(compiler, SljitLoopKernel::SELECT, root, simd_plan);
 		}
 		exits = run_rows([&]() { return loops.EmitShapeLoop(shape); });
 		return true;

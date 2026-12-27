@@ -1,0 +1,67 @@
+# name: test/sql/jit/test_jit_scan_filter_handover.test
+# description: A hash aggregate handed to DuckDB takes the scan's filtered rows directly, and a computing projection's output
+# group: [jit]
+
+require jit_sljit
+
+statement ok
+SET threads=1
+
+statement ok
+SET jit_filter_placement='generated'
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+SET jit_trace_runtime=true
+
+statement ok
+SET jit_event_log_size=1000
+
+# the group key k shows no runs, which leaves its aggregate to DuckDB
+statement ok
+CREATE TEMP TABLE facts AS
+SELECT i AS id, hash(i) % 100000 * 1000003 AS k, (hash(i * 3) % 100)::INTEGER AS v
+FROM range(200000) t(i)
+
+# the scan's own filter runs generated in front of DuckDB's whole pipeline: the projection that only widens v for its
+# sum does not keep a generated step before the hand-over
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+query II
+SELECT count(*) > 0, sum(s) = (SELECT sum(v) FROM facts WHERE v < 50)
+FROM (SELECT k, sum(v) AS s, count(*) FROM facts WHERE v < 50 GROUP BY k)
+----
+true	true
+
+query II
+SELECT count(*) FILTER (jit_runtime_path_counts LIKE '%source.native_continuation=%') > 0,
+       count(*) FILTER (jit_runtime_path_counts LIKE '%native_tail_delegation%')
+FROM duckdb_jit_events() WHERE phase = 'runtime'
+----
+true	0
+
+# a filter above the scan is a step of its own: it stays generated, and DuckDB's aggregate takes its rows
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+query II
+SELECT count(*) > 0, sum(s) = (SELECT sum(id) FROM (SELECT * FROM facts LIMIT 190000) WHERE v < 50)
+FROM (SELECT k, sum(id) AS s, count(*) FROM (SELECT * FROM facts LIMIT 190000) WHERE v < 50 GROUP BY k)
+----
+true	true
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.select%'
+  AND jit_runtime_path_counts LIKE '%projection.native_tail_delegation=%'
+----
+true

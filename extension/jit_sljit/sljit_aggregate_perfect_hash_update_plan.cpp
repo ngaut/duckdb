@@ -370,8 +370,8 @@ bool TryBuildSljitPerfectHashFusedUpdatePlan(
 		// their own expression-shape threshold.
 		if (SljitTypedExpressionTreeSimdHybridFilterProfitable(predicate_simd_plan)) {
 			result.predicate_simd_plan = std::move(predicate_simd_plan);
-			result.predicate_simd_mask_offset = (result.local_size + 15) & ~sljit_sw(15);
-			result.local_size = result.predicate_simd_mask_offset + 24;
+			result.predicate_simd_mask_offset = result.local_size;
+			result.local_size += NumericCast<sljit_sw>(sizeof(sljit_sw));
 			auto vector_register_count = SljitTypedExpressionTreeSimdMaskRegisterCount(result.predicate_simd_plan);
 			// ARM64 keeps one horizontal mask-reduction destination live so uniform
 			// groups avoid materializing a full scalar movemask.

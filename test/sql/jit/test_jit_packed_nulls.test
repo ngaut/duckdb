@@ -1,0 +1,232 @@
+# name: test/sql/jit/test_jit_packed_nulls.test
+# description: Packed loops test columns for NULL and compact the kept rows of columns with NULLs
+# group: [jit]
+
+# A packed mask reads IS NOT NULL and IS NULL of a column from its validity bits. The column itself never makes the
+# mask NULL, so batches run packed whether it holds NULLs or not, beside comparisons of either lane width. A
+# perfect-hash update over columns with NULLs in no order compacts the rows its packed mask keeps.
+
+require jit_sljit
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_filter_placement='generated'
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+SET jit_trace_runtime=true
+
+statement ok
+SET jit_event_log_size=100000
+
+# early rows hold no NULL, late rows only NULLs, those between NULLs in no order; the count is no multiple of a lane group
+statement ok
+CREATE TEMP TABLE facts AS
+SELECT i::BIGINT AS id, (hash(i) % 100)::INTEGER AS r, (hash(i * 3) % 100)::BIGINT AS b, (i % 40)::INTEGER AS g,
+       CASE WHEN i < 9000 OR (i < 60000 AND hash(i * 5) % 3 > 0) THEN (hash(i * 7) % 100)::INTEGER END AS n,
+       CASE WHEN i < 5000 OR (i < 70000 AND hash(i * 11) % 2 > 0) THEN (hash(i * 13) % 100)::BIGINT END AS w
+FROM range(80003) t(i)
+
+# each filter before an ungrouped update, a perfect-hash update and a selection
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+foreach policy off generated
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r_{policy} AS
+SELECT 'valid' AS q, -1 AS g, count(*) AS c, sum(id) AS s, sum(r) AS sr, sum(n) AS sn, sum(w) AS sw FROM facts WHERE n IS NOT NULL AND r < 50
+UNION ALL
+SELECT 'valid', g, count(*), sum(id), sum(r), sum(n), sum(w) FROM facts WHERE n IS NOT NULL AND r < 50 GROUP BY g
+UNION ALL
+SELECT 'valid', -2, count(*), sum(id + 1), max(n), min(w), NULL FROM (SELECT DISTINCT id, n, w FROM facts WHERE n IS NOT NULL AND r < 50)
+UNION ALL
+SELECT 'null' AS q, -1 AS g, count(*) AS c, sum(id) AS s, sum(r) AS sr, sum(n) AS sn, sum(w) AS sw FROM facts WHERE n IS NULL AND r < 50
+UNION ALL
+SELECT 'null', g, count(*), sum(id), sum(r), sum(n), sum(w) FROM facts WHERE n IS NULL AND r < 50 GROUP BY g
+UNION ALL
+SELECT 'null', -2, count(*), sum(id + 1), max(n), min(w), NULL FROM (SELECT DISTINCT id, n, w FROM facts WHERE n IS NULL AND r < 50)
+UNION ALL
+SELECT 'valid_wide' AS q, -1 AS g, count(*) AS c, sum(id) AS s, sum(r) AS sr, sum(n) AS sn, sum(w) AS sw FROM facts WHERE w IS NOT NULL AND r < 50 AND b >= 20
+UNION ALL
+SELECT 'valid_wide', g, count(*), sum(id), sum(r), sum(n), sum(w) FROM facts WHERE w IS NOT NULL AND r < 50 AND b >= 20 GROUP BY g
+UNION ALL
+SELECT 'valid_wide', -2, count(*), sum(id + 1), max(n), min(w), NULL FROM (SELECT DISTINCT id, n, w FROM facts WHERE w IS NOT NULL AND r < 50 AND b >= 20)
+UNION ALL
+SELECT 'null_wide' AS q, -1 AS g, count(*) AS c, sum(id) AS s, sum(r) AS sr, sum(n) AS sn, sum(w) AS sw FROM facts WHERE n IS NULL AND b < 50
+UNION ALL
+SELECT 'null_wide', g, count(*), sum(id), sum(r), sum(n), sum(w) FROM facts WHERE n IS NULL AND b < 50 GROUP BY g
+UNION ALL
+SELECT 'null_wide', -2, count(*), sum(id + 1), max(n), min(w), NULL FROM (SELECT DISTINCT id, n, w FROM facts WHERE n IS NULL AND b < 50)
+UNION ALL
+SELECT 'or_null' AS q, -1 AS g, count(*) AS c, sum(id) AS s, sum(r) AS sr, sum(n) AS sn, sum(w) AS sw FROM facts WHERE n IS NULL OR r < 20
+UNION ALL
+SELECT 'or_null', g, count(*), sum(id), sum(r), sum(n), sum(w) FROM facts WHERE n IS NULL OR r < 20 GROUP BY g
+UNION ALL
+SELECT 'or_null', -2, count(*), sum(id + 1), max(n), min(w), NULL FROM (SELECT DISTINCT id, n, w FROM facts WHERE n IS NULL OR r < 20)
+UNION ALL
+SELECT 'not_null' AS q, -1 AS g, count(*) AS c, sum(id) AS s, sum(r) AS sr, sum(n) AS sn, sum(w) AS sw FROM facts WHERE NOT (n IS NULL AND r < 80)
+UNION ALL
+SELECT 'not_null', g, count(*), sum(id), sum(r), sum(n), sum(w) FROM facts WHERE NOT (n IS NULL AND r < 80) GROUP BY g
+UNION ALL
+SELECT 'not_null', -2, count(*), sum(id + 1), max(n), min(w), NULL FROM (SELECT DISTINCT id, n, w FROM facts WHERE NOT (n IS NULL AND r < 80))
+UNION ALL
+SELECT 'own' AS q, -1 AS g, count(*) AS c, sum(id) AS s, sum(r) AS sr, sum(n) AS sn, sum(w) AS sw FROM facts WHERE n IS NOT NULL AND n < 40
+UNION ALL
+SELECT 'own', g, count(*), sum(id), sum(r), sum(n), sum(w) FROM facts WHERE n IS NOT NULL AND n < 40 GROUP BY g
+UNION ALL
+SELECT 'own', -2, count(*), sum(id + 1), max(n), min(w), NULL FROM (SELECT DISTINCT id, n, w FROM facts WHERE n IS NOT NULL AND n < 40)
+UNION ALL
+SELECT 'other' AS q, -1 AS g, count(*) AS c, sum(id) AS s, sum(r) AS sr, sum(n) AS sn, sum(w) AS sw FROM facts WHERE w IS NOT NULL AND n < 40
+UNION ALL
+SELECT 'other', g, count(*), sum(id), sum(r), sum(n), sum(w) FROM facts WHERE w IS NOT NULL AND n < 40 GROUP BY g
+UNION ALL
+SELECT 'other', -2, count(*), sum(id + 1), max(n), min(w), NULL FROM (SELECT DISTINCT id, n, w FROM facts WHERE w IS NOT NULL AND n < 40)
+UNION ALL
+SELECT 'both' AS q, -1 AS g, count(*) AS c, sum(id) AS s, sum(r) AS sr, sum(n) AS sn, sum(w) AS sw FROM facts WHERE n IS NULL AND w IS NOT NULL
+UNION ALL
+SELECT 'both', g, count(*), sum(id), sum(r), sum(n), sum(w) FROM facts WHERE n IS NULL AND w IS NOT NULL GROUP BY g
+UNION ALL
+SELECT 'both', -2, count(*), sum(id + 1), max(n), min(w), NULL FROM (SELECT DISTINCT id, n, w FROM facts WHERE n IS NULL AND w IS NOT NULL)
+UNION ALL
+SELECT 'few' AS q, -1 AS g, count(*) AS c, sum(id) AS s, sum(r) AS sr, sum(n) AS sn, sum(w) AS sw FROM facts WHERE n < 7
+UNION ALL
+SELECT 'few', g, count(*), sum(id), sum(r), sum(n), sum(w) FROM facts WHERE n < 7 GROUP BY g
+UNION ALL
+SELECT 'few', -2, count(*), sum(id + 1), max(n), min(w), NULL FROM (SELECT DISTINCT id, n, w FROM facts WHERE n < 7)
+UNION ALL
+SELECT 'few_wide' AS q, -1 AS g, count(*) AS c, sum(id) AS s, sum(r) AS sr, sum(n) AS sn, sum(w) AS sw FROM facts WHERE w < 7 AND r < 90
+UNION ALL
+SELECT 'few_wide', g, count(*), sum(id), sum(r), sum(n), sum(w) FROM facts WHERE w < 7 AND r < 90 GROUP BY g
+UNION ALL
+SELECT 'few_wide', -2, count(*), sum(id + 1), max(n), min(w), NULL FROM (SELECT DISTINCT id, n, w FROM facts WHERE w < 7 AND r < 90)
+UNION ALL
+SELECT 'mixed' AS q, -1 AS g, count(*) AS c, sum(id) AS s, sum(r) AS sr, sum(n) AS sn, sum(w) AS sw FROM facts WHERE n < 60 AND w < 60
+UNION ALL
+SELECT 'mixed', g, count(*), sum(id), sum(r), sum(n), sum(w) FROM facts WHERE n < 60 AND w < 60 GROUP BY g
+UNION ALL
+SELECT 'mixed', -2, count(*), sum(id + 1), max(n), min(w), NULL FROM (SELECT DISTINCT id, n, w FROM facts WHERE n < 60 AND w < 60)
+UNION ALL
+SELECT 'guard', -1, count(*) FILTER (n IS NULL), sum(id) FILTER (w IS NOT NULL), sum(r) FILTER (n IS NOT NULL AND b < 30), sum(n) FILTER (w IS NULL), NULL FROM facts WHERE r < 70
+
+endloop
+
+query I
+SELECT count(*) FROM ((FROM r_off EXCEPT ALL FROM r_generated) UNION ALL (FROM r_generated EXCEPT ALL FROM r_off))
+----
+0
+
+endloop
+
+statement ok
+SET threads=1
+
+# every batch holds NULLs in no order
+statement ok
+CREATE TEMP TABLE null_batches AS SELECT * FROM facts WHERE id BETWEEN 9000 AND 59000
+
+# the test of a column's validity packs beside a comparison
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT count(*), sum(id) FROM null_batches WHERE n IS NOT NULL AND r < 50
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.ungrouped.packed.aggregate=%'
+----
+true
+
+# and beside one of 64-bit lanes
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT count(*), sum(r) FROM null_batches WHERE n IS NULL AND b < 50
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.ungrouped.packed.aggregate=%'
+----
+true
+
+# a batch whose payload also holds NULLs runs its rows one by one
+query I
+SELECT count(*) FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.ungrouped.flat_nullable.%'
+----
+0
+
+statement ok
+SELECT count(*), sum(w) FROM null_batches WHERE n IS NULL AND b < 50
+
+query I
+SELECT count(*) FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.ungrouped.flat_nullable.%'
+----
+1
+
+# a compared column's NULLs are masked
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT count(*), sum(id) FROM null_batches WHERE w IS NOT NULL AND n < 40
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.ungrouped.packed.aggregate.nullable=%'
+----
+true
+
+# a selection
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT id FROM null_batches WHERE n IS NOT NULL AND r < 50
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.select.packed.select=%'
+----
+true
+
+# a selection over a column with NULLs
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT id FROM null_batches WHERE n < 40
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.select.packed.select.nullable=%'
+----
+true
+
+# rows of columns with NULLs compact into a perfect-hash update
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT g, sum(id) FROM null_batches WHERE n < 7 GROUP BY g
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.perfect_hash.packed.compact.nullable=%'
+----
+true

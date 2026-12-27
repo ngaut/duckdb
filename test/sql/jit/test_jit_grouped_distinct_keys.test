@@ -50,6 +50,12 @@ UNION ALL
 SELECT 7, d, NULL, NULL FROM (SELECT DISTINCT d FROM query_table(tbl) WHERE id < 0)
 UNION ALL
 SELECT 8, b - 500, NULL, NULL FROM (SELECT DISTINCT b - 500 AS b FROM query_table(tbl) WHERE bn IS NULL)
+UNION ALL
+SELECT 9, d, NULL, NULL FROM (SELECT DISTINCT d FROM query_table(tbl) WHERE d BETWEEN 20 AND 70 AND b < 900)
+UNION ALL
+SELECT 10, bn, NULL, NULL FROM (SELECT DISTINCT bn FROM query_table(tbl) WHERE b >= 500)
+UNION ALL
+SELECT 11, d, NULL, NULL FROM (SELECT DISTINCT d FROM query_table(tbl) WHERE b >= 250 AND s16 % 3 = 1)
 
 foreach threads 1 4
 
@@ -78,3 +84,78 @@ SELECT count(*) FROM ((FROM expected EXCEPT ALL FROM actual) UNION ALL (FROM act
 endloop
 
 endloop
+
+# the update takes the filter in its loop, whose kept rows it marks: at random it compacts them first, in runs it branches
+statement ok
+SET threads=1
+
+statement ok
+SET jit_event_log_size=1000
+
+statement ok
+SET jit_trace_runtime=true
+
+statement ok
+CREATE MACRO loops() AS TABLE
+SELECT bool_or(jit_runtime_path_counts LIKE '%filtered_perfect_hash_update%') AS filtered,
+       bool_or(jit_runtime_path_counts LIKE '%loop.perfect_hash.%guarded%') AS compacted
+FROM duckdb_jit_events() WHERE phase = 'runtime'
+
+foreach filter b>=500 b<800
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT DISTINCT d FROM n WHERE {filter}
+
+query II
+FROM loops()
+----
+true	true
+
+endloop
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT DISTINCT d FROM n WHERE id >= 40000
+
+query II
+FROM loops()
+----
+true	false
+
+# ten rejected rows in every fifty, or a NULL in every thirteen, repeat: every batch branches on them
+statement ok
+CREATE TABLE periodic AS
+SELECT (i % 97)::INTEGER AS g, i % 50 AS fifty, CASE WHEN i % 13 = 0 THEN NULL ELSE i % 10007 END AS thirteenth
+FROM range(300007) tbl(i)
+
+statement ok
+CHECKPOINT
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT g, sum(fifty), sum(g) FROM periodic WHERE fifty >= 10 GROUP BY g
+
+query II
+SELECT bool_or(jit_runtime_path_counts LIKE '%loop.perfect_hash.%branching%'), compacted FROM duckdb_jit_events(), loops()
+WHERE phase = 'runtime' GROUP BY compacted
+----
+true	false
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT g, sum(thirteenth), count(thirteenth) FROM periodic GROUP BY g
+
+query II
+SELECT bool_or(jit_runtime_path_counts LIKE '%loop.perfect_hash.%branching%'), compacted FROM duckdb_jit_events(), loops()
+WHERE phase = 'runtime' GROUP BY compacted
+----
+true	false

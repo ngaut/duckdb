@@ -69,19 +69,19 @@ static void EmitSljitPerfectHashRowUpdate(const SljitPerfectHashFusedUpdateEmitC
 
 //! A sample's outcomes are the bits of one stack word, newest lowest: a branch on the outcome predicts where it rarely
 //! differs from its value lag rows before for some lag from 1 to lags (runs, an outcome nearly always the same, or one
-//! repeating with a short period): under one outcome in 2^rare_shift does. The sample holds at most 32 rows, fewer
+//! repeating with a short period): under one outcome in rare_in does. The sample holds at most 32 rows, fewer
 //! pairs of them the longer the lag: a rule that takes some differences takes more random outcomes with every lag
 struct SljitOutcomeRule {
-	sljit_sw rare_shift;
+	sljit_sw rare_in;
 	sljit_sw lags;
 };
-//! A row without the branches costs about a mispredicted branch every fourth row, one with a guarded extremum every
-//! eighth
-static constexpr SljitOutcomeRule SLJIT_ROW_OUTCOME_RULE {2, 8};
-static constexpr SljitOutcomeRule SLJIT_EXTREMUM_OUTCOME_RULE {3, 8};
+//! A row without the branches costs about as much as branches on an outcome that changes every fourteenth row, one with
+//! a guarded extremum on one that changes every eighth
+static constexpr SljitOutcomeRule SLJIT_ROW_OUTCOME_RULE {14, 16};
+static constexpr SljitOutcomeRule SLJIT_EXTREMUM_OUTCOME_RULE {8, 8};
 //! Lane groups that compact packed cost less than a mispredicted branch in 32 rows: they branch only on an outcome that
 //! repeats throughout the sample, with a period that a branch predictor learns
-static constexpr SljitOutcomeRule SLJIT_PACKED_OUTCOME_RULE {5, 12};
+static constexpr SljitOutcomeRule SLJIT_PACKED_OUTCOME_RULE {32, 12};
 static_assert(SLJIT_PREDICATE_SAMPLE_ROWS <= 32, "the outcome sample's bit counts cover 32 bits");
 
 static void EmitSljitOutcomeSampleInit(struct sljit_compiler *compiler, sljit_sw offset) {
@@ -134,7 +134,7 @@ static sljit_jump *EmitSljitOutcomeSamplePredictsJump(struct sljit_compiler *com
 		               SCALE * SLJIT_PREDICATE_SAMPLE_ROWS / (SLJIT_PREDICATE_SAMPLE_ROWS - lag));
 		sljit_emit_select(compiler, SLJIT_LESS | SLJIT_COMPARE_SELECT, SLJIT_R4, SLJIT_R1, 0, SLJIT_R4);
 	}
-	sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R4, 0, SLJIT_R4, 0, SLJIT_IMM, rule.rare_shift);
+	sljit_emit_op2(compiler, SLJIT_MUL, SLJIT_R4, 0, SLJIT_R4, 0, SLJIT_IMM, rule.rare_in);
 	sljit_emit_op2(compiler, SLJIT_MUL, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_IMM, SCALE);
 	return sljit_emit_cmp(compiler, SLJIT_LESS, SLJIT_R4, 0, SLJIT_R0, 0);
 }
@@ -318,8 +318,10 @@ static sljit_jump *EmitSljitPerfectHashUpdateLoop(const SljitPerfectHashFusedUpd
 	// the batch's first rows count how often the outcome changes from one row to the next, and how often the first
 	// branch of a conjunction does: rarely (runs, an outcome that is nearly always the same) and every row branches on
 	// them, which predicts. A flat loop whose predicate packs compacts whole lane groups first
-	const bool packed_compaction = context.compact_simd_plan.supported && options.direct_logical_index &&
-	                               options.predicate_fast_path && options.all_valid;
+	const bool flat_nullable = options.no_source_selection && !options.all_valid;
+	const bool packed_compaction =
+	    context.compact_simd_plan.supported && options.direct_logical_index &&
+	    (flat_nullable ? context.compact_simd_plan.nullable_capable : options.predicate_fast_path && options.all_valid);
 	const auto word = NumericCast<sljit_sw>(sizeof(sljit_sw));
 	const auto end_offset = context.predicate_sample_offset + 2 * word;
 	const auto tables_offset = context.predicate_sample_offset + 3 * word;
@@ -350,7 +352,7 @@ static sljit_jump *EmitSljitPerfectHashUpdateLoop(const SljitPerfectHashFusedUpd
 		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S4, 0, SLJIT_IMM, 0);
 		EmitSljitTypedExpressionTreeSimdCompactLoop(compiler, SljitLoopKernel::PERFECT_HASH_AGGREGATE,
 		                                            *context.predicate, context.compact_simd_plan, cursor, SLJIT_S4,
-		                                            SljitOperand::Stack(tables_offset));
+		                                            SljitOperand::Stack(tables_offset), -1, flat_nullable);
 		sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R0, 0, SLJIT_S4, 0, SLJIT_IMM, 2);
 		sljit_emit_op2(compiler, SLJIT_ADD, cursor, 0, cursor, 0, SLJIT_R0, 0);
 	}

@@ -474,14 +474,12 @@ static idx_t GetExecutionSourceContractTableScanBatchIndex(const TableScanState 
 
 SourceResultType PhysicalTableScan::GetExecutionSourceContractDataInternal(ExecutionContext &context, DataChunk &chunk,
                                                                            OperatorSourceInput &input) const {
-	if (!GetExecutionSourceContractCapability(*this).uses_storage_scan) {
-		ExecutionOperatorStageTimer timer(input.stage_recorder, "source_contract.table_function.data");
-		return GetDataInternal(context, chunk, input);
-	}
 	auto &g_state = input.global_state.Cast<TableScanGlobalSourceState>();
 	auto &l_state = input.local_state.Cast<TableScanLocalSourceState>();
 	if (!g_state.execution_source_contract.storage) {
-		throw InternalException("execution region table scan source contract was not initialized");
+		// a table function other than DuckDB's own scan
+		ExecutionOperatorStageTimer timer(input.stage_recorder, "source_contract.table_function.data");
+		return GetDataInternal(context, chunk, input);
 	}
 	auto &contract_state = g_state.execution_source_contract;
 	auto &scan_state = l_state.execution_source_contract_scan_state;

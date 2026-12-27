@@ -141,9 +141,27 @@ bool SljitSourceFilterMatchesCompressedStrings(const ExecutionRegionTableScanCon
                                                const ExecutionRegionSourceFilter &filter);
 void PlanSljitStorageScanFilters(const ExecutionRegionNode &node, vector<SljitNativeScanFilterPlan> &scan_filters,
                                  optional_ptr<ClientContext> context, bool render_diagnostics);
+//! Whether the source's static filters keep so few of its rows, by its columns' statistics, that storage tests them for
+//! less than generated code: it decodes the later filters' columns and the columns read behind them only for the rows
+//! kept so far, where a generated filter reads every row of all of them. The share depends on what takes the rows. A
+//! perfect-hash aggregate tests the filter inside its update loop, which makes up for the rows read in vain sooner; but
+//! that loop updates one group over and over where the keys come in runs, while behind storage the update keeps a run's
+//! states in registers. The packed update of an ungrouped aggregate pays whatever the share
+//! (SljitUngroupedUpdateRunsPacked)
+bool SljitStorageFiltersPay(const ExecutionRegionIR &region_ir, ExecutionRegionSinkKind sink_kind);
+//! What tests the source's static filters
+enum class SljitSourceFilterSite : uint8_t {
+	//! generated code, unless the filters' columns or the scan's join filters favor storage
+	BY_COLUMN,
+	GENERATED,
+	STORAGE,
+	//! as BY_COLUMN, into the packed update of an ungrouped aggregate: a region that has none gets no plan
+	PACKED_UPDATE
+};
 //! context: where DuckDB computes the tables of the source filters' tabulations; without one they have none
 SljitRegionNodePlan PlanSljitSourceNode(const ExecutionRegionNode &node, ExecutionRegionSinkKind sink_kind,
-                                        optional_ptr<ClientContext> context, bool render_diagnostics);
+                                        SljitSourceFilterSite filter_site, optional_ptr<ClientContext> context,
+                                        bool render_diagnostics);
 SljitRegionNodePlan PlanSljitHashJoinProbeOperatorNode(const ExecutionRegionNode &node,
                                                        const vector<LogicalType> &input_types,
                                                        const vector<bool> &input_not_null, bool render_diagnostics);

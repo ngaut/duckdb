@@ -4,9 +4,7 @@
 
 # Compressed storage evaluates a string filter against the column's dictionary or its compressed strings and fetches the
 # other columns only for the rows that pass, so a checkpointed table keeps the filter in the scan, whatever the number
-# of distinct strings, also beside a numeric or a join filter. An uncompressed in-memory table, and a source whose
-# generated filter masks rows with packed numeric comparisons before it tests strings for equality, keep generated
-# filters.
+# of distinct strings, also beside a numeric or a join filter. An uncompressed in-memory table keeps generated filters.
 
 load {TEST_DIR}/jit_string_filter_storage.db
 
@@ -84,7 +82,7 @@ SELECT count(*) > 0 FROM duckdb_jit_events() WHERE reason LIKE '%source_strategy
 ----
 true
 
-# numeric comparisons that lead the filter run as a packed mask, which leaves the string filter only the rows it keeps
+# numeric comparisons that would run as a packed mask ahead of the string filter do not change that
 statement ok
 SELECT * FROM duckdb_jit_clear_events()
 
@@ -95,16 +93,10 @@ WHERE day >= 90 AND day < 270 AND weight >= 200 AND ship_mode IN ('MAIL', 'SHIP'
 1468045508280
 
 query I
-SELECT count(*) FROM duckdb_jit_events() WHERE reason LIKE '%source_strategy_reason=storage-sensitive-filter%'
+SELECT count(*) > 0 FROM duckdb_jit_events() WHERE reason LIKE '%source_strategy_reason=storage-sensitive-filter%'
 ----
-0
+true
 
-query I
-SELECT count(*) FROM duckdb_jit_events() WHERE phase = 'compile' AND status = 'compiled'
-----
-1
-
-# a search or a range of strings stays in storage behind the same comparisons
 foreach test ~~'%AI%' <'S'
 
 statement ok
@@ -220,7 +212,9 @@ MAIL	3200	4800
 SHIP	3200	4800
 
 query I
-SELECT count(*) FROM duckdb_jit_events() WHERE reason LIKE '%source_strategy_reason=storage-sensitive-filter%'
+SELECT count(*) FROM duckdb_jit_events()
+WHERE reason LIKE '%source_strategy_reason=storage-sensitive-filter%'
+  AND reason LIKE '%finalized_dynamic_filter_cardinality_estimate=true%'
 ----
 0
 

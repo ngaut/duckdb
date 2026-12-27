@@ -151,6 +151,15 @@ static validity_t ReadValidityEntry(const validity_t *source, idx_t source_idx, 
 	return result;
 }
 
+//! Writes the validity in the lowest bits to rows [target_idx, target_idx + rows), all of one entry of the target
+static void WriteValidityEntry(validity_t *target, idx_t target_idx, idx_t rows, validity_t validity) {
+	const auto shift = target_idx % ValidityMask::BITS_PER_VALUE;
+	D_ASSERT(rows > 0 && shift + rows <= ValidityMask::BITS_PER_VALUE);
+	const auto row_mask = ValidityMask::EntryWithValidBits(rows);
+	auto &entry = target[target_idx / ValidityMask::BITS_PER_VALUE];
+	entry = (entry & ~(row_mask << shift)) | ((validity & row_mask) << shift);
+}
+
 bool ValidityMask::CanCopyWordsFrom(const ValidityMask &other) const {
 	// A logically all-valid mask can still retain an allocation that a borrowed source references.
 	return other.CannotHaveNull() || (CannotHaveNull() && !validity_data) ||
@@ -192,9 +201,30 @@ void ValidityMask::CopySel(const ValidityMask &other, const SelectionVector &sel
 			return;
 		}
 	}
-	for (idx_t i = 0; i < copy_count; i++) {
-		auto source_idx = sel.get_index(source_offset + i);
-		Set(target_offset + i, other.RowIsValid(source_idx));
+	// gather the rows of one target entry at a time: NULLs in no order cost no mispredicted branch. A row copied within
+	// one bitmap may be the source of a later one
+	const auto source_validity = other.GetData();
+	const auto max_rows = CanCopyWordsFrom(other) ? BITS_PER_VALUE : 1;
+	for (idx_t copied = 0; copied < copy_count;) {
+		const auto target_idx = target_offset + copied;
+		const auto rows = MinValue<idx_t>(MinValue<idx_t>(copy_count - copied, max_rows),
+		                                  BITS_PER_VALUE - target_idx % BITS_PER_VALUE);
+		auto entry = EntryWithValidBits(rows);
+		if (source_validity) {
+			entry = 0;
+			for (idx_t i = 0; i < rows; i++) {
+				const auto source_idx = sel.get_index(source_offset + copied + i);
+				D_ASSERT(source_idx < other.capacity);
+				const auto bit = source_validity[source_idx / BITS_PER_VALUE] >> (source_idx % BITS_PER_VALUE);
+				entry |= (bit & 1) << i;
+			}
+		}
+		// the target gets a bitmap with its first NULL
+		if (!CannotHaveNull() || entry != EntryWithValidBits(rows)) {
+			EnsureWritable();
+			WriteValidityEntry(GetData(), target_idx, rows, entry);
+		}
+		copied += rows;
 	}
 }
 
@@ -245,13 +275,10 @@ void ValidityMask::SliceInPlace(const ValidityMask &other, idx_t target_offset, 
 	// shift the source into the target one target entry at a time, only the first and last entries can be partial
 	for (idx_t copied = 0; copied < count;) {
 		const idx_t target_idx = target_offset + copied;
-		const idx_t shift = target_idx % BITS_PER_VALUE;
-		const idx_t rows = MinValue<idx_t>(count - copied, BITS_PER_VALUE - shift);
-		const validity_t row_mask = ValidityBuffer::MAX_ENTRY >> (BITS_PER_VALUE - rows);
+		const idx_t rows = MinValue<idx_t>(count - copied, BITS_PER_VALUE - target_idx % BITS_PER_VALUE);
 		const validity_t entry = source_validity ? ReadValidityEntry(source_validity, source_offset + copied, rows)
 		                                         : ValidityBuffer::MAX_ENTRY;
-		auto &target_entry = target_validity[target_idx / BITS_PER_VALUE];
-		target_entry = (target_entry & ~(row_mask << shift)) | ((entry & row_mask) << shift);
+		WriteValidityEntry(target_validity, target_idx, rows, entry);
 		copied += rows;
 	}
 }

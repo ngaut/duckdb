@@ -1,0 +1,84 @@
+# name: test/sql/filter/test_dense_join_filter.test
+# description: The filter of a join whose build side holds every value of its key range keeps the rows of that range
+# group: [filter]
+
+# keys below, inside and above the build side's range, and NULLs, in no order
+foreach type TINYINT SMALLINT INTEGER BIGINT UTINYINT UINTEGER UBIGINT HUGEINT DECIMAL(4,1) DATE TIMESTAMP
+
+foreach compression auto uncompressed
+
+statement ok
+PRAGMA force_compression='{compression}'
+
+statement ok
+CREATE OR REPLACE TABLE probe AS
+SELECT i AS id, n, CASE WHEN i % 11 = 0 THEN NULL
+                        WHEN '{type}' IN ('DATE', 'TIMESTAMP') THEN (DATE '1970-01-01' + (n - 50)::INTEGER)::VARCHAR::{type}
+                        WHEN '{type}' LIKE 'U%' THEN n::{type} ELSE (n - 50)::{type} END AS k
+FROM (SELECT i, (hash(i) % 120)::INTEGER AS n FROM range(20000) t(i))
+
+statement ok
+CREATE OR REPLACE TABLE build AS SELECT DISTINCT n, k FROM probe WHERE n BETWEEN 20 AND 90 AND k IS NOT NULL
+
+statement ok
+CREATE OR REPLACE TABLE build_with_gap AS FROM build WHERE n <> 77
+
+statement ok
+CHECKPOINT
+
+foreach build build build_with_gap
+
+query I
+SELECT (SELECT (sum(id), count(*)) FROM probe JOIN {build} USING (k))
+     = (SELECT (sum(id), count(*)) FROM probe WHERE k IS NOT NULL AND n IN (SELECT n FROM {build}))
+----
+true
+
+query I
+SELECT (SELECT (sum(id), count(*)) FROM probe WHERE k IN (SELECT k FROM {build}) AND id % 3 = 0)
+     = (SELECT (sum(id), count(*)) FROM probe WHERE k IS NOT NULL AND n IN (SELECT n FROM {build}) AND id % 3 = 0)
+----
+true
+
+# rows that miss, NULL keys included, stay
+query I
+SELECT (SELECT (sum(id), count(*)) FROM probe ANTI JOIN {build} USING (k))
+     = (SELECT (sum(id), count(*)) FROM probe WHERE k IS NULL OR n NOT IN (SELECT n FROM {build}))
+----
+true
+
+query I
+SELECT (SELECT (sum(id), count(*)) FROM probe LEFT JOIN {build} b USING (k) WHERE b.n IS NULL)
+     = (SELECT (sum(id), count(*)) FROM probe WHERE k IS NULL OR n NOT IN (SELECT n FROM {build}))
+----
+true
+
+endloop
+
+endloop
+
+endloop
+
+# the whole range of a type
+statement ok
+CREATE TABLE bytes AS SELECT i AS id, CASE WHEN i % 7 = 0 THEN NULL ELSE (i % 256 - 128)::TINYINT END AS k FROM range(10000) t(i)
+
+statement ok
+CREATE TABLE every_byte AS SELECT (i - 128)::TINYINT AS k FROM range(256) t(i)
+
+query I
+SELECT (SELECT count(*) FROM bytes JOIN every_byte USING (k)) = (SELECT count(k) FROM bytes)
+----
+true
+
+query I
+SELECT (SELECT count(*) FROM bytes JOIN (FROM every_byte WHERE k >= 100) USING (k)) = (SELECT count(*) FROM bytes WHERE k >= 100)
+----
+true
+
+# the join compares the keys in a wider type than the scan reads
+query I
+SELECT (SELECT count(*) FROM bytes b JOIN (SELECT i::BIGINT AS k FROM range(-20, 60) t(i)) d ON b.k = d.k)
+     = (SELECT count(*) FROM bytes WHERE k BETWEEN -20 AND 59)
+----
+true

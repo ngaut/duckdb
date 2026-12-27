@@ -10,6 +10,10 @@
 
 load {TEST_DIR}/jit_filtered_perfect_hash_shapes.db
 
+# the kernels under test run the scan's filters, however few rows these keep
+statement ok
+SET jit_filter_placement='generated'
+
 statement ok
 LOAD jit_sljit
 
@@ -480,6 +484,9 @@ WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%aggregate_update.filt
 
 # a filter on one compressed string column stays in storage: the update has no filter
 statement ok
+SET jit_filter_placement='auto'
+
+statement ok
 SELECT * FROM duckdb_jit_clear_events()
 
 query TTIIIII
@@ -495,6 +502,9 @@ SELECT count(*) FROM duckdb_jit_events()
 WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%aggregate_update.filtered_perfect_hash_update=%'
 ----
 0
+
+statement ok
+SET jit_filter_placement='generated'
 
 statement ok
 SELECT * FROM duckdb_jit_clear_events()
@@ -559,6 +569,10 @@ WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%aggregate_update.filt
 statement ok
 SELECT * FROM duckdb_jit_clear_events()
 
+# storage finds the NULL rows from the column's validity alone
+statement ok
+SET jit_filter_placement='auto'
+
 query TTIIIII
 SELECT g, gs, count(*), sum(price), sum(price * (1.00::DECIMAL(15,2) - dec)), sum(dec), sum(id)
 FROM f WHERE n IS NULL
@@ -576,6 +590,9 @@ SELECT count(*) FROM duckdb_jit_events()
 WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%aggregate_update.filtered_perfect_hash_update=%'
 ----
 0
+
+statement ok
+SET jit_filter_placement='generated'
 
 statement ok
 SELECT * FROM duckdb_jit_clear_events()

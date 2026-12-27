@@ -115,6 +115,8 @@ struct SljitRowShapeLoops {
 
 	//! The standard loop of a shape from the current S1, row_start overridden when given
 	vector<sljit_jump *> EmitShapeLoop(SljitRowShape shape, const std::function<void()> &row_start_override = nullptr);
+	//! The rows of a flat batch with NULLs, as flat_null_strategy runs them
+	vector<sljit_jump *> EmitFlatNullableLoop();
 	//! The rows of a flat batch from S1: a row with a NULL in one of source_refs is rejected before the predicate,
 	//! which must reject it anyway; the others run as in a valid batch
 	vector<sljit_jump *> EmitSourcesCheckedLoop(const vector<idx_t> &source_refs);

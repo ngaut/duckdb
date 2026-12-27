@@ -240,6 +240,21 @@ struct JitEventLogSizeSetting {
 	static void OnSet(SettingCallbackInfo &info, Value &input);
 };
 
+struct JitFilterPlacementSetting {
+	using RETURN_TYPE = string;
+	static constexpr const char *Name = "jit_filter_placement";
+	static constexpr const char *Description =
+	    "Where a compiled pipeline tests its scan's constant filters: auto weighs what each side costs, generated "
+	    "tests every filter a backend lowers in generated code, storage leaves them to the scan";
+	static constexpr const char *InputType = "VARCHAR";
+	static constexpr bool IsDebug = false;
+	static constexpr bool IsDeprecated = false;
+	static constexpr const char *DefaultValue = "auto";
+	static constexpr SettingScopeTarget Scope = SettingScopeTarget::LOCAL_DEFAULT;
+	static constexpr idx_t SettingIndex = 206;
+	static void OnSet(SettingCallbackInfo &info, Value &input);
+};
+
 struct JitMeasureNativeLegsSetting {
 	using RETURN_TYPE = bool;
 	static constexpr const char *Name = "jit_measure_native_legs";

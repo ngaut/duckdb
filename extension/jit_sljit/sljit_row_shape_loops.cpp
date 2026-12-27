@@ -366,6 +366,11 @@ vector<sljit_jump *> SljitRowShapeLoops::EmitShapeRowLoop(SljitRowShape shape,
 	}
 }
 
+vector<sljit_jump *> SljitRowShapeLoops::EmitFlatNullableLoop() {
+	return flat_null_strategy == SljitFlatNullStrategy::COMBINED_MASK ? EmitCombinedMaskLoop()
+	                                                                  : EmitShapeLoop(SljitRowShape::FLAT_NULLABLE);
+}
+
 vector<sljit_jump *> SljitRowShapeLoops::EmitSourcesCheckedLoop(const vector<idx_t> &source_refs) {
 	const auto row = SljitRowShapeAccess(SljitRowShape::FLAT_VALID, hoists);
 	return EmitSljitRowLoop(
@@ -398,9 +403,7 @@ vector<sljit_jump *> SljitRowShapeLoops::EmitShape(SljitRowShape shape) {
 		} else {
 			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_IMM, 0);
 		}
-		exits = shape == SljitRowShape::FLAT_NULLABLE && flat_null_strategy == SljitFlatNullStrategy::COMBINED_MASK
-		            ? EmitCombinedMaskLoop()
-		            : EmitShapeLoop(shape);
+		exits = shape == SljitRowShape::FLAT_NULLABLE ? EmitFlatNullableLoop() : EmitShapeLoop(shape);
 	}
 	return end_shape ? end_shape(shape, std::move(exits)) : exits;
 }

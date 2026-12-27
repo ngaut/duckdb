@@ -17,6 +17,7 @@
 #include "sljitLir.h"
 
 #include <algorithm>
+#include <array>
 
 namespace duckdb {
 
@@ -287,8 +288,14 @@ static SljitUngroupedLoopChoice ChooseSljitUngroupedLoops(
 			return SljitTypedExpressionTreeSimdMaskRegisterCount(mask_plan) + choice.simd_update_registers <=
 			       idx_t(SLJIT_NUMBER_OF_VECTOR_REGISTERS);
 		};
-		for (sljit_s32 scale = 2; scale <= 3 && !choice.simd_plan.supported; scale++) {
-			auto mask_plan = TryPlanSljitTypedExpressionTreeSimd(*masks, scale, true);
+		// the lanes: the masks' own width, or 32 bits under 64-bit comparisons when a sum reads 32-bit values
+		static constexpr std::array<std::pair<sljit_s32, bool>, 3> LANE_WIDTHS {{{2, false}, {3, false}, {2, true}}};
+		for (auto &width : LANE_WIDTHS) {
+			if (choice.simd_plan.supported) {
+				break;
+			}
+			const auto scale = width.first;
+			auto mask_plan = TryPlanSljitTypedExpressionTreeSimd(*masks, scale, true, width.second);
 			const bool widens = scale == 2 && simd_sum_count > 0 && !GetSljitTargetCapabilities().IsArm64();
 			if (mask_plan.supported && mask_plan.elem_scale == scale && !widens && plan_updates(mask_plan)) {
 				choice.simd_plan = std::move(mask_plan);
@@ -351,12 +358,23 @@ static SljitUngroupedLoopChoice ChooseSljitUngroupedLoops(
 					AddSljitTypedKnownValidSource(choice.simd_validity_refs, source_index);
 				} else if (!predicate_source) {
 					AddSljitTypedKnownValidSource(choice.simd_unmasked_refs, source_index);
-					choice.simd_nullable_ok = choice.null_checked;
 				}
 			}
 		}
 	}
 	return choice;
+}
+
+bool SljitUngroupedUpdateRunsPacked(const ExecutionExpressionIR &predicate,
+                                    const vector<SljitNativeRegionExpressionPlan> &payloads,
+                                    const vector<ExecutionRegionAggregateInput> &aggregates) {
+	SljitFilteredFusedPrimitiveAggregateCodegenPlan codegen_plan;
+	if (!BuildSljitFilteredFusedPrimitiveAggregateCodegenPlan(predicate, payloads, aggregates, codegen_plan)) {
+		return false;
+	}
+	const vector<sljit_sw> no_offsets(payloads.size(), -1);
+	return ChooseSljitUngroupedLoops(predicate, payloads, codegen_plan, no_offsets, no_offsets, no_offsets)
+	    .simd_is_aggregate;
 }
 
 unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrimitiveAggregateUpdate(
@@ -426,7 +444,7 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 	}
 	if (choice.simd_plan.supported) {
 		simd_mask_offset = (local_size + 15) & ~sljit_sw(15);
-		local_size = simd_mask_offset + 24;
+		local_size = simd_mask_offset + 16;
 		// The masks' constants, all-ones, peak live temporaries, the lane bits and expanded validity of a nullable
 		// batch, and what the updates hold; the hybrid loop keeps its ARM64 mask reducer.
 		auto vector_regs = SljitTypedExpressionTreeSimdMaskRegisterCount(choice.simd_plan) +
@@ -1207,7 +1225,7 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 			SetSljitJumpLabels(masked, sljit_emit_label(compiler));
 			begin_register_accumulators(true);
 			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_IMM, 0);
-			exits = loops.EmitShapeLoop(shape);
+			exits = loops.EmitFlatNullableLoop();
 		}
 		return true;
 	};

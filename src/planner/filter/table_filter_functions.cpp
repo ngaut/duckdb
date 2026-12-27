@@ -338,21 +338,62 @@ static bool TryBuildSignedComparisonInterval(const Expression &expr, const Logic
 	}
 }
 
+//! A join filter in whose range every value is a build key tests that range and nothing else
+static bool TryBuildSignedMembershipInterval(const Expression &expr, const LogicalType &target_type,
+                                             SignedNumericRangeFilterData &range) {
+	if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+		return false;
+	}
+	auto &function = expr.Cast<BoundFunctionExpression>();
+	if (function.Function().GetName() != PrefixRangeScalarFun::NAME || !function.BindInfo() ||
+	    function.GetChildren().size() != 1) {
+		return false;
+	}
+	auto &data = function.BindInfo()->Cast<PrefixRangeFunctionData>();
+	auto &input = *function.GetChildren()[0];
+	PrefixRangeLookupData lookup;
+	if (data.mode != PrefixRangeFilterMode::MATCHES || data.key_type != target_type ||
+	    input.GetExpressionType() != ExpressionType::BOUND_REF || input.GetReturnType() != target_type ||
+	    input.Cast<BoundReferenceExpression>().Index() != 0 || !data.filter ||
+	    !data.filter->GetSignedLookupData(lookup) || !lookup.dense) {
+		return false;
+	}
+	range.has_lower = true;
+	range.has_upper = true;
+	range.lower = static_cast<int64_t>(lookup.min);
+	range.upper = static_cast<int64_t>(lookup.min + lookup.span);
+	return true;
+}
+
 static bool TryBuildSignedRangeInterval(const Expression &expr, const LogicalType &target_type,
                                         SignedNumericRangeFilterData &range) {
 	if (expr.GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION &&
 	    expr.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
 		auto &conjunction = expr.Cast<BoundConjunctionExpression>();
+		bool tests_rows = false;
 		for (auto &child : conjunction.GetChildren()) {
 			SignedNumericRangeFilterData child_range;
+			if (child->GetExpressionClass() == ExpressionClass::BOUND_FUNCTION &&
+			    ExpressionFilter::IsRootOptionalExpression(*child)) {
+				// beside a range that every row is tested for, an optional one costs nothing
+				auto predicate = ExpandOptionalFilterExpression(child->Cast<BoundFunctionExpression>());
+				if (TryBuildSignedRangeInterval(*predicate, target_type, child_range)) {
+					IntersectRange(range, child_range);
+				} else if (!ExpressionFilter::IsPruningOnlyExpression(*child)) {
+					return false;
+				}
+				continue;
+			}
 			if (!TryBuildSignedRangeInterval(*child, target_type, child_range)) {
 				return false;
 			}
 			IntersectRange(range, child_range);
+			tests_rows = true;
 		}
-		return true;
+		return tests_rows;
 	}
-	return TryBuildSignedComparisonInterval(expr, target_type, range);
+	return TryBuildSignedComparisonInterval(expr, target_type, range) ||
+	       TryBuildSignedMembershipInterval(expr, target_type, range);
 }
 
 static bool TryCollectSignedRangeIntervals(const Expression &expr, const LogicalType &target_type,

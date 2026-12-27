@@ -159,9 +159,19 @@ ScanFilter::ScanFilter(ClientContext &context, idx_t filter_index_p, ProjectionI
 	}
 }
 
+//! What a filter must remove to be worth its test: a join filter that comes down to a range costs what a range does
+static SelectivityOptionalFilterType RequiredFilterPolicy(const Expression &expression) {
+	bool is_range = false;
+	ExpressionIterator::VisitExpression<BoundReferenceExpression>(expression, [&](const BoundReferenceExpression &ref) {
+		SignedNumericRangeFilterData range;
+		is_range = is_range || TryGetSignedNumericRange(expression, ref.GetReturnType(), range);
+	});
+	return is_range ? SelectivityOptionalFilterType::MIN_MAX : SelectivityOptionalFilterType::PRF;
+}
+
 RequiredScanFilter::RequiredScanFilter(ClientContext &context, unique_ptr<ExpressionFilter> filter_p, uint64_t slots)
     : filter(std::move(filter_p)), filter_state(TableFilterState::Initialize(context, *filter)),
-      selectivity(FilterSelectivityState::Create(SelectivityOptionalFilterType::PRF)), slots(slots) {
+      selectivity(FilterSelectivityState::Create(RequiredFilterPolicy(*filter->expr))), slots(slots) {
 }
 
 void ScanFilter::Require(ClientContext &context,

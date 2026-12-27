@@ -2,6 +2,10 @@
 # description: JIT framework settings, backend registration, and boundary trace
 # group: [jit]
 
+# the kernels under test run the scan's filters, however few rows these keep
+statement ok
+SET jit_filter_placement='generated'
+
 query II
 SELECT name, value
 FROM duckdb_settings()

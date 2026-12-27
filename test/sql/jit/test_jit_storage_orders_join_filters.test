@@ -213,7 +213,8 @@ WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%hash_join_probe%'
 ----
 1	0
 
-# an equality on a column of a hundred values keeps one row in a hundred
+# an equality on a column of a hundred values keeps one row in a hundred, few enough for storage to test it whatever
+# reads the rows
 statement ok
 CREATE TABLE po_dim AS SELECT (i * 1000003)::BIGINT AS fk, 'name_' || i AS name, (i % 10)::INTEGER AS cat
 FROM range(50000) t(i)
@@ -233,7 +234,8 @@ CREATE TABLE po_auto AS SELECT v, name FROM po_fact JOIN po_dim USING (fk) WHERE
 
 query I
 SELECT count(*) FROM duckdb_jit_events()
-WHERE phase = 'compile' AND reason LIKE '%source_strategy_reason=storage-orders-join-filters%'
+WHERE phase = 'compile' AND reason LIKE '%source_strategy_reason=storage-sensitive-filter%'
+  AND reason LIKE '%source_contract_dynamic_filters=true%'
 ----
 1
 

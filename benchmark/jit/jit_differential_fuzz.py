@@ -49,7 +49,7 @@ FORCED_SETTINGS = (
     "SET jit_cbo_generated_stage_benefit=4096; SET jit_cbo_materialization_elision_benefit=4096; "
     "SET jit_cbo_native_operator_stage_benefit=4096; SET jit_cbo_full_pipeline_benefit=4096; "
     "SET jit_cbo_startup_base_cost=0; "
-    "SET jit_cbo_startup_margin_basis_points=0;"
+    "SET jit_cbo_startup_margin_basis_points=0; SET jit_filter_placement='generated';"
 )
 SESSION_QUERIES = 20
 SESSION_VARIANTS = 2

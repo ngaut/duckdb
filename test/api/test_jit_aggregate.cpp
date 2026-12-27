@@ -1142,6 +1142,7 @@ TEST_CASE("JIT filtered aggregate remaps expression-tree sources after generated
 	auto &manager = ExecutionRegionManager::Get(*con.context);
 
 	ConfigureSljitForCoverage(con, true, true, 10000);
+	REQUIRE_NO_FAIL(con.Query("SET jit_filter_placement='generated'"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_filtered_aggregate_source_remap AS "
 	                          "SELECT CASE i % 10 "
 	                          "       WHEN 0 THEN 0::BIGINT "
@@ -3655,6 +3656,7 @@ TEST_CASE("JIT gates perfect-hash aggregate updates with generated source filter
 	auto &manager = ExecutionRegionManager::Get(*con.context);
 
 	ConfigureSljitForCoverage(con, true, true, 10000);
+	REQUIRE_NO_FAIL(con.Query("SET jit_filter_placement='generated'"));
 	REQUIRE_NO_FAIL(con.Query("PRAGMA threads=1"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_filtered_perfect_hash_payload AS "
 	                          "SELECT CASE WHEN i % 3 = 0 THEN 'A' WHEN i % 3 = 1 THEN 'N' ELSE 'R' END AS group_flag, "
@@ -3744,6 +3746,7 @@ TEST_CASE("JIT perfect hash keeps payload and group vector shapes independent", 
 	auto &manager = ExecutionRegionManager::Get(*con.context);
 
 	ConfigureSljitForCoverage(con, true, true, 10000);
+	REQUIRE_NO_FAIL(con.Query("SET jit_filter_placement='generated'"));
 	REQUIRE_NO_FAIL(con.Query("SET threads=4"));
 	auto db_path = TestCreatePath("jit_perfect_hash_independent_vector_shapes.db");
 	TestDeleteFile(db_path);

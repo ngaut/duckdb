@@ -202,6 +202,9 @@ enum class ExecutionRunnerKind : uint8_t { VECTORIZED, COMPILED_VECTORIZED, COMP
 //! DuckDB's operators. GENERATED runs every region a backend lowers, its generated code for every row: what tests and
 //! measurements of the generated code itself ask for. OFF runs DuckDB's operators alone
 enum class ExecutionRegionPolicyMode : uint8_t { AUTO, GENERATED, OFF };
+//! What tests the constant filters of a region's scan. AUTO weighs what each side costs. GENERATED and STORAGE name
+//! the side for tests and measurements of it
+enum class ExecutionRegionFilterPlacement : uint8_t { AUTO, GENERATED, STORAGE };
 enum class ExecutionRegionResult : uint8_t { NOT_FINISHED, FINISHED, INTERRUPTED };
 enum class ExecutionRegionJitRuntimeProof : uint8_t {
 	//! Executed accelerated work, either generated code or a precompiled backend kernel, never delegation or setup.

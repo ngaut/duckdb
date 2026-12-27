@@ -55,6 +55,10 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
     const ExecutionExpressionIR &predicate, const vector<SljitNativeRegionExpressionPlan> &payloads,
     const vector<ExecutionRegionAggregateInput> &aggregates, SljitNativeAggregateUpdateFunction &function,
     bool &fast_null_rows, string &error);
+//! Whether that kernel updates every aggregate of a flat batch in packed lanes, under the predicate's mask
+bool SljitUngroupedUpdateRunsPacked(const ExecutionExpressionIR &predicate,
+                                    const vector<SljitNativeRegionExpressionPlan> &payloads,
+                                    const vector<ExecutionRegionAggregateInput> &aggregates);
 bool SljitPrimitiveRunGroupCastSupported(PhysicalType source_type, PhysicalType target_type,
                                          ExecutionRowPointerGroupKeyCastKind cast_kind);
 bool SljitPrimitiveRunPayloadSupported(PhysicalType payload_type, AggregatePrimitiveUpdateKind primitive_kind,

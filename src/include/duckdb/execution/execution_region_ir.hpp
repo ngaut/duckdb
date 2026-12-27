@@ -130,12 +130,17 @@ struct ExecutionRegionTableScanContract {
 	//! The scan columns whose checkpointed data is compressed (dictionary strings, bit-packed integers), so a storage
 	//! scan filter can evaluate against the compressed form
 	vector<bool> compressed_columns;
+	//! The scan columns stored run-length encoded, by their first row group: their values come in runs
+	vector<bool> run_columns;
 	//! The rows of one row group: a compressed segment holds at most that many, so a column repeats within a segment
 	//! only when it has few distinct values compared to it
 	idx_t row_group_size = 0;
 
 	bool CompressesColumn(idx_t scan_column) const {
 		return scan_column < compressed_columns.size() && compressed_columns[scan_column];
+	}
+	bool ColumnComesInRuns(idx_t scan_column) const {
+		return scan_column < run_columns.size() && run_columns[scan_column];
 	}
 	bool CompressesAnyColumn() const {
 		for (const bool compressed : compressed_columns) {

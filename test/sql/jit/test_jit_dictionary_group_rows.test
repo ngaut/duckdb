@@ -162,3 +162,44 @@ SELECT count(*) > 0 FROM duckdb_jit_events()
 WHERE status = 'executed' AND jit_runtime_path_counts LIKE '%dictionary_grouped_update.deferred_rows%'
 ----
 true
+
+# behind a filter in generated code too, computed payloads and counts stay with it instead of going to DuckDB's operators
+statement ok
+SET jit_filter_placement='generated'
+
+foreach column mode late_mode nullable_mode
+
+foreach filter k<500 k>=100
+
+# a count updates through the dictionary's entries, a computed sum in the generated loop over resolved groups
+foreach payload,path sum(id*3),fused_payload_update_with_grouped_state_addresses count(*),dictionary_grouped_update
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+CREATE OR REPLACE TEMP TABLE traced AS SELECT {column} AS g, {payload} AS s FROM t WHERE {filter} GROUP BY {column}
+
+query I
+SELECT count(*) FROM duckdb_jit_events()
+WHERE status = 'executed' AND jit_runtime_path_counts NOT LIKE '%native_continuation%'
+  AND jit_runtime_path_counts LIKE '%{path}=%'
+----
+1
+
+statement ok
+SET jit_policy='off'
+
+query I
+SELECT count(*) FROM (SELECT {column}, {payload} FROM t WHERE {filter} GROUP BY {column} EXCEPT ALL FROM traced)
+----
+0
+
+statement ok
+SET jit_policy='auto'
+
+endloop
+
+endloop
+
+endloop

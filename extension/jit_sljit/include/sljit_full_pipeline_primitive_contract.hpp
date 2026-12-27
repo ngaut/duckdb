@@ -20,8 +20,9 @@ SljitFinalizeFullPipelinePrimitiveRecipe(const vector<SljitExecutableRegionOp> &
 //! Whether DuckDB's operators can take the generated steps' output at op `tail_start_idx`: the ops before it compute
 //! exactly the pipeline's operators before the one it starts at, so their output is that operator's input
 bool SljitNativeTailCanConsumeTail(const vector<SljitExecutableRegionOp> &ops, idx_t tail_start_idx);
-//! Whether the ops before end_idx are filters and projections, one of them computing: a filter, or a projection that
-//! does more than move columns and re-widen integers. DuckDB's projection moves a column for no more than a generated
+//! Whether the ops before end_idx are filters and projections, one of them computing: a filter operator, or a
+//! projection that does more than move columns and re-widen integers. The scan's own filter runs generated in front of
+//! DuckDB's whole pipeline too. DuckDB's projection moves a column for no more than a generated
 //! loop, and references what the loop copies; a probe's rows reach DuckDB's operators through the region's runtime,
 //! where DuckDB's own pipeline keeps its join. Only such ops are worth generated code in front of DuckDB's operators
 bool SljitOpsComputeBefore(const vector<SljitExecutableRegionOp> &ops, idx_t end_idx);

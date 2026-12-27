@@ -306,8 +306,7 @@ static bool SljitTraceColumnToOpInput(const SljitExecutableRegionOp &op, idx_t &
 
 //! The fetched source chunk's column the hash aggregate's single group key derives from, and the hash join probe op
 //! nearest the aggregate whose build column it is, if any
-static idx_t SljitTraceGroupKeySourceColumn(const vector<SljitExecutableRegionOp> &ops,
-                                            const vector<SljitExecutableRegionOp> &source_ops, idx_t &build_join_idx) {
+static idx_t SljitTraceGroupKeySourceColumn(const vector<SljitExecutableRegionOp> &ops, idx_t &build_join_idx) {
 	build_join_idx = DConstants::INVALID_INDEX;
 	auto &groups = ops.back().AggregateUpdate().plan.sink_info.groups;
 	if (groups.size() != 1) {
@@ -321,11 +320,6 @@ static idx_t SljitTraceGroupKeySourceColumn(const vector<SljitExecutableRegionOp
 		}
 		if (build_column && build_join_idx == DConstants::INVALID_INDEX) {
 			build_join_idx = op_idx - 1;
-		}
-	}
-	for (idx_t op_idx = source_ops.size(); op_idx > 0; op_idx--) {
-		if (!SljitTraceColumnToOpInput(source_ops[op_idx - 1], column, build_column)) {
-			return DConstants::INVALID_INDEX;
 		}
 	}
 	return column;
@@ -352,8 +346,8 @@ static bool BuildSljitNativeContinuation(const SljitNativeRegionPlan &region, Sl
 		SljitUpdateExecutableCurrentRanges(op, current_min_values, current_max_values);
 	}
 	auto &sink_info = executable.ops.back().AggregateUpdate().plan.sink_info;
-	continuation->group_key_source_column = SljitTraceGroupKeySourceColumn(executable.ops, continuation->source_ops,
-	                                                                       continuation->group_key_build_join_idx);
+	continuation->group_key_source_column =
+	    SljitTraceGroupKeySourceColumn(executable.ops, continuation->group_key_build_join_idx);
 	continuation->measured = SljitAggregateSinkAdmitsNativeChunks(sink_info) ||
 	                         (delegates_sink && SljitAggregateSinkTakesUnsortedChunks(sink_info));
 	executable.native_continuation = std::move(continuation);

@@ -170,6 +170,33 @@ static void SljitReadNarrowDecimalPayloadAsInteger(SljitNativeRegionExpressionPl
 	tree->return_type = LogicalType::INTEGER;
 }
 
+bool SljitUngroupedRegionRunsPacked(const SljitNativeRegionExpressionPlan &filter,
+                                    const SljitNativeAggregateUpdatePlan &aggregate) {
+	auto &aggregates = aggregate.sink_info.aggregates;
+	if (!aggregate.GeneratesUpdate(ExecutionRegionSinkKind::UNGROUPED_AGGREGATE_UPDATE) || !filter.expression_tree ||
+	    aggregate.payloads.size() != aggregates.size()) {
+		return false;
+	}
+	// the kernel's trees, each in its own source numbering: packing depends on what they compute, not on the sources
+	auto predicate = filter.expression_tree->Copy();
+	vector<SljitNativeRegionExpressionPlan> payloads;
+	for (idx_t payload_idx = 0; payload_idx < aggregates.size(); payload_idx++) {
+		const auto kind = aggregates[payload_idx].primitive_update_kind;
+		auto payload = aggregate.payloads[payload_idx].Copy(true, false);
+		if (AggregatePrimitiveFacts(kind).ReadsPayload() && !payload.expression_tree) {
+			if (payload.kind != SljitNativeRegionExpressionKind::REFERENCE) {
+				return false;
+			}
+			payload.expression_tree = SljitPayloadReferenceExpressionTree(payload);
+			payload.kind = SljitNativeRegionExpressionKind::TYPED_EXPRESSION_TREE;
+		}
+		SljitReadNarrowDecimalPayloadAsInteger(payload, kind);
+		payloads.push_back(std::move(payload));
+	}
+	SljitHoistSharedAggregateGuard(predicate, payloads, aggregates);
+	return SljitUngroupedUpdateRunsPacked(*predicate, payloads, aggregates);
+}
+
 //! The kernel that adds the payloads of each row `filter` accepts to an ungrouped aggregate's states, planned and
 //! compiled together (SljitUngroupedUpdateKernel). `kernel` holds no code for a shape the kernel does not compile.
 static bool SljitTryBuildUngroupedUpdateKernel(const SljitExecutableRegionExpression &filter,
@@ -285,8 +312,7 @@ bool SljitTryBuildFilteredAggregateUpdate(SljitExecutableRegionOp &filter_op, Sl
 	}
 	// the plan placed the filter in this aggregate's kernel (SljitFilterPlacement::AGGREGATE_KERNEL)
 	D_ASSERT(filter.plan.expression_tree && aggregate_update.plan.generated_update);
-	D_ASSERT(!aggregate_update.payloads.empty() &&
-	         aggregate_update.payloads.size() == aggregate_update.plan.sink_info.aggregates.size());
+	D_ASSERT(aggregate_update.payloads.size() == aggregate_update.plan.sink_info.aggregates.size());
 
 	if (aggregate_update.plan.GeneratesUpdate(ExecutionRegionSinkKind::PERFECT_HASH_AGGREGATE_UPDATE)) {
 		SljitExecutableFilteredAggregateUpdate filtered_update;
