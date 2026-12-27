@@ -72,12 +72,13 @@ WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.ungrouped.flat_n
 ----
 true
 
-# a payload with NULLs of its own, kept at random: rows update by the predicate's outcome and the payload's validity
+# a payload with NULLs of its own that packs in no lane, kept at random: rows update by the predicate's outcome and the
+# payload's validity
 statement ok
 SELECT * FROM duckdb_jit_clear_events()
 
 statement ok
-SELECT count(*), sum(v) FROM flat_rows WHERE d < 25
+SELECT count(*), sum(v & 1023) FROM flat_rows WHERE d < 25
 
 query I
 SELECT count(*) > 0 FROM duckdb_jit_events()

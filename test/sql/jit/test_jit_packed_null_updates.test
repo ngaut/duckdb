@@ -1,0 +1,157 @@
+# name: test/sql/jit/test_jit_packed_null_updates.test
+# description: Packed ungrouped updates over columns with NULLs: each count and sum skips the NULLs of its own columns
+# group: [jit]
+
+require jit_sljit
+
+statement ok
+SET threads=1
+
+statement ok
+SET jit_filter_placement='generated'
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+SET jit_event_log_size=1000
+
+statement ok
+SET jit_trace_runtime=true
+
+# x, y and w (64 bits) hold NULLs independently of each other, z, k and id none. The last three rows make no whole lane
+statement ok
+CREATE TEMP TABLE t AS
+SELECT i AS id, CASE WHEN hash(i * 3) % 3 > 0 OR i = 60001 THEN CASE WHEN i NOT IN (60000, 60002) THEN (hash(i * 5) % 100)::INTEGER END END AS x,
+       CASE WHEN hash(i * 7) % 4 > 0 OR i = 60000 THEN CASE WHEN i < 60001 THEN (hash(i * 11) % 100)::INTEGER END END AS y,
+       CASE WHEN hash(i * 17) % 5 > 0 THEN (hash(i * 19) % 1000000)::BIGINT * 1000 END AS w,
+       (hash(i * 13) % 100)::INTEGER AS z, (hash(i * 29) % 8)::INTEGER AS k, CASE WHEN hash(i * 23) % 6 > 0 THEN 'value ' || i END AS s
+FROM range(60003) r(i)
+
+foreach filter true z<40 x<40 (x<30)or(y<20) (y)isnull
+
+foreach policy off generated
+
+statement ok
+SET jit_policy='{policy}'
+
+# one mask for updates that skip the same NULLs, one each for the others
+statement ok
+CREATE OR REPLACE TEMP TABLE columns_{policy} AS
+SELECT count(*) AS n, count(x) AS nx, sum(x) AS sx, count(y) AS ny, sum(y) AS sy FROM t WHERE {filter}
+
+statement ok
+CREATE OR REPLACE TEMP TABLE computed_{policy} AS
+SELECT sum(x + y) AS sxy, sum(x) AS sx, sum(z * 3 + id) AS sz FROM t WHERE {filter}
+
+# counts alone, of a column of any type
+statement ok
+CREATE OR REPLACE TEMP TABLE counted_{policy} AS
+SELECT count(s) AS ns, count(w) AS nw, count(z) AS nz FROM t WHERE {filter}
+
+statement ok
+CREATE OR REPLACE TEMP TABLE wide_{policy} AS
+SELECT sum(w) AS sw, sum(y) AS sy FROM t WHERE {filter}
+
+# a guard's NULL skips the update as its value's does, unless its OR holds beside it
+statement ok
+CREATE OR REPLACE TEMP TABLE guarded_{policy} AS
+SELECT sum(x) FILTER (WHERE y < 50) AS a, count(y) FILTER (WHERE x < 50 OR z < 50) AS b, count(*) FILTER (WHERE y >= 50) AS c,
+       sum(z) AS d FROM t WHERE {filter}
+
+# a value that is not NULL where its column is
+statement ok
+CREATE OR REPLACE TEMP TABLE defaulted_{policy} AS
+SELECT sum(CASE WHEN x IS NULL THEN 7 ELSE x END) AS a, count(x) AS b FROM t WHERE {filter}
+
+statement ok
+CREATE OR REPLACE TEMP TABLE defaulted_count_{policy} AS
+SELECT count(CASE WHEN x IS NULL THEN 7 ELSE x END) FILTER (WHERE y < 50) AS a, count(y) AS b FROM t WHERE {filter}
+
+endloop
+
+foreach result columns computed counted wide guarded defaulted defaulted_count
+
+query I
+SELECT count(*) FROM ((FROM {result}_off EXCEPT ALL FROM {result}_generated) UNION ALL (FROM {result}_generated EXCEPT ALL FROM {result}_off))
+----
+0
+
+endloop
+
+endloop
+
+# groups: a filter over columns with and without NULLs beside payloads with NULLs, some that keep few rows. A NULL's row
+# holds a 0, which the last filter's sum would keep
+foreach filter (z+id)%64=7 (x+z)<3 (z+z)<4and(x)isnull (z+z)<4and(y+x)<100 (z+id)<59000 (x+z)=50
+
+foreach policy off generated
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE OR REPLACE TEMP TABLE grouped_{policy} AS
+SELECT k, count(*) AS n, count(x) AS nx, sum(x) AS sx, count(y) AS ny, sum(y + z) AS sy FROM t WHERE {filter} GROUP BY k
+
+endloop
+
+query I
+SELECT count(*) FROM ((FROM grouped_off EXCEPT ALL FROM grouped_generated) UNION ALL (FROM grouped_generated EXCEPT ALL FROM grouped_off))
+----
+0
+
+endloop
+
+# rejected rows are skipped by lane groups: a batch with NULLs in the filter's columns masks them, one with NULLs in the
+# payloads' alone does not
+foreach filter,loop (z+z)=100,packed.hybrid (x+z)=100,packed.hybrid.nullable
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT k, sum(y) FROM t WHERE {filter} GROUP BY k
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.perfect_hash.{loop}=%'
+----
+true
+
+endloop
+
+# every row's NULL: the sums are NULL
+query IIII
+SELECT count(*) > 0, count(x), sum(x), sum(x + z) FROM t WHERE x IS NULL AND z < 50
+----
+true	0	NULL	NULL
+
+# the packed loop ran them
+foreach query sum(x),count(y),count(*) sum(x+y),sum(z) count(x),count(s) sum(x)filter(where(y<50)),sum(z)
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT {query} FROM t WHERE z < 40
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.ungrouped.packed.aggregate.nullable=%'
+----
+true
+
+query I
+SELECT count(*) FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.ungrouped.flat_nullable.guarded=%'
+----
+0
+
+endloop

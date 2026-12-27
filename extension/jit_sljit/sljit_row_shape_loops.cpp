@@ -371,7 +371,9 @@ vector<sljit_jump *> SljitRowShapeLoops::EmitFlatNullableLoop() {
 	                                                                  : EmitShapeLoop(SljitRowShape::FLAT_NULLABLE);
 }
 
-vector<sljit_jump *> SljitRowShapeLoops::EmitSourcesCheckedLoop(const vector<idx_t> &source_refs) {
+vector<sljit_jump *> SljitRowShapeLoops::EmitSourcesCheckedLoop(const vector<idx_t> &source_refs,
+                                                                bool nullable_updates) {
+	const auto update_shape = nullable_updates ? SljitRowShape::FLAT_NULLABLE : SljitRowShape::FLAT_VALID;
 	vector<idx_t> predicate_sources;
 	if (predicate) {
 		CollectSljitTypedExpressionTreeReferences(*predicate, predicate_sources);
@@ -393,7 +395,7 @@ vector<sljit_jump *> SljitRowShapeLoops::EmitSourcesCheckedLoop(const vector<idx
 		    }
 		    auto predicate_false = EmitRejectJumps(predicate_row);
 		    rejected.insert(rejected.end(), predicate_false.begin(), predicate_false.end());
-		    emit_row(SljitRowShape::FLAT_VALID, SljitRowShapeAccess(SljitRowShape::FLAT_VALID, hoists));
+		    emit_row(update_shape, SljitRowShapeAccess(update_shape, hoists));
 		    SetSljitJumpLabels(rejected, sljit_emit_label(compiler));
 	    },
 	    [&]() { EmitLoopMark(SljitSourcesCheckedLoopVersion()); });

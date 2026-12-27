@@ -363,6 +363,7 @@ bool TryBuildSljitPerfectHashFusedUpdatePlan(
 			result.local_size += NumericCast<sljit_sw>(3 * sizeof(sljit_sw));
 		}
 	}
+	result.null_checked_loop = SljitPerfectHashNullCheckedLoopSupported(predicate, payloads, result);
 	if (predicate && result.codegen_plan.fast_path_supported) {
 		auto predicate_simd_plan = TryPlanSljitTypedExpressionTreeSimd(*predicate);
 		// The shared hybrid cost contract compares scalar predicate work with mask
@@ -378,10 +379,11 @@ bool TryBuildSljitPerfectHashFusedUpdatePlan(
 			if (GetSljitTargetCapabilities().IsArm64()) {
 				vector_register_count++;
 			}
+			// the lane bits and expanded validity of a batch with NULLs
+			vector_register_count += result.null_checked_loop ? 2 : 0;
 			result.scratch_register_count = 5 | SLJIT_ENTER_VECTOR(NumericCast<sljit_s32>(vector_register_count));
 		}
 	}
-	result.null_checked_loop = SljitPerfectHashNullCheckedLoopSupported(predicate, payloads, result);
 	auto payloads_not_null = BuildSljitAggregatePayloadNotNull(payloads, aggregates, source_not_null);
 	result.null_guarded = SljitPerfectHashNullGuardedPayloads(payloads, payloads_not_null, result.codegen_plan);
 	if (std::find(result.null_guarded.begin(), result.null_guarded.end(), true) != result.null_guarded.end()) {

@@ -119,8 +119,8 @@ struct SljitRowShapeLoops {
 	vector<sljit_jump *> EmitFlatNullableLoop();
 	//! The rows of a flat batch from S1: a row with a NULL in one of source_refs is rejected before the predicate,
 	//! which must reject it anyway; the predicate reads its other sources' validity, and a kept row updates as in a
-	//! valid batch
-	vector<sljit_jump *> EmitSourcesCheckedLoop(const vector<idx_t> &source_refs);
+	//! valid batch unless nullable_updates
+	vector<sljit_jump *> EmitSourcesCheckedLoop(const vector<idx_t> &source_refs, bool nullable_updates = false);
 
 	const vector<SljitTypedExpressionTreeLoopHoist> *ShapeHoists(SljitRowShape shape) const {
 		return shape == SljitRowShape::FLAT_VALID && flat_valid_hoists ? flat_valid_hoists : hoists;

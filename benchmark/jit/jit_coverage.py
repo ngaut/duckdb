@@ -220,6 +220,10 @@ def shapes(family: str | None) -> list[tuple[str, str, str]]:
         add("filters", f"random/{filter_name}/selection", f"SELECT DISTINCT key_int FROM random WHERE {predicate}")
         case = f"sum(CASE WHEN {predicate} THEN v ELSE 0 END)"
         add("expressions", f"random/{filter_name}/case", f"SELECT {case} FROM random")
+    # payloads with NULLs of their own beside a filter over columns without: each update skips other rows
+    add("ungrouped", "filter/computed/count_nulls", "SELECT count(rv) FROM random WHERE v + ri < 1000")
+    add("ungrouped", "payloads_with_own_nulls", "SELECT sum(v * 3 + ri), count(rv), sum(rv) FROM random")
+    add("filters", "random/computed_keeps_few/nulls", "SELECT v, sum(rv) FROM random WHERE v + ri = 900 GROUP BY v")
     half = "(FROM dim WHERE cat < 6)"
     joins = {
         "group_by_build_column": "SELECT name, sum(v) FROM random JOIN dim USING (fk) GROUP BY name",

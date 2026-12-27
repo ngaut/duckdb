@@ -265,6 +265,8 @@ void EmitInitSljitNativeVectorLoop(struct sljit_compiler *compiler);
 void EmitInitSljitNativeVectorSourceArrays(struct sljit_compiler *compiler);
 void EmitInitSljitNativeExpressionVectorLoop(struct sljit_compiler *compiler);
 void EmitLoadSljitNativeSourceValidity(struct sljit_compiler *compiler, idx_t source_index, sljit_s32 target);
+//! The jumps taken by a batch in which one of the sources may hold a NULL. Clobbers R0
+vector<sljit_jump *> EmitSljitSourceNullsJumps(struct sljit_compiler *compiler, const vector<idx_t> &source_refs);
 //! A bottom-tested latch: steps the row and repeats the loop while rows remain, so each row takes one branch; returns
 //! the exit jump
 struct sljit_jump *EmitSljitNativeVectorLatch(struct sljit_compiler *compiler, struct sljit_label *loop);

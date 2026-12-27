@@ -512,9 +512,7 @@ static bool CheckSljitSimdEligibleMask(const ExecutionExpressionIR &node, SljitS
 	return true;
 }
 
-//! The columns in which a NULL keeps a mask from being TRUE: those a test reads (IS [NOT] NULL is TRUE or FALSE at a
-//! NULL), those of any child of an AND, and those that every child of an OR has
-static vector<idx_t> SljitSimdRejectingColumns(const ExecutionExpressionIR &node) {
+vector<idx_t> SljitSimdRejectingColumns(const ExecutionExpressionIR &node) {
 	vector<idx_t> result;
 	if (node.kind != ExecutionExpressionIRKind::CONJUNCTION) {
 		SljitSimdMaskLeaf leaf;
@@ -2175,11 +2173,34 @@ static void EmitSljitSimdSignExtendHalf(struct sljit_compiler *compiler, sljit_s
 	sljit_emit_op_custom(compiler, &instruction, sizeof(instruction));
 }
 
+SljitSimdUpdateMasks PlanSljitSimdUpdateMasks(const vector<SljitSimdPackedUpdate> &updates, bool nullable) {
+	SljitSimdUpdateMasks result;
+	for (auto &update : updates) {
+		const auto null_refs = nullable ? update.null_refs : vector<idx_t>();
+		if (!update.guard && null_refs.empty()) {
+			result.update_masks.push_back(DConstants::INVALID_INDEX);
+			result.counts_predicate = true;
+			continue;
+		}
+		idx_t mask_idx = 0;
+		while (mask_idx < result.masks.size() &&
+		       (update.guard || result.masks[mask_idx].guard || result.masks[mask_idx].null_refs != null_refs)) {
+			mask_idx++;
+		}
+		if (mask_idx == result.masks.size()) {
+			result.masks.push_back({update.guard, null_refs});
+		}
+		result.update_masks.push_back(mask_idx);
+	}
+	return result;
+}
+
 void EmitSljitTypedExpressionTreeSimdAggregateLoop(struct sljit_compiler *compiler, SljitLoopKernel kernel,
                                                    const ExecutionExpressionIR &predicate,
                                                    const SljitTypedExpressionTreeSimdPlan &plan,
                                                    const vector<SljitSimdPackedUpdate> &updates,
                                                    sljit_sw scratch_offset, const vector<idx_t> *validity_refs,
+                                                   bool updates_skip_nulls,
                                                    const vector<SljitTypedExpressionTreeLoopHoist> *hoists) {
 	// under 4 int32 mask lanes an int32 sum widens into its 64-bit lanes (SADALP) and an int64 sum takes the mask in
 	// two halves (SSHLL, SSHLL2) over two loads; under 2 int64 mask lanes an int64 sum adds
@@ -2206,8 +2227,7 @@ void EmitSljitTypedExpressionTreeSimdAggregateLoop(struct sljit_compiler *compil
 	if (validity_refs) {
 		ctx.null_masked_columns = *validity_refs;
 	}
-	// two accumulator sets, which alternate groups: the match counts' lanes, one count for every update without a guard
-	// and one per guard, and each sum's 64-bit lanes
+	// two accumulator sets, which alternate groups: each mask's count, in the mask's lanes, and each sum's 64-bit lanes
 	using AccumulatorSets = std::array<sljit_s32, 2>;
 	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_IMM, 0);
 	auto zero_accumulators = [&](sljit_s32 type) {
@@ -2218,18 +2238,18 @@ void EmitSljitTypedExpressionTreeSimdAggregateLoop(struct sljit_compiler *compil
 		}
 		return sets;
 	};
-	bool counts_predicate = false;
-	for (auto &update : updates) {
-		counts_predicate = counts_predicate || !update.guard;
-	}
+	const auto update_masks = PlanSljitSimdUpdateMasks(updates, updates_skip_nulls);
+	const bool counts_predicate = update_masks.counts_predicate;
 	AccumulatorSets predicate_count {};
 	if (counts_predicate) {
 		predicate_count = zero_accumulators(ctx.simd_type);
 	}
-	vector<AccumulatorSets> count_accs;
+	vector<AccumulatorSets> mask_counts;
+	for (idx_t mask_idx = 0; mask_idx < update_masks.masks.size(); mask_idx++) {
+		mask_counts.push_back(zero_accumulators(ctx.simd_type));
+	}
 	vector<AccumulatorSets> sum_accs;
 	for (auto &update : updates) {
-		count_accs.push_back(update.guard ? zero_accumulators(ctx.simd_type) : predicate_count);
 		sum_accs.push_back(update.payload ? zero_accumulators(sum_type) : AccumulatorSets {});
 	}
 
@@ -2266,9 +2286,35 @@ void EmitSljitTypedExpressionTreeSimdAggregateLoop(struct sljit_compiler *compil
 		                 0);
 	};
 	const bool filters = !SljitExpressionIRIsTrue(predicate);
+	// the predicate's mask with the update's own conditions
+	auto emit_update_mask = [&](const SljitSimdUpdateMasks::UpdateMask &update_mask, const SljitSimdValue &mask) {
+		SljitSimdValue result {};
+		if (update_mask.guard) {
+			const auto predicate_columns = ctx.null_masked_columns;
+			ctx.null_masked_columns.insert(ctx.null_masked_columns.end(), update_mask.null_refs.begin(),
+			                               update_mask.null_refs.end());
+			result = OwnSljitSimdValue(compiler, ctx, EmitSljitSimdMask(compiler, *update_mask.guard, ctx));
+			ctx.null_masked_columns = predicate_columns;
+			EmitSljitSimdValidityAnd(compiler, ctx, update_mask.null_refs, result.reg);
+		} else {
+			result = EmitSljitSimdValidityMask(compiler, ctx, update_mask.null_refs, false);
+		}
+		if (filters) {
+			EmitSljitSimdOp2(compiler, ctx.simd_type | SLJIT_SIMD_OP2_AND, SLJIT_VR(result.reg), SLJIT_VR(result.reg),
+			                 SLJIT_VR(mask.reg), 0);
+		}
+		return result;
+	};
+	auto emit_sums = [&](idx_t mask_idx, idx_t set, sljit_s32 mask_reg) {
+		for (idx_t update_idx = 0; update_idx < updates.size(); update_idx++) {
+			if (update_masks.update_masks[update_idx] == mask_idx && updates[update_idx].payload) {
+				emit_sum(updates[update_idx], sum_accs[update_idx][set], mask_reg);
+			}
+		}
+	};
 	EmitSljitSimdPairedLaneLoop(compiler, plan.lanes, ctx.loop_mark, [&](idx_t set) {
 		SljitSimdValue mask {};
-		if (filters || validity_refs || counts_predicate) {
+		if (filters || counts_predicate) {
 			mask = EmitSljitSimdMask(compiler, predicate, ctx);
 		}
 		if (validity_refs) {
@@ -2276,25 +2322,13 @@ void EmitSljitTypedExpressionTreeSimdAggregateLoop(struct sljit_compiler *compil
 		}
 		if (counts_predicate) {
 			emit_matches(predicate_count[set], mask.reg);
+			emit_sums(DConstants::INVALID_INDEX, set, mask.reg);
 		}
-		for (idx_t update_idx = 0; update_idx < updates.size(); update_idx++) {
-			auto &update = updates[update_idx];
-			auto update_mask = mask;
-			if (update.guard) {
-				update_mask = EmitSljitSimdMask(compiler, *update.guard, ctx);
-				if (filters) {
-					update_mask = OwnSljitSimdValue(compiler, ctx, update_mask);
-					EmitSljitSimdOp2(compiler, ctx.simd_type | SLJIT_SIMD_OP2_AND, SLJIT_VR(update_mask.reg),
-					                 SLJIT_VR(update_mask.reg), SLJIT_VR(mask.reg), 0);
-				}
-				emit_matches(count_accs[update_idx][set], update_mask.reg);
-			}
-			if (update.payload) {
-				emit_sum(update, sum_accs[update_idx][set], update_mask.reg);
-			}
-			if (update.guard) {
-				FreeSimdValue(ctx, update_mask);
-			}
+		for (idx_t mask_idx = 0; mask_idx < update_masks.masks.size(); mask_idx++) {
+			auto update_mask = emit_update_mask(update_masks.masks[mask_idx], mask);
+			emit_matches(mask_counts[mask_idx][set], update_mask.reg);
+			emit_sums(mask_idx, set, update_mask.reg);
+			FreeSimdValue(ctx, update_mask);
 		}
 		FreeSimdValue(ctx, mask);
 	});
@@ -2324,23 +2358,24 @@ void EmitSljitTypedExpressionTreeSimdAggregateLoop(struct sljit_compiler *compil
 			sljit_set_label(no_match, sljit_emit_label(compiler));
 		}
 	};
-	if (counts_predicate) {
-		emit_lane_total(ctx.simd_type, ctx.scale, predicate_count);
-		for (auto &update : updates) {
-			if (!update.guard) {
-				emit_update_count(update);
+	auto emit_mask_counts = [&](idx_t mask_idx, const AccumulatorSets &count) {
+		emit_lane_total(ctx.simd_type, ctx.scale, count);
+		for (idx_t update_idx = 0; update_idx < updates.size(); update_idx++) {
+			if (update_masks.update_masks[update_idx] == mask_idx) {
+				emit_update_count(updates[update_idx]);
 			}
 		}
+	};
+	if (counts_predicate) {
+		emit_mask_counts(DConstants::INVALID_INDEX, predicate_count);
+	}
+	for (idx_t mask_idx = 0; mask_idx < update_masks.masks.size(); mask_idx++) {
+		emit_mask_counts(mask_idx, mask_counts[mask_idx]);
 	}
 	for (idx_t update_idx = 0; update_idx < updates.size(); update_idx++) {
-		auto &update = updates[update_idx];
-		if (update.guard) {
-			emit_lane_total(ctx.simd_type, ctx.scale, count_accs[update_idx]);
-			emit_update_count(update);
-		}
-		if (update.payload) {
+		if (updates[update_idx].payload) {
 			emit_lane_total(sum_type, 3, sum_accs[update_idx]);
-			emit_add_slot(update.sum_offset);
+			emit_add_slot(updates[update_idx].sum_offset);
 		}
 	}
 }

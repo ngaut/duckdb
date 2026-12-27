@@ -97,6 +97,15 @@ void EmitLoadSljitNativeSourceValidity(struct sljit_compiler *compiler, idx_t so
 	               NumericCast<sljit_sw>(source_index * sizeof(const validity_t *)));
 }
 
+vector<sljit_jump *> EmitSljitSourceNullsJumps(struct sljit_compiler *compiler, const vector<idx_t> &source_refs) {
+	vector<sljit_jump *> result;
+	for (auto source_index : source_refs) {
+		EmitLoadSljitNativeSourceValidity(compiler, source_index, SLJIT_R0);
+		result.push_back(sljit_emit_cmp(compiler, SLJIT_NOT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0));
+	}
+	return result;
+}
+
 void EmitLoadSourceIndex(struct sljit_compiler *compiler, sljit_sw sel_offset, sljit_s32 logical_index,
                          sljit_s32 target) {
 	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0), sel_offset);

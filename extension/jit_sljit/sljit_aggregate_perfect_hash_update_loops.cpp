@@ -41,8 +41,8 @@ struct SljitPerfectHashUpdateLoopOptions {
 	bool load_common_selected_source_index = false;
 	SljitPerfectHashPayloadUpdateOptions payload_update;
 	//! the packed loop the rows run first where they branch on the predicate, leaving S1 at the first row it did not
-	//! take
-	std::function<void()> branching_prelude;
+	//! take. Its argument updates the row S1 as the loop does
+	std::function<void(const std::function<void()> &emit_kept_row)> branching_prelude;
 	//! whether the batch's sample already decided payload_update.guard_nulls
 	bool nulls_sampled = false;
 };
@@ -277,7 +277,11 @@ static sljit_jump *EmitSljitPerfectHashUpdateLoop(const SljitPerfectHashFusedUpd
 	auto emit_rows = [&](const SljitPerfectHashPayloadUpdateOptions &payload_update) {
 		emit_loop_mark(payload_update, payload_update.guard_nulls || (samples_guard && !payload_update.branch_guards));
 		if (options.branching_prelude) {
-			options.branching_prelude();
+			options.branching_prelude([&]() {
+				emit_row_start();
+				EmitSljitPerfectHashRowUpdate(context, group_lookup, payload_update,
+				                              options.load_common_selected_source_index);
+			});
 		}
 		auto emit_row = [&]() {
 			emit_row_start();
@@ -508,13 +512,10 @@ static sljit_jump *EmitSljitPerfectHashFlatFastLoop(const SljitPerfectHashFusedU
 	loop_options.group_lookup = SljitPerfectHashDirectGroupLookupOptions(context);
 	loop_options.payload_update = SljitPerfectHashPayloadUpdateOptionsForLoop(true, true, false, data_hoists);
 	if (update_plan.predicate_simd_plan.supported) {
-		loop_options.branching_prelude = [&]() {
-			EmitSljitTypedExpressionTreeSimdHybridFilterLoop(
-			    compiler, SljitLoopKernel::PERFECT_HASH_AGGREGATE, *context.predicate, update_plan.predicate_simd_plan,
-			    update_plan.predicate_simd_mask_offset, [&]() {
-				    EmitSljitPerfectHashSimdLaneRowUpdate(context, loop_options.group_lookup,
-				                                          loop_options.payload_update, data_hoists, false);
-			    });
+		loop_options.branching_prelude = [&](const std::function<void()> &emit_kept_row) {
+			EmitSljitTypedExpressionTreeSimdHybridFilterLoop(compiler, SljitLoopKernel::PERFECT_HASH_AGGREGATE,
+			                                                 *context.predicate, update_plan.predicate_simd_plan,
+			                                                 update_plan.predicate_simd_mask_offset, emit_kept_row);
 		};
 	}
 	return EmitSljitPerfectHashUpdateLoop(context, loop_options);
@@ -524,6 +525,7 @@ static sljit_jump *EmitSljitPerfectHashFlatFastLoop(const SljitPerfectHashFusedU
 // whose payloads were all NULL keeps its flag unset.
 static vector<sljit_jump *>
 EmitSljitPerfectHashNullCheckedLoop(const SljitPerfectHashFusedUpdateEmitContext &context,
+                                    const SljitPerfectHashFusedUpdatePlan &update_plan,
                                     const vector<SljitTypedExpressionTreeLoopHoist> *data_hoists) {
 	auto compiler = context.compiler;
 	const auto &registers = GetSljitNativeVectorRegisterLayout();
@@ -543,6 +545,24 @@ EmitSljitPerfectHashNullCheckedLoop(const SljitPerfectHashFusedUpdateEmitContext
 	loop_options.group_lookup.group_marking = SljitPerfectHashGroupMarking::PER_ROW;
 	loop_options.payload_update = SljitPerfectHashPayloadUpdateOptionsForLoop(true, false, false, data_hoists);
 	loop_options.payload_update.null_rows = true;
+	if (update_plan.predicate_simd_plan.supported) {
+		loop_options.branching_prelude = [&](const std::function<void()> &emit_kept_row) {
+			// a batch whose NULLs are the payloads' alone tests its rows as one without NULLs
+			const auto &rejecting_refs = update_plan.predicate_simd_plan.rejecting_refs;
+			auto predicate_nulls = EmitSljitSourceNullsJumps(compiler, rejecting_refs);
+			auto emit_packed = [&](const vector<idx_t> *validity_refs) {
+				EmitSljitTypedExpressionTreeSimdHybridFilterLoop(compiler, SljitLoopKernel::PERFECT_HASH_AGGREGATE,
+				                                                 *context.predicate, update_plan.predicate_simd_plan,
+				                                                 update_plan.predicate_simd_mask_offset, emit_kept_row,
+				                                                 validity_refs);
+			};
+			emit_packed(nullptr);
+			auto packed_done = sljit_emit_jump(compiler, SLJIT_JUMP);
+			SetSljitJumpLabels(predicate_nulls, sljit_emit_label(compiler));
+			emit_packed(&rejecting_refs);
+			sljit_set_label(packed_done, sljit_emit_label(compiler));
+		};
+	}
 	return {EmitSljitPerfectHashUpdateLoop(context, loop_options)};
 }
 
@@ -745,7 +765,7 @@ void EmitSljitPerfectHashFusedUpdateLoops(const SljitPerfectHashFusedUpdateEmitC
 			sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
 			               offsetof(SljitNativeVectorInput, perfect_hash_group_all_valid));
 			auto groups_nullable = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
-			null_checked_exits = EmitSljitPerfectHashNullCheckedLoop(context, data_hoists);
+			null_checked_exits = EmitSljitPerfectHashNullCheckedLoop(context, update_plan, data_hoists);
 			sljit_set_label(groups_nullable, sljit_emit_label(compiler));
 		}
 		loop_options = SljitPerfectHashUpdateLoopOptions();
