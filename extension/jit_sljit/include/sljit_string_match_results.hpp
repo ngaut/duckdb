@@ -22,6 +22,8 @@ struct SljitStringMatchDictionaryCache {
 	const SljitStringMatch *match = nullptr;
 	string dictionary_id;
 	vector<uint8_t> results;
+	//! the results of a batch's rows (SljitReadStringMatchOnlySourcesAsOutcomes)
+	vector<uint8_t> outcomes;
 };
 
 //! Whether a batch matches a string source once per entry of its dictionary: the source is a dictionary vector whose
@@ -130,27 +132,36 @@ static const uint8_t *const *SljitBindStringMatchResults(const vector<SljitStrin
 }
 
 //! A source the kernel reads only through string matches whose NULL decides FALSE (SljitCombinedSourceFacts::
-//! match_only_sources) needs no look at its rows' validity in a batch that brought every one of its matches' dictionary
-//! results: a NULL entry's result is FALSE. Its rows count as valid, so its NULLs leave the batch on the loops for
-//! rows without NULLs
-static void SljitTakeStringMatchOnlySourcesValid(const SljitCombinedSourceFacts &source_facts,
-                                                 const uint8_t *const *results, SljitSourceVectorScratch &sources) {
+//! match_only_sources) is no string in a batch that matches it per dictionary entry: each match's results become a flat
+//! column of outcomes, one per row, so that neither the dictionary's selection nor its NULLs keep the batch off the
+//! loops for flat rows without NULLs
+static void SljitReadStringMatchOnlySourcesAsOutcomes(const SljitCombinedSourceFacts &source_facts, DataChunk &input,
+                                                      const vector<idx_t> &source_indices, idx_t count,
+                                                      vector<SljitStringMatchDictionaryCache> &caches,
+                                                      vector<const uint8_t *> &results,
+                                                      SljitSourceVectorScratch &sources) {
 	auto &match_only = source_facts.match_only_sources;
-	for (idx_t source_idx = 0; source_idx < match_only.size(); source_idx++) {
+	for (idx_t match_idx = 0; match_idx < source_facts.string_matches.size(); match_idx++) {
+		const auto source_idx = source_facts.string_matches[match_idx].source_index;
 		if (!match_only[source_idx]) {
 			continue;
 		}
-		bool any_match = false;
-		bool every_result = true;
-		for (idx_t match_idx = 0; match_idx < source_facts.string_matches.size(); match_idx++) {
-			if (source_facts.string_matches[match_idx].source_index == source_idx) {
-				any_match = true;
-				every_result = every_result && results && results[match_idx];
-			}
+		auto &source = input.data[source_indices[source_idx]];
+		if (!SljitStringMatchHasDictionary(source, count)) {
+			continue;
 		}
-		if (any_match && every_result) {
-			sources.SetValidity(source_idx, nullptr);
+		if (!results[match_idx]) {
+			// the source was prepared as valid for its results' sake
+			throw InternalException("SLJIT aggregate kernel matched a dictionary source without its results");
 		}
+		auto &entries = DictionaryVector::SelVector(source);
+		auto &outcomes = caches[match_idx].outcomes;
+		outcomes.resize(input.size());
+		for (idx_t row_idx = 0; row_idx < input.size(); row_idx++) {
+			outcomes[row_idx] = results[match_idx][entries.get_index(row_idx)];
+		}
+		results[match_idx] = outcomes.data();
+		sources.SetSelection(source_idx, nullptr);
 	}
 }
 

@@ -355,8 +355,7 @@ static sljit_jump *EmitSljitPerfectHashUpdateLoop(const SljitPerfectHashFusedUpd
 	SetSljitJumpLabels(varies, sljit_emit_label(compiler));
 
 	// else the rows it keeps are appended to the selection, their loop positions with no branch on the outcome: whole
-	// lane groups packed, then four rows an iteration (the selection's end slot holds the last position a whole
-	// iteration starts at, plus one)
+	// lane groups packed, then row by row
 	sljit_get_local_base(compiler, cursor, 0, context.compact_selection_offset);
 	if (packed_compaction) {
 		sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_MEM1(SLJIT_SP), tables_offset, SLJIT_IMM,
@@ -368,43 +367,21 @@ static sljit_jump *EmitSljitPerfectHashUpdateLoop(const SljitPerfectHashFusedUpd
 		sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R0, 0, SLJIT_S4, 0, SLJIT_IMM, 2);
 		sljit_emit_op2(compiler, SLJIT_ADD, cursor, 0, cursor, 0, SLJIT_R0, 0);
 	}
-	auto emit_compact_row = [&]() {
+	EmitSljitAppendKeptRows(compiler, cursor, end_offset, [&]() {
 		emit_row_start();
 		emit_outcome(*context.predicate);
-		sljit_emit_op1(compiler, SLJIT_MOV32, SLJIT_MEM1(cursor), 0, SLJIT_S1, 0);
-		sljit_emit_op2(compiler, SLJIT_SHL, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_IMM, 2);
-		sljit_emit_op2(compiler, SLJIT_ADD, cursor, 0, cursor, 0, SLJIT_R2, 0);
-	};
-	static constexpr sljit_sw COMPACT_UNROLL = 4;
-	sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R0, 0, SLJIT_S2, 0, SLJIT_IMM, COMPACT_UNROLL - 1);
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), end_offset, SLJIT_R0, 0);
-	auto no_whole_iteration = sljit_emit_cmp(compiler, SLJIT_SIG_GREATER_EQUAL, SLJIT_S1, 0, SLJIT_R0, 0);
-	auto unrolled_loop = EmitSljitLoopHeadLabel(compiler);
-	for (sljit_sw row = 0; row < COMPACT_UNROLL; row++) {
-		emit_compact_row();
-		sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_S1, 0, SLJIT_S1, 0, SLJIT_IMM, 1);
-	}
-	sljit_set_label(sljit_emit_cmp(compiler, SLJIT_SIG_LESS, SLJIT_S1, 0, SLJIT_MEM1(SLJIT_SP), end_offset),
-	                unrolled_loop);
-	sljit_set_label(no_whole_iteration, sljit_emit_label(compiler));
-	vector<sljit_jump *> compact_done;
-	auto compact_loop = EmitSljitRowLoopHead(compiler, compact_done);
-	emit_compact_row();
-	sljit_set_label(EmitSljitRowLoopLatchExit(compiler, compact_loop, compact_done), sljit_emit_label(compiler));
+	});
 	// then the updates walk the selection, each row at its loop position
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), end_offset, cursor, 0);
-	sljit_get_local_base(compiler, cursor, 0, context.compact_selection_offset);
 	vector<sljit_jump *> done;
-	done.push_back(sljit_emit_cmp(compiler, SLJIT_GREATER_EQUAL, cursor, 0, SLJIT_MEM1(SLJIT_SP), end_offset));
-	emit_loop_mark(options.payload_update, true);
-	auto walk_loop = EmitSljitLoopHeadLabel(compiler);
-	sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_S1, 0, SLJIT_MEM1(cursor), 0);
-	emit_row_start();
-	emit_array_bases();
-	EmitSljitPerfectHashRowUpdate(context, group_lookup, options.payload_update,
-	                              options.load_common_selected_source_index);
-	sljit_emit_op2(compiler, SLJIT_ADD, cursor, 0, cursor, 0, SLJIT_IMM, sizeof(sel_t));
-	sljit_set_label(sljit_emit_cmp(compiler, SLJIT_LESS, cursor, 0, SLJIT_MEM1(SLJIT_SP), end_offset), walk_loop);
+	done.push_back(EmitSljitWalkKeptRows(
+	    compiler, cursor, context.compact_selection_offset, end_offset,
+	    [&]() { emit_loop_mark(options.payload_update, true); },
+	    [&]() {
+		    emit_row_start();
+		    emit_array_bases();
+		    EmitSljitPerfectHashRowUpdate(context, group_lookup, options.payload_update,
+		                                  options.load_common_selected_source_index);
+	    }));
 	done.push_back(sljit_emit_jump(compiler, SLJIT_JUMP));
 	sljit_set_label(branching, sljit_emit_label(compiler));
 	done.push_back(emit_branching_rows());

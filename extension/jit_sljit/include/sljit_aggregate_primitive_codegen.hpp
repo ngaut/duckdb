@@ -67,7 +67,6 @@ void EmitSljitAggregateIncrementLocalCount(struct sljit_compiler *compiler, slji
 
 void EmitLoadGroupedAggregateStateAddress(struct sljit_compiler *compiler, sljit_s32 target_reg,
                                           sljit_s32 logical_index_reg);
-void EmitLoadGroupedAggregateStateAddressByLoopIndex(struct sljit_compiler *compiler, sljit_s32 target_reg);
 void EmitSljitGroupedAggregateValuePointerImmediate(struct sljit_compiler *compiler, sljit_s32 base_reg,
                                                     idx_t state_offset, idx_t value_offset);
 //! Stores 1 into the state's set flag, from one: SLJIT_IMM, or a register holding 1
@@ -108,12 +107,16 @@ void EmitSljitGroupedAggregateUpdateValueImmediate(struct sljit_compiler *compil
                                                    const SljitAggregatePayloadDescriptor &descriptor,
                                                    sljit_s32 base_reg, idx_t state_offset, sljit_s32 value_reg,
                                                    sljit_s32 set_flag = SLJIT_IMM);
-//! A MIN or MAX of an INTEGER or BIGINT updated by the guard whose mask (-c, c 0 or 1) is at the stack slot, without a
-//! branch: a row the guard rejects leaves the state's value and set flag; clobbers R0, R1, R3 and R4
-void EmitSljitGroupedAggregateGuardedExtremumImmediate(struct sljit_compiler *compiler,
-                                                       const SljitAggregatePayloadDescriptor &descriptor,
-                                                       sljit_s32 base_reg, idx_t state_offset, sljit_s32 value_reg,
-                                                       sljit_sw guard_offset);
+//! Updates the state of a COUNT, a 64-bit SUM, or a MIN or MAX of an INTEGER or BIGINT by the row's guard c, 0 or 1,
+//! without a branch: a row the guard rejects leaves the state as it is. c is in R2, and for an aggregate that reads a
+//! value -c is in the stack slot at mask_offset. A COUNT adds c, a SUM ORs c into its set flag and adds v & -c, an
+//! extremum keeps v or its value by c. emit_value evaluates v into R2 whatever the guard, and may clobber base_reg,
+//! which emit_load_base loads before each use of it
+void EmitSljitGroupedAggregateGuardedUpdateImmediate(struct sljit_compiler *compiler,
+                                                     const SljitAggregatePayloadDescriptor &descriptor,
+                                                     sljit_s32 base_reg, idx_t state_offset, sljit_sw mask_offset,
+                                                     const std::function<void()> &emit_load_base,
+                                                     const std::function<void()> &emit_value);
 
 void EmitSljitAccumulateHugeintWords(struct sljit_compiler *compiler, sljit_s32 base_reg, sljit_sw lower_offset,
                                      sljit_sw upper_offset, sljit_s32 lower_value_reg, sljit_s32 upper_value_reg);

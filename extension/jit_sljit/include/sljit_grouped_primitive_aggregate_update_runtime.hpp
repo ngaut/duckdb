@@ -173,9 +173,9 @@ SljitExecuteBoundGroupedPrimitiveAggregateUpdate(ExecutionRegionRuntime &runtime
 	    aggregate_update.payloads, aggregate_update.fused_payload_update.Function(),
 	    aggregate_update.plan.sink_info.contract, aggregate_update.payload_descriptors,
 	    aggregate_update.payload_source_layout, aggregate_update.combined_payload_source_indices,
-	    aggregate_update.combined_payload_source_not_null, reduction_lanes, input,
-	    UnifiedVectorFormat::GetData<uintptr_t>(state_address_format), state_address_format.sel->data(), execute_sel,
-	    false, count, payload_scratch, nullptr, nullptr, nullptr, nullptr,
+	    aggregate_update.combined_payload_source_not_null, aggregate_update.combined_payload_source_facts,
+	    reduction_lanes, input, UnifiedVectorFormat::GetData<uintptr_t>(state_address_format),
+	    state_address_format.sel->data(), nullptr, count, payload_scratch, nullptr, nullptr, nullptr, nullptr,
 	    run_state_addresses && SljitRunsSeparateInStreams(runs), run_state_addresses);
 	RecordSljitRegionMaterializationElision(runtime, op.Kind(), "fused_payload_update_with_grouped_state_addresses");
 	RecordSljitRegionStageRuntime(runtime, bound.op_idx, op.Kind(), "primitive_payload_update_fused",

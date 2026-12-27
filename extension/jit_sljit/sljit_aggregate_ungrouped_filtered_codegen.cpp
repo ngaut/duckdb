@@ -119,18 +119,6 @@ BuildSljitFilteredFusedPrimitiveAggregateCodegenPlan(const ExecutionExpressionIR
 	return true;
 }
 
-//! The value a payload updates its aggregate with, and the condition a CASE WHEN c THEN v END
-//! (SljitTypedExpressionTreeIsFastGuardedValue) updates it on
-struct SljitUngroupedPayloadParts {
-	explicit SljitUngroupedPayloadParts(const ExecutionExpressionIR &tree)
-	    : condition(SljitTypedExpressionTreeIsFastGuardedValue(tree) ? tree.children[0].get() : nullptr),
-	      value(condition ? *tree.children[1] : tree) {
-	}
-
-	optional_ptr<const ExecutionExpressionIR> condition;
-	const ExecutionExpressionIR &value;
-};
-
 //! Whether rows that may be NULL evaluate the payload, a CASE and the casts of its result, without a branch on a NULL
 static bool SljitUngroupedPayloadSelectsNullableCase(const ExecutionExpressionIR &tree) {
 	reference<const ExecutionExpressionIR> value(tree);
@@ -151,7 +139,7 @@ struct SljitUngroupedLoopChoice {
 	bool null_aware = false;
 	//! NULL-aware rows are guarded too
 	bool guard_null_rows = false;
-	//! whether a payload has a condition of its own (SljitUngroupedPayloadParts)
+	//! whether a payload has a condition of its own (SljitAggregatePayloadParts)
 	bool payload_conditions = false;
 	//! the packed loop of a flat batch: masks with packed updates (aggregate), or masks whose kept lanes update row
 	//! by row (hybrid)
@@ -186,7 +174,7 @@ static SljitUngroupedLoopChoice ChooseSljitUngroupedLoops(
 	// update is a count or a sum of a value that cannot throw: masking the value costs a few instructions, a predicate
 	// that keeps rows at random mispredicts its branch on every other row. A 128-bit sum loads and stores its state,
 	// which costs more than the branch. A constant predicate decides every row alike: its branch predicts
-	auto updates_by_outcome = [&](idx_t payload_idx, const SljitUngroupedPayloadParts &parts) {
+	auto updates_by_outcome = [&](idx_t payload_idx, const SljitAggregatePayloadParts &parts) {
 		auto &descriptor = codegen_plan.payload_descriptors[payload_idx];
 		const AggregatePrimitiveFacts facts(descriptor.primitive_kind);
 		return facts.IsAccumulation() && facts.ReadsPayload() && !descriptor.IsDoubleWord() &&
@@ -213,7 +201,7 @@ static SljitUngroupedLoopChoice ChooseSljitUngroupedLoops(
 		const bool null_strict = SljitTypedExpressionTreeIsNullStrict(tree);
 		choice.null_checked = choice.null_checked && null_strict;
 		choice.null_aware = choice.null_aware && (null_strict || SljitUngroupedPayloadSelectsNullableCase(tree));
-		const SljitUngroupedPayloadParts parts(tree);
+		const SljitAggregatePayloadParts parts(tree);
 		choice.payload_conditions = choice.payload_conditions || parts.condition;
 		choice.guard_predicate = choice.guard_predicate && updates_by_outcome(payload_idx, parts);
 		choice.guard_null_rows =
@@ -532,7 +520,7 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 	}
 	const auto guard_probe_offset = local_size;
 	if (choice.guard_predicate || choice.guard_null_rows) {
-		local_size += NumericCast<sljit_sw>((4 + payload_sources.size()) * sizeof(sljit_sw));
+		local_size += SljitRowShapeLoops::GuardProbeSize(payload_sources.size());
 	}
 	const auto hoists = data_hoists.empty() ? nullptr : &data_hoists;
 	// The loops that call no helper keep each payload's running sum in a frame register past the five every emitter
@@ -830,48 +818,10 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeFilteredUngroupedFusedPrim
 			return;
 		}
 		auto &guard = accumulators->guard;
-		const SljitUngroupedPayloadParts parts(*payloads[payload_idx].expression_tree);
-		// what the terms so far decide: the last one in R2, those before it in the guard (outcome before any)
-		SljitOperand decided = outcome;
-		bool term_loaded = false;
-		auto begin_term = [&]() {
-			if (term_loaded) {
-				if (decided.operand) {
-					sljit_emit_op2(compiler, SLJIT_AND, guard.operand, guard.operand_w, decided.operand,
-					               decided.operand_w, SLJIT_R2, 0);
-				} else {
-					sljit_emit_op1(compiler, SLJIT_MOV, guard.operand, guard.operand_w, SLJIT_R2, 0);
-				}
-				decided = guard;
-			}
-			term_loaded = true;
-		};
-		if (parts.condition) {
-			begin_term();
-			idx_t spill_index = 0;
-			if (row.nullable) {
-				EmitSljitTypedExpressionTreeAcceptReg(compiler, {*parts.condition}, spill_index, overflows, row);
-			} else {
-				vector<sljit_jump *> null_exits;
-				EmitSljitTypedExpressionTreeValueReg(compiler, *parts.condition, spill_index, overflows, row,
-				                                     null_exits);
-				D_ASSERT(null_exits.empty());
-			}
-		}
-		if (row.nullable) {
-			vector<idx_t> sources;
-			CollectSljitTypedExpressionTreeReferences(parts.value, sources);
-			for (auto source_index : sources) {
-				begin_term();
-				EmitSljitTypedExpressionTreeFastSourceValidBit(compiler, source_index, row.index_mode, row.hoists);
-			}
-		}
-		if (!term_loaded) {
-			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, decided.operand ? decided.operand : SLJIT_IMM,
-			               decided.operand ? decided.operand_w : 1);
-		} else if (decided.operand) {
-			sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R2, 0, SLJIT_R2, 0, decided.operand, decided.operand_w);
-		}
+		const SljitAggregatePayloadParts parts(*payloads[payload_idx].expression_tree);
+		vector<idx_t> value_sources;
+		CollectSljitTypedExpressionTreeReferences(parts.value, value_sources);
+		EmitSljitAggregatePayloadOutcomeReg(compiler, outcome, parts.condition, value_sources, guard, overflows, row);
 		if (accumulator.own_count) {
 			auto &count = accumulator.count;
 			sljit_emit_op2(compiler, SLJIT_ADD, count.operand, count.operand_w, count.operand, count.operand_w,

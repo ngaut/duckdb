@@ -818,7 +818,7 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeTypedExpressionTreeSelect(
 	                         SljitTypedExpressionTreeFastPathSupported(root) && SljitExpressionIRCannotThrow(root);
 	const auto guard_probe_offset = local_size;
 	if (guards_rows) {
-		local_size += NumericCast<sljit_sw>(4 * sizeof(sljit_sw));
+		local_size += SljitRowShapeLoops::GuardProbeSize(0);
 	}
 	// the row's float values and the float constants
 	const auto float_registers = compare ? compare_plan.FloatSourceCount() + compare_plan.FloatLeafCount() : 0;

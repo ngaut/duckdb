@@ -6,7 +6,7 @@
 namespace duckdb {
 
 static constexpr idx_t ROW_LOOP_SHAPES = 6;
-static constexpr idx_t ROW_LOOP_MODES = 3;
+static constexpr idx_t ROW_LOOP_MODES = 4;
 static constexpr uint8_t COMBINED_MASK_LOOP = ROW_LOOP_SHAPES * ROW_LOOP_MODES;
 static constexpr uint8_t SOURCES_CHECKED_LOOP = COMBINED_MASK_LOOP + 1;
 static constexpr uint8_t FIRST_PACKED_LOOP = SOURCES_CHECKED_LOOP + 1;
@@ -19,7 +19,7 @@ static const char *const KERNEL_NAMES[SLJIT_LOOP_KERNEL_COUNT] = {"select",  "un
                                                                   "grouped", "dictionary_entry", "vector"};
 static const char *const SHAPE_NAMES[ROW_LOOP_SHAPES] = {"flat_valid",       "flat_nullable",  "logical_valid",
                                                          "logical_nullable", "selected_valid", "selected_nullable"};
-static const char *const MODE_NAMES[ROW_LOOP_MODES] = {"branching", "guarded", "folded"};
+static const char *const MODE_NAMES[ROW_LOOP_MODES] = {"branching", "guarded", "folded", "compact"};
 static const char *const PACKED_NAMES[PACKED_LOOPS] = {"select", "compact", "hybrid", "aggregate", "vector"};
 
 uint8_t SljitRowLoopVersion(idx_t shape_index, SljitRowLoopMode mode) {

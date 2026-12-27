@@ -1,0 +1,277 @@
+# name: test/sql/jit/test_jit_grouped_guarded_updates.test
+# description: Grouped FILTER and CASE aggregates whose conditions vary at random collect or mask the rows they keep
+# group: [jit]
+
+# A condition true at random mispredicts a branch on it: a batch whose first rows show one collects the rows the
+# aggregates' shared condition keeps before it updates their groups, and masks updates whose conditions differ. String
+# conditions read a dictionary's results. Rare, common and random conditions, NULLs in the values and in the conditions,
+# DOUBLE, HUGEINT and throwing values, groups that keep no row, joins and filtered inputs give the native results.
+
+load {TEST_DIR}/jit_grouped_guarded_updates.db
+
+statement ok
+LOAD jit_sljit
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+CREATE TABLE stored_rows AS
+SELECT i AS id, 'group number ' || (hash(i * 3) % 3000) AS name,
+       CASE WHEN hash(i * 71) % 4 = 0 THEN NULL ELSE 'maybe ' || (hash(i * 3) % 3000) END AS nullable_name,
+       (hash(i * 5) % 1000)::SMALLINT AS s, (hash(i * 7) % 1000)::INTEGER - 500 AS v,
+       CASE WHEN hash(i * 11) % 3 = 0 THEN NULL ELSE (hash(i * 13) % 1000)::INTEGER END AS nv,
+       CASE WHEN hash(i * 17) % 3 = 0 THEN NULL ELSE (hash(i * 19) % 1000)::SMALLINT END AS ns,
+       (hash(i * 23) % 100000)::BIGINT AS k, (hash(i * 29) % 100000 / 100.0)::DECIMAL(15,2) AS d,
+       ((hash(i * 31) % 4096) / 64.0)::DOUBLE AS x,
+       chr(65 + (hash(i * 37) % 5)::INTEGER) || 'IR' AS letter,
+       CASE WHEN hash(i * 41) % 3 = 0 THEN NULL ELSE chr(65 + (hash(i * 43) % 5)::INTEGER) || 'IR' END AS nletter,
+       CASE WHEN i % 5 = 0 THEN 9223372036854775807 ELSE 1 END AS huge,
+       CASE WHEN i % 5 = 0 THEN 2147483647 ELSE 1 END::INTEGER AS top,
+       CASE WHEN i % 5 <> 0 THEN 1 WHEN i BETWEEN 100000 AND 120000 THEN 2147483647 ELSE 10 END::INTEGER AS late,
+       (hash(i * 61) % 1000)::HUGEINT * 1000000000000000000000 AS wide,
+       CASE WHEN i % 5 = 0 THEN 1000000 WHEN hash(i * 47) % 3 = 0 THEN NULL ELSE (hash(i * 53) % 1000)::BIGINT END AS outlier,
+       CASE WHEN hash(i * 47) % 3 = 0 THEN NULL ELSE (hash(i * 53) % 1000)::BIGINT END AS checked
+FROM range(150003) t(i)
+
+statement ok
+CREATE TABLE dim AS SELECT k::BIGINT AS k, k % 7 AS w FROM range(100000) t(k) WHERE hash(k) % 2 = 0
+
+statement ok
+CREATE TEMP TABLE flat_rows AS FROM stored_rows
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+foreach source stored_rows flat_rows
+
+foreach key name nullable_name
+
+foreach condition s<500 s<10 s<990 s<0 s>=0 ns<500 nv<ns letter='AIR' letter>'BIR' nletter='AIR' nletter<>'AIR' name>='group' (s<500)AND(k<50000) (s<500)OR(ns<500) (letter='BIR')OR(s<300) coalesce(ns,0)<500 coalesce(ns<500,true) (checked|0)::SMALLINT<500
+
+foreach policy off generated
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r_{policy} AS
+SELECT {key} AS key, sum(v) FILTER ({condition}) AS a, count(nv) FILTER ({condition}) AS b,
+       sum(nv) FILTER ({condition}) AS c, sum(k + coalesce(nv, 1)) FILTER ({condition}) AS e, sum(d) FILTER ({condition}) AS f
+FROM {source} GROUP BY ALL
+
+# with aggregates of every row, conditions that differ, and one that keeps its branch
+statement ok
+CREATE OR REPLACE TEMP TABLE m_{policy} AS
+SELECT {key} AS key, count(*) AS n, sum(v) FILTER ({condition}) AS a, sum(nv) FILTER (s >= 500) AS b,
+       sum(CASE WHEN {condition} THEN k ELSE 0 END) AS c, count(ns) AS e, sum(v) AS f, count(nletter) AS g
+FROM {source} GROUP BY ALL
+
+# behind a filter: rows reach their groups through a selection
+statement ok
+CREATE OR REPLACE TEMP TABLE w_{policy} AS
+SELECT {key} AS key, sum(v) FILTER ({condition}) AS a, sum(nv + s) FILTER ({condition}) AS b, count(*) AS n
+FROM {source} WHERE k < 60000 GROUP BY ALL
+
+endloop
+
+query I
+SELECT count(*) FROM (FROM r_off EXCEPT ALL FROM r_generated)
+----
+0
+
+query II
+SELECT (SELECT count(*) FROM r_off) = (SELECT count(*) FROM r_generated), (SELECT count(*) FROM (FROM m_off EXCEPT ALL FROM m_generated))
+----
+true	0
+
+query I
+SELECT count(*) FROM (FROM w_off EXCEPT ALL FROM w_generated)
+----
+0
+
+endloop
+
+endloop
+
+# the values of a join's rows, a value that overflows only in rows the condition rejects, HUGEINT and DOUBLE sums, and
+# small groups whose rows a filter selects, with a count of the column a string condition reads
+foreach policy off generated
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE OR REPLACE TEMP TABLE j_{policy} AS
+SELECT name, sum(v + w) FILTER (s < 500) AS a, sum(CASE WHEN letter = 'AIR' THEN w END) AS b, count(*) AS n
+FROM {source} JOIN dim USING (k) GROUP BY ALL
+
+statement ok
+CREATE OR REPLACE TEMP TABLE h_{policy} AS
+SELECT name, sum(CASE WHEN top < 10 THEN top + v END) AS a, sum(v) FILTER (s < 500) AS b,
+       count(CASE WHEN top < 10 THEN top + v END) AS c FROM {source} GROUP BY ALL
+
+# a kept row's value throws even where only its count is read, in a batch between the first and the last
+statement error
+SELECT name, count(CASE WHEN late >= 10 THEN late + v END), sum(v) FILTER (s < 500) FROM {source} GROUP BY ALL
+----
+Overflow in addition of INT32
+
+statement ok
+CREATE OR REPLACE TEMP TABLE u_{policy} AS
+SELECT name, count(CASE WHEN top < 10 THEN top + v END) AS a, sum(v) FILTER (s < 500) AS b FROM {source} GROUP BY ALL
+
+# the rows of one condition are collected: a value that throws is computed for them alone
+statement ok
+CREATE OR REPLACE TEMP TABLE o_{policy} AS
+SELECT name, sum(CASE WHEN top < 10 THEN top + v END) AS a, sum(CASE WHEN top < 10 THEN huge END) AS b FROM {source} GROUP BY ALL
+
+statement ok
+CREATE OR REPLACE TEMP TABLE x_{policy} AS
+SELECT name, sum(x * 2) FILTER (s < 500) AS a, sum(v) FILTER (s < 500) AS b, min(v) FILTER (s < 500) AS c FROM {source} GROUP BY ALL
+
+statement ok
+CREATE OR REPLACE TEMP TABLE g_{policy} AS
+SELECT s % 7 AS name, sum(huge) FILTER (s < 500) AS a, sum(v) FILTER (letter = 'AIR') AS b, sum(nv) FILTER (nletter > 'BIR') AS c,
+       count(nletter) AS d
+FROM {source} WHERE k % 3 <> 1 AND v + k > 0 GROUP BY ALL
+
+# a cast that throws on the bits a NULL's row holds
+statement ok
+CREATE OR REPLACE TEMP TABLE c_{policy} AS
+SELECT s % 7 AS name, sum(v) FILTER (outlier::SMALLINT < 500) AS a FROM {source} WHERE id % 5 <> 0 GROUP BY ALL
+
+statement ok
+CREATE OR REPLACE TEMP TABLE t_{policy} AS
+SELECT name, sum(v) FILTER (outlier::SMALLINT < 500) AS a, count(*) AS b FROM {source} WHERE id % 5 <> 0 GROUP BY ALL
+
+# with a 128-bit column's sum, whose update takes the rows the filter selected
+statement ok
+CREATE OR REPLACE TEMP TABLE i_{policy} AS
+SELECT s % 7 AS name, sum(wide) AS a, sum(v) FILTER (letter = 'AIR') AS b, count(nletter) AS c
+FROM {source} WHERE k % 3 <> 1 AND v + k > 0 GROUP BY ALL
+
+endloop
+
+foreach result j h o x g c t i u
+
+query I
+SELECT count(*) FROM (FROM {result}_off EXCEPT ALL FROM {result}_generated)
+----
+0
+
+endloop
+
+endloop
+
+endloop
+
+# the loops: a random condition's rows are collected, a rare one's branch, differing conditions are masked
+statement ok
+SET threads=1
+
+statement ok
+SET jit_policy='generated'
+
+statement ok
+SET jit_trace_runtime=true
+
+statement ok
+SET jit_event_log_size=1000
+
+statement ok
+CREATE MACRO grouped_loops() AS (
+	SELECT coalesce(string_agg(DISTINCT regexp_extract(path, '^loop\.grouped\.([^=]*)', 1), ' ' ORDER BY regexp_extract(path, '^loop\.grouped\.([^=]*)', 1)), '')
+	FROM (SELECT unnest(string_split(jit_runtime_path_counts, ';')) AS path FROM duckdb_jit_events() WHERE phase = 'runtime')
+	WHERE path LIKE 'loop.grouped.%')
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+CREATE OR REPLACE TEMP TABLE result AS SELECT name, sum(v) FILTER (s < 500) FROM stored_rows GROUP BY name
+
+query I
+SELECT grouped_loops()
+----
+flat_valid.compact
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+CREATE OR REPLACE TEMP TABLE result AS SELECT name, sum(v) FILTER (s = 7) FROM stored_rows GROUP BY name
+
+query I
+SELECT grouped_loops()
+----
+flat_valid.branching
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+CREATE OR REPLACE TEMP TABLE result AS SELECT name, sum(v) FILTER (s < 500), count(*) FROM stored_rows GROUP BY name
+
+query I
+SELECT grouped_loops()
+----
+flat_valid.guarded
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+CREATE OR REPLACE TEMP TABLE result AS SELECT name, sum(v) FILTER (s < 500), sum(k) FILTER (k < 50000) FROM stored_rows GROUP BY name
+
+query I
+SELECT grouped_loops()
+----
+flat_valid.guarded
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+CREATE OR REPLACE TEMP TABLE result AS SELECT name, sum(nv) FILTER (s < 500) FROM stored_rows GROUP BY name
+
+query I
+SELECT grouped_loops()
+----
+flat_nullable.compact
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+CREATE OR REPLACE TEMP TABLE result AS SELECT name, sum(nv) FILTER (s < 500), count(*) FROM stored_rows GROUP BY name
+
+query I
+SELECT grouped_loops()
+----
+flat_nullable.guarded
+
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+CREATE OR REPLACE TEMP TABLE result AS SELECT name, sum(v) FILTER (letter > 'BIR') FROM stored_rows GROUP BY name
+
+query I
+SELECT grouped_loops()
+----
+flat_valid.compact
+
+# the dictionary's results hold its NULLs; the last rows, too few for a dictionary, compare their strings
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+CREATE OR REPLACE TEMP TABLE result AS SELECT name, sum(v) FILTER (nletter > 'BIR') FROM stored_rows GROUP BY name
+
+query I
+SELECT grouped_loops()
+----
+flat_nullable.compact flat_valid.compact

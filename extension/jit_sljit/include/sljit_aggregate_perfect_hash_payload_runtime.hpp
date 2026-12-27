@@ -240,7 +240,9 @@ static void SljitExecuteFusedPerfectHashGroupedPrimitiveAggregatePayloadUpdate(
 	const uint8_t *const *string_matches = SljitBindStringMatchResults(
 	    combined_payload_source_facts.string_matches, input, combined_payload_sources, payload_sources.DataArray(),
 	    count, adapter_scratch.string_match_storage, adapter_scratch.string_matches);
-	SljitTakeStringMatchOnlySourcesValid(combined_payload_source_facts, string_matches, payload_sources);
+	SljitReadStringMatchOnlySourcesAsOutcomes(combined_payload_source_facts, input, combined_payload_sources, count,
+	                                          adapter_scratch.string_match_storage, adapter_scratch.string_matches,
+	                                          payload_sources);
 	for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
 		auto &descriptor = payload_descriptors[payload_idx];
 		auto &lane = *reduction_lanes[payload_idx].runtime_lane;

@@ -1311,6 +1311,13 @@ bool SljitTypedExpressionTreeEvaluatesAnyBits(const ExecutionExpressionIR &node)
 		}
 		break;
 	}
+	case ExecutionExpressionIRKind::CAST: {
+		SljitTypedExpressionTreeCastCheck check;
+		if (TryGetSljitTypedExpressionTreeCastRangeCheck(node, check) && check.Checks()) {
+			return false;
+		}
+		break;
+	}
 	case ExecutionExpressionIRKind::UNARY:
 		if (node.unary_op == ExecutionExpressionUnaryOp::NEGATE && node.arithmetic_overflow_check) {
 			return false;

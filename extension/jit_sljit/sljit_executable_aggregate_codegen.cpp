@@ -183,8 +183,13 @@ static bool TryBuildGroupedFusedTypedExpressionAggregateUpdate(const SljitNative
 
 	SljitNativeAggregateUpdateFunction fused_function = nullptr;
 	string fused_error;
+	auto shared_guard = SljitTakeSharedAggregateGuard(payloads.codegen_payloads, op.sink_info.aggregates);
+	SljitCombinedSourceFacts string_match_facts;
+	SljitCollectStringMatchFacts(shared_guard.get(), payloads.codegen_payloads, payloads.combined_sources.size(),
+	                             string_match_facts);
 	auto fused_code = BuildSljitNativeGroupedFusedTypedExpressionAggregateUpdate(
-	    payloads.codegen_payloads, op.sink_info.aggregates, op.sink_info.contract, fused_function, fused_error);
+	    shared_guard.get(), payloads.codegen_payloads, op.sink_info.aggregates, op.sink_info.contract, fused_function,
+	    fused_error);
 	auto compiled =
 	    SljitCompiledFunction<SljitNativeAggregateUpdateFunction>::TryCreate(std::move(fused_code), fused_function);
 	if (compiled.IsExecutable()) {
@@ -193,6 +198,7 @@ static bool TryBuildGroupedFusedTypedExpressionAggregateUpdate(const SljitNative
 		executable.payload_source_layout = SljitAggregatePayloadSourceLayout::FUSED_COMBINED;
 		executable.combined_payload_source_indices = std::move(payloads.combined_sources);
 		executable.combined_payload_source_not_null = std::move(payloads.combined_source_not_null);
+		executable.combined_payload_source_facts = std::move(string_match_facts);
 		return true;
 	}
 	if (!fused_error.empty() && fused_error.rfind("unsupported", 0) != 0) {

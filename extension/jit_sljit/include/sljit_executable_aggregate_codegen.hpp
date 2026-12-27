@@ -17,6 +17,17 @@ namespace duckdb {
 //! (SljitUngroupedUpdateRunsPacked), read from the plan before anything is compiled
 bool SljitUngroupedRegionRunsPacked(const SljitNativeRegionExpressionPlan &filter,
                                     const SljitNativeAggregateUpdatePlan &aggregate);
+//! The string matches of an update's predicate, if any, and payloads, numbered as its kernel numbers them, and the
+//! sources they alone read
+void SljitCollectStringMatchFacts(optional_ptr<const ExecutionExpressionIR> predicate,
+                                  const vector<SljitNativeRegionExpressionPlan> &payloads, idx_t source_count,
+                                  SljitCombinedSourceFacts &facts);
+//! Takes the guard every payload shares, CASE WHEN g THEN v END (an aggregate FILTER), leaving v as the payload, or
+//! returns nullptr: a row g does not keep adds to no aggregate, so g filters the rows of the whole update. A COUNT(*),
+//! which counts every row, keeps the guard where it is
+unique_ptr<ExecutionExpressionIR>
+SljitTakeSharedAggregateGuard(vector<SljitNativeRegionExpressionPlan> &payloads,
+                              const vector<ExecutionRegionAggregateInput> &aggregates);
 bool SljitTryBuildFilteredAggregateUpdate(SljitExecutableRegionOp &filter_op, SljitExecutableRegionOp &aggregate_op,
                                           string &error, const vector<bool> &input_not_null,
                                           const vector<Value> &input_min_values, const vector<Value> &input_max_values);

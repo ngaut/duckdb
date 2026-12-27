@@ -6,8 +6,8 @@ expression keys, some on the string forms TPC-H also spells them in, some with n
 (IS NULL among them, IN lists long enough to plan as MARK joins, and comparisons between two columns of one table that
 stay filters above the scan), DISTINCT, GROUP BY (ROLLUP,
 CUBE, GROUPING SETS, HAVING, ORDER BY ALL LIMIT) over up to five expression keys (CASE and predicates over several
-columns used as values among them), FILTER aggregates,
-partitioned and ordered window functions, materialized CTEs with one or two consumers, UNION ALL and set operations,
+columns used as values among them), FILTER aggregates, groups by a string too long for a perfect hash with FILTER and
+CASE aggregates, partitioned and ordered window functions, materialized CTEs with one or two consumers, UNION ALL and set operations,
 IN (one or two columns), EXISTS and correlated count subqueries -- and runs each one with the JIT off, at the default
 cost model and with compilation forced. Every run is a fresh shell
 process, so a crash that invalidates the database cannot poison the next query. A session is the exception: it runs
@@ -216,6 +216,13 @@ ENUM_VALUES = {
     "p_brand": [f"Brand#{i}{j}" for i in range(1, 6) for j in range(1, 6)],
     "n_name": ["ALGERIA", "BRAZIL", "CANADA", "FRANCE", "GERMANY", "INDIA", "JAPAN", "PERU", "RUSSIA", "UNITED STATES"],
     "r_name": ["AFRICA", "AMERICA", "ASIA", "EUROPE", "MIDDLE EAST"],
+}
+# strings too long for a compressed group key, from a few distinct ones to nearly unique ones
+LONG_STRING_KEYS = {
+    "lineitem": ["l_shipinstruct", "l_comment"],
+    "orders": ["o_clerk", "o_comment"],
+    "part": ["p_type", "p_name"],
+    "customer": ["c_name"],
 }
 TEXT_PATTERNS = ["%ly%", "%special%", "%the%", "%a%", "%1%", "SM%", "%BRASS", "Customer#0000%", "Clerk#00000%"]
 DEC_BOUNDS = {
@@ -721,12 +728,14 @@ class QueryGenerator:
         if r.random() < 0.2:
             where.append(self.subquery_predicate(tree))
         family = r.choice(
-            ["plain", "plain", "plain", "cte", "cte", "union", "setop", "ordered", "ctas", "flat", "flat"]
+            ["plain", "plain", "plain", "cte", "cte", "union", "setop", "ordered", "ctas", "flat", "flat", "grouped"]
         )
         if family in ("ordered", "ctas"):
             return self.ordered_query(family)
         if family == "flat":
             return self.flat_query()
+        if family == "grouped":
+            return self.grouped_query()
         if family == "plain":
             sql, width = self.core_select(
                 tree, r.choice(["agg", "agg", "distinct", "project", "topn", "window"]), where
@@ -808,6 +817,41 @@ class QueryGenerator:
             f"CREATE OR REPLACE TABLE memory.main.flat AS SELECT * FROM {table};\n"
             f"{fingerprint(flat, len(groups) + len(aggregates))}"
         )
+
+    def grouped_query(self) -> str:
+        """Conditional counts and sums per long string: groups no perfect hash holds, whose updates the grouped kernel
+        generates only where every aggregate is one it knows, which aggregates picked from all of them seldom are"""
+        r = self.rng
+        self.alias_counter = 0
+        table = r.choice(list(LONG_STRING_KEYS))
+        tree = JoinTree([(self.alias(), table)])
+        columns = tree.columns()
+        numeric = [c for c in columns if c.kind in ("key", "int", "small", "dec")]
+        shared = self.predicate(r.choice(columns))
+
+        def aggregate() -> str:
+            value = r.choice(numeric).ref
+            if r.random() < 0.2:
+                value = self.expression(r.choice(numeric), floats=False)
+            condition = shared if r.random() < 0.7 else self.predicate(r.choice(columns))
+            return r.choice(
+                [
+                    "count(*)",
+                    f"count({r.choice(columns).ref})",
+                    f"sum({value})",
+                    f"count({value}) FILTER (WHERE {condition})",
+                    f"sum({value}) FILTER (WHERE {condition})",
+                    f"sum({value}) FILTER (WHERE {condition})",
+                    f"sum(CASE WHEN {condition} THEN {value} END)",
+                ]
+            )
+
+        aggregates = [aggregate() for _ in range(r.randint(1, 4))]
+        key = f"{tree.tables[0][0]}.{r.choice(LONG_STRING_KEYS[table])}"
+        where = self.predicates(tree, 0, 1)
+        where_sql = f" WHERE {' AND '.join(where)}" if where else ""
+        sql = f"SELECT {', '.join([key] + aggregates)} FROM {tree.from_clause()}{where_sql} GROUP BY {key}"
+        return fingerprint(sql, 1 + len(aggregates))
 
     def ordered_query(self, family: str) -> str:
         """Insertion order is only defined for a single scanned table (a probe row's matches come in hash-chain order

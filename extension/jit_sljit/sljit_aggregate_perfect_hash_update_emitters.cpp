@@ -405,54 +405,35 @@ void EmitSljitPerfectHashPayloadUpdates(const SljitPerfectHashFusedUpdateEmitCon
 			sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_S4, 0, SLJIT_MEM1(SLJIT_SP), context.state_pointer_offset);
 		}
 	};
-	// The guard c, 0 or 1, is in R2, and for a payload that reads a value -c in the stack slot at mask_offset. COUNT
-	// adds c; a sum ORs c into its set flag and adds v & -c; an extremum keeps v or its value by c
+	// EmitSljitGroupedAggregateGuardedUpdateImmediate, or the same of a COUNT's or SUM's lane in the reduction
 	auto emit_guarded_update = [&](idx_t payload_idx, sljit_sw mask_offset, const std::function<void()> &emit_value) {
 		auto &descriptor = descriptors[payload_idx];
-		const auto state_offset = contract.grouped_state_offsets[descriptor.aggregate_index];
-		const bool is_sum = descriptor.primitive_kind == AggregatePrimitiveUpdateKind::SUM_INT64;
-		if (AggregatePrimitiveFacts(descriptor.primitive_kind).IsExtremum()) {
-			D_ASSERT(!use_reduction && !options.states_marked_on_first_touch);
-			emit_value();
-			emit_load_state_pointer();
-			EmitSljitGroupedAggregateGuardedExtremumImmediate(compiler, descriptor, context.state_pointer_reg,
-			                                                  state_offset, SLJIT_R2, mask_offset);
+		if (!use_reduction) {
+			// a COUNT has no set flag that the first touch would have to leave to its outcome
+			D_ASSERT(!options.states_marked_on_first_touch ||
+			         descriptor.primitive_kind == AggregatePrimitiveUpdateKind::COUNT);
+			EmitSljitGroupedAggregateGuardedUpdateImmediate(compiler, descriptor, context.state_pointer_reg,
+			                                                contract.grouped_state_offsets[descriptor.aggregate_index],
+			                                                mask_offset, emit_load_state_pointer, emit_value);
 			return;
 		}
+		const bool is_sum = descriptor.primitive_kind == AggregatePrimitiveUpdateKind::SUM_INT64;
 		D_ASSERT(is_sum || descriptor.primitive_kind == AggregatePrimitiveUpdateKind::COUNT);
+		auto &lane = dense_reduction_plan.lanes[payload_idx];
 		if (is_sum) {
+			D_ASSERT(lane.saw_offset >= 0);
 			emit_load_state_pointer();
-			if (use_reduction) {
-				auto &lane = dense_reduction_plan.lanes[payload_idx];
-				D_ASSERT(lane.saw_offset >= 0);
-				sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R3, 0, SLJIT_MEM1(context.reduction_state_reg),
-				               lane.saw_offset);
-				sljit_emit_op2(compiler, SLJIT_OR, SLJIT_R3, 0, SLJIT_R3, 0, SLJIT_R2, 0);
-				sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(context.reduction_state_reg), lane.saw_offset, SLJIT_R3,
-				               0);
-			} else {
-				D_ASSERT(!options.states_marked_on_first_touch);
-				const auto is_set_offset = NumericCast<sljit_sw>(state_offset + descriptor.state_is_set_offset);
-				sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R3, 0, SLJIT_MEM1(context.state_pointer_reg),
-				               is_set_offset);
-				sljit_emit_op2(compiler, SLJIT_OR, SLJIT_R3, 0, SLJIT_R3, 0, SLJIT_R2, 0);
-				sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_MEM1(context.state_pointer_reg), is_set_offset, SLJIT_R3,
-				               0);
-			}
+			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R3, 0, SLJIT_MEM1(context.reduction_state_reg), lane.saw_offset);
+			sljit_emit_op2(compiler, SLJIT_OR, SLJIT_R3, 0, SLJIT_R3, 0, SLJIT_R2, 0);
+			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(context.reduction_state_reg), lane.saw_offset, SLJIT_R3, 0);
 			emit_value();
 			sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_SP), mask_offset);
 		}
 		emit_load_state_pointer();
-		if (use_reduction) {
-			auto &lane = dense_reduction_plan.lanes[payload_idx];
-			const auto offset = is_sum ? lane.lower_offset : lane.count_offset;
-			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R3, 0, SLJIT_MEM1(context.reduction_state_reg), offset);
-			sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R3, 0, SLJIT_R3, 0, SLJIT_R2, 0);
-			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(context.reduction_state_reg), offset, SLJIT_R3, 0);
-		} else {
-			EmitSljitGroupedAggregateAccumulateInt64ImmediateNoStateSet(
-			    compiler, context.state_pointer_reg, state_offset, descriptor.state_value_offset, SLJIT_R2);
-		}
+		const auto offset = is_sum ? lane.lower_offset : lane.count_offset;
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R3, 0, SLJIT_MEM1(context.reduction_state_reg), offset);
+		sljit_emit_op2(compiler, SLJIT_ADD, SLJIT_R3, 0, SLJIT_R3, 0, SLJIT_R2, 0);
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_MEM1(context.reduction_state_reg), offset, SLJIT_R3, 0);
 	};
 	auto emit_case_guarded_update = [&](idx_t payload_idx) {
 		auto &tree = *payloads[payload_idx].expression_tree;

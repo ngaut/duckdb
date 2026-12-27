@@ -266,17 +266,10 @@ static void SljitExecuteUngroupedUpdateKernel(const SljitUngroupedUpdateKernel &
 	// valid, so its NULLs leave the batch on the fast path. Its validity is restored for the rows other sources' NULLs
 	// send to the generic path, unless the kernel runs those rows on its fast loops too.
 	auto &match_only = source_facts.match_only_sources;
-	auto &matched_valid = adapter_scratch.string_matched_valid_sources;
-	matched_valid = source_not_null;
-	for (idx_t source_idx = 0; source_idx < match_only.size(); source_idx++) {
-		matched_valid[source_idx] =
-		    matched_valid[source_idx] ||
-		    (match_only[source_idx] && SljitStringMatchHasDictionary(input.data[source_indices[source_idx]], count));
-	}
 	auto &payload_sources = adapter_scratch.payload_sources;
 	SljitPrepareFusedAggregatePayloadSources(input, source_indices, execute_sel, count, payload_sources,
-	                                         "SLJIT ungrouped aggregate kernel source is out of range", &matched_valid,
-	                                         &source_facts);
+	                                         "SLJIT ungrouped aggregate kernel source is out of range",
+	                                         &source_not_null, &source_facts);
 
 	SljitNativeVectorInput native_input;
 	native_input.execute_sel = execute_sel ? execute_sel->data() : nullptr;

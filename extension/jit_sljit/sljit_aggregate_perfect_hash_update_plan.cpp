@@ -447,12 +447,8 @@ bool TryBuildSljitPerfectHashFusedUpdatePlan(
 			value_expressions.push_back(*payload.expression_tree);
 		}
 	}
-	result.string_match_only_sources.assign(source_not_null.size(), false);
-	for (auto source_index : CollectSljitTypedExpressionTreeStringMatchOnlySources(predicate, value_expressions)) {
-		if (source_index < result.string_match_only_sources.size()) {
-			result.string_match_only_sources[source_index] = true;
-		}
-	}
+	result.string_match_only_sources =
+	    SljitStringMatchOnlySources(predicate, value_expressions, payloads, source_not_null.size());
 	// a string match reads its batch's dictionary results from a stack slot past the other locals
 	for (auto &payload : payloads) {
 		if (payload.expression_tree) {

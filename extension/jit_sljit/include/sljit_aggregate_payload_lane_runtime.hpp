@@ -135,7 +135,13 @@ static void SljitPrepareFusedAggregatePayloadSources(DataChunk &input, const vec
                                                      const vector<bool> *source_not_null = nullptr,
                                                      const SljitCombinedSourceFacts *source_facts = nullptr) {
 	for (idx_t source_idx = 0; source_idx < source_indices.size(); source_idx++) {
-		const auto known_not_null = source_not_null && SljitInputSourceKnownNotNull(*source_not_null, source_idx);
+		// the results of a source the kernel only matches hold its NULLs
+		const bool matched_per_entry = source_facts && source_idx < source_facts->match_only_sources.size() &&
+		                               source_facts->match_only_sources[source_idx] &&
+		                               source_indices[source_idx] < input.ColumnCount() &&
+		                               SljitStringMatchHasDictionary(input.data[source_indices[source_idx]], count);
+		const auto known_not_null =
+		    matched_per_entry || (source_not_null && SljitInputSourceKnownNotNull(*source_not_null, source_idx));
 		payload_sources.PrepareTypedExpressionSource(input, source_indices[source_idx], source_idx, execute_sel, count,
 		                                             out_of_range_message, known_not_null);
 	}

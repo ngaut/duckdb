@@ -84,6 +84,83 @@ static bool BuildSljitFusedAggregatePayloadPlan(const SljitNativeRegionExpressio
 	return descriptor.IsMachineWord() && SljitAggregateTypedPayloadPlanSupported(payload_plan, descriptor);
 }
 
+vector<reference<const ExecutionExpressionIR>>
+SljitUpdateRowExpressions(optional_ptr<const ExecutionExpressionIR> predicate,
+                          const vector<SljitNativeRegionExpressionPlan> &payloads) {
+	vector<reference<const ExecutionExpressionIR>> result;
+	if (predicate) {
+		result.push_back(*predicate);
+	}
+	for (auto &payload : payloads) {
+		if (payload.expression_tree) {
+			result.push_back(*payload.expression_tree);
+		}
+	}
+	return result;
+}
+
+vector<bool> SljitStringMatchOnlySources(optional_ptr<const ExecutionExpressionIR> predicate,
+                                         const vector<reference<const ExecutionExpressionIR>> &value_expressions,
+                                         const vector<SljitNativeRegionExpressionPlan> &payloads, idx_t source_count) {
+	vector<bool> result(source_count, false);
+	for (auto source_index :
+	     CollectSljitTypedExpressionTreeStringMatchOnlySources(predicate.get(), value_expressions)) {
+		result[source_index] = true;
+	}
+	// an aggregate of a column reads it, if only its validity
+	for (auto &payload : payloads) {
+		if (payload.kind == SljitNativeRegionExpressionKind::REFERENCE && payload.source_index < source_count) {
+			result[payload.source_index] = false;
+		}
+	}
+	return result;
+}
+
+void EmitSljitAggregatePayloadOutcomeReg(struct sljit_compiler *compiler, const SljitOperand &outcome,
+                                         optional_ptr<const ExecutionExpressionIR> condition,
+                                         const vector<idx_t> &value_sources, const SljitOperand &decided,
+                                         vector<SljitArithmeticOverflowSite> &overflows,
+                                         const SljitTreeRowAccess &row) {
+	// what the terms so far decide: the last one in R2, those before it in terms
+	auto terms = outcome;
+	bool term_loaded = false;
+	auto begin_term = [&]() {
+		if (term_loaded) {
+			if (terms.operand) {
+				sljit_emit_op2(compiler, SLJIT_AND, decided.operand, decided.operand_w, terms.operand, terms.operand_w,
+				               SLJIT_R2, 0);
+			} else {
+				sljit_emit_op1(compiler, SLJIT_MOV, decided.operand, decided.operand_w, SLJIT_R2, 0);
+			}
+			terms = decided;
+		}
+		term_loaded = true;
+	};
+	if (condition) {
+		begin_term();
+		idx_t spill_index = 0;
+		if (row.nullable) {
+			EmitSljitTypedExpressionTreeAcceptReg(compiler, {*condition}, spill_index, overflows, row);
+		} else {
+			vector<sljit_jump *> null_exits;
+			EmitSljitTypedExpressionTreeValueReg(compiler, *condition, spill_index, overflows, row, null_exits);
+			D_ASSERT(null_exits.empty());
+		}
+	}
+	if (row.nullable) {
+		for (auto source_index : value_sources) {
+			begin_term();
+			EmitSljitTypedExpressionTreeFastSourceValidBit(compiler, source_index, row.index_mode, row.hoists);
+		}
+	}
+	if (!term_loaded) {
+		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R2, 0, terms.operand ? terms.operand : SLJIT_IMM,
+		               terms.operand ? terms.operand_w : 1);
+	} else if (terms.operand) {
+		sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R2, 0, SLJIT_R2, 0, terms.operand, terms.operand_w);
+	}
+}
+
 static bool SljitExpressionIRIsNonNullZero(const ExecutionExpressionIR &node) {
 	return node.kind == ExecutionExpressionIRKind::CONSTANT && !node.constant.IsNull() && node.constant == int64_t(0);
 }

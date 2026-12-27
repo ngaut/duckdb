@@ -220,6 +220,13 @@ def shapes(family: str | None) -> list[tuple[str, str, str]]:
         add("filters", f"random/{filter_name}/selection", f"SELECT DISTINCT key_int FROM random WHERE {predicate}")
         case = f"sum(CASE WHEN {predicate} THEN v ELSE 0 END)"
         add("expressions", f"random/{filter_name}/case", f"SELECT {case} FROM random")
+        kept = f"FILTER (WHERE {predicate})"
+        add("filters", f"random/{filter_name}/string_groups", f"SELECT rs, sum(ri) {kept} FROM random GROUP BY rs")
+        add(
+            "filters",
+            f"random/{filter_name}/string_groups/nulls",
+            f"SELECT rs, sum(rv) {kept}, count(*) FROM random GROUP BY rs",
+        )
     # payloads with NULLs of their own beside a filter over columns without: each update skips other rows
     add("ungrouped", "filter/computed/count_nulls", "SELECT count(rv) FROM random WHERE v + ri < 1000")
     add("ungrouped", "payloads_with_own_nulls", "SELECT sum(v * 3 + ri), count(rv), sum(rv) FROM random")

@@ -22,11 +22,10 @@ static void SljitExecuteFusedGroupedPrimitiveAggregatePayloadUpdate(
     const ExecutionRegionAggregateContract &contract,
     const vector<SljitAggregatePayloadDescriptor> &payload_descriptors,
     SljitAggregatePayloadSourceLayout payload_source_layout, const vector<idx_t> &combined_payload_sources,
-    const vector<bool> &combined_payload_source_not_null,
+    const vector<bool> &combined_payload_source_not_null, const SljitCombinedSourceFacts &combined_payload_source_facts,
     const vector<SljitGroupedReductionLaneBinding> &reduction_lanes, DataChunk &input,
     const uintptr_t *grouped_state_addresses, const sel_t *grouped_state_address_sel,
-    const SelectionVector *execute_sel, bool state_addresses_by_loop_index, idx_t count,
-    SljitAggregatePayloadAdapterScratch &adapter_scratch,
+    const SelectionVector *execute_sel, idx_t count, SljitAggregatePayloadAdapterScratch &adapter_scratch,
     optional_ptr<const vector<idx_t>> input_source_indices_override = nullptr,
     optional_ptr<const vector<bool>> input_source_not_null_override = nullptr, sel_t *deferred_rows = nullptr,
     optional_ptr<idx_t> deferred_row_count = nullptr, bool keys_repeat = false, bool state_address_runs = false) {
@@ -50,6 +49,9 @@ static void SljitExecuteFusedGroupedPrimitiveAggregatePayloadUpdate(
 	}
 
 	if (payload_source_layout == SljitAggregatePayloadSourceLayout::FUSED_COMBINED) {
+		if (execute_sel) {
+			throw InternalException("SLJIT fused grouped typed aggregate updates every row of its batch");
+		}
 		optional_ptr<const vector<idx_t>> combined_sources = combined_payload_sources;
 		optional_ptr<const vector<bool>> combined_source_not_null = combined_payload_source_not_null;
 		if (combined_payload_source_not_null.size() != combined_payload_sources.size()) {
@@ -88,16 +90,21 @@ static void SljitExecuteFusedGroupedPrimitiveAggregatePayloadUpdate(
 			    "SLJIT fused grouped typed aggregate primitive payload type mismatch");
 		}
 
-		SljitPrepareFusedAggregatePayloadSources(input, *combined_sources, execute_sel, count, payload_sources,
+		SljitPrepareFusedAggregatePayloadSources(input, *combined_sources, nullptr, count, payload_sources,
 		                                         "SLJIT fused grouped typed aggregate source is out of range",
-		                                         combined_source_not_null.get());
+		                                         combined_source_not_null.get(), &combined_payload_source_facts);
+		const uint8_t *const *string_matches = SljitBindStringMatchResults(
+		    combined_payload_source_facts.string_matches, input, *combined_sources, payload_sources.DataArray(), count,
+		    adapter_scratch.string_match_storage, adapter_scratch.string_matches);
+		SljitReadStringMatchOnlySourcesAsOutcomes(combined_payload_source_facts, input, *combined_sources, count,
+		                                          adapter_scratch.string_match_storage, adapter_scratch.string_matches,
+		                                          payload_sources);
 
 		SljitNativeVectorInput native_input;
-		native_input.execute_sel = execute_sel ? execute_sel->data() : nullptr;
-		SljitBindFusedAggregatePayloadSources(native_input, payload_sources, execute_sel);
+		native_input.string_matches = string_matches;
+		SljitBindFusedAggregatePayloadSources(native_input, payload_sources, nullptr);
 		native_input.aggregate_state_addresses = grouped_state_addresses;
 		native_input.aggregate_state_address_sel = grouped_state_address_sel;
-		native_input.aggregate_state_addresses_by_loop_index = state_addresses_by_loop_index;
 		native_input.count = count;
 		native_input.has_error = false;
 		SljitExecuteNativeAggregatePayloadFunction(function, native_input);
@@ -168,7 +175,6 @@ static void SljitExecuteFusedGroupedPrimitiveAggregatePayloadUpdate(
 	native_input.source_validity_array = payload_sources.ValidityArrayOrNull();
 	native_input.aggregate_state_addresses = grouped_state_addresses;
 	native_input.aggregate_state_address_sel = grouped_state_address_sel;
-	native_input.aggregate_state_addresses_by_loop_index = state_addresses_by_loop_index;
 	native_input.aggregate_state_deferred_rows = deferred_rows;
 	native_input.keys_repeat = keys_repeat;
 	native_input.aggregate_state_address_runs = state_address_runs;

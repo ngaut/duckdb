@@ -12,29 +12,13 @@ void EmitLoadGroupedAggregateStateAddress(struct sljit_compiler *compiler, sljit
                                           sljit_s32 logical_index_reg) {
 	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
 	               offsetof(SljitNativeVectorInput, aggregate_state_addresses));
-	sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_S0),
-	               offsetof(SljitNativeVectorInput, aggregate_state_addresses_by_loop_index));
-	auto use_logical_index = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R1, 0, SLJIT_IMM, 0);
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R1, 0, SLJIT_S1, 0);
-	auto have_address_index_input = sljit_emit_jump(compiler, SLJIT_JUMP);
-	sljit_set_label(use_logical_index, sljit_emit_label(compiler));
-	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R1, 0, logical_index_reg, 0);
-	sljit_set_label(have_address_index_input, sljit_emit_label(compiler));
-
 	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_S0),
 	               offsetof(SljitNativeVectorInput, aggregate_state_address_sel));
+	sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R1, 0, SLJIT_S1, 0);
 	auto no_address_sel = sljit_emit_cmp(compiler, SLJIT_EQUAL, SLJIT_R2, 0, SLJIT_IMM, 0);
-	sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_R1, 0, SLJIT_MEM2(SLJIT_R2, SLJIT_R1), 2);
-	auto have_address_index = sljit_emit_jump(compiler, SLJIT_JUMP);
+	sljit_emit_op1(compiler, SLJIT_MOV_U32, SLJIT_R1, 0, SLJIT_MEM2(SLJIT_R2, logical_index_reg), 2);
 	sljit_set_label(no_address_sel, sljit_emit_label(compiler));
-	sljit_set_label(have_address_index, sljit_emit_label(compiler));
 	sljit_emit_op1(compiler, SLJIT_MOV_P, target_reg, 0, SLJIT_MEM2(SLJIT_R0, SLJIT_R1), 3);
-}
-
-void EmitLoadGroupedAggregateStateAddressByLoopIndex(struct sljit_compiler *compiler, sljit_s32 target_reg) {
-	sljit_emit_op1(compiler, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0),
-	               offsetof(SljitNativeVectorInput, aggregate_state_addresses));
-	sljit_emit_op1(compiler, SLJIT_MOV_P, target_reg, 0, SLJIT_MEM2(SLJIT_R0, SLJIT_S1), 3);
 }
 
 void EmitSljitGroupedAggregateValuePointerImmediate(struct sljit_compiler *compiler, sljit_s32 base_reg,
@@ -181,10 +165,11 @@ static void EmitSljitGroupedAggregateExtremumImmediate(struct sljit_compiler *co
 	sljit_emit_op1(compiler, narrow ? SLJIT_MOV32 : SLJIT_MOV, SLJIT_MEM1(base_reg), value_offset, SLJIT_R3, 0);
 }
 
-void EmitSljitGroupedAggregateGuardedExtremumImmediate(struct sljit_compiler *compiler,
-                                                       const SljitAggregatePayloadDescriptor &descriptor,
-                                                       sljit_s32 base_reg, idx_t state_offset, sljit_s32 value_reg,
-                                                       sljit_sw guard_offset) {
+//! A MIN or MAX updated by the guard whose mask is at the stack slot; clobbers R0, R1, R3 and R4
+static void EmitSljitGroupedAggregateGuardedExtremumImmediate(struct sljit_compiler *compiler,
+                                                              const SljitAggregatePayloadDescriptor &descriptor,
+                                                              sljit_s32 base_reg, idx_t state_offset,
+                                                              sljit_s32 value_reg, sljit_sw guard_offset) {
 	D_ASSERT(descriptor.input_type == PhysicalType::INT32 || descriptor.input_type == PhysicalType::INT64);
 	D_ASSERT(value_reg != SLJIT_R0 && value_reg != SLJIT_R1 && value_reg != SLJIT_R3 && value_reg != SLJIT_R4);
 	const bool narrow = descriptor.input_type == PhysicalType::INT32;
@@ -207,6 +192,35 @@ void EmitSljitGroupedAggregateGuardedExtremumImmediate(struct sljit_compiler *co
 	sljit_emit_op2(compiler, SLJIT_SUB, SLJIT_R0, 0, SLJIT_IMM, 0, SLJIT_R0, 0);
 	sljit_emit_op2(compiler, SLJIT_OR, SLJIT_R4, 0, SLJIT_R4, 0, SLJIT_R0, 0);
 	sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_MEM1(base_reg), is_set_offset, SLJIT_R4, 0);
+}
+
+void EmitSljitGroupedAggregateGuardedUpdateImmediate(struct sljit_compiler *compiler,
+                                                     const SljitAggregatePayloadDescriptor &descriptor,
+                                                     sljit_s32 base_reg, idx_t state_offset, sljit_sw mask_offset,
+                                                     const std::function<void()> &emit_load_base,
+                                                     const std::function<void()> &emit_value) {
+	if (descriptor.primitive_kind == AggregatePrimitiveUpdateKind::MIN ||
+	    descriptor.primitive_kind == AggregatePrimitiveUpdateKind::MAX) {
+		emit_value();
+		emit_load_base();
+		EmitSljitGroupedAggregateGuardedExtremumImmediate(compiler, descriptor, base_reg, state_offset, SLJIT_R2,
+		                                                  mask_offset);
+		return;
+	}
+	emit_load_base();
+	if (descriptor.primitive_kind == AggregatePrimitiveUpdateKind::SUM_INT64) {
+		const auto is_set_offset = NumericCast<sljit_sw>(state_offset + descriptor.state_is_set_offset);
+		sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_R3, 0, SLJIT_MEM1(base_reg), is_set_offset);
+		sljit_emit_op2(compiler, SLJIT_OR, SLJIT_R3, 0, SLJIT_R3, 0, SLJIT_R2, 0);
+		sljit_emit_op1(compiler, SLJIT_MOV_U8, SLJIT_MEM1(base_reg), is_set_offset, SLJIT_R3, 0);
+		emit_value();
+		sljit_emit_op2(compiler, SLJIT_AND, SLJIT_R2, 0, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_SP), mask_offset);
+		emit_load_base();
+	} else {
+		D_ASSERT(descriptor.primitive_kind == AggregatePrimitiveUpdateKind::COUNT);
+	}
+	EmitSljitGroupedAggregateAccumulateInt64ImmediateNoStateSet(compiler, base_reg, state_offset,
+	                                                            descriptor.state_value_offset, SLJIT_R2);
 }
 
 void EmitSljitGroupedAggregateUpdateValueImmediate(struct sljit_compiler *compiler,

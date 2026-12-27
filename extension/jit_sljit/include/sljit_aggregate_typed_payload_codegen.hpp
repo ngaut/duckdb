@@ -56,6 +56,33 @@ void TryBuildSljitSharedBinaryPayloadPlan(const vector<SljitNativeRegionExpressi
 bool BuildSljitFusedAggregateCodegenPlan(const vector<SljitNativeRegionExpressionPlan> &payloads,
                                          const vector<ExecutionRegionAggregateInput> &aggregates,
                                          SljitFusedAggregateCodegenPlan &codegen_plan);
+//! The trees a kernel evaluates at a row: the predicate, if any, then the payloads'
+vector<reference<const ExecutionExpressionIR>>
+SljitUpdateRowExpressions(optional_ptr<const ExecutionExpressionIR> predicate,
+                          const vector<SljitNativeRegionExpressionPlan> &payloads);
+//! Per source, whether an update reads it only through string matches whose NULL decides FALSE: neither another part of
+//! the predicate or the value expressions nor a payload that is a plain column does
+vector<bool> SljitStringMatchOnlySources(optional_ptr<const ExecutionExpressionIR> predicate,
+                                         const vector<reference<const ExecutionExpressionIR>> &value_expressions,
+                                         const vector<SljitNativeRegionExpressionPlan> &payloads, idx_t source_count);
+//! The value a payload updates its aggregate with, and the condition a CASE WHEN c THEN v END
+//! (SljitTypedExpressionTreeIsFastGuardedValue) updates it on
+struct SljitAggregatePayloadParts {
+	explicit SljitAggregatePayloadParts(const ExecutionExpressionIR &tree)
+	    : condition(SljitTypedExpressionTreeIsFastGuardedValue(tree) ? tree.children[0].get() : nullptr),
+	      value(condition ? *tree.children[1] : tree) {
+	}
+
+	optional_ptr<const ExecutionExpressionIR> condition;
+	const ExecutionExpressionIR &value;
+};
+//! R2 = whether a payload updates its aggregate at the row, 1 or 0, without a branch: where the outcome (no operand:
+//! at every row), the payload's condition, if any, and at a row that may be NULL the validity of each of its value's
+//! sources all hold. decided holds the terms before the last. Clobbers R0-R4
+void EmitSljitAggregatePayloadOutcomeReg(struct sljit_compiler *compiler, const SljitOperand &outcome,
+                                         optional_ptr<const ExecutionExpressionIR> condition,
+                                         const vector<idx_t> &value_sources, const SljitOperand &decided,
+                                         vector<SljitArithmeticOverflowSite> &overflows, const SljitTreeRowAccess &row);
 void EmitSljitSharedBinaryPayloadBase(struct sljit_compiler *compiler, const SljitSharedBinaryPayloadPlan &plan,
                                       sljit_s32 shared_value_reg, sljit_sw shared_value_offset,
                                       SljitAggregateExpressionIndexMode index_mode,

@@ -10,6 +10,7 @@
 #include "sljit_aggregate_payload_descriptor.hpp"
 
 #include "sljit_aggregate_dictionary_entry_codegen.hpp"
+#include "sljit_aggregate_typed_payload_codegen.hpp"
 #include "sljit_executable_aggregate_payload_sources.hpp"
 #include "sljit_native_codegen.hpp"
 #include "sljit_native_util.hpp"
@@ -112,31 +113,66 @@ static bool NormalizeSljitFilteredPerfectHashAggregatePayloadExpression(SljitExe
 	return true;
 }
 
-//! The guard every payload shares, CASE WHEN g THEN v END (an aggregate FILTER), joins the predicate and leaves v as
-//! the payload: a row g does not keep adds to no aggregate either way, and the predicate's loops (packed lanes, sampled
-//! branches) decide it for all of them at once. A COUNT(*), which counts every row, keeps the guard where it is
-static void SljitHoistSharedAggregateGuard(unique_ptr<ExecutionExpressionIR> &predicate,
-                                           vector<SljitNativeRegionExpressionPlan> &payloads,
-                                           const vector<ExecutionRegionAggregateInput> &aggregates) {
+void SljitCollectStringMatchFacts(optional_ptr<const ExecutionExpressionIR> predicate,
+                                  const vector<SljitNativeRegionExpressionPlan> &payloads, idx_t source_count,
+                                  SljitCombinedSourceFacts &facts) {
+	for (auto &node : CollectSljitTypedExpressionTreeStringMatches(SljitUpdateRowExpressions(predicate, payloads))) {
+		SljitStringMatch match;
+		TryReadSljitStringMatch(node.get(), match);
+		facts.string_matches.push_back(std::move(match));
+	}
+	facts.match_only_sources =
+	    SljitStringMatchOnlySources(predicate, SljitUpdateRowExpressions(nullptr, payloads), payloads, source_count);
+}
+
+//! A sum of a DECIMAL column stored in 32 bits adds its raw integers, which share one scale: the kernel reads the
+//! column as the INTEGER it is stored as
+static void SljitReadNarrowDecimalPayloadAsInteger(SljitNativeRegionExpressionPlan &payload,
+                                                   AggregatePrimitiveUpdateKind kind) {
+	auto &tree = payload.expression_tree;
+	if (!AggregatePrimitiveFacts(kind).IsIntegerSum() || !tree || tree->kind != ExecutionExpressionIRKind::REFERENCE ||
+	    tree->return_type.id() != LogicalTypeId::DECIMAL || tree->physical_type != PhysicalType::INT32) {
+		return;
+	}
+	tree->return_type = LogicalType::INTEGER;
+}
+
+unique_ptr<ExecutionExpressionIR>
+SljitTakeSharedAggregateGuard(vector<SljitNativeRegionExpressionPlan> &payloads,
+                              const vector<ExecutionRegionAggregateInput> &aggregates) {
 	optional_ptr<const ExecutionExpressionIR> guard;
 	for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
 		auto &tree = payloads[payload_idx].expression_tree;
 		if (aggregates[payload_idx].primitive_update_kind == AggregatePrimitiveUpdateKind::COUNT_STAR || !tree ||
 		    tree->kind != ExecutionExpressionIRKind::CASE || tree->children.size() != 2 || !tree->else_node ||
 		    tree->else_node->kind != ExecutionExpressionIRKind::CONSTANT || !tree->else_node->constant.IsNull()) {
-			return;
+			return nullptr;
 		}
 		if (guard && !ExecutionExpressionIREquals(*guard, *tree->children[0])) {
-			return;
+			return nullptr;
 		}
 		guard = tree->children[0].get();
 	}
 	if (!guard) {
-		return;
+		return nullptr;
 	}
-	auto hoisted = guard->Copy();
-	for (auto &payload : payloads) {
-		payload.expression_tree = std::move(payload.expression_tree->children[1]);
+	auto result = guard->Copy();
+	for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
+		auto &tree = payloads[payload_idx].expression_tree;
+		tree = std::move(tree->children[1]);
+		SljitReadNarrowDecimalPayloadAsInteger(payloads[payload_idx], aggregates[payload_idx].primitive_update_kind);
+	}
+	return result;
+}
+
+//! The guard the payloads share joins the predicate, whose loops (packed lanes, sampled branches) then decide it for
+//! all of them at once
+static void SljitHoistSharedAggregateGuard(unique_ptr<ExecutionExpressionIR> &predicate,
+                                           vector<SljitNativeRegionExpressionPlan> &payloads,
+                                           const vector<ExecutionRegionAggregateInput> &aggregates) {
+	auto hoisted = SljitTakeSharedAggregateGuard(payloads, aggregates);
+	if (!hoisted) {
+		return;
 	}
 	if (SljitExpressionIRIsTrue(*predicate)) {
 		predicate = std::move(hoisted);
@@ -156,18 +192,6 @@ static void SljitHoistSharedAggregateGuard(unique_ptr<ExecutionExpressionIR> &pr
 		predicate = std::move(conjunction);
 	}
 	predicate->children.push_back(std::move(hoisted));
-}
-
-//! A sum of a DECIMAL column stored in 32 bits adds its raw integers, which share one scale: the kernel reads the
-//! column as the INTEGER it is stored as
-static void SljitReadNarrowDecimalPayloadAsInteger(SljitNativeRegionExpressionPlan &payload,
-                                                   AggregatePrimitiveUpdateKind kind) {
-	auto &tree = payload.expression_tree;
-	if (!AggregatePrimitiveFacts(kind).IsIntegerSum() || !tree || tree->kind != ExecutionExpressionIRKind::REFERENCE ||
-	    tree->return_type.id() != LogicalTypeId::DECIMAL || tree->physical_type != PhysicalType::INT32) {
-		return;
-	}
-	tree->return_type = LogicalType::INTEGER;
 }
 
 bool SljitUngroupedRegionRunsPacked(const SljitNativeRegionExpressionPlan &filter,
@@ -252,27 +276,9 @@ static bool SljitTryBuildUngroupedUpdateKernel(const SljitExecutableRegionExpres
 	}
 	SljitHoistSharedAggregateGuard(predicate, payloads, aggregates);
 
-	{
-		vector<reference<const ExecutionExpressionIR>> expressions {*predicate};
-		for (auto &payload : payloads) {
-			if (payload.expression_tree) {
-				expressions.push_back(*payload.expression_tree);
-			}
-		}
-		for (auto &node : CollectSljitTypedExpressionTreeStringMatches(expressions)) {
-			SljitStringMatch match;
-			TryReadSljitStringMatch(node.get(), match);
-			kernel.source_facts.string_matches.push_back(std::move(match));
-		}
-		kernel.source_facts.match_only_sources.assign(combined_sources.size(), false);
-		vector<reference<const ExecutionExpressionIR>> payload_expressions(expressions.begin() + 1, expressions.end());
-		for (auto source_index :
-		     CollectSljitTypedExpressionTreeStringMatchOnlySources(predicate.get(), payload_expressions)) {
-			kernel.source_facts.match_only_sources[source_index] = true;
-		}
-		kernel.source_facts.validity_only_sources =
-		    SljitCollectValidityOnlySources(predicate.get(), payloads, aggregates, {}, {}, combined_sources.size());
-	}
+	SljitCollectStringMatchFacts(predicate.get(), payloads, combined_sources.size(), kernel.source_facts);
+	kernel.source_facts.validity_only_sources =
+	    SljitCollectValidityOnlySources(predicate.get(), payloads, aggregates, {}, {}, combined_sources.size());
 	SljitNativeAggregateUpdateFunction function = nullptr;
 	string kernel_error;
 	auto code = BuildSljitNativeFilteredUngroupedFusedPrimitiveAggregateUpdate(

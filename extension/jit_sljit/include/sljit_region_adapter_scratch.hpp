@@ -187,8 +187,6 @@ struct SljitAggregatePayloadAdapterScratch {
 	//! per string comparison of a filtered kernel, its dictionary's results and the pointer the kernel reads
 	vector<SljitStringMatchDictionaryCache> string_match_storage;
 	vector<const uint8_t *> string_matches;
-	//! per input source of a filtered kernel, whether the batch prepares it as valid
-	vector<bool> string_matched_valid_sources;
 	//! A dictionary entry kernel's copies of every entry's states (SljitDictionaryEntryAggregate), zero between
 	//! batches; per aggregate, the leaf each entry of the dictionary dictionary_entry_choices_id takes, and the scratch
 	//! the choosers run in

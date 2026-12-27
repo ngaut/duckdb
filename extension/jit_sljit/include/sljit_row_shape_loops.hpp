@@ -32,6 +32,16 @@ enum class SljitRowShape : uint8_t {
 	SELECTED_NULLABLE,
 };
 
+//! Appends the positions S1 to S2 of the rows emit_outcome keeps (R2 = 1, else 0) at the cursor, a register, without a
+//! branch on the outcome, and leaves the cursor past the last one. end_offset is a stack word; clobbers R0 and R2
+void EmitSljitAppendKeptRows(struct sljit_compiler *compiler, sljit_s32 cursor, sljit_sw end_offset,
+                             const std::function<void()> &emit_outcome);
+//! Runs emit_row with S1 at each position appended to the stack selection at selection_offset, up to the cursor;
+//! returns the jump taken after the last
+sljit_jump *EmitSljitWalkKeptRows(struct sljit_compiler *compiler, sljit_s32 cursor, sljit_sw selection_offset,
+                                  sljit_sw end_offset, const std::function<void()> &emit_mark,
+                                  const std::function<void()> &emit_row);
+
 //! How the rows of a flat batch with NULLs run
 enum class SljitFlatNullStrategy : uint8_t {
 	//! every row through the NULL-aware evaluator; a predicate whose NULLs decide FALSE tests its raw values first
@@ -80,18 +90,28 @@ struct SljitRowShapeLoops {
 	//! and guards_nullable_rows name run a batch's rows guarded or branching as its sample decides
 	//! (SLJIT_PREDICATE_SAMPLE_ROWS)
 	std::function<void(SljitRowShape, const SljitTreeRowAccess &)> emit_guarded_row;
-	//! whether emit_guarded_row takes the rows without NULLs: needs a predicate
+	//! whether emit_guarded_row takes the rows without NULLs: needs a predicate or guarded_conditions
 	bool guards_valid_rows = false;
 	//! whether emit_guarded_row takes the rows that may be NULL: the predicate, if any, must accept without a branch
 	//! (SljitTypedExpressionTreeAcceptsWithoutBranch)
 	bool guards_nullable_rows = false;
 	//! the sources whose NULLs make emit_row branch past an update: the sample counts the values of each too
 	vector<idx_t> guarded_null_sources;
-	//! the stack words the guarded loops sample a batch's first rows in: four, and one per guarded null source
+	//! the conditions of its own updates emit_row branches on: the sample counts the outcomes of each too. As the
+	//! predicate, each takes the fast path, and accepts without a branch where rows that may be NULL are guarded
+	vector<reference<const ExecutionExpressionIR>> guarded_conditions;
+	//! the stack words the guarded loops sample a batch's first rows in: GuardProbeSize of the guarded
+	//! null sources and conditions
 	sljit_sw guard_probe_offset = -1;
 	//! whether a guarded row costs no more than the branch it replaces (it reads no value, only counts the outcome):
 	//! every batch without NULLs then runs guarded, unsampled
 	bool guards_every_batch = false;
+	//! The register and the stack selection of a vector of rows through which the rows the predicate keeps update, none
+	//! for a kernel that updates every row by the predicate's outcome: where the sample chooses against branching, the
+	//! kept rows' positions are collected without a branch, and each then runs emit_guarded_row, whose outcome is its
+	//! payloads' alone
+	sljit_s32 kept_rows_cursor = 0;
+	sljit_sw kept_rows_offset = -1;
 	//! the sample's rare outcome, 1 in 2^guard_rare_shift (EmitSljitPredicateSampleBranchJumps): a cheaper guarded row
 	//! pays against rarer mispredictions
 	sljit_sw guard_rare_shift = 2;
@@ -109,6 +129,10 @@ struct SljitRowShapeLoops {
 	bool prelude_masks_nulls = false;
 	//! the kernel's own loop for a shape: returns true with its exits, or false for the standard loop
 	std::function<bool(SljitRowShape, vector<sljit_jump *> &)> emit_shape;
+
+	static sljit_sw GuardProbeSize(idx_t sampled_updates) {
+		return NumericCast<sljit_sw>((GUARD_PROBE_FIXED_WORDS + sampled_updates) * sizeof(sljit_sw));
+	}
 
 	//! Every shape's loop behind its batch test; returns the exits of all loops
 	vector<sljit_jump *> Emit();
@@ -143,16 +167,26 @@ private:
 	bool GuardsRow(const SljitTreeRowAccess &row) const;
 	bool SamplesGuard(SljitRowShape shape) const;
 	bool SamplesPrelude(SljitRowShape shape) const;
+	//! the kept rows, the batch's count and first row, and the rows the first conjunct keeps
+	static constexpr idx_t GUARD_PROBE_FIXED_WORDS = 4;
 	//! whether the sample also counts the kept rows each guarded source holds a value at
 	bool SamplesNulls(SljitRowShape shape) const;
 	//! the stack word of the count of guarded_null_sources[source_idx]
 	sljit_sw SampledValidOffset(idx_t source_idx) const;
+	//! the stack word of the count of guarded_conditions[condition_idx]
+	sljit_sw SampledConditionOffset(idx_t condition_idx) const;
+	//! the stack words of the counts the sample takes besides the predicate's: each decides a branch of its own
+	vector<sljit_sw> SampledUpdateOffsets(SljitRowShape shape) const;
 	//! the loop of a shape whose rows emit_guarded_row takes: the predicate's outcomes over its first rows, then its
 	//! rows guarded or branching on the predicate
 	vector<sljit_jump *> EmitSampledGuardLoop(SljitRowShape shape, const std::function<void()> &row_start_override);
 	vector<sljit_jump *> EmitShapeRowLoop(SljitRowShape shape, const std::function<void()> &row_start_override);
 	//! the row's predicate and updates; returns the jumps taken where the predicate rejects it
 	vector<sljit_jump *> EmitPredicatedRow(SljitRowShape shape, const SljitTreeRowAccess &row);
+	//! the rows the predicate keeps, collected through kept_rows_cursor
+	vector<sljit_jump *> EmitKeptRowsLoop(SljitRowShape shape);
+	//! SLJIT_S3 = the logical row of loop row S1
+	void EmitLogicalRowIndex();
 	void EmitRow(SljitRowShape shape, const SljitTreeRowAccess &row, const std::function<void()> &row_start_override);
 	vector<sljit_jump *> EmitFlatValidLoop(const std::function<void()> &row_start_override);
 	vector<sljit_jump *> EmitFlatNullAwareLoop(const std::function<void()> &row_start_override);

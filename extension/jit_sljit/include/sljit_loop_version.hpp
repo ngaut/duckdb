@@ -35,6 +35,8 @@ enum class SljitRowLoopMode : uint8_t {
 	GUARDED,
 	//! a branch on the predicate's conjunction folded into one outcome
 	FOLDED,
+	//! no branch: the rows the predicate keeps are collected by its outcome, then updated
+	COMPACT,
 };
 
 //! What a packed loop does with its lane masks
@@ -51,9 +53,9 @@ enum class SljitPackedLoop : uint8_t {
 	VECTOR,
 };
 
-//! The row loops of six batch shapes in three modes, two more loops of a flat batch with NULLs, five packed loops with
+//! The row loops of six batch shapes in four modes, two more loops of a flat batch with NULLs, five packed loops with
 //! and without NULLs, and the loops that carry a run's states in registers, over flat and over selected keys
-static constexpr idx_t SLJIT_LOOP_VERSION_COUNT = 32;
+static constexpr idx_t SLJIT_LOOP_VERSION_COUNT = 38;
 
 //! One way a kernel runs a batch's rows: a row loop of a batch shape in a mode, or a packed loop. Generated code
 //! stores its kernel at the version of each loop it enters with at least one row (or lane group) in
