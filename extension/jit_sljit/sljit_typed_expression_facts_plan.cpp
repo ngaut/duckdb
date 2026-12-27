@@ -63,47 +63,4 @@ SljitTypedExpressionTreeFastPathPlan BuildSljitTypedExpressionTreeFastPathPlan(c
 	return result;
 }
 
-void CollectSljitTypedExpressionTreeTrueFacts(const ExecutionExpressionIR &node, vector<idx_t> &known_valid_sources) {
-	SljitStringMatch string_match;
-	if (TryReadSljitStringMatchShape(node, string_match)) {
-		// a NULL string matches nothing: its match is NULL
-		AddSljitTypedKnownValidSource(known_valid_sources, string_match.source_index);
-		return;
-	}
-	if (node.kind == ExecutionExpressionIRKind::UNARY && node.left &&
-	    node.unary_op == ExecutionExpressionUnaryOp::IS_NOT_NULL &&
-	    node.left->kind == ExecutionExpressionIRKind::REFERENCE) {
-		AddSljitTypedKnownValidSource(known_valid_sources, node.left->ref_index);
-		return;
-	}
-	if (node.kind == ExecutionExpressionIRKind::BINARY && node.left && node.right &&
-	    SljitTypedExpressionTreeComparisonSupported(node.binary_op)) {
-		CollectSljitTypedExpressionTreeReferences(*node.left, known_valid_sources);
-		CollectSljitTypedExpressionTreeReferences(*node.right, known_valid_sources);
-		return;
-	}
-	if (node.kind == ExecutionExpressionIRKind::CONJUNCTION &&
-	    node.conjunction_op == ExecutionExpressionConjunctionOp::AND) {
-		for (auto &child : node.children) {
-			CollectSljitTypedExpressionTreeTrueFacts(*child, known_valid_sources);
-		}
-	}
-}
-
-void CollectSljitTypedExpressionTreeNotTrueFacts(const ExecutionExpressionIR &node,
-                                                 vector<idx_t> &known_valid_sources) {
-	if (node.kind == ExecutionExpressionIRKind::UNARY && node.left &&
-	    node.unary_op == ExecutionExpressionUnaryOp::IS_NULL &&
-	    node.left->kind == ExecutionExpressionIRKind::REFERENCE) {
-		AddSljitTypedKnownValidSource(known_valid_sources, node.left->ref_index);
-		return;
-	}
-	if (node.kind == ExecutionExpressionIRKind::CONJUNCTION &&
-	    node.conjunction_op == ExecutionExpressionConjunctionOp::OR) {
-		for (auto &child : node.children) {
-			CollectSljitTypedExpressionTreeNotTrueFacts(*child, known_valid_sources);
-		}
-	}
-}
-
 } // namespace duckdb

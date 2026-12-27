@@ -62,6 +62,9 @@ void AttachSljitNativeExpressionTree(const ExecutionExpressionIR &root, SljitNat
 //! The typed tree the trees evaluate for root (its column sets and TRY_CASTs expanded, narrow comparisons widened),
 //! reading root's sources; nullptr when the trees do not evaluate it
 unique_ptr<ExecutionExpressionIR> TryPrepareSljitTypedExpressionTree(const ExecutionExpressionIR &root);
+//! Rewrites a filter, whose NULL rejects a row as FALSE does, so that constant_or_null(value, columns...) reads as
+//! value AND the columns' IS NOT NULL. Returns whether any node changed
+bool SljitExpandFilterConstantOrNull(unique_ptr<ExecutionExpressionIR> &node);
 //! The AND of the children, or the child alone
 unique_ptr<ExecutionExpressionIR> MakeSljitTreeAnd(vector<unique_ptr<ExecutionExpressionIR>> children);
 //! Compares TINYINT/SMALLINT values as INTEGERs and DECIMALs stored in 16 or 32 bits as DECIMAL64s. Returns whether any

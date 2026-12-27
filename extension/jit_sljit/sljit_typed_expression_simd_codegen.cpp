@@ -512,6 +512,37 @@ static bool CheckSljitSimdEligibleMask(const ExecutionExpressionIR &node, SljitS
 	return true;
 }
 
+//! The columns in which a NULL keeps a mask from being TRUE: those a test reads (IS [NOT] NULL is TRUE or FALSE at a
+//! NULL), those of any child of an AND, and those that every child of an OR has
+static vector<idx_t> SljitSimdRejectingColumns(const ExecutionExpressionIR &node) {
+	vector<idx_t> result;
+	if (node.kind != ExecutionExpressionIRKind::CONJUNCTION) {
+		SljitSimdMaskLeaf leaf;
+		if (TryReadSljitSimdMaskLeaf(node, leaf) && leaf.kind != SljitSimdMaskLeafKind::COLUMN_VALIDITY) {
+			CollectSljitTypedExpressionTreeReferences(node, result);
+		}
+		return result;
+	}
+	const bool is_or = node.conjunction_op == ExecutionExpressionConjunctionOp::OR;
+	for (idx_t child_idx = 0; child_idx < node.children.size(); child_idx++) {
+		auto columns = SljitSimdRejectingColumns(*node.children[child_idx]);
+		if (child_idx == 0) {
+			result = std::move(columns);
+		} else if (is_or) {
+			result.erase(std::remove_if(result.begin(), result.end(),
+			                            [&](idx_t column) {
+				                            return std::find(columns.begin(), columns.end(), column) == columns.end();
+			                            }),
+			             result.end());
+		} else {
+			for (auto column : columns) {
+				AddSljitTypedKnownValidSource(result, column);
+			}
+		}
+	}
+	return result;
+}
+
 // Resolve the anchored element scale of a value subtree (0 when only constants).
 static sljit_s32 SljitSimdSubtreeScale(const ExecutionExpressionIR &node) {
 	switch (node.kind) {
@@ -707,7 +738,9 @@ SljitTypedExpressionTreeSimdPlan TryPlanSljitTypedExpressionTreeSimd(const Execu
 	// temporaries plus one accumulator and the select loop's block folds must fit
 	// the vector register file with margin. This uses true register pressure, not
 	// node count. Mixed-width masks hold up to two extra half-masks while narrowing.
-	auto max_live = SljitSimdMaxLiveTemps(root) + (mixed ? 2 : 0);
+	// A child of an OR over rows with NULLs masks its columns' valid lanes in a register beside the others'.
+	const bool masks_children = facts.has_or && !facts.source_refs.empty();
+	auto max_live = SljitSimdMaxLiveTemps(root) + (mixed ? 2 : 0) + (masks_children ? 1 : 0);
 	auto persistent = facts.distinct_constants.size() + (facts.needs_all_ones ? 1 : 0) + (facts.reads_validity ? 1 : 0);
 	if (persistent + max_live + 1 + SLJIT_SIMD_UNIFORM_BLOCK_VECTOR_REGISTERS > 28) {
 		return plan;
@@ -730,12 +763,10 @@ SljitTypedExpressionTreeSimdPlan TryPlanSljitTypedExpressionTreeSimd(const Execu
 	plan.root_is_conjunction = root.kind == ExecutionExpressionIRKind::CONJUNCTION;
 	plan.has_or = facts.has_or;
 	plan.max_live_temps = max_live;
-	// Row-skip null semantics hold only for AND-only trees.
 	plan.reads_validity = facts.reads_validity;
-	if (!facts.has_or) {
-		plan.source_refs = std::move(facts.source_refs);
-		plan.nullable_capable = !plan.source_refs.empty();
-	}
+	plan.source_refs = std::move(facts.source_refs);
+	plan.rejecting_refs = SljitSimdRejectingColumns(root);
+	plan.nullable_capable = plan.reads_validity || !plan.source_refs.empty();
 	return plan;
 }
 
@@ -864,6 +895,9 @@ struct SljitSimdEmitContext {
 	sljit_s32 simd_type;
 	sljit_s32 scale;
 	bool mixed = false;
+	//! the loop's rows may hold NULLs, and the columns whose NULLs the masks around the one being emitted reject
+	bool nullable = false;
+	vector<idx_t> null_masked_columns;
 	map<std::pair<int64_t, sljit_s32>, sljit_s32> constant_reg; // (value, element scale) -> vreg
 	map<idx_t, sljit_s32> source_data_reg;                      // flat-loop source pointer hoists
 	//! The column that adjacent comparisons of a conjunction read: its group's lanes stay in one register
@@ -1380,6 +1414,34 @@ SljitSimdValue EmitSljitSimdComparisonMask(struct sljit_compiler *compiler, cons
 	return {dst, true};
 }
 
+static void EmitSljitSimdValidityAnd(struct sljit_compiler *compiler, SljitSimdEmitContext &ctx,
+                                     const vector<idx_t> &source_refs, sljit_s32 mask_reg);
+
+//! The mask of a conjunction's child. A NULL makes a test NULL, which a filter takes as FALSE: over rows with NULLs a
+//! child of an OR ANDs the validity of the columns that reject it and that no mask around it covers
+static SljitSimdValue EmitSljitSimdConjunctionChild(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
+                                                    const ExecutionExpressionIR &child, SljitSimdEmitContext &ctx) {
+	if (!ctx.nullable || node.conjunction_op != ExecutionExpressionConjunctionOp::OR) {
+		return EmitSljitSimdMask(compiler, child, ctx);
+	}
+	const auto outer_columns = ctx.null_masked_columns;
+	vector<idx_t> columns;
+	for (auto column : SljitSimdRejectingColumns(child)) {
+		if (std::find(outer_columns.begin(), outer_columns.end(), column) == outer_columns.end()) {
+			columns.push_back(column);
+			ctx.null_masked_columns.push_back(column);
+		}
+	}
+	auto mask = EmitSljitSimdMask(compiler, child, ctx);
+	ctx.null_masked_columns = outer_columns;
+	if (!columns.empty()) {
+		// only TRUE, which reads no column, is a register the loop shares
+		D_ASSERT(mask.is_temp);
+		EmitSljitSimdValidityAnd(compiler, ctx, columns, mask.reg);
+	}
+	return mask;
+}
+
 SljitSimdValue EmitSljitSimdConjunction(struct sljit_compiler *compiler, const ExecutionExpressionIR &node,
                                         SljitSimdEmitContext &ctx) {
 	auto combine =
@@ -1397,7 +1459,7 @@ SljitSimdValue EmitSljitSimdConjunction(struct sljit_compiler *compiler, const E
 			ctx.held_scale = scale;
 		}
 		for (; begin < end; begin++) {
-			auto child = EmitSljitSimdMask(compiler, *node.children[begin], ctx);
+			auto child = EmitSljitSimdConjunctionChild(compiler, node, *node.children[begin], ctx);
 			if (acc.reg >= 0) {
 				EmitSljitSimdOp2(compiler, ctx.simd_type | combine, SLJIT_VR(acc.reg), SLJIT_VR(acc.reg),
 				                 SLJIT_VR(child.reg), 0);
@@ -1480,6 +1542,7 @@ static void EmitSljitSimdMaskInvariants(struct sljit_compiler *compiler, const S
 		sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_R0, 0, SLJIT_IMM, -1);
 		sljit_emit_simd_replicate(compiler, ctx.simd_type, SLJIT_VR(ctx.all_ones_reg), SLJIT_R0, 0);
 	}
+	ctx.nullable = nullable;
 	if (plan.reads_validity || nullable) {
 		ctx.lane_bits_reg = ctx.next_temp++;
 		EmitSljitSimdLoadLaneBits(compiler, ctx);
@@ -1598,6 +1661,9 @@ static SljitSimdValue EmitSljitSimdValidityMask(struct sljit_compiler *compiler,
 //! ANDs the sources' validity into a mask
 static void EmitSljitSimdValidityAnd(struct sljit_compiler *compiler, SljitSimdEmitContext &ctx,
                                      const vector<idx_t> &source_refs, sljit_s32 mask_reg) {
+	if (source_refs.empty()) {
+		return;
+	}
 	const auto valid_lanes = EmitSljitSimdValidityMask(compiler, ctx, source_refs, false);
 	EmitSljitSimdOp2(compiler, ctx.simd_type | SLJIT_SIMD_OP2_AND, SLJIT_VR(mask_reg), SLJIT_VR(mask_reg),
 	                 SLJIT_VR(valid_lanes.reg), 0);
@@ -1907,6 +1973,9 @@ void EmitSljitTypedExpressionTreeSimdSelectLoop(struct sljit_compiler *compiler,
 
 	EmitSljitSimdBroadcastConstants(compiler, root, ctx);
 	EmitSljitSimdMaskInvariants(compiler, plan, validity_refs != nullptr, ctx);
+	if (validity_refs) {
+		ctx.null_masked_columns = *validity_refs;
+	}
 	// Persistent reduction destination; predicate temporaries start after it.
 	const auto mask_reduce_reg = GetSljitTargetCapabilities().IsArm64() ? ctx.next_temp++ : 0;
 	// a block's masks folded: some lane kept (OR) and every lane kept (AND). A group's compaction, which needs neither,
@@ -2134,6 +2203,9 @@ void EmitSljitTypedExpressionTreeSimdAggregateLoop(struct sljit_compiler *compil
 		}
 	}
 	EmitSljitSimdMaskInvariants(compiler, plan, validity_refs != nullptr, ctx);
+	if (validity_refs) {
+		ctx.null_masked_columns = *validity_refs;
+	}
 	// two accumulator sets, which alternate groups: the match counts' lanes, one count for every update without a guard
 	// and one per guard, and each sum's 64-bit lanes
 	using AccumulatorSets = std::array<sljit_s32, 2>;
@@ -2287,6 +2359,7 @@ void EmitSljitTypedExpressionTreeSimdCompactLoop(struct sljit_compiler *compiler
 	ctx.mixed = plan.mixed_width;
 	EmitSljitSimdBroadcastConstants(compiler, predicate, ctx);
 	EmitSljitSimdMaskInvariants(compiler, plan, nullable, ctx);
+	ctx.null_masked_columns = plan.rejecting_refs;
 	const auto offsets = ctx.next_temp++;
 	const auto rows = ctx.next_temp++;
 	const bool sample = sample_end_offset >= 0;
@@ -2301,7 +2374,7 @@ void EmitSljitTypedExpressionTreeSimdCompactLoop(struct sljit_compiler *compiler
 	auto mask = EmitSljitSimdMask(compiler, predicate, ctx);
 	if (nullable) {
 		mask = OwnSljitSimdValue(compiler, ctx, mask);
-		EmitSljitSimdValidityAnd(compiler, ctx, plan.source_refs, mask.reg);
+		EmitSljitSimdValidityAnd(compiler, ctx, plan.rejecting_refs, mask.reg);
 	}
 	sljit_emit_simd_sign(compiler, ctx.simd_type | SLJIT_SIMD_STORE | SLJIT_32, SLJIT_VR(mask.reg), SLJIT_R3, 0);
 	FreeSimdValue(ctx, mask);
@@ -2344,6 +2417,9 @@ void EmitSljitTypedExpressionTreeSimdHybridFilterLoop(
 
 	EmitSljitSimdBroadcastConstants(compiler, predicate, ctx);
 	EmitSljitSimdMaskInvariants(compiler, plan, validity_refs != nullptr, ctx);
+	if (validity_refs) {
+		ctx.null_masked_columns = *validity_refs;
+	}
 	// Keep the horizontal classifier live across predicate evaluation. It lets
 	// all-true and all-false groups bypass ARM64's more expensive full movemask.
 	const auto mask_reduce_reg = GetSljitTargetCapabilities().IsArm64() ? ctx.next_temp++ : 0;

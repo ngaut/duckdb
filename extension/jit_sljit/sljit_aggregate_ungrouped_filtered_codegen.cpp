@@ -331,16 +331,16 @@ static SljitUngroupedLoopChoice ChooseSljitUngroupedLoops(
 		}
 	}
 	// The nullable variant runs the same packed loops with a lane-expanded validity
-	// mask ANDead in, skipping every row with a NULL in a masked source. An AND-only
-	// predicate rejects a row with a NULL source, so the skip is exact for the
-	// predicate's sources, for the own sources of a single null-strict payload (a NULL
-	// source makes its value NULL, which a sum or a count ignores), and for any
-	// payload that reads only the predicate's sources. A batch that brings a validity mask for another payload source
-	// (simd_unmasked_refs) runs row by row.
-	// A guarded update skips other rows than the predicate does: no one mask is exact for both
+	// mask ANDed in, skipping every row with a NULL in a masked source. The skip is exact
+	// for the sources whose NULL makes the predicate reject the row, for the own sources of
+	// a single null-strict payload (a NULL source makes its value NULL, which a sum or a
+	// count ignores), and for any payload that reads only sources the predicate rejects by. A batch that brings a
+	// validity mask for another payload source (simd_unmasked_refs) runs row by row. A guarded update skips other rows
+	// than the predicate does: no one mask is exact for both
 	if (choice.simd_plan.supported && choice.simd_plan.nullable_capable &&
 	    !(choice.simd_is_aggregate && choice.simd_guarded)) {
-		choice.simd_validity_refs = choice.simd_plan.source_refs;
+		const auto &rejecting_refs = choice.simd_plan.rejecting_refs;
+		choice.simd_validity_refs = rejecting_refs;
 		choice.simd_nullable_ok = true;
 		for (idx_t payload_idx = 0; payload_idx < payloads.size(); payload_idx++) {
 			if (codegen_plan.payload_descriptors[payload_idx].primitive_kind ==
@@ -350,13 +350,12 @@ static SljitUngroupedLoopChoice ChooseSljitUngroupedLoops(
 			vector<idx_t> payload_refs;
 			CollectSljitTypedExpressionTreeReferences(*payloads[payload_idx].expression_tree, payload_refs);
 			for (auto source_index : payload_refs) {
-				const bool predicate_source =
-				    std::find(choice.simd_plan.source_refs.begin(), choice.simd_plan.source_refs.end(), source_index) !=
-				    choice.simd_plan.source_refs.end();
+				const bool rejected =
+				    std::find(rejecting_refs.begin(), rejecting_refs.end(), source_index) != rejecting_refs.end();
 				if (payloads.size() == 1 &&
 				    SljitTypedExpressionTreeIsNullStrict(*payloads[payload_idx].expression_tree)) {
 					AddSljitTypedKnownValidSource(choice.simd_validity_refs, source_index);
-				} else if (!predicate_source) {
+				} else if (!rejected) {
 					AddSljitTypedKnownValidSource(choice.simd_unmasked_refs, source_index);
 				}
 			}

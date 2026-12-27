@@ -153,8 +153,9 @@ bool TryLowerNativeRegionExpression(const ExecutionExpressionFragment &fragment,
 		error = "sljit-expression-lowering-missing-root";
 		return false;
 	}
-	auto widened = fragment.root->Copy();
-	const auto &root = SljitWidenNarrowSignedComparisons(*widened) ? *widened : *fragment.root;
+	auto rewritten = fragment.root->Copy();
+	const bool expanded = require_boolean && SljitExpandFilterConstantOrNull(rewritten);
+	const auto &root = SljitWidenNarrowSignedComparisons(*rewritten) || expanded ? *rewritten : *fragment.root;
 	if (!TryReadNativeRegionExpression(root, require_boolean, expr)) {
 		error = "sljit-expression-lowering-unsupported";
 		error += ";root_kind=" + string(ExecutionExpressionIRKindToString(root.kind));

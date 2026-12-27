@@ -372,7 +372,15 @@ vector<sljit_jump *> SljitRowShapeLoops::EmitFlatNullableLoop() {
 }
 
 vector<sljit_jump *> SljitRowShapeLoops::EmitSourcesCheckedLoop(const vector<idx_t> &source_refs) {
-	const auto row = SljitRowShapeAccess(SljitRowShape::FLAT_VALID, hoists);
+	vector<idx_t> predicate_sources;
+	if (predicate) {
+		CollectSljitTypedExpressionTreeReferences(*predicate, predicate_sources);
+	}
+	const bool all_checked = std::all_of(predicate_sources.begin(), predicate_sources.end(), [&](idx_t source_index) {
+		return std::find(source_refs.begin(), source_refs.end(), source_index) != source_refs.end();
+	});
+	const auto predicate_row =
+	    SljitRowShapeAccess(all_checked ? SljitRowShape::FLAT_VALID : SljitRowShape::FLAT_NULLABLE, hoists);
 	return EmitSljitRowLoop(
 	    compiler,
 	    [&]() {
@@ -383,8 +391,9 @@ vector<sljit_jump *> SljitRowShapeLoops::EmitSourcesCheckedLoop(const vector<idx
 		    for (auto source_index : source_refs) {
 			    rejected.push_back(EmitJumpIfSljitExpressionTreeFlatSourceNull(compiler, source_index));
 		    }
-		    auto predicate_false = EmitPredicatedRow(SljitRowShape::FLAT_VALID, row);
+		    auto predicate_false = EmitRejectJumps(predicate_row);
 		    rejected.insert(rejected.end(), predicate_false.begin(), predicate_false.end());
+		    emit_row(SljitRowShape::FLAT_VALID, SljitRowShapeAccess(SljitRowShape::FLAT_VALID, hoists));
 		    SetSljitJumpLabels(rejected, sljit_emit_label(compiler));
 	    },
 	    [&]() { EmitLoopMark(SljitSourcesCheckedLoopVersion()); });

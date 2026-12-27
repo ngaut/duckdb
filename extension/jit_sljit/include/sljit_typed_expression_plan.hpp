@@ -319,8 +319,6 @@ idx_t CountSljitTypedExpressionTreeNodes(const ExecutionExpressionIR &node);
 void AddSljitTypedKnownValidSource(vector<idx_t> &known_valid_sources, idx_t source_index);
 void CollectSljitTypedExpressionTreeReferences(const ExecutionExpressionIR &node, vector<idx_t> &known_valid_sources);
 SljitTypedExpressionTreeFastPathPlan BuildSljitTypedExpressionTreeFastPathPlan(const ExecutionExpressionIR &root);
-void CollectSljitTypedExpressionTreeTrueFacts(const ExecutionExpressionIR &node, vector<idx_t> &known_valid_sources);
-void CollectSljitTypedExpressionTreeNotTrueFacts(const ExecutionExpressionIR &node, vector<idx_t> &known_valid_sources);
 SljitTypedExpressionTreePlan BuildSljitTypedExpressionTreePlan(const ExecutionExpressionIR &root);
 
 } // namespace duckdb

@@ -40,14 +40,14 @@ struct SljitTypedExpressionTreeSimdPlan {
 	// 32-bit comparisons or the caller's values: 64-bit comparison masks are evaluated per half
 	// and narrowed.
 	bool mixed_width = false;
-	// AND-only tree: a row with any NULL referenced source cannot pass (SQL
-	// three-valued logic), so the packed loops may run on nullable flat data by
-	// ANDing a lane-expanded validity mask into the predicate mask. OR trees are
-	// excluded (NULL OR TRUE is TRUE).
+	// The predicate reads a column, so the packed loops have a form for flat rows with NULLs: a filter takes a NULL
+	// test as FALSE, which AND and OR never turn into TRUE, so lane-expanded validity masks AND into the masks.
 	bool nullable_capable = false;
-	// Distinct source indices whose NULL makes a test of the predicate NULL (validity mask
-	// inputs): not the columns IS [NOT] NULL reads.
+	// Distinct source indices whose NULL makes a test of the predicate NULL: not the columns IS [NOT] NULL reads.
 	vector<idx_t> source_refs;
+	// Those of them whose NULL rejects the row whatever the others hold: the validity the whole mask ANDs. A child of
+	// an OR masks its others.
+	vector<idx_t> rejecting_refs;
 };
 
 // Exact backend capability for one 128-bit packed binary operation. This uses
@@ -192,9 +192,8 @@ static constexpr sljit_sw SLJIT_SIMD_COMPACT_CLUSTERED_CHANGES = 2;
 // predict well and skip empty groups for free. With sample_end_offset >= 0 the loop runs at most
 // SLJIT_SIMD_COMPACT_SAMPLE_GROUPS groups and leaves in R4 the changes they showed
 // (SLJIT_SIMD_COMPACT_CLUSTERED_CHANGES; the stack word there is scratch). Assumes flat rows, all valid
-// unless nullable: the predicate, an AND that a NULL decides FALSE (nullable_capable), then keeps no row with a NULL
-// source. The output selection has room for
-// the input's rows; advances S1 past the groups it ran.
+// unless nullable (nullable_capable). The output selection has room for the input's rows; advances S1 past the groups
+// it ran.
 void EmitSljitTypedExpressionTreeSimdCompactLoop(struct sljit_compiler *compiler, SljitLoopKernel kernel,
                                                  const ExecutionExpressionIR &predicate,
                                                  const SljitTypedExpressionTreeSimdPlan &plan,

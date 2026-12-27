@@ -1,0 +1,157 @@
+# name: test/sql/jit/test_jit_packed_or_nulls.test
+# description: Packed filters whose OR tests columns with NULLs: a NULL makes one test false, not the row
+# group: [jit]
+
+require jit_sljit
+
+statement ok
+SET threads=1
+
+statement ok
+SET jit_filter_placement='generated'
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+statement ok
+SET jit_event_log_size=1000
+
+statement ok
+SET jit_trace_runtime=true
+
+# x, y (64 bits) and s hold NULLs independently of each other, z holds none. The last three rows make no whole lane
+statement ok
+CREATE TEMP TABLE t AS
+SELECT i AS id, CASE WHEN hash(i * 3) % 3 > 0 AND i < 60000 THEN (hash(i * 5) % 100)::INTEGER END AS x,
+       CASE WHEN hash(i * 7) % 4 > 0 AND i < 60002 THEN (hash(i * 11) % 100)::BIGINT % CASE WHEN i = 60000 THEN 2 ELSE 100 END END AS y,
+       CASE i WHEN 60000 THEN 5 WHEN 60001 THEN 95 WHEN 60002 THEN 95 ELSE hash(i * 13) % 100 END::INTEGER AS z,
+       CASE WHEN hash(i * 17) % 5 > 0 THEN CASE hash(i * 19) % 3 WHEN 0 THEN 'AB' WHEN 1 THEN 'ABC' ELSE 'other' END END AS s,
+       (hash(i * 23) % 7)::INTEGER AS g
+FROM range(60003) r(i)
+
+foreach filter (x<30)or(y<20) (x<30)or(z<20) (x<10)or(x>90) ((x<30)and(y>10))or((z>80)and(y<50)) (x<60)and((y<20)or(z<20)) ((x)isnull)or(y<20) ((x)notnull)and((y<20)or(z<5)) (((x)isnull)and(y<50))or(s='AB') (x<50)or(y<500) (x<500)or(y<20) (s='AB')or(s='ABC')or(y<3) ((x<50)or(y<50))and((x>20)or(z>50)) (x<y)or(z<10) (x<50)or((y>200)and(z<90))
+
+foreach policy off generated
+
+statement ok
+SET jit_policy='{policy}'
+
+statement ok
+CREATE OR REPLACE TEMP TABLE sums_{policy} AS
+SELECT count(*) AS n, count(x) AS nx, sum(x) AS sx, sum(y) AS sy, sum(id) AS sid FROM t WHERE {filter}
+
+statement ok
+CREATE OR REPLACE TEMP TABLE nullable_sum_{policy} AS
+SELECT sum(x) AS sx FROM t WHERE {filter}
+
+statement ok
+CREATE OR REPLACE TEMP TABLE packed_sum_{policy} AS
+SELECT count(*) AS n, sum(z) AS sz FROM t WHERE {filter}
+
+statement ok
+CREATE OR REPLACE TEMP TABLE kept_{policy} AS
+SELECT id FROM t WHERE {filter}
+
+statement ok
+CREATE OR REPLACE TEMP TABLE grouped_{policy} AS
+SELECT g, count(*) AS n, sum(x) AS sx, count(y) AS ny FROM t WHERE {filter} GROUP BY g
+
+endloop
+
+foreach result sums nullable_sum packed_sum kept grouped
+
+query I
+SELECT count(*) FROM ((FROM {result}_off EXCEPT ALL FROM {result}_generated) UNION ALL (FROM {result}_generated EXCEPT ALL FROM {result}_off))
+----
+0
+
+endloop
+
+endloop
+
+statement ok
+SET jit_policy='generated'
+
+# the masks run every whole lane group, and the rows after them read the validity of the columns that may be NULL in
+# a kept row
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT sum(x) FROM t WHERE x < 50 OR z < 30
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.ungrouped.packed.aggregate.nullable=%'
+----
+true
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.ungrouped.flat_nullable.sources_checked=%'
+----
+true
+
+# DuckDB reads y < 500, which holds for every value, as constant_or_null: here y IS NOT NULL
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT count(*), sum(z) FROM t WHERE x < 50 OR y < 500
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.ungrouped.packed.aggregate.nullable=%'
+----
+true
+
+# a payload column that may be NULL in a kept row beside other payloads updates row by row
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT count(*), sum(x), sum(id) FROM t WHERE x < 50 OR z < 30
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.ungrouped.flat_nullable.guarded=%'
+----
+true
+
+# a selection
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT id FROM t WHERE x < 50 OR z < 30
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.select.packed.select.nullable=%'
+----
+true
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.select.flat_nullable.sources_checked=%'
+----
+true
+
+# groups of the kept rows
+statement ok
+SELECT * FROM duckdb_jit_clear_events()
+
+statement ok
+SELECT g, count(*), sum(x) FROM t WHERE x < 50 OR z < 30 GROUP BY g
+
+query I
+SELECT count(*) > 0 FROM duckdb_jit_events()
+WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.perfect_hash.packed.compact.nullable=%'
+----
+true

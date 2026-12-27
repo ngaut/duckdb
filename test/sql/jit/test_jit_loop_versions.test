@@ -143,13 +143,13 @@ WHERE phase = 'runtime' AND jit_runtime_path_counts LIKE '%loop.select.packed.se
 ----
 true
 
-# an OR whose first child, over a column with NULLs, varies while the OR holds nearly everywhere: its children fold
-# into one outcome
+# an OR whose first child, over a column with NULLs, varies while the OR holds nearly everywhere, and whose second
+# packs in no lane: its children fold into one outcome
 statement ok
 SELECT * FROM duckdb_jit_clear_events()
 
 query II
-SELECT count(*), sum(id) FROM flat_rows WHERE nd < 25 OR b < 999
+SELECT count(*), sum(id) FROM flat_rows WHERE nd < 25 OR (b & 1023) < 999
 ----
 99946	4997423590
 

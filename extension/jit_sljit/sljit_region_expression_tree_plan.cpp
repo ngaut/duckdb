@@ -215,6 +215,49 @@ unique_ptr<ExecutionExpressionIR> MakeSljitTreeAnd(vector<unique_ptr<ExecutionEx
 	return MakeSljitTreeConjunction(ExecutionExpressionConjunctionOp::AND, std::move(children), false);
 }
 
+//! guard IS NOT NULL of each guard of a constant_or_null, taken from it. Returns false where a constant guard is NULL
+static bool TakeSljitTreeGuardsValid(ExecutionExpressionIR &node,
+                                     vector<unique_ptr<ExecutionExpressionIR>> &guards_valid) {
+	for (idx_t child_idx = 1; child_idx < node.children.size(); child_idx++) {
+		auto &guard = node.children[child_idx];
+		if (guard->kind == ExecutionExpressionIRKind::CONSTANT) {
+			if (guard->constant.IsNull()) {
+				return false;
+			}
+			// a constant that is no NULL makes no row NULL
+			continue;
+		}
+		auto valid = MakeSljitTreeBoolean(ExecutionExpressionIRKind::UNARY, ExecutionExpressionValidityKind::NOT_NULL);
+		valid->unary_op = ExecutionExpressionUnaryOp::IS_NOT_NULL;
+		valid->left = std::move(guard);
+		guards_valid.push_back(std::move(valid));
+	}
+	return true;
+}
+
+bool SljitExpandFilterConstantOrNull(unique_ptr<ExecutionExpressionIR> &node) {
+	if (node->kind == ExecutionExpressionIRKind::CONJUNCTION) {
+		bool changed = false;
+		for (auto &child : node->children) {
+			changed = SljitExpandFilterConstantOrNull(child) || changed;
+		}
+		return changed;
+	}
+	if (node->kind != ExecutionExpressionIRKind::CONSTANT_OR_NULL || node->children.size() < 2) {
+		return false;
+	}
+	vector<unique_ptr<ExecutionExpressionIR>> tests;
+	if (!TakeSljitTreeGuardsValid(*node, tests)) {
+		node = MakeSljitTreeConstant(Value(node->return_type), node->return_type);
+		return true;
+	}
+	if (tests.empty() || !SljitExpressionIRIsTrue(*node->children[0])) {
+		tests.push_back(std::move(node->children[0]));
+	}
+	node = MakeSljitTreeAnd(std::move(tests));
+	return true;
+}
+
 //! constant_or_null(value, guards...) is NULL where a guard is NULL and the value elsewhere: the CASE that says so
 static void ExpandSljitTreeConstantOrNull(unique_ptr<ExecutionExpressionIR> &node) {
 	for (auto child : {&node->left, &node->right, &node->else_node}) {
@@ -229,20 +272,9 @@ static void ExpandSljitTreeConstantOrNull(unique_ptr<ExecutionExpressionIR> &nod
 		return;
 	}
 	vector<unique_ptr<ExecutionExpressionIR>> guards_valid;
-	for (idx_t child_idx = 1; child_idx < node->children.size(); child_idx++) {
-		auto &guard = node->children[child_idx];
-		if (guard->kind == ExecutionExpressionIRKind::CONSTANT) {
-			if (guard->constant.IsNull()) {
-				node = MakeSljitTreeConstant(Value(node->return_type), node->return_type);
-				return;
-			}
-			// a constant that is no NULL makes no row NULL
-			continue;
-		}
-		auto valid = MakeSljitTreeBoolean(ExecutionExpressionIRKind::UNARY, ExecutionExpressionValidityKind::NOT_NULL);
-		valid->unary_op = ExecutionExpressionUnaryOp::IS_NOT_NULL;
-		valid->left = std::move(node->children[child_idx]);
-		guards_valid.push_back(std::move(valid));
+	if (!TakeSljitTreeGuardsValid(*node, guards_valid)) {
+		node = MakeSljitTreeConstant(Value(node->return_type), node->return_type);
+		return;
 	}
 	if (guards_valid.empty()) {
 		node = std::move(node->children[0]);

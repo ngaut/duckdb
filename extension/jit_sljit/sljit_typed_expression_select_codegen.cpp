@@ -865,10 +865,9 @@ unique_ptr<ExecutionRegionCodeHandle> BuildSljitNativeTypedExpressionTreeSelect(
 			sljit_emit_op1(compiler, SLJIT_MOV, SLJIT_S1, 0, SLJIT_IMM, 0);
 		}
 		if (shape == SljitRowShape::FLAT_NULLABLE && simd_plan.supported && simd_plan.nullable_capable) {
-			// the packed loop ANDs a lane-expanded validity mask in: an AND of comparisons rejects a row with a NULL
 			EmitSljitTypedExpressionTreeSimdSelectLoop(compiler, SljitLoopKernel::SELECT, root, simd_plan,
-			                                           &simd_plan.source_refs);
-			exits = run_rows([&]() { return loops.EmitSourcesCheckedLoop(simd_plan.source_refs); });
+			                                           &simd_plan.rejecting_refs);
+			exits = run_rows([&]() { return loops.EmitSourcesCheckedLoop(simd_plan.rejecting_refs); });
 			return true;
 		}
 		if (shape == SljitRowShape::FLAT_VALID && simd_plan.supported) {

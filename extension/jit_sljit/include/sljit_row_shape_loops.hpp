@@ -118,7 +118,8 @@ struct SljitRowShapeLoops {
 	//! The rows of a flat batch with NULLs, as flat_null_strategy runs them
 	vector<sljit_jump *> EmitFlatNullableLoop();
 	//! The rows of a flat batch from S1: a row with a NULL in one of source_refs is rejected before the predicate,
-	//! which must reject it anyway; the others run as in a valid batch
+	//! which must reject it anyway; the predicate reads its other sources' validity, and a kept row updates as in a
+	//! valid batch
 	vector<sljit_jump *> EmitSourcesCheckedLoop(const vector<idx_t> &source_refs);
 
 	const vector<SljitTypedExpressionTreeLoopHoist> *ShapeHoists(SljitRowShape shape) const {
