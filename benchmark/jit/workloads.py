@@ -754,7 +754,7 @@ GENERIC_WORKLOADS = (
             "WHERE fk NOT IN (SELECT fk FROM __jit_generic_outer_dim WHERE cat < 6)"
         ),
         "floor": {1: 1.00, 4: 1.00},
-        "ceiling": {1: 300_900_000, 4: 303_800_000},
+        "ceiling": {1: 284_300_000, 4: 286_500_000},
         "compiled": {1: True, 4: True},
     },
     {
