@@ -1887,42 +1887,28 @@ BuildExecutionContractUngroupedAggregateContract(const PhysicalUngroupedAggregat
 
 //! DuckDB compresses table data at checkpoint unless the database is in-memory and was not attached with COMPRESS, or
 //! the column was declared uncompressed
-static vector<bool> BuildExecutionContractTableScanCompressedColumns(const PhysicalTableScan &scan) {
-	vector<bool> result(scan.column_ids.size(), false);
+//! How the scanned table's first row group holds each scan column. Loads the columns the scan is about to read
+static vector<CompressionType> BuildExecutionContractTableScanCompressions(const PhysicalTableScan &scan) {
+	vector<CompressionType> result(scan.column_ids.size(), CompressionType::COMPRESSION_UNCOMPRESSED);
 	if (!GetExecutionSourceContractCapability(scan).uses_storage_scan) {
 		return result;
 	}
 	auto &table = scan.bind_data->Cast<TableScanBindData>().table;
-	auto &storage_manager = table.GetStorage().GetAttached().GetStorageManager();
+	auto &storage = table.GetStorage();
+	auto &storage_manager = storage.GetAttached().GetStorageManager();
 	if (storage_manager.InMemory() && !storage_manager.CompressionIsEnabled()) {
 		return result;
 	}
+	auto row_groups = storage.GetRowGroupCollection();
 	for (idx_t column_idx = 0; column_idx < scan.column_ids.size(); column_idx++) {
 		auto &column_id = scan.column_ids[column_idx];
-		result[column_idx] = !column_id.HasPrimaryIndex() || column_id.IsVirtualColumn() ||
-		                     table.GetColumn(LogicalIndex(column_id.GetPrimaryIndex())).CompressionType() !=
-		                         CompressionType::COMPRESSION_UNCOMPRESSED;
-	}
-	return result;
-}
-
-//! Only where a filter of the scan has to be placed: the answer loads the first row group's columns
-static vector<bool> BuildExecutionContractTableScanRunColumns(const PhysicalTableScan &scan) {
-	vector<bool> result(scan.column_ids.size(), false);
-	if (!scan.table_filters || !GetExecutionSourceContractCapability(scan).uses_storage_scan) {
-		return result;
-	}
-	auto &table = scan.bind_data->Cast<TableScanBindData>().table;
-	auto row_groups = table.GetStorage().GetRowGroupCollection();
-	for (idx_t column_idx = 0; column_idx < scan.column_ids.size(); column_idx++) {
-		auto &column_id = scan.column_ids[column_idx];
+		result[column_idx] = CompressionType::COMPRESSION_AUTO;
 		if (!column_id.HasPrimaryIndex() || column_id.IsVirtualColumn() || column_id.HasChildren()) {
 			continue;
 		}
 		auto &column = table.GetColumn(LogicalIndex(column_id.GetPrimaryIndex()));
 		if (!column.Generated()) {
-			result[column_idx] =
-			    row_groups->GetFirstRowGroupCompression(column.StorageOid()) == CompressionType::COMPRESSION_RLE;
+			result[column_idx] = row_groups->GetFirstRowGroupCompression(column.StorageOid());
 		}
 	}
 	return result;
@@ -1947,8 +1933,7 @@ static ExecutionRegionTableScanContract BuildExecutionContractTableScanContract(
 			        *ExpressionFilter::GetExpressionFilter(*filter, "execution source contract").expr);
 		}
 	}
-	result.compressed_columns = BuildExecutionContractTableScanCompressedColumns(scan);
-	result.run_columns = BuildExecutionContractTableScanRunColumns(scan);
+	result.column_compressions = BuildExecutionContractTableScanCompressions(scan);
 	if (GetExecutionSourceContractCapability(scan).uses_storage_scan) {
 		result.row_group_size = scan.bind_data->Cast<TableScanBindData>().table.GetStorage().GetRowGroupSize();
 	}

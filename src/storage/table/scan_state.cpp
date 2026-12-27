@@ -62,6 +62,19 @@ bool TableScanState::HasDeferredColumns() const {
 	return table_state.deferred.row_group || local_state.deferred.row_group;
 }
 
+const vector<idx_t> &TableScanState::DeferredColumns() const {
+	return local_state.deferred.row_group ? local_state.deferred.columns : table_state.deferred.columns;
+}
+
+void TableScanState::GatherDeferredColumns(TransactionData transaction, DataChunk &target, const SelectionVector &sel,
+                                           idx_t count) {
+	for (auto state : {&table_state, &local_state}) {
+		if (state->deferred.row_group) {
+			state->deferred.row_group->GatherDeferredColumns(*state, transaction, target, sel, count);
+		}
+	}
+}
+
 void TableScanState::ReadDeferredColumns(TransactionData transaction, DataChunk &chunk,
                                          optional_ptr<const SelectionVector> sel, idx_t count) {
 	for (auto state : {&table_state, &local_state}) {

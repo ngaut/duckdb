@@ -492,6 +492,7 @@ TEST_CASE("JIT preserves source layout through generated filter projection repai
 	auto &manager = ExecutionRegionManager::Get(*con.context);
 
 	ConfigureSljitForCoverage(con, true, true, 10000);
+	REQUIRE_NO_FAIL(con.Query("SET jit_filter_placement='generated'"));
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 	REQUIRE_NO_FAIL(con.Query("SET perfect_ht_threshold=0"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_source_repair_fact AS "

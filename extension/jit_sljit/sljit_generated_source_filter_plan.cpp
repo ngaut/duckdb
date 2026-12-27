@@ -501,7 +501,8 @@ bool SljitSourceStringColumnRepeats(const ExecutionRegionTableScanContract &cont
 	static constexpr idx_t ROWS_PER_VALUE = 16;
 	const auto &distinct_counts = contract.source_contract_input_distinct_counts;
 	const auto segment_rows = MinValue(contract.estimated_source_cardinality, contract.row_group_size);
-	return scan_column_index < distinct_counts.size() && distinct_counts[scan_column_index] > 0 &&
+	return contract.CompressesColumn(scan_column_index) && scan_column_index < distinct_counts.size() &&
+	       distinct_counts[scan_column_index] > 0 &&
 	       distinct_counts[scan_column_index] * ROWS_PER_VALUE <= segment_rows;
 }
 
@@ -595,6 +596,8 @@ void PlanSljitStorageScanFilters(const ExecutionRegionNode &node, vector<SljitNa
 			continue;
 		}
 		scan_filter.matches_compressed_rows = SljitSourceFilterMatchesCompressedStrings(contract, source_filter);
+		scan_filter.matches_pattern = !SljitSourceStringColumnRepeats(contract, scan_column) &&
+		                              SljitExpressionMatchesStringPattern(*fragment.root);
 		scan_filters.push_back(std::move(scan_filter));
 	}
 }

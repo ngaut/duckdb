@@ -237,8 +237,8 @@ void AddSljitNativeRegionCapabilityFacts(ExecutionRegionLoweringPlan &lowering_p
                                          const SljitNativeRegionPlan &native_region) {
 	const bool direct_source_hash_build = SljitRegionPlanHasDirectSourceHashBuild(native_region.ops);
 	for (auto &scan_filter : native_region.scan_filters) {
-		if (scan_filter.matches_compressed_rows) {
-			lowering_plan.AddBackendCompressedStringFilterCapability();
+		if (scan_filter.matches_compressed_rows || scan_filter.matches_pattern) {
+			lowering_plan.AddBackendStringFilterCapability();
 		}
 	}
 	for (auto not_null : native_region.source_not_null) {

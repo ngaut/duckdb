@@ -173,9 +173,10 @@ private:
 class SljitNativeContinuation {
 public:
 	explicit SljitNativeContinuation(SljitExecutableNativeContinuation &plan_p)
-	    : plan(plan_p), ops(plan_p.source_ops), adapters(ops.size()), projections(ops.size()) {
+	    : plan(plan_p), ops(plan_p.source_ops), adapters(ops.size()), projections(ops.size()), gathers(ops.size()) {
 		for (idx_t op_idx = 0; op_idx < ops.size(); op_idx++) {
 			auto &op = ops[op_idx];
+			gathers[op_idx] = ColumnsReadAfter(op_idx);
 			adapters[op_idx].resize(op.Kind() == SljitNativeRegionOpKind::PROJECTION ? op.Projections().size() : 1);
 		}
 	}
@@ -196,20 +197,10 @@ public:
 				const auto count = current.get().size();
 				const auto selected =
 				    SljitSelectFilter(op, current.get(), selection, adapters[op_idx][0], nullptr, count, &runtime);
-				if (deferred_columns) {
-					deferred_columns->Read(current.get(), selected == count ? nullptr : &selection, selected);
-					deferred_columns = nullptr;
-				}
-				if (selected == count) {
-					continue;
-				}
-				// Gathering costs every kept row while a slice costs the same for any count: a filter that keeps at
-				// most half of the rows hands them over gathered
-				if (selected * 2 > count) {
-					current.get().Slice(selection, selected);
-				} else {
+				if (selected < count) {
 					auto &output = Output(runtime, op_idx);
-					Compact(current.get(), selected, output);
+					Compact(current.get(), selected, output, gathers[op_idx], deferred_columns);
+					deferred_columns = nullptr;
 					current = output;
 				}
 				continue;
@@ -254,11 +245,43 @@ public:
 	}
 
 private:
-	//! The rows the filter selected, as DuckDB's scan hands a region source the rows its filters keep: a flat
-	//! fixed-width column holds just those rows, any other column keeps its entries under the selection
-	void Compact(DataChunk &input, idx_t selected, DataChunk &output) {
+	//! Per output column of the op, whether what follows it reads the column: a projection drops the ones only the
+	//! source's filter reads
+	vector<bool> ColumnsReadAfter(idx_t op_idx) const {
+		const auto column_count = ops[op_idx].output_types.size();
+		if (op_idx + 1 == ops.size() || ops[op_idx + 1].Kind() != SljitNativeRegionOpKind::PROJECTION) {
+			return vector<bool>(column_count, true);
+		}
+		vector<bool> result(column_count, false);
+		vector<idx_t> sources;
+		for (auto &expression : ops[op_idx + 1].Projections()) {
+			if (!SljitCollectExpressionSourceIndices(expression, sources)) {
+				return vector<bool>(column_count, true);
+			}
+		}
+		for (auto source : sources) {
+			result[source] = true;
+		}
+		return result;
+	}
+
+	//! The rows the filter selected of the columns `gathered`, as DuckDB's scan hands a region source the rows its
+	//! filters keep: a flat fixed-width column holds just those rows, any other column keeps its entries under the
+	//! selection
+	void Compact(DataChunk &input, idx_t selected, DataChunk &output, const vector<bool> &gathered,
+	             optional_ptr<ExecutionDeferredColumns> deferred_columns) {
 		output.Reset();
+		copies = gathered;
+		if (deferred_columns) {
+			for (auto col_idx : deferred_columns->Columns()) {
+				copies[col_idx] = false;
+			}
+			deferred_columns->Gather(output, selection, selected);
+		}
 		for (idx_t col_idx = 0; col_idx < input.ColumnCount(); col_idx++) {
+			if (!copies[col_idx]) {
+				continue;
+			}
 			auto &source = input.data[col_idx];
 			auto &target = output.data[col_idx];
 			const auto physical_type = source.GetType().InternalType();
@@ -293,6 +316,9 @@ private:
 	vector<SljitExecutableRegionOp> &ops;
 	vector<vector<SljitExpressionAdapterScratch>> adapters;
 	vector<SljitProjectionAdapterScratch> projections;
+	//! Per op, the columns of its output that are read after it
+	vector<vector<bool>> gathers;
+	vector<bool> copies;
 	vector<unique_ptr<DataChunk>> outputs;
 	SelectionVector selection {STANDARD_VECTOR_SIZE};
 };

@@ -1260,6 +1260,38 @@ static void SelectDenseRows(const SelectionVector &sel, idx_t count, idx_t row_c
 	}
 }
 
+//! The rows of the scanned vector behind the rows `sel` selected of the chunk the scan returned, which holds fewer
+//! when the scan's own filters and deletes dropped some
+static void SelectDeferredVectorRows(CollectionScanState::DeferredVector &deferred, const SelectionVector &sel,
+                                     idx_t count, SelectionVector &vector_rows) {
+	if (!deferred.selects_rows) {
+		vector_rows.Initialize(sel);
+		return;
+	}
+	if (!deferred.read_rows.IsSet()) {
+		deferred.read_rows.Initialize(STANDARD_VECTOR_SIZE);
+	}
+	for (idx_t i = 0; i < count; i++) {
+		deferred.read_rows.set_index(i, deferred.rows.get_index(sel.get_index(i)));
+	}
+	vector_rows.Initialize(deferred.read_rows);
+}
+
+void RowGroup::GatherDeferredColumns(CollectionScanState &state, TransactionData transaction, DataChunk &target,
+                                     const SelectionVector &sel, idx_t count) {
+	auto &deferred = state.deferred;
+	D_ASSERT(deferred.row_group.get() == this);
+	SelectionVector vector_rows;
+	SelectDeferredVectorRows(deferred, sel, count, vector_rows);
+	for (auto col : deferred.columns) {
+		SelectionVector rows(vector_rows);
+		GetColumn(state.GetColumnIds()[col])
+		    .Select(transaction, deferred.vector_index, state.column_scans[col], target.data[col], rows, count);
+	}
+	deferred.row_group = nullptr;
+	deferred.columns.clear();
+}
+
 void RowGroup::ReadDeferredColumns(CollectionScanState &state, TransactionData transaction, DataChunk &chunk,
                                    optional_ptr<const SelectionVector> sel, idx_t count) {
 	auto &deferred = state.deferred;
@@ -1293,17 +1325,7 @@ void RowGroup::ReadDeferredColumns(CollectionScanState &state, TransactionData t
 	SelectionVector vector_rows;
 	if (few_selected) {
 		state.deferred_selection.Reset();
-		if (deferred.selects_rows) {
-			if (!deferred.read_rows.IsSet()) {
-				deferred.read_rows.Initialize(STANDARD_VECTOR_SIZE);
-			}
-			for (idx_t i = 0; i < count; i++) {
-				deferred.read_rows.set_index(i, deferred.rows.get_index(sel->get_index(i)));
-			}
-			vector_rows.Initialize(deferred.read_rows);
-		} else {
-			vector_rows.Initialize(*sel);
-		}
+		SelectDeferredVectorRows(deferred, *sel, count, vector_rows);
 	}
 	// A string column the read leaves in the scan's vectors, which the consumer's chunk references: the chunk's own
 	// vector may be the unread empty strings every chunk shares
@@ -1316,7 +1338,9 @@ void RowGroup::ReadDeferredColumns(CollectionScanState &state, TransactionData t
 		} else {
 			col_data.Scan(transaction, deferred.vector_index, column_scan, read, deferred.vector_count);
 		}
-		if (read.GetVectorType() == VectorType::DICTIONARY_VECTOR && !column_scan.string_tests) {
+		// ... of the segment, not a slice of the vector for the rows the scan kept
+		if (read.GetVectorType() == VectorType::DICTIONARY_VECTOR && !DictionaryVector::DictionaryId(read).empty() &&
+		    !column_scan.string_tests) {
 			state.deferred_reads[col].reads_dictionary = true;
 		}
 		if (strings) {

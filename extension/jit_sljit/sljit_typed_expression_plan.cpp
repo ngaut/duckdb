@@ -208,16 +208,18 @@ int64_t SljitStringMatch::OrderKey(const string &constant, idx_t begin) const {
 
 vector<int64_t> SljitStringMatch::RowTestWords() const {
 	vector<int64_t> result;
-	auto add_fragment = [&](idx_t start) {
-		result.push_back(SljitStringSearchWord(pattern->value[start]));
+	auto add_fragment = [&](idx_t start, idx_t length) {
+		for (idx_t byte_idx = start; byte_idx < start + MinValue<idx_t>(length, 2); byte_idx++) {
+			result.push_back(SljitStringSearchWord(pattern->value[byte_idx]));
+		}
 	};
 	if (kind == SljitStringMatchKind::CONTAINS && pattern && !pattern->value.empty()) {
-		add_fragment(0);
+		add_fragment(0, pattern->value.size());
 	} else if (kind == SljitStringMatchKind::LIKE && pattern) {
 		auto &fragments = pattern->like_fragments;
 		const idx_t end = fragments.size() - (pattern->like_anchor_end && !fragments.empty());
 		for (idx_t idx = pattern->like_anchor_start; idx < end; idx++) {
-			add_fragment(fragments[idx].start);
+			add_fragment(fragments[idx].start, fragments[idx].length);
 		}
 	}
 	for (auto &constant : constants) {

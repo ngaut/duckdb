@@ -102,9 +102,9 @@ struct SljitNativeStringConstant;
 static constexpr int64_t SljitByteLanes(uint8_t byte) {
 	return static_cast<int64_t>(0x0101010101010101ULL * byte);
 }
-//! The word a search for a fragment XORs a string's bytes with: the complement of its first byte
-static constexpr int64_t SljitStringSearchWord(char first_byte) {
-	return ~SljitByteLanes(static_cast<uint8_t>(first_byte));
+//! The word a search XORs a string's bytes with to find one of its fragment's first two bytes: the byte's complement
+static constexpr int64_t SljitStringSearchWord(char byte) {
+	return ~SljitByteLanes(static_cast<uint8_t>(byte));
 }
 //! How a string match tests a string, byte by byte: against each of its constants (EQUALS, STARTS_WITH, ENDS_WITH), or
 //! by a search of its one pattern (CONTAINS, LIKE, COMPARE)
@@ -153,7 +153,7 @@ struct SljitStringMatch {
 		return TestsConstantList() || kind == SljitStringMatchKind::COMPARE;
 	}
 	//! The 64-bit words its generated test reads for every row: its constants' header words or order key, and the word
-	//! of each fragment a search looks for (SljitStringSearchWord)
+	//! of each byte a search looks for (SljitStringSearchWord)
 	vector<int64_t> RowTestWords() const;
 	//! Whether it decides every constant, so the match runs on whatever bits a NULL row left there. Read with the
 	//! constants

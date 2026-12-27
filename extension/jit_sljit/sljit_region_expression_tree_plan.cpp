@@ -299,6 +299,7 @@ unique_ptr<ExecutionExpressionIR> TryPrepareSljitTypedExpressionTree(const Execu
 	ExpandSljitTreeColumnSetPredicates(tree);
 	ExpandSljitTreeIntegralTryCasts(tree);
 	SljitWidenNarrowSignedComparisons(*tree);
+	SljitOrderConjunctionsByCost(*tree);
 	if (!SljitTypedExpressionTreeIsSupported(*tree)) {
 		return nullptr;
 	}

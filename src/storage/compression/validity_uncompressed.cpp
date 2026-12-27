@@ -548,14 +548,24 @@ static void ValiditySelectInternal(unsafe_array_ptr<const validity_t> input_data
                                    ValidityMask &result_mask, const SelectionVector &sel, idx_t sel_count,
                                    idx_t vector_count, idx_t result_offset) {
 	auto input_start = start % ValidityMask::BITS_PER_VALUE;
-	for (idx_t i = 0; i < sel_count; i++) {
-		auto selected_index = sel.get_index(i);
-		D_ASSERT(selected_index < vector_count);
-		auto source_idx = input_start + selected_index;
-		auto entry = LoadValidityEntry<ATOMIC>(input_data[source_idx / ValidityMask::BITS_PER_VALUE]);
-		if (!ValidityMask::RowIsValid(entry, source_idx % ValidityMask::BITS_PER_VALUE)) {
-			result_mask.SetInvalid(result_offset + i);
+	// the rows' bits are gathered into the entries of the result without a branch: NULLs may come in no order
+	for (idx_t i = 0; i < sel_count;) {
+		const auto result_idx = result_offset + i;
+		const auto result_bit = result_idx % ValidityMask::BITS_PER_VALUE;
+		const auto gathered = MinValue<idx_t>(ValidityMask::BITS_PER_VALUE - result_bit, sel_count - i);
+		validity_t invalid_bits = 0;
+		for (idx_t bit = 0; bit < gathered; bit++) {
+			auto selected_index = sel.get_index(i + bit);
+			D_ASSERT(selected_index < vector_count);
+			auto source_idx = input_start + selected_index;
+			auto entry = LoadValidityEntry<ATOMIC>(input_data[source_idx / ValidityMask::BITS_PER_VALUE]);
+			invalid_bits |= (~entry >> (source_idx % ValidityMask::BITS_PER_VALUE) & 1) << (result_bit + bit);
 		}
+		if (invalid_bits) {
+			result_mask.EnsureWritable();
+			result_mask.GetData()[result_idx / ValidityMask::BITS_PER_VALUE] &= ~invalid_bits;
+		}
+		i += gathered;
 	}
 }
 

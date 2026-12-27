@@ -42,8 +42,6 @@ struct TableScanExecutionSourceConfig {
 	vector<idx_t> deferred_columns;
 	//! The scan columns the pipeline reads; filters on the others need not return values
 	vector<idx_t> read_columns;
-	//! The fewest rows of a vector the region takes as it is; smaller vectors are copied into one chunk
-	idx_t min_passthrough_rows = 0;
 	vector<shared_ptr<ExecutionRuntimeFilterIdentity>> required_filters;
 };
 
@@ -80,7 +78,6 @@ BuildTableScanExecutionSourceConfig(const PhysicalTableScan &op, optional_ptr<Ta
 	result.projection_ids = op.projection_ids;
 	result.filters = filters;
 	result.use_source_contract = open_request.UsesSourceContract() && capability.IsReady();
-	result.min_passthrough_rows = open_request.min_passthrough_rows;
 	result.read_columns = open_request.read_source_columns;
 	result.required_filters = open_request.required_source_filters;
 	if (result.use_source_contract) {
@@ -333,6 +330,14 @@ public:
 		scan_state.ReadDeferredColumns(transaction, chunk, selection, count);
 	}
 
+	const vector<idx_t> &Columns() const override {
+		return scan_state.DeferredColumns();
+	}
+
+	void Gather(DataChunk &target, const SelectionVector &selection, idx_t count) override {
+		scan_state.GatherDeferredColumns(transaction, target, selection, count);
+	}
+
 	void StopDeferring() override {
 		scan_state.options.deferred_columns.clear();
 	}
@@ -410,7 +415,7 @@ private:
 		    Settings::Get<DebugForceFetchRowSetting>(context.client);
 		// A region source copies the vectors it batches: their filtered columns are copied by the scan already
 		execution_source_contract_scan_state.options.compact_filtered_vectors_below =
-		    gstate.execution_source_config.min_passthrough_rows;
+		    ExecutionChunkCoalescer::MIN_PASSTHROUGH_ROWS;
 		auto &deferred_columns = gstate.execution_source_config.deferred_columns;
 		if (!deferred_columns.empty()) {
 			auto &deferred = execution_source_contract_scan_state.options.deferred_columns;
@@ -565,8 +570,7 @@ SourceResultType PhysicalTableScan::GetExecutionSourceContractDataInternal(Execu
 			if (chunk.size() + vector.size() > STANDARD_VECTOR_SIZE) {
 				return SourceResultType::HAVE_MORE_OUTPUT;
 			}
-			if (vector.size() >= g_state.execution_source_config.min_passthrough_rows ||
-			    !ExecutionChunkCoalescer::CanAppend(vector)) {
+			if (ExecutionChunkCoalescer::PassesThrough(vector, scan_state.HasDeferredColumns())) {
 				if (chunk.size() > 0) {
 					return SourceResultType::HAVE_MORE_OUTPUT;
 				}

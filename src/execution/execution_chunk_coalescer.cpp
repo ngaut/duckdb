@@ -14,7 +14,7 @@ bool ExecutionChunkCoalescer::CanAppend(const DataChunk &input) {
 		case VectorType::SEQUENCE_VECTOR:
 			break;
 		case VectorType::DICTIONARY_VECTOR:
-			if (DictionaryVector::IsGlobalDictionary(column) || !DictionaryVector::DictionaryId(column).empty()) {
+			if (DictionaryVector::IsGlobalDictionary(column)) {
 				return false;
 			}
 			break;
@@ -27,6 +27,17 @@ bool ExecutionChunkCoalescer::CanAppend(const DataChunk &input) {
 		}
 	}
 	return true;
+}
+
+bool ExecutionChunkCoalescer::PassesThrough(const DataChunk &input, bool defers_columns) {
+	const bool encoded = defers_columns || std::any_of(input.data.begin(), input.data.end(), [](const Vector &column) {
+		                     return column.GetVectorType() == VectorType::DICTIONARY_VECTOR &&
+		                            !DictionaryVector::DictionaryId(column).empty();
+	                     });
+	if (input.size() >= (encoded ? MIN_ENCODED_PASSTHROUGH_ROWS : MIN_PASSTHROUGH_ROWS)) {
+		return true;
+	}
+	return !CanAppend(input);
 }
 
 static const_data_ptr_t CoalescerAllValidData(Vector &column, optional_ptr<const SelectionVector> &selection) {
@@ -103,9 +114,8 @@ void ExecutionChunkCoalescer::Append(DataChunk &target, DataChunk &input) {
 }
 
 ExecutionCoalescingChunkStep::ExecutionCoalescingChunkStep(Allocator &allocator_p,
-                                                           unique_ptr<ExecutionRegionChunkStep> consumer_p,
-                                                           idx_t min_passthrough_rows_p)
-    : allocator(allocator_p), consumer(std::move(consumer_p)), min_passthrough_rows(min_passthrough_rows_p) {
+                                                           unique_ptr<ExecutionRegionChunkStep> consumer_p)
+    : allocator(allocator_p), consumer(std::move(consumer_p)) {
 	if (!consumer) {
 		throw InternalException("Chunk coalescer requires a consumer");
 	}
@@ -140,11 +150,7 @@ SinkResultType ExecutionCoalescingChunkStep::ExecuteChunk(DataChunk &input, Exec
 	if (!input.size()) {
 		return SinkResultType::NEED_MORE_INPUT;
 	}
-	if (!buffered.size() && input.size() >= min_passthrough_rows) {
-		finished = consumer->ExecuteChunk(input, proof) == SinkResultType::FINISHED;
-		return finished ? SinkResultType::FINISHED : SinkResultType::NEED_MORE_INPUT;
-	}
-	if (!ExecutionChunkCoalescer::CanAppend(input)) {
+	if (ExecutionChunkCoalescer::PassesThrough(input, proof.deferred_columns != nullptr)) {
 		if (FlushBuffered() == SinkResultType::FINISHED) {
 			return SinkResultType::FINISHED;
 		}
@@ -153,10 +159,6 @@ SinkResultType ExecutionCoalescingChunkStep::ExecuteChunk(DataChunk &input, Exec
 	}
 	if (buffered.size() + input.size() > STANDARD_VECTOR_SIZE && FlushBuffered() == SinkResultType::FINISHED) {
 		return SinkResultType::FINISHED;
-	}
-	if (!buffered.size() && input.size() >= min_passthrough_rows) {
-		finished = consumer->ExecuteChunk(input, proof) == SinkResultType::FINISHED;
-		return finished ? SinkResultType::FINISHED : SinkResultType::NEED_MORE_INPUT;
 	}
 	if (!initialized) {
 		buffered.Initialize(allocator, input.GetTypes());

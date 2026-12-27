@@ -120,6 +120,17 @@ SCATTERED_FILTERS = {
 }
 
 
+# filters of long strings that share nothing, in an uncompressed table
+LONG_STRING_FILTERS = {
+    "search": "h LIKE '%51f8%'",
+    "search_beside_filter": "h LIKE '%51f8%' AND s <> 'key_7'",
+    "search_or_list": "h LIKE '%51f8%' OR h NOT IN ('b95cebd23c9f5ad615c58bf8df8016fa', '114beaf6c139a8a0c1d1a3f5b7c9e2d4')",
+    "suffix": "h LIKE '%f6a'",
+    "prefix": "h LIKE '4a1dccc%'",
+    "range": "h BETWEEN '83947f5ba120de82' AND 'fd920eef3f9532f6'",
+}
+
+
 def table_sql(name: str, key_ordinal: str) -> str:
     keys = ",\n  ".join(f"{expression} AS key_{key}" for key, expression in KEYS.items())
     return f"""CREATE TABLE {name} AS SELECT
@@ -145,6 +156,11 @@ def database_sql() -> str:
     groups = ROWS // RUN_LENGTH
     return "\n".join(
         [
+            "SET force_compression = 'uncompressed';",
+            f"CREATE TABLE plain AS SELECT md5(i::VARCHAR) AS h, 'key_' || (hash(i) % 5000) AS s, "
+            f"(hash(i * 3) % 100)::INTEGER AS v, (i % 50)::INTEGER AS g FROM range({ROWS // 2}) t(i);",
+            "CHECKPOINT;",
+            "SET force_compression = 'auto';",
             table_sql("clustered", f"i // {RUN_LENGTH}"),
             table_sql("random", f"(hash(i) % {groups})::BIGINT"),
             f"CREATE TABLE dim AS SELECT k * 1000003 AS fk, k::UBIGINT * 1000003 AS ufk, 'name_' || (k % 997) AS name, "
@@ -234,6 +250,9 @@ def shapes(family: str | None) -> list[tuple[str, str, str]]:
             f"random/{filter_name}/string_groups/nulls",
             f"SELECT rs, sum(rv) {kept}, count(*) FROM random GROUP BY rs",
         )
+    for filter_name, predicate in LONG_STRING_FILTERS.items():
+        add("ungrouped", f"plain/{filter_name}", f"SELECT sum(v) FROM plain WHERE {predicate}")
+        add("filters", f"plain/{filter_name}/groups", f"SELECT g, sum(v) FROM plain WHERE {predicate} GROUP BY g")
     # payloads with NULLs of their own beside a filter over columns without: each update skips other rows
     add("ungrouped", "filter/computed/count_nulls", "SELECT count(rv) FROM random WHERE v + ri < 1000")
     add("ungrouped", "payloads_with_own_nulls", "SELECT sum(v * 3 + ri), count(rv), sum(rv) FROM random")
@@ -279,6 +298,10 @@ def shapes(family: str | None) -> list[tuple[str, str, str]]:
         "condition": f"SELECT cat, sum(v) FROM random JOIN {half} d ON random.fk = d.fk AND v > cat GROUP BY cat",
         "condition_left": f"SELECT cat, sum(v) FROM random LEFT JOIN {half} d ON nfk = d.fk AND v > cat GROUP BY cat",
     }
+    # a filter of two columns that keeps few rows behind the scan's join filter: the other columns are read for those
+    few = f"FROM random JOIN {half} d USING (fk) WHERE v + key_second < 8"
+    joins["computed_filter_keeps_few"] = f"SELECT cat, sum(d) FILTER (WHERE rv IS NULL) {few} GROUP BY cat"
+    joins["computed_filter_keeps_few/strings"] = f"SELECT rs, sum(ri) {few} GROUP BY rs"
     for join, sql in joins.items():
         add("joins", join, sql)
     return result

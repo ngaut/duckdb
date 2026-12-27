@@ -373,7 +373,8 @@ static bool SljitRecipeDelegatesSink(const SljitFullPipelineRecipe &recipe) {
 static idx_t SljitSourceFilterOpIndex(const SljitExecutableRegion &executable) {
 	// a first op that also filters by later operators runs whether or not the zone maps hold the table filters
 	if ((executable.scan_filter_mode != ExecutionRegionScanFilterMode::STATIC_PRUNING_ONLY &&
-	     executable.scan_filter_mode != ExecutionRegionScanFilterMode::DYNAMIC_FILTERS_WITH_STATIC_PRUNING) ||
+	     executable.scan_filter_mode != ExecutionRegionScanFilterMode::DYNAMIC_FILTERS_WITH_STATIC_PRUNING &&
+	     executable.scan_filter_mode != ExecutionRegionScanFilterMode::COLUMN_FILTERS) ||
 	    executable.source_filter_reads_beyond_table_filters) {
 		return DConstants::INVALID_INDEX;
 	}

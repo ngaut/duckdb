@@ -517,6 +517,8 @@ static void AddExecutionRegionTableScanColumnStats(const PhysicalOperator &op, E
 	contract.source_contract_input_distinct_counts.assign(scan.column_ids.size(), 0);
 	contract.source_contract_input_min_values.assign(scan.column_ids.size(), Value());
 	contract.source_contract_input_max_values.assign(scan.column_ids.size(), Value());
+	contract.source_contract_input_min_strings.assign(scan.column_ids.size(), Value());
+	contract.source_contract_input_max_strings.assign(scan.column_ids.size(), Value());
 	for (idx_t column_idx = 0; column_idx < scan.column_ids.size(); column_idx++) {
 		auto stats = TryGetExecutionRegionScanColumnStatistics(scan, context, scan.column_ids[column_idx]);
 		if (!stats) {
@@ -529,6 +531,10 @@ static void AddExecutionRegionTableScanColumnStats(const PhysicalOperator &op, E
 		if (stats->GetStatsType() == StatisticsType::NUMERIC_STATS && NumericStats::HasMinMax(*stats)) {
 			contract.source_contract_input_min_values[column_idx] = NumericStats::Min(*stats);
 			contract.source_contract_input_max_values[column_idx] = NumericStats::Max(*stats);
+		} else if (stats->GetType().id() == LogicalTypeId::VARCHAR && StringStats::HasMinMax(*stats)) {
+			// the statistics of BLOB and BIT columns hold bytes that are no text
+			contract.source_contract_input_min_strings[column_idx] = StringStats::TryGetValidMin(*stats);
+			contract.source_contract_input_max_strings[column_idx] = StringStats::TryGetValidMax(*stats);
 		}
 	}
 	ApplyExecutionRegionFinalizedDynamicFilterEstimate(scan, descriptor, context);

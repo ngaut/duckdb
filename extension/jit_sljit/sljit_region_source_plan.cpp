@@ -136,7 +136,10 @@ public:
 	double KeepFraction() const {
 		double result = 1;
 		for (auto &column : columns) {
-			result *= column.second.equal * MaxValue(column.second.below - column.second.above, 0.0);
+			// a range keeps the rows of one value at least
+			const auto distinct_count = DistinctCount(column.first);
+			result *= column.second.equal * MaxValue(column.second.below - column.second.above,
+			                                         distinct_count ? 1 / double(distinct_count) : 0.0);
 		}
 		return result;
 	}
@@ -185,6 +188,49 @@ private:
 		}
 		result = cast->GetValue<double>();
 		return true;
+	}
+
+	//! Where a string lies among those that start with a prefix, by the bytes that follow it
+	static double StringPosition(const string &value, const string &prefix) {
+		static constexpr idx_t POSITION_BYTES = 6;
+		if (!StringUtil::StartsWith(value, prefix)) {
+			return value < prefix ? 0 : 1;
+		}
+		double result = 0;
+		double weight = 1;
+		for (idx_t i = prefix.size(); i < MinValue<idx_t>(value.size(), prefix.size() + POSITION_BYTES); i++) {
+			weight /= 256;
+			result += weight * double(uint8_t(value[i]));
+		}
+		return result;
+	}
+	//! Where a constant lies between a column's least and greatest value
+	bool TryGetPositions(idx_t column, const Value &constant, double &min, double &max, double &value) const {
+		if (column >= contract.source_contract_input_min_values.size()) {
+			return false;
+		}
+		if (constant.type().id() == LogicalTypeId::VARCHAR) {
+			auto &least_value = contract.source_contract_input_min_strings[column];
+			auto &greatest_value = contract.source_contract_input_max_strings[column];
+			if (least_value.IsNull() || greatest_value.IsNull()) {
+				return false;
+			}
+			auto &least = StringValue::Get(least_value);
+			auto &greatest = StringValue::Get(greatest_value);
+			idx_t shared = 0;
+			while (shared < MinValue(least.size(), greatest.size()) && least[shared] == greatest[shared]) {
+				shared++;
+			}
+			const auto prefix = least.substr(0, shared);
+			min = StringPosition(least, prefix);
+			max = StringPosition(greatest, prefix);
+			value = StringPosition(StringValue::Get(constant), prefix);
+		} else if (!TryGetPosition(contract.source_contract_input_min_values[column], min) ||
+		           !TryGetPosition(contract.source_contract_input_max_values[column], max) ||
+		           !TryGetPosition(constant, value)) {
+			return false;
+		}
+		return max > min;
 	}
 
 private:
@@ -247,11 +293,7 @@ void SljitKeepEstimate::Add(const ExecutionExpressionIR &predicate, const vector
 		return;
 	}
 	double min = 0, max = 0, value = 0;
-	if (column >= contract.source_contract_input_min_values.size() ||
-	    column >= contract.source_contract_input_max_values.size() ||
-	    !TryGetPosition(contract.source_contract_input_min_values[column], min) ||
-	    !TryGetPosition(contract.source_contract_input_max_values[column], max) ||
-	    !TryGetPosition(constant.constant, value) || !(max > min)) {
+	if (!TryGetPositions(column, constant.constant, min, max, value)) {
 		return;
 	}
 	// the distinct values lie evenly over the range: each takes a share of it, the constant's kept or not
@@ -286,6 +328,11 @@ static double SljitStaticFilterKeepFraction(const ExecutionRegionNode &node,
 		}
 	}
 	return rows.KeepFraction();
+}
+
+idx_t SljitStaticFilterRows(const ExecutionRegionNode &node, const ExecutionRegionTableScanContract &contract) {
+	return LossyNumericCast<idx_t>(SljitStaticFilterKeepFraction(node, contract) *
+	                               double(contract.estimated_source_cardinality));
 }
 
 //! Whether every group key of the region's grouped aggregate is computed from scan columns whose values come in runs,
@@ -338,47 +385,62 @@ bool SljitStorageFiltersPay(const ExecutionRegionIR &region_ir, ExecutionRegionS
 }
 
 //! Whether storage tests the source's static filters for less than generated code does, whatever share of the rows
-//! they keep and whatever reads the rows. Compressed storage tests a string column's dictionary entries or compressed
-//! strings and scans the other filtered columns only for the rows it keeps, so it keeps the filters when one of them
-//! reads a string column alone.
+//! they keep and whatever reads the rows: it scans the other filtered columns only for the rows a filter keeps, and
+//! tests some columns without reading their values.
 static bool SljitPreferStorageFilters(const ExecutionRegionNode &node, const ExecutionRegionTableScanContract &contract,
                                       ExecutionRegionSinkKind sink_kind) {
 	if (contract.estimated_source_cardinality < STANDARD_VECTOR_SIZE) {
 		return false;
 	}
-	// Storage tests a column for NULL from its validity, a word of rows at a time and without the column's values.
-	// When the filters test nothing else, generated code could only test each row's bit, of columns it then has to
-	// read. That pays in one place: a perfect-hash aggregate's update, which runs the test inside its loop over the
-	// scan's flat rows, where storage would hand it the kept rows through a selection.
-	// A comparison of 128-bit values also pays there alone: no packed loop takes one, so a row costs as much generated
-	// as in storage, which decodes the other columns only for the rows it keeps.
+	// An ungrouped or perfect-hash aggregate takes a generated filter into its own loop over the scan's flat rows,
+	// where storage would hand it the kept rows through a selection
+	const bool ungrouped = sink_kind == ExecutionRegionSinkKind::UNGROUPED_AGGREGATE_UPDATE;
+	const bool perfect_hash = sink_kind == ExecutionRegionSinkKind::PERFECT_HASH_AGGREGATE_UPDATE;
+	// ... and a region that generates a filter of several columns has a loop of its own
+	const bool filters_in_loop =
+	    ungrouped || perfect_hash ||
+	    std::any_of(node.source->filters.begin(), node.source->filters.end(),
+	                [](const ExecutionRegionSourceFilter &filter) { return filter.scan_columns.size() > 1; });
+	const bool reads_compressed = contract.CompressesAnyColumn();
 	bool compares_int128 = false;
 	bool tests_validity = false;
 	bool tests_values = false;
+	bool matches_pattern = false;
+	vector<idx_t> filtered_columns;
 	for (auto &filter : node.source->filters) {
 		if (SljitSourceFilterIsConstantTrue(filter)) {
 			continue;
 		}
+		filtered_columns.insert(filtered_columns.end(), filter.scan_columns.begin(), filter.scan_columns.end());
 		const bool has_root = filter.expression && filter.expression->root;
-		// storage also decodes the other columns only for the NULL rows it keeps; a generated filter reads every row
-		// of them
-		if (has_root && SljitExpressionTestsValidity(*filter.expression->root, true)) {
+		// Storage tests a column for NULL from its validity, a word of rows at a time. A filter that keeps only NULL
+		// rows also spares it decoding the other columns for the rest, which uncompressed columns do not need.
+		if (has_root && SljitExpressionTestsValidity(*filter.expression->root, true) &&
+		    (reads_compressed || !filters_in_loop)) {
 			return true;
 		}
-		if (has_root && SljitExpressionTestsValidity(*filter.expression->root, false)) {
-			tests_validity = true;
-		} else {
-			tests_values = true;
-		}
+		const bool only_validity = has_root && SljitExpressionTestsValidity(*filter.expression->root, false);
+		tests_validity = tests_validity || only_validity;
+		tests_values = tests_values || !only_validity;
 		compares_int128 = compares_int128 || (has_root && SljitExpressionComparesInt128(*filter.expression->root));
-		// a filter of several columns is not one storage matches in compressed form
-		if (filter.scan_columns.size() == 1 && contract.CompressesColumn(filter.scan_columns[0]) &&
-		    SljitSourceFilterReadsString(filter, contract)) {
-			return true;
+		// A filter of several columns is not one storage tests by itself. Of a string column, compressed storage tests
+		// the dictionary's entries or the compressed strings. An uncompressed one costs more to read than any other
+		// column: only an ungrouped aggregate gains more from the filter in its loop
+		if (filter.scan_columns.size() == 1 && SljitSourceFilterReadsString(filter, contract)) {
+			if (contract.CompressesColumn(filter.scan_columns[0]) || (!ungrouped && !only_validity)) {
+				return true;
+			}
+			matches_pattern =
+			    matches_pattern || (has_root && SljitExpressionMatchesStringPattern(*filter.expression->root));
 		}
 	}
-	return sink_kind != ExecutionRegionSinkKind::PERFECT_HASH_AGGREGATE_UPDATE &&
-	       (compares_int128 || (tests_validity && !tests_values));
+	// a pattern keeps few rows, for which alone storage then reads the other filtered columns
+	if (matches_pattern && std::any_of(filtered_columns.begin(), filtered_columns.end(),
+	                                   [&](idx_t column) { return column != filtered_columns[0]; })) {
+		return true;
+	}
+	// no packed loop compares 128-bit values, so such a row costs as much generated as in storage
+	return !perfect_hash && (compares_int128 || (tests_validity && !tests_values));
 }
 
 //! Whether a scan with runtime join filters keeps its static filters in storage, which orders all of them by what each

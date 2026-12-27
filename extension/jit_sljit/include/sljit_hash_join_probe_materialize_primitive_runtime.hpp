@@ -80,7 +80,7 @@ private:
 			return Flush(step_idx, execute_output_batch);
 		};
 		const auto hash_join_idx = step.hash_join_probe_materialize.hash_join_idx;
-		return SljitAppendChunkToInitializedBatch(runtime, batch, output, SljitMinPassthroughRows(ops), hash_join_idx,
+		return SljitAppendChunkToInitializedBatch(runtime, batch, output, hash_join_idx,
 		                                          optional_ptr<const SljitExecutableRegionOp>(&ops[hash_join_idx]),
 		                                          "hash_join_output_buffer_append", flush_batch, execute_output_batch);
 	}

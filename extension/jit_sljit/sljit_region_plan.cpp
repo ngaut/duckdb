@@ -823,6 +823,11 @@ static optional<ExecutionRegionLoweringPlan> TryBuildSljitRegionPlan(const Execu
 			if (node_plan.kind == ExecutionRegionLoweringKind::NATIVE) {
 				SelectSljitSourceStages(candidate, node_idx, *node.source, node_plan.source_contract, lowering_plan);
 				native_region.scan_filter_mode = node_plan.source_contract.scan_filter_mode;
+				if (native_region.scan_filter_mode == ExecutionRegionScanFilterMode::ALL &&
+				    node.source->table_scan_contract.present) {
+					lowering_plan.capability_facts.storage_filtered_rows =
+					    SljitStaticFilterRows(node, node.source->table_scan_contract);
+				}
 				for (auto &scan_filter : node_plan.scan_filters) {
 					native_region.scan_filters.push_back(std::move(scan_filter));
 				}

@@ -37,7 +37,7 @@ SELECT i AS id, (hash(i) % 50)::INTEGER AS d, (hash(i * 3) % 1000)::BIGINT AS b,
        ((hash(i * 23) % 1000) / 7.0)::DOUBLE AS x
 FROM range(100003) r(i)
 
-foreach predicate b<500 far<0 far>=4294967297 far<>1 (far>0)AND(d<30) d<10 d<>7 (d<10)OR(d>40) (b<500)OR(b>900) run=1 run<>1 (run=1)OR(run=2) (wide_run=1)OR(wide_run=4) (wide_run>1)AND(wide_run<5) nd<10 (nb<500)AND(nb>20)
+foreach predicate b<500 far<0 far>=4294967297 far<>1 (far>0)AND(d<30) d<10 d<>7 (d<10)OR(d>40) (b<500)OR(b>900) run=1 run<>1 (run=1)OR(run=2) (wide_run<1)OR(wide_run>4) (wide_run>1)AND(wide_run<5) nd<10 (nb<500)AND(nb>20)
 
 statement ok
 SET jit_policy='generated'

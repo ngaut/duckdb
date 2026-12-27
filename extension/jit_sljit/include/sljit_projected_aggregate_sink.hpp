@@ -73,7 +73,7 @@ struct SljitProjectedAggregateSink {
 	bool AppendProjectedBatch(DataChunk &projected) {
 		projected_batch.Ensure(runtime.GetAllocator(), projection_op.output_types);
 		return SljitAppendChunkToInitializedBatch(
-		    runtime, projected_batch.chunk, projected, SljitMinPassthroughRows(ops), projection_idx,
+		    runtime, projected_batch.chunk, projected, projection_idx,
 		    optional_ptr<const SljitExecutableRegionOp>(&projection_op), append_phase,
 		    [&]() { return FlushProjectedBatch(); }, [&](DataChunk &batch) { return ExecuteProjectedBatch(batch); });
 	}

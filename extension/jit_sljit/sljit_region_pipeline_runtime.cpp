@@ -139,10 +139,6 @@ unique_ptr<ExecutionRegionChunkStep> SljitNativeRegionKernel::CreateChunkStep(Ex
 	    native_leg_pools);
 }
 
-idx_t SljitNativeRegionKernel::MinPassthroughRows() const {
-	return SupportsChunkStep() ? SljitMinPassthroughRows(artifact->ops) : ExecutionRegionKernel::MinPassthroughRows();
-}
-
 vector<shared_ptr<ExecutionRuntimeFilterIdentity>> SljitNativeRegionKernel::RequiredSourceFilters() const {
 	vector<shared_ptr<ExecutionRuntimeFilterIdentity>> result;
 	for (auto &op : artifact->ops) {

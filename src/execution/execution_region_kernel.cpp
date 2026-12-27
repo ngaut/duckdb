@@ -1,7 +1,5 @@
 #include "duckdb/execution/execution_region_kernel.hpp"
 
-#include "duckdb/execution/execution_chunk_coalescer.hpp"
-
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/types/data_chunk.hpp"
 
@@ -127,10 +125,6 @@ unique_ptr<ExecutionRegionChunkStep> ExecutionRegionKernel::CreateChunkStep(Exec
 
 vector<shared_ptr<ExecutionRuntimeFilterIdentity>> ExecutionRegionKernel::RequiredSourceFilters() const {
 	return {};
-}
-
-idx_t ExecutionRegionKernel::MinPassthroughRows() const {
-	return ExecutionChunkCoalescer::MIN_PASSTHROUGH_ROWS;
 }
 
 ExecutionSourceReadChoice::~ExecutionSourceReadChoice() {

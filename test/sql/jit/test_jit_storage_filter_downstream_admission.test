@@ -73,8 +73,8 @@ endloop
 
 endloop
 
-# storage keeps a filter on one string column when it compressed that column: generated code runs the same filter on a
-# column declared uncompressed beside it
+# storage keeps a filter on one string column when it compressed that column: generated code runs the same filter, which
+# keeps most rows, on a column declared uncompressed beside it
 statement ok
 USE checkpointed
 
@@ -103,9 +103,9 @@ statement ok
 SELECT * FROM duckdb_jit_clear_events()
 
 query I
-SELECT sum(id) FROM declared WHERE {column} LIKE 'Brand#1%'
+SELECT sum(id) FROM declared WHERE {column} <> 'Brand#11'
 ----
-15999800000
+64000000000
 
 query I
 SELECT count(*) = {compiled} FROM duckdb_jit_events() WHERE phase = 'compile' AND status = 'compiled'

@@ -899,8 +899,8 @@ void ExecutionRegionLoweringPlan::AddBackendDirectHashJoinBuildCapability() {
 	capability_facts.backend_direct_hash_join_build_count++;
 }
 
-void ExecutionRegionLoweringPlan::AddBackendCompressedStringFilterCapability() {
-	capability_facts.backend_compressed_string_filter_count++;
+void ExecutionRegionLoweringPlan::AddBackendStringFilterCapability() {
+	capability_facts.backend_string_filter_count++;
 }
 
 void ExecutionRegionLoweringPlan::AddBackendAggregateUpdateCapability(ExecutionRegionAggregateOperatorKind kind,
@@ -1193,8 +1193,8 @@ static void AppendExecutionRegionBackendCapabilityFacts(string &result, const Ex
 	AppendExecutionRegionCapabilityCount(result, "backend_join", "direct_hash_build",
 	                                     facts.backend_direct_hash_join_build_count, first_join);
 	bool first_source_filter = true;
-	AppendExecutionRegionCapabilityCount(result, "backend_source_filter", "compressed_string",
-	                                     facts.backend_compressed_string_filter_count, first_source_filter);
+	AppendExecutionRegionCapabilityCount(result, "backend_source_filter", "string", facts.backend_string_filter_count,
+	                                     first_source_filter);
 
 	bool first_aggregate = true;
 	AppendExecutionRegionCapabilityCount(result, "backend_aggregate", "hash_update",

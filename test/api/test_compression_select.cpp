@@ -26,6 +26,7 @@
 #include "duckdb/storage/table/row_group.hpp"
 #include "duckdb/storage/table/row_group_collection.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
+#include "duckdb/storage/table/standard_column_data.hpp"
 
 using namespace duckdb;
 
@@ -144,6 +145,57 @@ TEST_CASE("A singleton filter result keeps a plain native dictionary block pinne
 		REQUIRE(result.GetValue(0) == expected);
 	}
 	REQUIRE(memory.GetReaders() == readers_before);
+	con.Commit();
+}
+
+TEST_CASE("Uncompressed validity selects rows from any row on into any row of a vector", "[storage][compression]") {
+	if (STANDARD_VECTOR_SIZE < 1024) {
+		return;
+	}
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE holes AS SELECT CASE WHEN hash(i) % 3 > 0 THEN i END AS v "
+	                          "FROM range(2000) t(i)"));
+	auto rows = con.Query("SELECT v IS NOT NULL FROM holes ORDER BY rowid");
+	REQUIRE_NO_FAIL(*rows);
+	con.BeginTransaction();
+	auto &table =
+	    Catalog::GetEntry<TableCatalogEntry>(*con.context, QualifiedName(INVALID_CATALOG, DEFAULT_SCHEMA, "holes"))
+	        .Cast<DuckTableEntry>();
+	auto &column = table.GetStorage().GetRowGroupCollection()->GetRowGroup(0)->GetRawColumnData(0);
+	auto node = column.Cast<StandardColumnData>().GetValidityData().GetSegmentTree().GetRootSegment();
+	REQUIRE(node);
+	auto &segment = node->GetNode();
+	static constexpr idx_t SCANNED = 700;
+	for (idx_t start : {0, 64, 37}) {
+		for (idx_t result_offset : {0, 1, 63, 100}) {
+			for (idx_t step : {1, 3}) {
+				SelectionVector selection(SCANNED);
+				idx_t selected = 0;
+				for (idx_t row = 0; row < SCANNED; row += step) {
+					selection.set_index(selected++, row);
+				}
+				ColumnScanState state(nullptr, *con.context);
+				state.current = node;
+				state.offset_in_column = node->GetRowStart() + start;
+				segment.InitializeScan(state);
+				Vector result(LogicalType::BIGINT);
+				segment.Select(state, SCANNED, result, selection, selected, result_offset,
+				               ScanVectorType::SCAN_FLAT_VECTOR);
+				auto &validity = FlatVector::Validity(result);
+				idx_t wrong = 0;
+				for (idx_t row = 0; row < result_offset; row++) {
+					wrong += !validity.RowIsValid(row);
+				}
+				for (idx_t i = 0; i < selected; i++) {
+					const auto expected = rows->Collection().GetValue(0, start + i * step).GetValue<bool>();
+					wrong += validity.RowIsValid(result_offset + i) != expected;
+				}
+				INFO("start " << start << ", result offset " << result_offset << ", step " << step);
+				REQUIRE(wrong == 0);
+			}
+		}
+	}
 	con.Commit();
 }
 

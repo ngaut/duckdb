@@ -17,6 +17,8 @@
 
 #include "duckdb/common/types/decimal.hpp"
 
+#include <algorithm>
+
 namespace duckdb {
 
 static bool TryReadNativeRegionExpressionKind(const ExecutionExpressionIR &root, bool require_boolean,
@@ -147,6 +149,58 @@ bool SljitWidenNarrowSignedComparisons(ExecutionExpressionIR &node) {
 	return changed;
 }
 
+bool SljitExpressionMatchesStringPattern(const ExecutionExpressionIR &node) {
+	SljitStringMatch match;
+	if (TryReadSljitStringMatchShape(node, match)) {
+		return !match.HasValueWithoutSearch() || match.kind == SljitStringMatchKind::ENDS_WITH;
+	}
+	return (node.left && SljitExpressionMatchesStringPattern(*node.left)) ||
+	       (node.right && SljitExpressionMatchesStringPattern(*node.right)) ||
+	       std::any_of(node.children.begin(), node.children.end(), [](const unique_ptr<ExecutionExpressionIR> &child) {
+		       return SljitExpressionMatchesStringPattern(*child);
+	       });
+}
+
+//! What the string tests of a node cost a row next to its other tests, in rough units
+static idx_t SljitStringTestCost(const ExecutionExpressionIR &node) {
+	static constexpr idx_t SEARCH_COST = 8;
+	SljitStringMatch match;
+	if (TryReadSljitStringMatchShape(node, match)) {
+		return match.HasValueWithoutSearch() ? 1 : SEARCH_COST;
+	}
+	idx_t cost = 0;
+	for (auto child : {node.left.get(), node.right.get(), node.else_node.get()}) {
+		cost += child ? SljitStringTestCost(*child) : 0;
+	}
+	for (auto &child : node.children) {
+		cost += SljitStringTestCost(*child);
+	}
+	return cost;
+}
+
+bool SljitOrderConjunctionsByCost(ExecutionExpressionIR &node) {
+	bool changed = false;
+	for (auto child : {node.left.get(), node.right.get(), node.else_node.get()}) {
+		if (child) {
+			changed = SljitOrderConjunctionsByCost(*child) || changed;
+		}
+	}
+	for (auto &child : node.children) {
+		changed = SljitOrderConjunctionsByCost(*child) || changed;
+	}
+	if (node.kind != ExecutionExpressionIRKind::CONJUNCTION || !SljitExpressionIRCannotThrow(node)) {
+		return changed;
+	}
+	auto cheaper = [](const unique_ptr<ExecutionExpressionIR> &left, const unique_ptr<ExecutionExpressionIR> &right) {
+		return SljitStringTestCost(*left) < SljitStringTestCost(*right);
+	};
+	if (std::is_sorted(node.children.begin(), node.children.end(), cheaper)) {
+		return changed;
+	}
+	std::stable_sort(node.children.begin(), node.children.end(), cheaper);
+	return true;
+}
+
 bool TryLowerNativeRegionExpression(const ExecutionExpressionFragment &fragment, bool require_boolean,
                                     SljitNativeRegionExpressionPlan &expr, string &error, bool render_diagnostics) {
 	if (!fragment.root) {
@@ -154,8 +208,10 @@ bool TryLowerNativeRegionExpression(const ExecutionExpressionFragment &fragment,
 		return false;
 	}
 	auto rewritten = fragment.root->Copy();
-	const bool expanded = require_boolean && SljitExpandFilterConstantOrNull(rewritten);
-	const auto &root = SljitWidenNarrowSignedComparisons(*rewritten) || expanded ? *rewritten : *fragment.root;
+	bool changed = require_boolean && SljitExpandFilterConstantOrNull(rewritten);
+	changed = SljitWidenNarrowSignedComparisons(*rewritten) || changed;
+	changed = SljitOrderConjunctionsByCost(*rewritten) || changed;
+	const auto &root = changed ? *rewritten : *fragment.root;
 	if (!TryReadNativeRegionExpression(root, require_boolean, expr)) {
 		error = "sljit-expression-lowering-unsupported";
 		error += ";root_kind=" + string(ExecutionExpressionIRKindToString(root.kind));

@@ -135,6 +135,9 @@ struct SljitNativeScanFilterPlan {
 	//! The filter matches the compressed strings of a column the region does not read and whose values rarely repeat:
 	//! the scan saves decompressing its rows
 	bool matches_compressed_rows = false;
+	//! The filter matches the strings of a column whose values rarely repeat with a pattern
+	//! (SljitExpressionMatchesStringPattern), which DuckDB's own test takes several times as long for
+	bool matches_pattern = false;
 };
 
 //! The tests that are all the region reads a source string column for (ColumnStringTests)

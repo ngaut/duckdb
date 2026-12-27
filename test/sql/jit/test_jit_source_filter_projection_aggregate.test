@@ -175,9 +175,13 @@ SELECT count(*) FROM ((SELECT * FROM expected EXCEPT ALL SELECT * FROM actual)
 
 endloop
 
-# The filtered count aggregate runs its filter in its generated kernel: the NOT LIKE is a string match of its predicate.
+# The filtered count aggregate can run its filter in its generated kernel: the NOT LIKE is a string match of its
+# predicate.
 statement ok
 SET threads=1
+
+statement ok
+SET jit_filter_placement='generated'
 
 statement ok
 SELECT * FROM duckdb_jit_clear_events()

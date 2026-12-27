@@ -10,6 +10,7 @@
 #include "duckdb/execution/execution_compiled_contract.hpp"
 #include "duckdb/execution/execution_expression_ir.hpp"
 #include "duckdb/function/aggregate_primitive_update.hpp"
+#include "duckdb/common/enums/compression_type.hpp"
 #include "duckdb/common/enums/order_type.hpp"
 #include "duckdb/common/types/value.hpp"
 
@@ -115,6 +116,10 @@ struct ExecutionRegionTableScanContract {
 	vector<idx_t> source_contract_input_distinct_reserve_counts;
 	vector<Value> source_contract_input_min_values;
 	vector<Value> source_contract_input_max_values;
+	//! Bounds of the string columns, by which to estimate what a filter keeps: truncated, and ordered as strings, so no
+	//! range of a computed value follows from them
+	vector<Value> source_contract_input_min_strings;
+	vector<Value> source_contract_input_max_strings;
 	vector<idx_t> source_contract_output_projection_map;
 	//! The scan columns whose values the pipeline reads from the scan's output; a filter column outside them is only
 	//! filtered, so storage may match it in compressed form and return no values for it
@@ -127,24 +132,26 @@ struct ExecutionRegionTableScanContract {
 	bool finalized_dynamic_filter_cardinality_estimate = false;
 	//! The scan columns the finalized runtime join filters read
 	vector<idx_t> dynamic_filter_columns;
-	//! The scan columns whose checkpointed data is compressed (dictionary strings, bit-packed integers), so a storage
-	//! scan filter can evaluate against the compressed form
-	vector<bool> compressed_columns;
-	//! The scan columns stored run-length encoded, by their first row group: their values come in runs
-	vector<bool> run_columns;
+	//! How storage holds each scan column's values, by its first row group: AUTO where it does not say
+	vector<CompressionType> column_compressions;
 	//! The rows of one row group: a compressed segment holds at most that many, so a column repeats within a segment
 	//! only when it has few distinct values compared to it
 	idx_t row_group_size = 0;
 
+	//! Whether the column's data is compressed (dictionary strings, bit-packed integers), so a storage scan filter can
+	//! evaluate against the compressed form
 	bool CompressesColumn(idx_t scan_column) const {
-		return scan_column < compressed_columns.size() && compressed_columns[scan_column];
+		return scan_column < column_compressions.size() &&
+		       column_compressions[scan_column] != CompressionType::COMPRESSION_UNCOMPRESSED;
 	}
+	//! Whether the column is run-length encoded: its values come in runs
 	bool ColumnComesInRuns(idx_t scan_column) const {
-		return scan_column < run_columns.size() && run_columns[scan_column];
+		return scan_column < column_compressions.size() &&
+		       column_compressions[scan_column] == CompressionType::COMPRESSION_RLE;
 	}
 	bool CompressesAnyColumn() const {
-		for (const bool compressed : compressed_columns) {
-			if (compressed) {
+		for (idx_t column = 0; column < column_compressions.size(); column++) {
+			if (CompressesColumn(column)) {
 				return true;
 			}
 		}

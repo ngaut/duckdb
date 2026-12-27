@@ -1,0 +1,172 @@
+# name: test/sql/jit/test_jit_string_ranges_and_fragments.test
+# description: String ranges and fragment searches keep the rows DuckDB keeps, at every length, offset and prefix
+# group: [jit]
+
+require jit_sljit
+
+statement ok
+SET threads=1
+
+statement ok
+SET jit_filter_placement='generated'
+
+statement ok
+SET jit_measure_native_legs=false
+
+statement ok
+SET jit_cbo_startup_base_cost=0
+
+statement ok
+SET jit_cbo_startup_margin_basis_points=0
+
+# strings of 0 to 39 bytes that agree with 'abcdefgh...' up to a byte, which is lower, equal or higher, or a zero byte;
+# the lengths, bytes and NULLs come at random, so no loop meets only one kind
+statement ok
+CREATE TABLE bounds AS
+SELECT i AS id, CASE WHEN hash(i * 7) % 11 = 0 THEN NULL ELSE
+       left('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN', (hash(i) % 40)::INTEGER) ||
+       CASE hash(i * 3) % 6 WHEN 0 THEN '' WHEN 1 THEN chr(0) WHEN 2 THEN '~' WHEN 3 THEN '!' WHEN 4 THEN 'é' ELSE 'z9' END
+       END AS s
+FROM range(50000) r(i)
+
+foreach low '' 'a' 'abcd' 'abcdefgh' 'abcdefghi' 'abcdefghijkl' 'abcdefghijklm' 'abcdefghijklmnop' 'abcdefghijklmnopq' 'abcdefghijklmnopqrstuvwxyz' 'abcdefgh'||chr(0)
+
+foreach high 'b' 'abce' 'abcdefgh~' 'abcdefghijkm' 'abcdefghijklmnop~~~~' 'abcdefghijklmnopqs' 'abcdefghijklmnopqrstuvwxyzABCDEFGH~' 'abcdefghijklmnoq' 'a'
+
+foreach op1,op2 >=,< >,<=
+
+statement ok
+SET jit_policy='generated'
+
+statement ok
+CREATE OR REPLACE TEMP TABLE generated_sum AS
+SELECT count(*) AS n, sum(id) AS total, (SELECT count(*) FROM bounds WHERE NOT (s {op1} {low} AND s {op2} {high})) AS outside,
+       (SELECT sum(CASE WHEN s {op1} {low} AND {high} {op1} s THEN id ELSE 1 END) FROM bounds) AS cases
+FROM bounds WHERE s {op1} {low} AND s {op2} {high}
+
+statement ok
+SET jit_policy='off'
+
+query I
+SELECT count(*) FROM (FROM generated_sum INTERSECT
+SELECT count(*) AS n, sum(id) AS total, (SELECT count(*) FROM bounds WHERE NOT (s {op1} {low} AND s {op2} {high})) AS outside,
+       (SELECT sum(CASE WHEN s {op1} {low} AND {high} {op1} s THEN id ELSE 1 END) FROM bounds) AS cases
+FROM bounds WHERE s {op1} {low} AND s {op2} {high})
+----
+1
+
+endloop
+
+endloop
+
+endloop
+
+# bounds that share one or two words of eight bytes after their first four: rows that differ from them in either word and
+# agree again behind it, or end where a shared word ends, with bytes there that lie between the bounds' last ones
+statement ok
+CREATE TABLE words AS
+SELECT i AS id, CASE WHEN hash(i * 7) % 11 = 0 THEN NULL ELSE
+       left('abcd' || CASE hash(i) % 4 WHEN 0 THEN 'mzzzzzzy' WHEN 1 THEN 'nzzzzzzz' ELSE 'mzzzzzzz' END ||
+            CASE hash(i * 3) % 4 WHEN 0 THEN 'mzzzzzzy' WHEN 1 THEN 'mzzzzzz~' ELSE 'mzzzzzzz' END || 'mzzz',
+            [4, 11, 12, 13, 19, 20, 21, 24][(hash(i * 5) % 8 + 1)::INTEGER]) END AS s
+FROM range(50000) r(i)
+
+# an update leaves the bytes of the strings it turns to NULL
+statement ok
+CREATE TABLE emptied AS SELECT i AS id, 'abcd' || (i % 100) AS s FROM range(50000) r(i)
+
+statement ok
+UPDATE emptied SET s = NULL WHERE hash(id) % 3 = 0
+
+foreach source,low,high words,'abcdmzzzzzzzl','abcdmzzzzzzzn' words,'abcdmzzzzzzzmzzzzzzzl','abcdmzzzzzzzmzzzzzzzn' words,'abcdmzzzzzzzmzzzzzzzl','abcdmzzzzzzzmzzzzzzz~' words,'abcdmzzzzzzzm','abcdmzzzzzzzmzzz' emptied,'abc','abcd7' emptied,'abcd3','abcd7' emptied,'abcd2','abdd' emptied,'abcc~~~~~~~~~~~~','abcd77~~~~~~~~~~~~'
+
+statement ok
+SET jit_policy='generated'
+
+statement ok
+CREATE OR REPLACE TEMP TABLE generated_sum AS
+SELECT count(*) AS n, sum(id) AS total, (SELECT sum(CASE WHEN s > {low} AND s < {high} THEN id ELSE 1 END) FROM {source}) AS cases
+FROM {source} WHERE s >= {low} AND s < {high}
+
+statement ok
+SET jit_policy='off'
+
+query I
+SELECT count(*) FROM (FROM generated_sum INTERSECT
+SELECT count(*) AS n, sum(id) AS total, (SELECT sum(CASE WHEN s > {low} AND s < {high} THEN id ELSE 1 END) FROM {source}) AS cases
+FROM {source} WHERE s >= {low} AND s < {high})
+----
+1
+
+endloop
+
+# a search costs more than a comparison, but one that keeps a later test from an error stays before it
+statement ok
+CREATE TABLE guarded AS
+SELECT CASE WHEN i % 3 = 0 THEN 2147483647 ELSE i END::INTEGER AS v, CASE WHEN i % 3 = 0 THEN 'far over it' ELSE 'below' END AS s,
+       i % 5 AS other
+FROM range(50000) r(i)
+
+statement ok
+SET jit_policy='generated'
+
+query I
+SELECT sum(CASE WHEN s NOT LIKE '%over%' AND v + v > 10000 THEN 1 ELSE 0 END) FROM guarded
+----
+29999
+
+# a fragment at every offset, up to the string's last byte, beside strings that hold its first byte or its first two
+# alone, some of them as their last bytes
+statement ok
+CREATE TABLE fragments AS
+SELECT i AS id, CASE WHEN hash(i * 7) % 11 = 0 THEN NULL ELSE
+       repeat('.', (hash(i) % 37)::INTEGER) ||
+       CASE hash(i * 3) % 8 WHEN 0 THEN 'xyz' WHEN 1 THEN 'xy' WHEN 2 THEN 'x' WHEN 3 THEN 'xxyz' WHEN 4 THEN 'x' || chr(0) || 'z'
+                            WHEN 5 THEN 'yx' WHEN 6 THEN 'xy.xyz' ELSE '' END ||
+       repeat('-', CASE WHEN hash(i * 5) % 3 = 0 THEN 0 ELSE (hash(i * 5) % 21)::INTEGER END) END AS s, i % 5 AS other
+FROM range(50000) r(i)
+
+foreach pattern '%x%' '%xy%' '%xyz%' '%xyz-%' '%xy%z%' '%x'||chr(0)||'%' '%x'||chr(0)||'z%' '%.xyz--------%' '%xyz' '..%xy%' '%xx%' '%-------------%'
+
+statement ok
+SET jit_policy='generated'
+
+statement ok
+CREATE OR REPLACE TEMP TABLE generated_sum AS
+SELECT count(*) AS n, sum(id) AS total,
+       (SELECT count(*) FROM fragments WHERE s LIKE {pattern} OR other = 1) AS disjunction,
+       (SELECT count(*) FROM fragments WHERE s NOT LIKE {pattern} OR s < '..x' OR other = 3) AS negated,
+       (SELECT sum(CASE WHEN s LIKE {pattern} AND other <> 2 THEN id END) FROM fragments) AS cases
+FROM fragments WHERE s LIKE {pattern}
+
+statement ok
+SET jit_policy='off'
+
+query I
+SELECT count(*) FROM (FROM generated_sum INTERSECT
+SELECT count(*) AS n, sum(id) AS total,
+       (SELECT count(*) FROM fragments WHERE s LIKE {pattern} OR other = 1) AS disjunction,
+       (SELECT count(*) FROM fragments WHERE s NOT LIKE {pattern} OR s < '..x' OR other = 3) AS negated,
+       (SELECT sum(CASE WHEN s LIKE {pattern} AND other <> 2 THEN id END) FROM fragments) AS cases
+FROM fragments WHERE s LIKE {pattern})
+----
+1
+
+endloop
+
+# the statistics of byte columns, which no estimate reads, hold no text
+statement ok
+CREATE TABLE bytes AS
+SELECT i AS id, ('\xFF\x00\xC3' || chr((65 + i % 7)::INTEGER))::BLOB AS b, (200 + i % 7)::UTINYINT::BIT AS t FROM range(20000) r(i)
+
+foreach policy off auto generated
+
+statement ok
+SET jit_policy='{policy}'
+
+query III
+SELECT count(*), sum(id), (SELECT count(*) FROM bytes WHERE t = (SELECT min(t) FROM bytes)) FROM bytes WHERE b >= '\xFF\x00\xC3C'::BLOB
+----
+14285	142850000	2858
+
+endloop

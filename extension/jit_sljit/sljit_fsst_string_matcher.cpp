@@ -36,7 +36,7 @@ static constexpr idx_t MAX_STATES = 128;
 //! A deterministic automaton over bytes under construction, starting in state 0
 struct ByteAutomaton {
 	//! transitions[state * 256 + byte]
-	vector<idx_t> transitions;
+	vector<uint8_t> transitions;
 	vector<bool> accepting;
 
 	idx_t StateCount() const {
@@ -116,8 +116,9 @@ bool TryBuildPatternAutomaton(const vector<PatternToken> &tokens, ByteAutomaton 
 		const auto other = state_id(close_over_gaps(positions & gap_positions));
 		for (idx_t byte = 0; byte < 256; byte++) {
 			const auto advanced = positions & literal_positions[byte];
-			result.transitions.push_back(
-			    advanced ? state_id(close_over_gaps((positions & gap_positions) | (advanced << 1))) : other);
+			// an automaton of more states than a byte numbers is given up below
+			result.transitions.push_back(static_cast<uint8_t>(
+			    advanced ? state_id(close_over_gaps((positions & gap_positions) | (advanced << 1))) : other));
 		}
 	}
 	return states.size() <= MAX_STATES;
@@ -142,7 +143,7 @@ bool TryBuildCompareAutomaton(const string &constant, SljitNativeIntegerCompareO
 			} else if (state == n) {
 				next = greater;
 			}
-			result.transitions.push_back(next);
+			result.transitions.push_back(static_cast<uint8_t>(next));
 		}
 		const bool is_less = state < n || state == less;
 		const bool is_equal = state == n;
@@ -191,7 +192,7 @@ bool TryBuildProductAutomaton(const ByteAutomaton &left, const ByteAutomaton &ri
 				state_ids[pair] = pairs.size();
 				pairs.push_back(pair);
 			}
-			result.transitions.push_back(state_ids[pair]);
+			result.transitions.push_back(static_cast<uint8_t>(state_ids[pair]));
 		}
 	}
 	return true;
@@ -318,10 +319,7 @@ bool TryBuildSljitStringPatternAutomaton(const SljitStringMatchFormula &formula,
 	}
 	result = make_uniq<SljitStringPatternAutomaton>();
 	result->accepting = std::move(automaton.accepting);
-	result->transitions.reserve(automaton.transitions.size());
-	for (auto next : automaton.transitions) {
-		result->transitions.push_back(static_cast<uint8_t>(next));
-	}
+	result->transitions = std::move(automaton.transitions);
 	const auto state_count = result->StateCount();
 	if (state_count <= SljitStringPatternAutomaton::COLUMN_STATES) {
 		result->columns.assign(256 * SljitStringPatternAutomaton::COLUMN_STATES, 0);

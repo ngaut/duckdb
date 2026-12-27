@@ -136,37 +136,15 @@ static bool SljitTryFastAppendFixedAllValid(DataChunk &target, DataChunk &source
 	return true;
 }
 
-static bool SljitChunkCarriesGlobalDictionary(const DataChunk &chunk) {
-	for (idx_t col_idx = 0; col_idx < chunk.ColumnCount(); col_idx++) {
-		if (DictionaryVector::IsGlobalDictionary(chunk.data[col_idx])) {
-			return true;
-		}
-	}
-	return false;
-}
-
-//! The fewest rows of a chunk, of the source or of a step's output, that the region's next step takes uncopied. An
-//! ungrouped aggregate, generated or DuckDB's own, costs about as much per call as copying a few hundred rows; any
-//! other sink pays a cost per call that batching saves up to half a vector
-static idx_t SljitMinPassthroughRows(const vector<SljitExecutableRegionOp> &ops) {
-	if (!ops.empty() && ops.back().Kind() == SljitNativeRegionOpKind::AGGREGATE_UPDATE &&
-	    ops.back().AggregateUpdate().plan.sink_info.Kind() == ExecutionRegionSinkKind::UNGROUPED_AGGREGATE_UPDATE) {
-		return STANDARD_VECTOR_SIZE / 4;
-	}
-	return ExecutionChunkCoalescer::MIN_PASSTHROUGH_ROWS;
-}
-
 template <class FLUSH_BATCH, class EXECUTE_BATCH>
 static bool SljitAppendChunkToInitializedBatch(ExecutionRegionRuntime &runtime, DataChunk &batch, DataChunk &chunk,
-                                               idx_t min_passthrough_rows, idx_t trace_op_idx,
-                                               optional_ptr<const SljitExecutableRegionOp> trace_op,
+                                               idx_t trace_op_idx, optional_ptr<const SljitExecutableRegionOp> trace_op,
                                                const char *append_phase, FLUSH_BATCH flush_batch,
                                                EXECUTE_BATCH execute_batch) {
 	if (chunk.size() == 0) {
 		return false;
 	}
-	// Appending flattens: a column carrying a global dictionary keeps it for a dictionary-narrowing hash join build
-	if (batch.ColumnCount() != chunk.ColumnCount() || SljitChunkCarriesGlobalDictionary(chunk)) {
+	if (batch.ColumnCount() != chunk.ColumnCount() || ExecutionChunkCoalescer::PassesThrough(chunk, false)) {
 		if (flush_batch()) {
 			return true;
 		}
@@ -176,9 +154,6 @@ static bool SljitAppendChunkToInitializedBatch(ExecutionRegionRuntime &runtime, 
 		if (flush_batch()) {
 			return true;
 		}
-	}
-	if (chunk.size() >= min_passthrough_rows && batch.size() == 0) {
-		return execute_batch(chunk);
 	}
 	const bool trace_append = trace_op && append_phase;
 	std::chrono::steady_clock::time_point append_stage_start;

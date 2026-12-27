@@ -841,6 +841,7 @@ TEST_CASE("JIT preserves ordered sink partitions for sparse generated source fil
 	auto &manager = ExecutionRegionManager::Get(*con.context);
 
 	ConfigureSljitForCoverage(con, true, true, 10000);
+	REQUIRE_NO_FAIL(con.Query("SET jit_filter_placement='generated'"));
 	REQUIRE_NO_FAIL(con.Query("SET threads=4"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_sparse_parallel_source_filter AS "
 	                          "SELECT i::BIGINT AS i, "
@@ -891,16 +892,14 @@ TEST_CASE("JIT auto planner cost admits source-only string searches", "[api][jit
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(result->Collection().GetValue(0, 0).GetValue<int64_t>() == 900000);
 
-	// an uncompressed table's search runs in generated code, also when it is the region's only generated work
+	// the scan runs the search in generated code, also when it is the region's only generated work
 	RequireJitEvent(
 	    manager,
 	    [](const ExecutionRegionEvent &event) {
-		    return IsCompiledSljitRegionEvent(event) && StringUtil::Contains(event.ir, ".string_like(");
+		    return IsCompiledSljitRegionEvent(event) &&
+		           StringUtil::Contains(event.reason, "backend_source_filter=string:1");
 	    },
-	    [](const ExecutionRegionEvent &event) {
-		    RequireGeneratedMachineCodeRegion(event);
-		    REQUIRE(StringUtil::Contains(event.reason, "generated_source_filter="));
-	    });
+	    [](const ExecutionRegionEvent &event) { RequireGeneratedMachineCodeRegion(event); });
 }
 
 TEST_CASE("JIT auto preserves cheap source string equality filters under aggressive CBO", "[api][jit]") {
@@ -909,6 +908,7 @@ TEST_CASE("JIT auto preserves cheap source string equality filters under aggress
 	auto &manager = ExecutionRegionManager::Get(*con.context);
 
 	ConfigureSljitForCoverage(con, true, true, 10000);
+	REQUIRE_NO_FAIL(con.Query("SET jit_filter_placement='generated'"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_auto_string_equality_source AS "
 	                          "SELECT i::INTEGER AS id, "
 	                          "CASE WHEN i % 4 = 0 THEN 'EUROPE' ELSE 'OTHER' END AS region "

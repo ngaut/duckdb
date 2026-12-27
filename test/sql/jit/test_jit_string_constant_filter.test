@@ -107,6 +107,9 @@ statement ok
 SET threads=1
 
 statement ok
+SET jit_filter_placement='generated'
+
+statement ok
 SET jit_trace_runtime=true
 
 statement ok

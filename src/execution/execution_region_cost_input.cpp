@@ -396,10 +396,15 @@ PhysicalRunnerCostInput BuildExecutionRegionCandidateCostInput(const ExecutionRe
 	input.native_grouped_state_address_lookup_count = backend_facts.backend_native_state_address_lookup_count;
 	const auto direct_hash_join_build_count =
 	    MinValue(input.native_hash_join_build_sink_count, backend_facts.backend_direct_hash_join_build_count);
-	// a scan filter that matches compressed strings saves decompressing the column: generated backend work
-	if (backend_facts.backend_compressed_string_filter_count > 0) {
-		input.generated_stage_count += backend_facts.backend_compressed_string_filter_count;
-		input.generated_backend_stage_count += backend_facts.backend_compressed_string_filter_count;
+	// generated code runs on the rows the scan returns, unless it runs in the scan itself
+	if (backend_facts.storage_filtered_rows.IsValid() && backend_facts.backend_string_filter_count == 0) {
+		input.estimated_cardinality =
+		    MinValue(input.estimated_cardinality, backend_facts.storage_filtered_rows.GetIndex());
+	}
+	// generated backend work the scan runs
+	if (backend_facts.backend_string_filter_count > 0) {
+		input.generated_stage_count += backend_facts.backend_string_filter_count;
+		input.generated_backend_stage_count += backend_facts.backend_string_filter_count;
 		input.generated_work_class = PhysicalRunnerGeneratedWorkClass::COMPUTE;
 		input.has_accelerated_work = true;
 	}

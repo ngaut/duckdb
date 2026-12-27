@@ -332,9 +332,6 @@ struct ExecutionRegionOpenRequest {
 	//! other column may match its values in compressed form and return none
 	vector<idx_t> read_source_columns;
 	optional_ptr<const TableFilterKernelProvider> table_filter_kernel_provider;
-	//! The fewest rows of a source chunk the region's kernel takes as it is
-	//! (ExecutionRegionKernel::MinPassthroughRows): smaller chunks are copied into batches
-	idx_t min_passthrough_rows = 0;
 	//! The join filters the kernel relies on (ExecutionRegionKernel::RequiredSourceFilters)
 	vector<shared_ptr<ExecutionRuntimeFilterIdentity>> required_source_filters;
 

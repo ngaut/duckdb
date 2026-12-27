@@ -733,10 +733,14 @@ public:
 	ScanSamplingInfo &GetSamplingInfo();
 	//! Whether the chunk the scan returned last left deferred columns unread
 	bool HasDeferredColumns() const;
+	const vector<idx_t> &DeferredColumns() const;
 	//! Reads the deferred columns of the chunk the scan returned last, for the selected rows (every row without a
 	//! selection), into the rows' positions
 	void ReadDeferredColumns(TransactionData transaction, DataChunk &chunk, optional_ptr<const SelectionVector> sel,
 	                         idx_t count);
+	//! Reads the deferred columns of the chunk the scan returned last, for the selected rows, into the first rows of
+	//! the same columns of `target`
+	void GatherDeferredColumns(TransactionData transaction, DataChunk &target, const SelectionVector &sel, idx_t count);
 	//! Initializes the column scans a claim deferred, for whichever collection holds the assignment
 	void InitializeColumnScans();
 	//! Rows scanned from persistent and transaction-local storage

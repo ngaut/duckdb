@@ -228,6 +228,9 @@ public:
 	//! Reads the deferred columns of the vector the state scanned last (see TableScanState::ReadDeferredColumns)
 	void ReadDeferredColumns(CollectionScanState &state, TransactionData transaction, DataChunk &chunk,
 	                         optional_ptr<const SelectionVector> sel, idx_t count);
+	//! Reads the deferred columns of the vector the state scanned last (see TableScanState::GatherDeferredColumns)
+	void GatherDeferredColumns(CollectionScanState &state, TransactionData transaction, DataChunk &target,
+	                           const SelectionVector &sel, idx_t count);
 	//! Moves the deferred columns of the vector the state scanned last past it, unread
 	void SkipDeferredColumns(CollectionScanState &state);
 	//! Whether the columns other than the probed ones can be read from a row inside the vector

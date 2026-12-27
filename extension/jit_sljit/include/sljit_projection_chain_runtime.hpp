@@ -144,8 +144,7 @@ static bool SljitExecuteProjectionChainPrimitiveSequential(
 		return SljitFlushDataChunkBatch(projection_chain_batch.chunk, execute_output_batch);
 	};
 	return SljitAppendChunkToInitializedBatch(
-	    runtime, projection_chain_batch.chunk, *final_output, SljitMinPassthroughRows(ops),
-	    primitive.final_projection_idx,
+	    runtime, projection_chain_batch.chunk, *final_output, primitive.final_projection_idx,
 	    optional_ptr<const SljitExecutableRegionOp>(&ops[primitive.final_projection_idx]), "projection_buffer_append",
 	    flush_output_batch, execute_output_batch);
 }

@@ -64,8 +64,7 @@ TEST_CASE("Core chunk coalescer calls a consumer that finished on its buffered r
 	for (bool handover : {false, true}) {
 		auto consumer = make_uniq<RecordingChunkStep>();
 		auto &record = *consumer;
-		ExecutionCoalescingChunkStep step(Allocator::DefaultAllocator(), std::move(consumer),
-		                                  ExecutionChunkCoalescer::MIN_PASSTHROUGH_ROWS);
+		ExecutionCoalescingChunkStep step(Allocator::DefaultAllocator(), std::move(consumer));
 		DataChunk buffered;
 		FillCoalescerTestChunk(buffered, 10);
 		REQUIRE(step.ExecuteChunk(buffered, ExecutionSourceChunkProof()) == SinkResultType::NEED_MORE_INPUT);
@@ -92,8 +91,7 @@ TEST_CASE("Core chunk coalescer calls a consumer that finished on its buffered r
 TEST_CASE("Core chunk coalescer retains selected long strings and nulls after source destruction", "[api][jit]") {
 	auto consumer = make_uniq<RecordingChunkStep>();
 	auto &record = *consumer;
-	ExecutionCoalescingChunkStep step(Allocator::DefaultAllocator(), std::move(consumer),
-	                                  ExecutionChunkCoalescer::MIN_PASSTHROUGH_ROWS);
+	ExecutionCoalescingChunkStep step(Allocator::DefaultAllocator(), std::move(consumer));
 	const string long_text(256, 'x');
 	for (idx_t batch = 0; batch < 2; batch++) {
 		DataChunk input;
@@ -109,7 +107,6 @@ TEST_CASE("Core chunk coalescer retains selected long strings and nulls after so
 		selected.set_index(0, 1);
 		selected.set_index(1, 0);
 		input.Slice(selected, 2);
-		REQUIRE(ExecutionChunkCoalescer::CanAppend(input));
 		REQUIRE(step.ExecuteChunk(input, ExecutionSourceChunkProof()) == SinkResultType::NEED_MORE_INPUT);
 		REQUIRE(record.rows.empty());
 	}
@@ -124,10 +121,10 @@ TEST_CASE("Core chunk coalescer retains selected long strings and nulls after so
 	}
 }
 
-TEST_CASE("Core chunk coalescer batches only chunks under its consumer's passthrough rows", "[api][jit]") {
+TEST_CASE("Core chunk coalescer batches only chunks under a quarter vector", "[api][jit]") {
 	auto consumer = make_uniq<RecordingChunkStep>();
 	auto &record = *consumer;
-	ExecutionCoalescingChunkStep step(Allocator::DefaultAllocator(), std::move(consumer), STANDARD_VECTOR_SIZE / 4);
+	ExecutionCoalescingChunkStep step(Allocator::DefaultAllocator(), std::move(consumer));
 	auto execute = [&](idx_t count) {
 		DataChunk input;
 		input.Initialize(Allocator::DefaultAllocator(), {LogicalType::BIGINT});
@@ -142,19 +139,49 @@ TEST_CASE("Core chunk coalescer batches only chunks under its consumer's passthr
 	execute(STANDARD_VECTOR_SIZE / 4 - 1);
 	execute(100);
 	REQUIRE(record.counts == vector<idx_t> {STANDARD_VECTOR_SIZE / 4});
-	// once rows wait, every chunk joins them while the batch has room
+	// ... after the rows that wait
 	execute(STANDARD_VECTOR_SIZE / 2);
-	REQUIRE(record.counts.size() == 1);
-	step.FinishChunks();
 	REQUIRE(record.counts ==
-	        vector<idx_t> {STANDARD_VECTOR_SIZE / 4, STANDARD_VECTOR_SIZE / 4 - 1 + 100 + STANDARD_VECTOR_SIZE / 2});
+	        vector<idx_t> {STANDARD_VECTOR_SIZE / 4, STANDARD_VECTOR_SIZE / 4 - 1 + 100, STANDARD_VECTOR_SIZE / 2});
+	step.FinishChunks();
+	REQUIRE(record.counts.size() == 3);
+}
+
+TEST_CASE("Core chunk coalescer keeps the dictionaries of all but small chunks", "[api][jit]") {
+	auto consumer = make_uniq<RecordingChunkStep>();
+	auto &record = *consumer;
+	ExecutionCoalescingChunkStep step(Allocator::DefaultAllocator(), std::move(consumer));
+	auto entries = DictionaryVector::CreateReusableDictionary(LogicalType::VARCHAR, 2);
+	entries->data.SetValue(0, Value("first"));
+	entries->data.SetValue(1, Value("second"));
+	SelectionVector selection(STANDARD_VECTOR_SIZE);
+	for (idx_t row = 0; row < STANDARD_VECTOR_SIZE; row++) {
+		selection.set_index(row, row % 2);
+	}
+	auto execute = [&](idx_t count, bool storage_dictionary) {
+		DataChunk input;
+		input.InitializeEmpty({LogicalType::VARCHAR});
+		if (storage_dictionary) {
+			input.data[0].Dictionary(entries, selection, count);
+		} else {
+			input.data[0].Dictionary(entries->data, 2, selection, count);
+		}
+		input.CheckCardinality(count);
+		REQUIRE(step.ExecuteChunk(input, ExecutionSourceChunkProof()) == SinkResultType::NEED_MORE_INPUT);
+	};
+	const auto encoded = ExecutionChunkCoalescer::MIN_ENCODED_PASSTHROUGH_ROWS;
+	execute(encoded - 1, true);
+	execute(encoded, false);
+	REQUIRE(record.counts.empty());
+	execute(encoded, true);
+	REQUIRE(record.counts == vector<idx_t> {2 * encoded - 1, encoded});
+	REQUIRE(record.rows[encoded][0].GetValue<string>() == "second");
 }
 
 TEST_CASE("Core chunk coalescer owns strings borrowed from an advancing source", "[api][jit]") {
 	auto consumer = make_uniq<RecordingChunkStep>();
 	auto &record = *consumer;
-	ExecutionCoalescingChunkStep step(Allocator::DefaultAllocator(), std::move(consumer),
-	                                  ExecutionChunkCoalescer::MIN_PASSTHROUGH_ROWS);
+	ExecutionCoalescingChunkStep step(Allocator::DefaultAllocator(), std::move(consumer));
 	string borrowed(256, 'a');
 	DataChunk input;
 	input.Initialize(Allocator::DefaultAllocator(), {LogicalType::VARCHAR});
@@ -174,8 +201,7 @@ TEST_CASE("Core chunk coalescer owns strings borrowed from an advancing source",
 TEST_CASE("Core chunk coalescer flushes partitions and stops consuming after a finished sink", "[api][jit]") {
 	auto consumer = make_uniq<RecordingChunkStep>();
 	auto &record = *consumer;
-	ExecutionCoalescingChunkStep step(Allocator::DefaultAllocator(), std::move(consumer),
-	                                  ExecutionChunkCoalescer::MIN_PASSTHROUGH_ROWS);
+	ExecutionCoalescingChunkStep step(Allocator::DefaultAllocator(), std::move(consumer));
 	DataChunk input;
 	input.Initialize(Allocator::DefaultAllocator(), {LogicalType::INTEGER});
 	input.SetChildCardinality(1);
@@ -202,8 +228,7 @@ TEST_CASE("Core chunk coalescer flushes partitions and stops consuming after a f
 TEST_CASE("Core chunk coalescer proves for a buffered batch only what every chunk in it proved", "[api][jit]") {
 	auto consumer = make_uniq<RecordingChunkStep>();
 	auto &record = *consumer;
-	ExecutionCoalescingChunkStep step(Allocator::DefaultAllocator(), std::move(consumer),
-	                                  ExecutionChunkCoalescer::MIN_PASSTHROUGH_ROWS);
+	ExecutionCoalescingChunkStep step(Allocator::DefaultAllocator(), std::move(consumer));
 	DataChunk input;
 	input.Initialize(Allocator::DefaultAllocator(), {LogicalType::BIGINT});
 	auto run = [&](idx_t count, bool filters_hold) {
@@ -232,8 +257,7 @@ TEST_CASE("Core chunk coalescer proves for a buffered batch only what every chun
 TEST_CASE("Core chunk coalescer preserves full batches and flushes before capacity overflow", "[api][jit]") {
 	auto consumer = make_uniq<RecordingChunkStep>();
 	auto &record = *consumer;
-	ExecutionCoalescingChunkStep step(Allocator::DefaultAllocator(), std::move(consumer),
-	                                  ExecutionChunkCoalescer::MIN_PASSTHROUGH_ROWS);
+	ExecutionCoalescingChunkStep step(Allocator::DefaultAllocator(), std::move(consumer));
 	DataChunk input;
 	input.Initialize(Allocator::DefaultAllocator(), {LogicalType::BIGINT});
 	for (auto count : vector<idx_t> {STANDARD_VECTOR_SIZE, 3, STANDARD_VECTOR_SIZE - 1}) {
@@ -1175,6 +1199,7 @@ TEST_CASE("JIT composes dynamic scan filters with generated static filters", "[a
 	auto &manager = ExecutionRegionManager::Get(*con.context);
 
 	ConfigureSljitForCoverage(con, true, true, 10000);
+	REQUIRE_NO_FAIL(con.Query("SET jit_filter_placement='generated'"));
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE jit_mixed_filter_keys AS "
 	                          "SELECT i::INTEGER AS join_key FROM range(500, 9500) tbl(i)"));

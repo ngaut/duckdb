@@ -70,6 +70,12 @@ unique_ptr<ExecutionExpressionIR> MakeSljitTreeAnd(vector<unique_ptr<ExecutionEx
 //! Compares TINYINT/SMALLINT values as INTEGERs and DECIMALs stored in 16 or 32 bits as DECIMAL64s. Returns whether any
 //! comparison changed
 bool SljitWidenNarrowSignedComparisons(ExecutionExpressionIR &node);
+//! Whether an expression matches a string column with a pattern: a search of its strings, or a suffix. Few strings
+//! match one, and DuckDB's own test reads every string's bytes
+bool SljitExpressionMatchesStringPattern(const ExecutionExpressionIR &node);
+//! Moves the string tests of each AND and OR whose children cannot throw behind its other tests, a search of the string
+//! last: a row the cheap tests decide reads no string bytes. Returns whether the order of any changed
+bool SljitOrderConjunctionsByCost(ExecutionExpressionIR &node);
 bool TryMapNativeProjectionExpressionSources(const vector<SljitNativeRegionExpressionPlan> &input_projection,
                                              SljitNativeRegionExpressionPlan &expr);
 void FuseAdjacentNativeProjections(SljitNativeRegionPlan &region, bool render_diagnostics);
@@ -152,6 +158,8 @@ void PlanSljitStorageScanFilters(const ExecutionRegionNode &node, vector<SljitNa
 //! states in registers. The packed update of an ungrouped aggregate pays whatever the share
 //! (SljitUngroupedUpdateRunsPacked)
 bool SljitStorageFiltersPay(const ExecutionRegionIR &region_ir, ExecutionRegionSinkKind sink_kind);
+//! The rows the source's static filters keep, estimated from their columns' statistics
+idx_t SljitStaticFilterRows(const ExecutionRegionNode &node, const ExecutionRegionTableScanContract &contract);
 //! What tests the source's static filters
 enum class SljitSourceFilterSite : uint8_t {
 	//! generated code, unless the filters' columns or the scan's join filters favor storage

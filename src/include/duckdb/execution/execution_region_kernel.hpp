@@ -47,6 +47,11 @@ public:
 	//! Reads the columns for the selected rows of the chunk, or for every row without a selection, into the rows'
 	//! positions. The columns of other rows stay undefined
 	virtual void Read(DataChunk &chunk, optional_ptr<const SelectionVector> selection, idx_t count) = 0;
+	//! The columns of the chunk that are still unread
+	virtual const vector<idx_t> &Columns() const = 0;
+	//! Reads the columns for the selected rows of the chunk into the first rows of the same columns of
+	//! `target`, as a scan returns the rows its own filters keep
+	virtual void Gather(DataChunk &target, const SelectionVector &selection, idx_t count) = 0;
 	//! The source reads every column of its next chunks itself
 	virtual void StopDeferring() = 0;
 
@@ -159,9 +164,6 @@ public:
 	//! Binds the kernel to one pipeline executor, which keeps the step (and the runtime it calls back through) until
 	//! the executor resets
 	virtual unique_ptr<ExecutionRegionChunkStep> CreateChunkStep(ExecutionRegionRuntime &runtime);
-	//! The fewest rows of a source chunk the kernel takes as it is. Batching smaller chunks copies every row of every
-	//! column; it pays where each step costs more than that copy, such as a step ending in DuckDB's own sink
-	virtual idx_t MinPassthroughRows() const;
 	//! The exact join filters that answer the kernel's probes, at most 64 slots of which some may be empty. The source
 	//! may still leave out one that removes few rows: ExecutionSourceChunkProof::skipped_required_filters
 	virtual vector<shared_ptr<ExecutionRuntimeFilterIdentity>> RequiredSourceFilters() const;
